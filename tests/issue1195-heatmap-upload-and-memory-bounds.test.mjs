@@ -27,7 +27,7 @@ function makeHeatmapFakeGl() {
   let nextTexId = 1;
   const gl = new Proxy({
     canvas: { ownerDocument: { defaultView: { devicePixelRatio: 1 } } },
-    drawingBufferWidth: 800,
+    drawingBufferWidth: 900,
     drawingBufferHeight: 400,
     FLOAT: 0x1406,
     UNSIGNED_BYTE: 0x1401,
