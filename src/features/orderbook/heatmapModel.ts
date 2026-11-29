@@ -333,6 +333,7 @@ export interface HeatmapColorRange {
 }
 
 let colorRangeScratch = new Float64Array(1024);
+let colorRangeScratchLowCalls = 0;
 
 /**
  * Deterministic median-of-3 + 3-way Dutch National Flag Quickselect (`< pivot`, `== pivot`, `> pivot`).
@@ -491,8 +492,16 @@ export function resolveHeatmapColorRange(input: HeatmapColorRangeInput): Heatmap
     };
   }
 
-  if (buf === colorRangeScratch && colorRangeScratch.length > 16_384 && count * 4 < colorRangeScratch.length) {
-    colorRangeScratch = new Float64Array(4096);
+  if (buf === colorRangeScratch) {
+    if (colorRangeScratch.length > 16_384 && count * 4 < colorRangeScratch.length) {
+      colorRangeScratchLowCalls += 1;
+      if (colorRangeScratchLowCalls >= 60) {
+        colorRangeScratch = new Float64Array(4096);
+        colorRangeScratchLowCalls = 0;
+      }
+    } else {
+      colorRangeScratchLowCalls = 0;
+    }
   }
   return result;
 }

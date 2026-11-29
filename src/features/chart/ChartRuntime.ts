@@ -2560,6 +2560,7 @@ async function buildChartRuntime(
         canvasPrev.height = 0;
         hook.setAttribute("data-gpu-backend", nextSurface!.kind);
       });
+      runtime.setResidentHeatmapEnabled(nextSettings.residentHeatmap, nextSettings.residentHeatmapExplicit === true);
       if (nextSurface.canvas !== nextCanvas) {
         cleanupDetachedCanvas(nextCanvas);
       }

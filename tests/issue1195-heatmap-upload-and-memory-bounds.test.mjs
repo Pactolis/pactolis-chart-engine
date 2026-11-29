@@ -251,6 +251,15 @@ test("#1195: horizontal wheel zoom reuses active GPU motion window with u_panSca
     clock.now += 16;
     const narrow = frameAt(makeView(-50, 0.5));
     assert.notEqual(narrow.main, beyond.main, "zoom below colWidth < 1 re-prepares");
+
+    // Explicit hasNonLinearX disables X-zoom motion-window reuse cleanly.
+    clock.now += 16;
+    const linearAnchor = frameAt(makeView(-1_960, 20));
+    clock.now += 16;
+    const nonLinearView = makeView(-2_400, 24);
+    nonLinearView.hasNonLinearX = true;
+    const nonLinearZoomed = frameAt(nonLinearView);
+    assert.notEqual(nonLinearZoomed.main, linearAnchor.main, "hasNonLinearX forces re-prepare");
   } finally {
     coordinator.dispose();
     overlay.dispose();
@@ -259,7 +268,7 @@ test("#1195: horizontal wheel zoom reuses active GPU motion window with u_panSca
   }
 });
 
-test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging buffers, and clears retained frame refs", () => {
+test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging buffers after 60-frame hysteresis, and clears retained frame refs", () => {
   const fake = makeHeatmapFakeGl();
   const renderer = new HeatmapGpuRenderer();
   assert.equal(typeof renderer.getReservedBytes, "function", "getReservedBytes is exposed");
@@ -303,13 +312,13 @@ test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging bu
       contentRevision: 2,
     };
     assert.equal(renderer.renderFrame(fake.gl, smallFrame, plot), true);
-    const afterReserved = renderer.getReservedBytes();
+    const afterFirstSmall = renderer.getReservedBytes();
 
     // 200 cells -> gridWidth=200, gridHeight=1 -> R32F=800B, R8=200B (NOT 12,288*4 / 12,288).
     assert.equal(fake.texSubImageCalls.length, 2);
     assert.equal(fake.texSubImageCalls[0].byteLength, 200 * 4, "density upload sliced to activeTexels");
     assert.equal(fake.texSubImageCalls[1].byteLength, 200, "validity upload sliced to activeTexels");
-    assert.ok(afterReserved < peakReserved / 2, `expected reserved bytes to shrink sharply (${peakReserved} -> ${afterReserved})`);
+    assert.equal(afterFirstSmall, peakReserved, "1 low-usage frame must not churn-shrink staging immediately");
 
     // clearUploadedFrameRefs clears retained frame array ref so identical ref/revision doesn't fast-reuse blindly.
     renderer.clearUploadedFrameRefs();
@@ -318,6 +327,23 @@ test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging bu
     smallCells[0].value = 25;
     assert.equal(renderer.renderFrame(fake.gl, smallFrame, plot), true);
     assert.equal(fake.texSubImageCalls.length, 1, "re-validated dirty texel after clearUploadedFrameRefs");
+
+    // 60+ sustained low-usage ensureResources passes trigger hysteresis staging shrink cleanly.
+    for (let f = 0; f < 62; f++) {
+      assert.equal(
+        renderer.renderFrame(fake.gl, {
+          main: smallCells,
+          extension: [],
+          ceiling: 100,
+          threshold: 1,
+          dataKey: `small-${f}`,
+          contentRevision: 10 + f,
+        }, plot),
+        true,
+      );
+    }
+    const afterHysteresis = renderer.getReservedBytes();
+    assert.ok(afterHysteresis < peakReserved / 2, `expected reserved bytes to shrink after hysteresis (${peakReserved} -> ${afterHysteresis})`);
   } finally {
     renderer.dispose();
   }
