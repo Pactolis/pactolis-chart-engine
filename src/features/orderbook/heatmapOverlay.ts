@@ -2258,7 +2258,7 @@ export class OrderbookHeatmapOverlay {
     ctx.restore();
   }
 
-  private shrinkScratchBuffer(buf: Float64Array, used: number, minLen: number): Float64Array {
+  private shrinkScratchBuffer(buf: Float64Array<ArrayBuffer>, used: number, minLen: number): Float64Array<ArrayBuffer> {
     if (buf.length <= 16_384 || used * 4 >= buf.length) return buf;
     let targetLen = minLen;
     while (targetLen < used * 2) targetLen *= 2;
