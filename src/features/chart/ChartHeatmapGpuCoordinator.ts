@@ -355,7 +355,10 @@ export class ChartHeatmapGpuCoordinator {
       : this.lastHeatmapPath.startsWith("webgpu")
         ? "webgpu"
         : "cpu";
-    const uploadStats = this.heatmapGpuRenderer?.getUploadStats();
+    const uploadStats =
+      typeof this.heatmapGpuRenderer?.getUploadStats === "function"
+        ? this.heatmapGpuRenderer.getUploadStats()
+        : undefined;
     return {
       enabled: this._heatmapTexturePrototypeEnabled,
       backend,
