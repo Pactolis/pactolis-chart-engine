@@ -452,32 +452,87 @@ test("CE #605: unverified model respects showUnverifiedModel gate and explicitly
   );
 });
 
-test("CE #605: missing-input model states surface exact reason message with zero bars", () => {
-  setupTurkishLocale();
-  const reasons = [
-    "Model unavailable: insufficient historical data.",
-    "Model unavailable: missing open interest data.",
-    "Model unavailable: missing contract parameters.",
+test("CE #605: missing-input reason codes localize across TR/EN and raw errors do not leak into badge", () => {
+  const cases = [
+    {
+      reason: "insufficient_history",
+      tr: "Model kullanılamıyor: yetersiz geçmiş verisi",
+      en: "Model unavailable: insufficient historical data",
+    },
+    {
+      reason: "missing_oi",
+      tr: "Model kullanılamıyor: açık pozisyon (OI) verisi eksik",
+      en: "Model unavailable: missing open interest data",
+    },
+    {
+      reason: "missing_pair_params",
+      tr: "Model kullanılamıyor: kontrat marjin parametreleri eksik",
+      en: "Model unavailable: missing contract margin parameters",
+    },
+    {
+      reason: "missing_inputs",
+      tr: "Model kullanılamıyor: gerekli veriler eksik",
+      en: "Model unavailable: required inputs missing",
+    },
   ];
-  for (const reasonMsg of reasons) {
+  for (const item of cases) {
     configureIndicatorDataSource({
       requestLiquidationSeries: () => ({ status: "idle" }),
       requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
       requestFuturesPositioningSeries: () => ({ status: "idle" }),
       fetchOptionsGexSurface: () => Promise.reject(new Error("unused")),
       requestLiquidationClusters: () => ({ status: "unsupported" }),
-      requestLiquidationModel: () => ({ status: "unavailable", message: reasonMsg }),
+      requestLiquidationModel: () => ({ status: "unavailable", reason: item.reason }),
     });
-    const rec = canvasRecorder();
-    const ctx = makeCtx(rec.canvas, { source: "auto" });
-    const prep = prepareLiquidationProfile(ctx);
-    drawLiquidationProfileOverlay(ctx, prep);
-    assert.equal(prep.status, "no-data");
-    assert.equal(prep.meta.clusters.length, 0);
-    assert.equal(rec.fills.filter((f) => f.height === 1).length, 0);
+
+    setupTurkishLocale();
+    const recTr = canvasRecorder();
+    const ctxTr = makeCtx(recTr.canvas, { source: "auto" });
+    const prepTr = prepareLiquidationProfile(ctxTr);
+    drawLiquidationProfileOverlay(ctxTr, prepTr);
+    assert.equal(prepTr.status, "no-data");
+    assert.equal(prepTr.meta.clusters.length, 0);
+    assert.equal(recTr.fills.filter((f) => f.height === 1).length, 0);
     assert.ok(
-      rec.texts.some((t) => t.text === reasonMsg),
-      `expected missing-input badge "${reasonMsg}", got ${JSON.stringify(rec.texts)}`,
+      recTr.texts.some((t) => t.text === item.tr),
+      `expected TR missing-input badge "${item.tr}", got ${JSON.stringify(recTr.texts)}`,
+    );
+
+    configureChartLocale({
+      locale: () => "en-US",
+      timeZone: () => "UTC",
+      translate: (key) => key,
+      onLocaleChange: () => () => {},
+    });
+    const recEn = canvasRecorder();
+    const ctxEn = makeCtx(recEn.canvas, { source: "auto" });
+    const prepEn = prepareLiquidationProfile(ctxEn);
+    drawLiquidationProfileOverlay(ctxEn, prepEn);
+    assert.ok(
+      recEn.texts.some((t) => t.text === item.en),
+      `expected EN missing-input badge "${item.en}", got ${JSON.stringify(recEn.texts)}`,
     );
   }
+
+  // Raw fetch/HTTP errors must fall back to localized status text and never leak into the canvas badge.
+  setupTurkishLocale();
+  configureIndicatorDataSource({
+    requestLiquidationSeries: () => ({ status: "idle" }),
+    requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
+    requestFuturesPositioningSeries: () => ({ status: "idle" }),
+    fetchOptionsGexSurface: () => Promise.reject(new Error("unused")),
+    requestLiquidationClusters: () => ({ status: "unsupported" }),
+    requestLiquidationModel: () => ({ status: "error", message: "Failed to fetch" }),
+  });
+  const errRec = canvasRecorder();
+  const errCtx = makeCtx(errRec.canvas, { source: "auto" });
+  const errPrep = prepareLiquidationProfile(errCtx);
+  drawLiquidationProfileOverlay(errCtx, errPrep);
+  assert.equal(errPrep.status, "error");
+  assert.equal(errRec.fills.filter((f) => f.height === 1).length, 0);
+  assert.ok(errRec.texts.every((t) => !t.text.includes("Failed to fetch")));
+  assert.ok(
+    errRec.texts.some((t) => t.text === "Likidasyon verisi yok"),
+    `expected localized unavailable badge on error, got ${JSON.stringify(errRec.texts)}`,
+  );
 });

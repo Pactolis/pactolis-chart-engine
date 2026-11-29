@@ -279,7 +279,7 @@ export type LiquidationModelSeriesState =
   | { status: "unsupported"; message?: string }
   | { status: "stale"; message?: string }
   | { status: "seam-mismatch"; message?: string }
-  | { status: "unavailable"; message?: string }
+  | { status: "unavailable"; reason?: string; message?: string }
   | { status: "ready"; data: LiquidationModelResponse }
   | { status: "error"; message: string };
 
