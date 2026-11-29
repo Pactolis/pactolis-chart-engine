@@ -34,6 +34,7 @@ const HIDDEN_FLUSH_DELAY_MS = 250;
 const THROTTLED_QUEUE_LIMIT = DEFAULT_LIVE_TRADE_FLUSH_BATCH_LIMIT;
 /** No frame to protect while hidden, but one drain still yields well inside a long task. */
 const THROTTLED_DRAIN_BUDGET_MS = 16;
+const NO_DEDUPE_ADD_OPTIONS = { dedupe: false } as const;
 
 export interface TradeFlushScheduler {
   request(cb: () => void): number;
@@ -48,20 +49,19 @@ export function defaultTradeFlushScheduler(): TradeFlushScheduler {
   if (!raf) return { request: (cb) => { cb(); return 0; }, cancel: () => undefined };
   const doc = typeof document !== "undefined" ? document : null;
   let nextHandle = 1;
-  const pending = new Map<number, { cb: () => void; rafHandle: number | null; timer: ReturnType<typeof setTimeout> | null; onVisibility: (() => void) | null }>();
+  let visibilityAttached = false;
+  const pending = new Map<number, { cb: () => void; rafHandle: number | null; timer: ReturnType<typeof setTimeout> | null }>();
   const clearNative = (entry: { rafHandle: number | null; timer: ReturnType<typeof setTimeout> | null }): void => {
     if (entry.rafHandle !== null) caf?.(entry.rafHandle);
     if (entry.timer !== null) clearTimeout(entry.timer);
     entry.rafHandle = null;
     entry.timer = null;
   };
-  const finish = (handle: number): void => {
-    const entry = pending.get(handle);
-    if (!entry) return;
-    pending.delete(handle);
-    clearNative(entry);
-    if (doc && entry.onVisibility) doc.removeEventListener("visibilitychange", entry.onVisibility);
-    entry.cb();
+  const detachVisibilityIfIdle = (): void => {
+    if (pending.size === 0 && doc && visibilityAttached) {
+      visibilityAttached = false;
+      doc.removeEventListener("visibilitychange", onVisibility);
+    }
   };
   const schedule = (handle: number): void => {
     const entry = pending.get(handle);
@@ -70,13 +70,28 @@ export function defaultTradeFlushScheduler(): TradeFlushScheduler {
     if (doc?.visibilityState === "hidden") entry.timer = setTimeout(() => finish(handle), HIDDEN_FLUSH_DELAY_MS);
     else entry.rafHandle = raf(() => finish(handle));
   };
+  const onVisibility = (): void => {
+    for (const handle of pending.keys()) schedule(handle);
+  };
+  const finish = (handle: number): void => {
+    const entry = pending.get(handle);
+    if (!entry) return;
+    pending.delete(handle);
+    clearNative(entry);
+    try {
+      entry.cb();
+    } finally {
+      detachVisibilityIfIdle();
+    }
+  };
   return {
     request: (cb) => {
       const handle = nextHandle++;
-      const entry = { cb, rafHandle: null, timer: null, onVisibility: null as (() => void) | null };
-      if (doc) entry.onVisibility = () => schedule(handle);
-      pending.set(handle, entry);
-      if (doc && entry.onVisibility) doc.addEventListener("visibilitychange", entry.onVisibility);
+      pending.set(handle, { cb, rafHandle: null, timer: null });
+      if (doc && !visibilityAttached) {
+        visibilityAttached = true;
+        doc.addEventListener("visibilitychange", onVisibility);
+      }
       schedule(handle);
       return handle;
     },
@@ -85,7 +100,7 @@ export function defaultTradeFlushScheduler(): TradeFlushScheduler {
       if (!entry) return;
       pending.delete(handle);
       clearNative(entry);
-      if (doc && entry.onVisibility) doc.removeEventListener("visibilitychange", entry.onVisibility);
+      detachVisibilityIfIdle();
     },
     isThrottled: () => doc?.visibilityState === "hidden",
   };
@@ -125,6 +140,7 @@ export class LiveTradeQueueCoordinator {
   private lastBarStart = -1;
   private pendingQueue: (AggTrade | undefined)[] = [];
   private pendingHead = 0;
+  private readonly singleTradeBatch: AggTrade[] = [];
   private flushScheduled = false;
   private flushHandle: number | null = null;
   pendingTradeOverloaded = false;
@@ -381,7 +397,9 @@ export class LiveTradeQueueCoordinator {
           if (typeof trade.id === "string" && trade.id.length > 0 && trade.liquidation !== true) {
             this.series.addTrade(trade);
           } else {
-            this.series.addTrades([trade], { dedupe: false });
+            this.singleTradeBatch[0] = trade;
+            this.series.addTrades(this.singleTradeBatch, NO_DEDUPE_ADD_OPTIONS);
+            this.singleTradeBatch.length = 0;
           }
         }
       });

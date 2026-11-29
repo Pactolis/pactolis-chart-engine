@@ -1,14 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  BoundedWorkerPortQueue,
-  INGRESS_TICKS_STRIDE,
-} from "../dist/features/chart/worker/workerProtocol.js";
-import {
-  WorkerChartEndpoint,
-  WorkerChartHostBridge,
-} from "../dist/features/chart/worker/workerRuntimeAdapter.js";
+import { BoundedWorkerPortQueue, INGRESS_TICKS_STRIDE } from "../dist/features/chart/worker/workerProtocol.js";
+import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
 import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import {
@@ -160,21 +154,11 @@ test("#1133 CE-3: ChartWorkerPanelRuntime ingress:ticks batch accumulation recyc
   const bridge = new WorkerChartHostBridge({
     panelId: "ce-1133",
     marketId: "BINANCE_FUTURES:btcusdt",
-    onRecycleBuffer: (buf) => recycled.push(buf),
+    onRecycleBuffer: (p) => recycled.push(p.buffer),
   });
   bridge.attachPorts({
     mainPort: mainChannel.port1,
     ingressPort: ingressChannel.port1,
-  });
-
-  const endpoint = new WorkerChartEndpoint({
-    panelId: "ce-1133",
-    marketId: "BINANCE_FUTURES:btcusdt",
-  });
-  endpoint.attachPorts({
-    mainPort: mainChannel.port2,
-    ingressPort: ingressChannel.port2,
-    historyPort: historyChannel.port2,
   });
 
   const runtime = new ChartWorkerPanelRuntime({
@@ -184,7 +168,11 @@ test("#1133 CE-3: ChartWorkerPanelRuntime ingress:ticks batch accumulation recyc
     priceStep: 1,
     pricePrecision: 2,
     backendPreference: "canvas2d",
-    endpoint,
+  });
+  runtime.attachPorts({
+    mainPort: mainChannel.port2,
+    ingressPort: ingressChannel.port2,
+    historyPort: historyChannel.port2,
   });
 
   const tickCount = 6;
@@ -226,7 +214,6 @@ test("#1133 CE-3: ChartWorkerPanelRuntime ingress:ticks batch accumulation recyc
 
   runtime.dispose();
   bridge.dispose();
-  endpoint.dispose();
   historyChannel.port1.close();
   historyChannel.port2.close();
 });
@@ -287,12 +274,13 @@ test("#1133 CE-4: LiveTradeQueueCoordinator non-dedupe flush applies liquidation
   const ts = Date.UTC(2026, 0, 1, 0, 0, 0);
   coordinator.subscribe("BINANCE_FUTURES:btcusdt");
   deliverTrade({ time: ts + 100, price: 500, qty: 3, isBuy: true, market: "BINANCE_FUTURES:btcusdt", source: "live" });
+  deliverTrade({ time: ts + 150, price: 501, qty: 4, isBuy: false, market: "BINANCE_FUTURES:btcusdt", source: "live" });
   deliverTrade({
     id: "liq-1",
     liquidation: true,
     time: ts + 200,
     price: 502,
-    qty: 4,
+    qty: 5,
     isBuy: false,
     market: "BINANCE_FUTURES:btcusdt",
     source: "live",
@@ -301,7 +289,7 @@ test("#1133 CE-4: LiveTradeQueueCoordinator non-dedupe flush applies liquidation
 
   assert.equal(series.length, 1);
   assert.equal(series.at(0).volume, 7);
-  assert.equal(series.at(0).close, 502);
+  assert.equal(series.at(0).close, 501);
   assert.equal(updates.length, 1);
   void scheduledCb;
   coordinator.unsubscribe();

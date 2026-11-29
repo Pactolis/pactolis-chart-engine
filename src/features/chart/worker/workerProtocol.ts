@@ -509,7 +509,9 @@ function isCoalescibleInputKind(msg: WorkerProtocolMessage): msg is WorkerEnvelo
  * - Enforces bounded capacity and credit-based flow control.
  */
 export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProtocolMessage> {
-  private readonly items: T[] = [];
+  private readonly ring: (T | undefined)[];
+  private head = 0;
+  private count = 0;
   private readonly maxSize: number;
   private availableCredits: number;
   private currentGeneration: number;
@@ -521,8 +523,13 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
 
   constructor(options: BoundedQueueOptions = {}) {
     this.maxSize = Math.max(1, options.maxSize ?? 256);
+    this.ring = new Array<T | undefined>(this.maxSize);
     this.availableCredits = Math.max(0, options.initialCredits ?? 64);
     this.currentGeneration = Math.max(0, options.initialGeneration ?? 0);
+  }
+
+  private slotIndex(offset: number): number {
+    return (this.head + offset) % this.maxSize;
   }
 
   get generation(): number {
@@ -530,7 +537,7 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
   }
 
   get size(): number {
-    return this.items.length;
+    return this.count;
   }
 
   get credits(): number {
@@ -542,14 +549,26 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
       return 0;
     }
     this.currentGeneration = nextGeneration;
+    let writeOffset = 0;
     let purged = 0;
-    for (let i = this.items.length - 1; i >= 0; i--) {
-      if (this.items[i].generation < this.currentGeneration) {
-        this.items.splice(i, 1);
+    for (let readOffset = 0; readOffset < this.count; readOffset++) {
+      const readIdx = this.slotIndex(readOffset);
+      const item = this.ring[readIdx] as T;
+      if (item.generation < this.currentGeneration) {
         purged++;
         this.droppedStaleCount++;
+      } else {
+        if (writeOffset !== readOffset) {
+          this.ring[this.slotIndex(writeOffset)] = item;
+        }
+        writeOffset++;
       }
     }
+    for (let offset = writeOffset; offset < this.count; offset++) {
+      this.ring[this.slotIndex(offset)] = undefined;
+    }
+    this.count = writeOffset;
+    if (this.count === 0) this.head = 0;
     return purged;
   }
 
@@ -573,7 +592,7 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
       }
     }
 
-    if (this.items.length >= this.maxSize) {
+    if (this.count >= this.maxSize) {
       const evicted = this.evictLowestPriorityItem();
       if (!evicted) {
         this.droppedOverflowCount++;
@@ -582,7 +601,8 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
       this.droppedOverflowCount++;
     }
 
-    this.items.push(msg);
+    this.ring[this.slotIndex(this.count)] = msg;
+    this.count++;
     this.enqueuedCount++;
     return "enqueued";
   }
@@ -591,14 +611,18 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
    * Dequeue up to `limit` items while respecting available credits.
    * Passing `ignoreCredits = true` allows local consumer draining.
    */
-  drain(limit = this.items.length, ignoreCredits = false): T[] {
+  drain(limit = this.count, ignoreCredits = false): T[] {
     const out: T[] = [];
-    const maxItems = Math.max(0, Math.min(limit, this.items.length));
-    while (out.length < maxItems && this.items.length > 0) {
+    const maxItems = Math.max(0, Math.min(limit, this.count));
+    while (out.length < maxItems && this.count > 0) {
       if (!ignoreCredits && this.availableCredits <= 0) {
         break;
       }
-      const next = this.items.shift();
+      const next = this.ring[this.head];
+      this.ring[this.head] = undefined;
+      this.head = (this.head + 1) % this.maxSize;
+      this.count--;
+      if (this.count === 0) this.head = 0;
       if (!next) break;
       if (next.generation < this.currentGeneration) {
         this.droppedStaleCount++;
@@ -619,12 +643,16 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
   }
 
   clear(): void {
-    this.items.length = 0;
+    for (let offset = 0; offset < this.count; offset++) {
+      this.ring[this.slotIndex(offset)] = undefined;
+    }
+    this.head = 0;
+    this.count = 0;
   }
 
   getStats(): BoundedQueueStats {
     return {
-      queued: this.items.length,
+      queued: this.count,
       enqueued: this.enqueuedCount,
       dequeued: this.dequeuedCount,
       droppedStale: this.droppedStaleCount,
@@ -638,8 +666,9 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
   private tryCoalesceTrailingInput(
     incoming: WorkerEnvelopeBase<"main", "main:input", WorkerInputEvent>,
   ): boolean {
-    for (let i = this.items.length - 1; i >= 0; i--) {
-      const candidate = this.items[i];
+    for (let offset = this.count - 1; offset >= 0; offset--) {
+      const idx = this.slotIndex(offset);
+      const candidate = this.ring[idx] as T;
       if (isOrderedBarrierMessage(candidate)) {
         // Never coalesce across ordered input/lifecycle/resize/capture barriers.
         return false;
@@ -656,12 +685,12 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
             deltaX: candidate.payload.deltaX + incoming.payload.deltaX,
             deltaY: candidate.payload.deltaY + incoming.payload.deltaY,
           };
-          this.items[i] = {
+          this.ring[idx] = {
             ...incoming,
             payload: mergedWheel,
           } as T;
         } else {
-          this.items[i] = incoming as unknown as T;
+          this.ring[idx] = incoming as unknown as T;
         }
         return true;
       }
@@ -669,20 +698,29 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
     return false;
   }
 
+  private removeOffsetAt(targetOffset: number): void {
+    for (let offset = targetOffset; offset < this.count - 1; offset++) {
+      this.ring[this.slotIndex(offset)] = this.ring[this.slotIndex(offset + 1)];
+    }
+    this.count--;
+    this.ring[this.slotIndex(this.count)] = undefined;
+    if (this.count === 0) this.head = 0;
+  }
+
   private evictLowestPriorityItem(): boolean {
     // Prefer dropping coalescible pointermove/wheel or high-volume ingress ticks first.
-    for (let i = 0; i < this.items.length; i++) {
-      const item = this.items[i];
+    for (let offset = 0; offset < this.count; offset++) {
+      const item = this.ring[this.slotIndex(offset)] as T;
       if (isCoalescibleInputKind(item) || item.kind === "ingress:tick") {
-        this.items.splice(i, 1);
+        this.removeOffsetAt(offset);
         return true;
       }
     }
     // Never drop ordered barrier messages or batched ingress:ticks if avoidable; fallback to oldest non-barrier.
-    for (let i = 0; i < this.items.length; i++) {
-      const item = this.items[i];
+    for (let offset = 0; offset < this.count; offset++) {
+      const item = this.ring[this.slotIndex(offset)] as T;
       if (!isOrderedBarrierMessage(item) && item.kind !== "ingress:ticks") {
-        this.items.splice(i, 1);
+        this.removeOffsetAt(offset);
         return true;
       }
     }
