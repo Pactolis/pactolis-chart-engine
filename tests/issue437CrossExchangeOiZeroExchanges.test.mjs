@@ -116,6 +116,7 @@ test("CE #437: missing exchanges, empty object, and legacy-only keys default to 
     {},
     { exchanges: {} },
     { exchanges: { bitmexf: true, coinbasef: false, "binancef-inverse": true } },
+    { exchanges: { binance: false } },
   ]) {
     const normalized = normalizeCrossExchangeOpenInterestSettings(raw);
     assert.deepEqual(normalized.exchanges, allTrue);
@@ -127,11 +128,16 @@ test("CE #437: missing exchanges, empty object, and legacy-only keys default to 
   }
 });
 
-test("CE #437: explicit all-false exchanges keeps 0 selected, shows 0ex, returns no-data without calling requestOpenInterestSeries (TR & EN)", () => {
+test("CE #437: explicit all-false exchanges (canonical or legacy) keeps 0 selected, shows 0ex, returns no-data without calling requestOpenInterestSeries (TR & EN)", () => {
   const allFalse = { binance: false, bybit: false, okx: false, hyperliquid: false };
   const normalized = normalizeCrossExchangeOpenInterestSettings({ exchanges: allFalse });
   assert.deepEqual(normalized.exchanges, allFalse);
   assert.equal(OPEN_INTEREST_VENUES.filter((v) => normalized.exchanges[v]).length, 0);
+
+  const normalizedLegacyAllFalse = normalizeCrossExchangeOpenInterestSettings({
+    exchanges: { binancef: false, bybitf: false, okxf: false, hyperliquid: false },
+  });
+  assert.deepEqual(normalizedLegacyAllFalse.exchanges, allFalse);
 
   const label = crossExchangeOpenInterestIndicatorDefinition.getHeaderLabel({
     settings: normalized,

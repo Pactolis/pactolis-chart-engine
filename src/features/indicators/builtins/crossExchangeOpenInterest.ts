@@ -222,21 +222,23 @@ export function normalizeCrossExchangeOpenInterestSettings(
     hyperliquid: false,
   };
 
-  let hasExplicitExchangeSetting = false;
+  const explicitVenues = new Set<OpenInterestVenue>();
   const rawExchanges = source.exchanges;
   if (rawExchanges && typeof rawExchanges === "object" && !Array.isArray(rawExchanges)) {
     const legacy = rawExchanges as Record<string, unknown>;
     for (const [key, val] of Object.entries(legacy)) {
       const mapped = LEGACY_EXCHANGE_KEY_MAP[key];
       if (!mapped || typeof val !== "boolean") continue;
-      hasExplicitExchangeSetting = true;
+      explicitVenues.add(mapped);
       if (key === mapped || !(mapped in legacy)) {
         exchanges[mapped] = val;
       }
     }
   }
 
-  if (!hasExplicitExchangeSetting) {
+  const hasAnyEnabled = OPEN_INTEREST_VENUES.some((venue) => exchanges[venue]);
+  const hasAllVenuesExplicitlySet = OPEN_INTEREST_VENUES.every((venue) => explicitVenues.has(venue));
+  if (!hasAnyEnabled && !hasAllVenuesExplicitlySet) {
     for (const venue of OPEN_INTEREST_VENUES) {
       exchanges[venue] = true;
     }
