@@ -276,6 +276,7 @@ export interface OrderbookHeatmapOverlayOptions {
 export class OrderbookHeatmapOverlay {
   private static readonly MAX_CACHED_CHUNKS = 12;
   private static readonly MAX_WORKER_HEATMAP_BARS = 12_000;
+  private static readonly WORKER_HEATMAP_EVICT_TARGET = 10_800;
   private static readonly MAX_EMPTY_CHUNK_KEYS = 64;
   private readonly fetchHeatmap?: OrderbookHeatmapFetch;
   private readonly invalidate: () => void;
@@ -794,16 +795,36 @@ export class OrderbookHeatmapOverlay {
   }
 
   private evictExcessWorkerBars(): boolean {
-    const excess = this.bars.size - OrderbookHeatmapOverlay.MAX_WORKER_HEATMAP_BARS;
-    if (excess <= 0) return false;
-    const times = Array.from(this.bars.keys()).sort((a, b) => a - b);
-    for (let i = 0; i < excess; i++) {
-      const t = times[i]!;
+    if (this.bars.size <= OrderbookHeatmapOverlay.MAX_WORKER_HEATMAP_BARS) return false;
+    const target = OrderbookHeatmapOverlay.WORKER_HEATMAP_EVICT_TARGET;
+    const toRemove = this.bars.size - target;
+    const hasVisible =
+      Number.isFinite(this.lastVisibleFromMs) &&
+      Number.isFinite(this.lastVisibleToMs) &&
+      this.lastVisibleToMs >= this.lastVisibleFromMs;
+    const candidates: number[] = [];
+    for (const t of this.bars.keys()) {
+      if (hasVisible && t >= this.lastVisibleFromMs && t <= this.lastVisibleToMs) continue;
+      candidates.push(t);
+    }
+    if (candidates.length === 0) return false;
+    if (hasVisible) {
+      const center = (this.lastVisibleFromMs + this.lastVisibleToMs) * 0.5;
+      candidates.sort((a, b) => {
+        const distDiff = Math.abs(b - center) - Math.abs(a - center);
+        return distDiff !== 0 ? distDiff : a - b;
+      });
+    } else {
+      candidates.sort((a, b) => a - b);
+    }
+    const count = Math.min(toRemove, candidates.length);
+    for (let i = 0; i < count; i++) {
+      const t = candidates[i]!;
       this.bars.delete(t);
       this.liveBarTimes.delete(t);
     }
     this.barKeysRevision++;
-    return true;
+    return count > 0;
   }
 
   private scheduleLiveTailRefresh(): void {
@@ -2055,6 +2076,8 @@ export class OrderbookHeatmapOverlay {
       typeof ctx.putImageData === "function"
         ? transform
         : undefined;
+    // Nudge strip rects by 1 device-pixel sub-epsilon so ImageData strips never overlap the
+    // already-blitted drawImage rectangle and double-blend along 1px seam boundaries.
     const epsX = stripTransform ? 1e-9 / a : 0;
     const epsY = stripTransform ? 1e-9 / d : 0;
 

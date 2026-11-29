@@ -341,21 +341,27 @@ test("#1157: non-canScrollInPlace motion strips paint via ImageData with zero fi
   });
 });
 
-test("#1157: ingestWorkerHeatmapChunk evicts oldest bars when exceeding worker cap", async () => {
-  await withOverlaySetup(10, async ({ overlay }) => {
+test("#1157: ingestWorkerHeatmapChunk amortizes eviction to 90% and preserves visible oldest bars", async () => {
+  await withOverlaySetup(60, async ({ overlay, series }) => {
+    const oldestView = makeView({ colWidth: 10, offsetX: 0, width: 500, height: 400 });
+    overlay.getPrepareCacheKey(oldestView, series, [0, 50]);
+
     const batch = [];
     for (let i = 0; i < 13_000; i += 1) {
       batch.push({
-        t: (10_000 + i) * MINUTE,
-        cells: [[50_000, 600_000, 600_000]],
+        t: (1_000 + i) * MINUTE,
+        cells: [
+          [50_000, 600_000, 600_000],
+          [50_025, 700_000, 700_000],
+        ],
       });
     }
     overlay.ingestWorkerHeatmapChunk({ resolution: "1m", bars: batch });
     const stats = overlay.getRasterDiagnostics();
     assert.equal(typeof stats.storedBars, "number", "getRasterDiagnostics must expose numeric storedBars");
-    assert.ok(
-      stats.storedBars <= 12_000,
-      `worker heatmap store must evict oldest bars above cap, got ${stats.storedBars}`,
-    );
+    assert.equal(stats.storedBars, 10_800, "eviction amortizes down to 90% target (10,800 bars)");
+
+    const oldestFrame = overlay.prepareGpuCells(oldestView, series, [0, 50]);
+    assert.ok(oldestFrame && oldestFrame.main.length > 0, "visible oldest bars must remain preserved after eviction");
   });
 });
