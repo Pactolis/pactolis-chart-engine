@@ -68,6 +68,7 @@ export interface LiquidationProfileMeta extends Record<string, unknown> {
   activeSource: "hyperliquid" | "model";
   responseStatus: LiquidationClustersStatus;
   modelStatus?: LiquidationModelGateStatus;
+  modelVerified?: boolean;
   modelAsOf?: number | null;
   replayedBars?: number;
   response?: LiquidationClustersResponse;
@@ -564,6 +565,7 @@ function prepareModelProfile(
       activeSource: "model",
       responseStatus: "ready",
       modelStatus: "ready",
+      modelVerified: modelState.v1?.passed === true,
       modelAsOf: modelState.asOf,
       replayedBars: simResult.replayedBars,
       binanceLast,
@@ -804,9 +806,12 @@ export function drawLiquidationProfileOverlay(
     if (showPlotLabel && data.status !== "hidden" && data.status !== "loading") {
       const statusKey = modelStatus ?? "unavailable";
       const isWarn = statusKey === "stale" || statusKey === "seam-mismatch" || statusKey === "unverified" || statusKey === "unsupported";
+      const badgeText = data.message && data.message !== "loading"
+        ? data.message
+        : buildLiquidationModelStatusText(statusKey);
       drawIndicatorBadge(
         canvas,
-        buildLiquidationModelStatusText(statusKey),
+        badgeText,
         badgeX,
         areaTop + 18,
         {
@@ -929,13 +934,19 @@ export function drawLiquidationProfileOverlay(
   let nextBadgeY = areaTop + 18;
   if (showPlotLabel) {
     if (activeSource === "model") {
+      const unverified = data.meta.modelVerified === false;
       drawIndicatorBadge(
         canvas,
-        safeTranslate("indicator.liquidationProfile.badgeModelSource", "Model · tahmini · Binance"),
+        unverified
+          ? safeTranslate(
+              "indicator.liquidationProfile.badgeModelUnverifiedSource",
+              "Model · tahmini · doğrulanmadı · Binance",
+            )
+          : safeTranslate("indicator.liquidationProfile.badgeModelSource", "Model · tahmini · Binance"),
         badgeX,
         nextBadgeY,
         {
-          color: uiColor.info,
+          color: unverified ? uiColor.warn : uiColor.info,
           align: placement,
           maxWidth: badgeMaxW,
         },

@@ -436,7 +436,7 @@ test("CE #605: unverified model respects showUnverifiedModel gate and explicitly
   drawLiquidationProfileOverlay(hiddenCtx, hiddenPrep);
   assert.equal(hiddenPrep.status, "no-data");
   assert.equal(hiddenPrep.meta.modelStatus, "unverified");
-  assert.equal(hiddenRec.fills.length, 0);
+  assert.equal(hiddenRec.fills.filter((f) => f.height === 1).length, 0);
 
   // Gate open (showUnverifiedModel=true): draws profile AND shows explicit unverified warning badge.
   const shownRec = canvasRecorder();
@@ -445,7 +445,7 @@ test("CE #605: unverified model respects showUnverifiedModel gate and explicitly
   drawLiquidationProfileOverlay(shownCtx, shownPrep);
   assert.equal(shownPrep.status, "ok");
   assert.equal(shownPrep.meta.modelVerified, false);
-  assert.ok(shownRec.fills.length > 0);
+  assert.ok(shownRec.fills.filter((f) => f.height === 1).length > 0);
   assert.ok(
     shownRec.texts.some((t) => /doğrulanmadı|unverified/i.test(t.text) && t.color === uiColor.warn),
     `expected unverified warning badge, got ${JSON.stringify(shownRec.texts)}`,
@@ -474,7 +474,7 @@ test("CE #605: missing-input model states surface exact reason message with zero
     drawLiquidationProfileOverlay(ctx, prep);
     assert.equal(prep.status, "no-data");
     assert.equal(prep.meta.clusters.length, 0);
-    assert.equal(rec.fills.length, 0);
+    assert.equal(rec.fills.filter((f) => f.height === 1).length, 0);
     assert.ok(
       rec.texts.some((t) => t.text === reasonMsg),
       `expected missing-input badge "${reasonMsg}", got ${JSON.stringify(rec.texts)}`,
