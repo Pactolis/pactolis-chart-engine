@@ -31,7 +31,7 @@ import {
 import { FootprintRenderer } from "../../../core/render/footprintRenderer.js";
 import { Overlay, type Crosshair } from "../../../core/render/overlay.js";
 import { settings, type ChartViewConfig } from "../../../core/settings.js";
-import type { FootprintBar, FootprintCell } from "../../../core/types.js";
+import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.js";
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
@@ -340,6 +340,23 @@ export class ChartWorkerPanelRuntime {
   private dragging = false;
   private lastPointerX = 0;
   private readonly crosshair: Crosshair = { x: 0, y: 0, visible: false };
+  private readonly scratchLiveTrade: {
+    time: number;
+    price: number;
+    qty: number;
+    isBuy: boolean;
+    id: string | undefined;
+    market: string;
+    source: "live";
+  } = {
+    time: 0,
+    price: 0,
+    qty: 0,
+    isBuy: true,
+    id: undefined,
+    market: "",
+    source: "live",
+  };
 
   constructor(options: ChartWorkerPanelOptions) {
     this.panelId = options.panelId;
@@ -1097,15 +1114,15 @@ export class ChartWorkerPanelRuntime {
     isBuy: boolean,
     tradeId?: string,
   ): void {
-    this.series.addTrade({
-      time: timestamp,
-      price,
-      qty: size,
-      isBuy,
-      id: tradeId,
-      market: this.marketId,
-      source: "live",
-    });
+    const trade = this.scratchLiveTrade;
+    trade.time = timestamp;
+    trade.price = price;
+    trade.qty = size;
+    trade.isBuy = isBuy;
+    trade.id = tradeId;
+    trade.market = this.marketId;
+    this.series.addTrade(trade as AggTrade);
+    trade.id = undefined;
   }
 
   private finishTickUpdate(): void {
