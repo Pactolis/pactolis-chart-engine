@@ -168,9 +168,27 @@ export class HeatmapGpuRenderer {
    */
   private preparedLeaseBytes = 0;
   private disposed = false;
+  private uploadCalls = 0;
+  private texSubImageCalls = 0;
+  private bufferSubDataCalls = 0;
+  private uploadedBytes = 0;
 
   public isDisposed(): boolean {
     return this.disposed;
+  }
+
+  public getUploadStats(): {
+    uploadCalls: number;
+    texSubImageCalls: number;
+    bufferSubDataCalls: number;
+    uploadedBytes: number;
+  } {
+    return {
+      uploadCalls: this.uploadCalls,
+      texSubImageCalls: this.texSubImageCalls,
+      bufferSubDataCalls: this.bufferSubDataCalls,
+      uploadedBytes: this.uploadedBytes,
+    };
   }
 
   /**
@@ -700,6 +718,9 @@ export class HeatmapGpuRenderer {
           const w = lastVal - firstVal + 1;
           const sub = staging.subarray(firstVal, lastVal + 1);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, x, startRow, w, 1, gl.RED, gl.FLOAT, sub);
+          this.uploadCalls += 1;
+          this.texSubImageCalls += 1;
+          this.uploadedBytes += sub.byteLength;
           if (isPerformanceTelemetryEnabled()) {
             incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
             incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D");
@@ -710,6 +731,9 @@ export class HeatmapGpuRenderer {
           const sliceEnd = (endRow + 1) * width;
           const sub = staging.subarray(sliceStart, sliceEnd);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, startRow, width, endRow - startRow + 1, gl.RED, gl.FLOAT, sub);
+          this.uploadCalls += 1;
+          this.texSubImageCalls += 1;
+          this.uploadedBytes += sub.byteLength;
           if (isPerformanceTelemetryEnabled()) {
             incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
             incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D");
@@ -729,6 +753,9 @@ export class HeatmapGpuRenderer {
           const w = lastMask - firstMask + 1;
           const sub = validity.subarray(firstMask, lastMask + 1);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, x, startRow, w, 1, gl.RED, gl.UNSIGNED_BYTE, sub);
+          this.uploadCalls += 1;
+          this.texSubImageCalls += 1;
+          this.uploadedBytes += sub.byteLength;
           if (isPerformanceTelemetryEnabled()) {
             incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
             incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D");
@@ -739,6 +766,9 @@ export class HeatmapGpuRenderer {
           const sliceEnd = (endRow + 1) * width;
           const sub = validity.subarray(sliceStart, sliceEnd);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, startRow, width, endRow - startRow + 1, gl.RED, gl.UNSIGNED_BYTE, sub);
+          this.uploadCalls += 1;
+          this.texSubImageCalls += 1;
+          this.uploadedBytes += sub.byteLength;
           if (isPerformanceTelemetryEnabled()) {
             incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
             incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D");
@@ -759,6 +789,9 @@ export class HeatmapGpuRenderer {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.gridWidth, this.gridHeight, gl.RED, gl.UNSIGNED_BYTE, validity);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.bindTexture(gl.TEXTURE_2D, null);
+    this.uploadCalls += 2;
+    this.texSubImageCalls += 2;
+    this.uploadedBytes += staging.byteLength + validity.byteLength;
     if (isPerformanceTelemetryEnabled()) {
       incrementPerformanceCounter("chart.gpu.heatmap.upload.calls", 2);
       incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D", 2);
@@ -845,6 +878,9 @@ export class HeatmapGpuRenderer {
       if (firstDirty !== -1) {
         const sub = view.subarray(firstDirty, lastDirty + 1);
         gl.bufferSubData(gl.ARRAY_BUFFER, firstDirty * 4, sub);
+        this.uploadCalls += 1;
+        this.bufferSubDataCalls += 1;
+        this.uploadedBytes += sub.byteLength;
         if (isPerformanceTelemetryEnabled()) {
           incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
           incrementPerformanceCounter("chart.gpu.heatmap.upload.bufferSubData");
@@ -853,6 +889,9 @@ export class HeatmapGpuRenderer {
       }
     } else {
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, view);
+      this.uploadCalls += 1;
+      this.bufferSubDataCalls += 1;
+      this.uploadedBytes += view.byteLength;
       if (isPerformanceTelemetryEnabled()) {
         incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
         incrementPerformanceCounter("chart.gpu.heatmap.upload.bufferSubData");

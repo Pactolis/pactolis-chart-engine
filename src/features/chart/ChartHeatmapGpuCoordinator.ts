@@ -266,9 +266,7 @@ export class ChartHeatmapGpuCoordinator {
     this.explicitOverride = enabled && explicitOverride;
     this._heatmapTexturePrototypeEnabled = enabled;
     if (enabled) {
-      if ((this.host.backendKind ?? "webgl2") !== "webgpu" && this.supportsHeatmapGpu() && !this.heatmapGpuFailureLatched) {
-        void this.loadHeatmapGpuRenderer();
-      }
+      this.ensureHeatmapGpuRendererLoaded();
     } else {
       this.heatmapGpuFrame = null;
       this.pendingResidentFrame = null;
@@ -301,6 +299,9 @@ export class ChartHeatmapGpuCoordinator {
       this.cachedGlIsSoftware = detection.isSoftware;
       this.cachedGlRendererName = detection.renderer;
     }
+    if (gl) {
+      this.ensureHeatmapGpuRendererLoaded();
+    }
   }
 
   setSurface(surface: GpuSurface | null): void {
@@ -317,6 +318,9 @@ export class ChartHeatmapGpuCoordinator {
       setGpuFeaturePath("heatmap", undefined);
     }
     this.surface = surface;
+    if (surface) {
+      this.ensureHeatmapGpuRendererLoaded();
+    }
   }
 
   resetFailureLatch(): void {
@@ -340,6 +344,10 @@ export class ChartHeatmapGpuCoordinator {
     lastLayerSubmitMs: number;
     lastPreparedCells: number;
     renderer: string | null;
+    gpuUploadCalls: number;
+    gpuTexSubImageCalls: number;
+    gpuBufferSubDataCalls: number;
+    gpuUploadedBytes: number;
   } {
     const backend = this.host.backendKind ?? "webgl2";
     const effectiveBackend = this.lastHeatmapPath === "webgl2"
@@ -347,6 +355,7 @@ export class ChartHeatmapGpuCoordinator {
       : this.lastHeatmapPath.startsWith("webgpu")
         ? "webgpu"
         : "cpu";
+    const uploadStats = this.heatmapGpuRenderer?.getUploadStats();
     return {
       enabled: this._heatmapTexturePrototypeEnabled,
       backend,
@@ -360,6 +369,10 @@ export class ChartHeatmapGpuCoordinator {
       lastLayerSubmitMs: this.lastLayerSubmitMs,
       lastPreparedCells: this.lastPreparedCells,
       renderer: this.cachedGlRendererName,
+      gpuUploadCalls: uploadStats?.uploadCalls ?? 0,
+      gpuTexSubImageCalls: uploadStats?.texSubImageCalls ?? 0,
+      gpuBufferSubDataCalls: uploadStats?.bufferSubDataCalls ?? 0,
+      gpuUploadedBytes: uploadStats?.uploadedBytes ?? 0,
     };
   }
 
@@ -376,6 +389,18 @@ export class ChartHeatmapGpuCoordinator {
       return Promise.resolve();
     }
     return this.loadHeatmapGpuRenderer().then(() => undefined);
+  }
+
+  private ensureHeatmapGpuRendererLoaded(): void {
+    if (
+      this.heatmapTexturePrototypeEnabled
+      && !this.heatmapGpuRenderer
+      && !this.heatmapGpuFailureLatched
+      && (this.host.backendKind ?? "webgl2") !== "webgpu"
+      && this.supportsHeatmapGpu()
+    ) {
+      void this.loadHeatmapGpuRenderer();
+    }
   }
 
   private loadHeatmapGpuRenderer(): Promise<typeof import("./heatmap/gpu/heatmapGpuRenderer.js")> {
@@ -418,6 +443,7 @@ export class ChartHeatmapGpuCoordinator {
       return null;
     }
     if (!isWebGpu && !this.heatmapGpuRenderer) {
+      this.ensureHeatmapGpuRendererLoaded();
       this.clearPreparedCache();
       this.lastFallbackReason = "renderer_loading";
       this.lastHeatmapPath = "cpu";

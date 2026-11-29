@@ -275,6 +275,7 @@ export interface OrderbookHeatmapOverlayOptions {
 
 export class OrderbookHeatmapOverlay {
   private static readonly MAX_CACHED_CHUNKS = 12;
+  private static readonly MAX_WORKER_HEATMAP_BARS = 12_000;
   private static readonly MAX_EMPTY_CHUNK_KEYS = 64;
   private readonly fetchHeatmap?: OrderbookHeatmapFetch;
   private readonly invalidate: () => void;
@@ -335,6 +336,7 @@ export class OrderbookHeatmapOverlay {
   private pointerDragging = false;
   private lastRasterViewportKey = "";
   private rasterViewportChangedAt = Number.NEGATIVE_INFINITY;
+  private gpuMotionLastColWidth = 0;
   private visibilityObservedDoc: Document | null = null;
   private visibilityObservedCanvas: CanvasTarget | null = null;
   private visibilityObserver: IntersectionObserver | null = null;
@@ -770,8 +772,9 @@ export class OrderbookHeatmapOverlay {
     }
     if (response.bars.length === 0) return 0;
     const changed = this.mergeIntoBars(response.bars);
+    const evicted = this.evictExcessWorkerBars();
     this.bumpBarsRevision(changed, true);
-    if (changed.length > 0) {
+    if (changed.length > 0 || evicted) {
       this.invalidate();
     }
     return changed.length;
@@ -787,6 +790,20 @@ export class OrderbookHeatmapOverlay {
       this.dataKey = this.dataKeyFor(this.settings, this.currentTier);
     }
     this.handleLiveTailEvent(event);
+    this.evictExcessWorkerBars();
+  }
+
+  private evictExcessWorkerBars(): boolean {
+    const excess = this.bars.size - OrderbookHeatmapOverlay.MAX_WORKER_HEATMAP_BARS;
+    if (excess <= 0) return false;
+    const times = Array.from(this.bars.keys()).sort((a, b) => a - b);
+    for (let i = 0; i < excess; i++) {
+      const t = times[i]!;
+      this.bars.delete(t);
+      this.liveBarTimes.delete(t);
+    }
+    this.barKeysRevision++;
+    return true;
   }
 
   private scheduleLiveTailRefresh(): void {
@@ -1245,8 +1262,9 @@ export class OrderbookHeatmapOverlay {
     cacheMisses: number;
     motionReuses: number;
     tailPatches: number;
+    storedBars: number;
   } {
-    return { ...this.rasterStats };
+    return { ...this.rasterStats, storedBars: this.bars.size };
   }
 
   private syncVisibilityTracking(canvas: CanvasTarget | undefined): void {
@@ -2027,37 +2045,52 @@ export class OrderbookHeatmapOverlay {
     ctx.drawImage(this.rasterCacheCanvas, sx, sy, sw, sh, pxLeft, pxTop, pxWidth, pxHeight);
     ctx.restore();
 
+    const stripTransform =
+      view.colWidth >= 1 &&
+      a > 0 &&
+      d > 0 &&
+      ctx.canvas?.width === canvasWidth &&
+      ctx.canvas?.height === canvasHeight &&
+      typeof ctx.createImageData === "function" &&
+      typeof ctx.putImageData === "function"
+        ? transform
+        : undefined;
+    const epsX = stripTransform ? 1e-9 / a : 0;
+    const epsY = stripTransform ? 1e-9 / d : 0;
+
     if (destLeft > areaLeft) {
       this.paintCellsToContext(ctx, view, series, frame, leftFirst, leftLast, {
         left: areaLeft,
         top: areaTop,
-        width: destLeft - areaLeft,
+        width: Math.max(0, destLeft - areaLeft - epsX),
         height: areaHeight,
-      });
+      }, undefined, stripTransform);
     }
     if (destRight < areaRight) {
+      const rightStart = destRight + epsX;
       this.paintCellsToContext(ctx, view, series, frame, rightFirst, rightLast, {
-        left: destRight,
+        left: rightStart,
         top: areaTop,
-        width: areaRight - destRight,
+        width: Math.max(0, areaRight - rightStart),
         height: areaHeight,
-      });
+      }, undefined, stripTransform);
     }
     if (destTop > areaTop) {
       this.paintCellsToContext(ctx, view, series, frame, topFirst, topLast, {
         left: destLeft,
         top: areaTop,
         width: destRight - destLeft,
-        height: destTop - areaTop,
-      });
+        height: Math.max(0, destTop - areaTop - epsY),
+      }, undefined, stripTransform);
     }
     if (destBottom < areaBottom) {
+      const bottomStart = destBottom + epsY;
       this.paintCellsToContext(ctx, view, series, frame, topFirst, topLast, {
         left: destLeft,
-        top: destBottom,
+        top: bottomStart,
         width: destRight - destLeft,
-        height: areaBottom - destBottom,
-      });
+        height: Math.max(0, areaBottom - bottomStart),
+      }, undefined, stripTransform);
     }
 
     this.rasterStats.motionReuses++;
@@ -3107,12 +3140,18 @@ export class OrderbookHeatmapOverlay {
   ): HeatmapGpuMotionWindow | null {
     const { top, height, left, width } = view.area;
     const viewportKey = `${view.offsetX}|${view.colWidth}|${view.priceTop}|${view.pricePerPx}|${left}|${top}|${width}|${height}`;
+    const colWidthChanged = this.gpuMotionLastColWidth > 0 && view.colWidth !== this.gpuMotionLastColWidth;
+    this.gpuMotionLastColWidth = view.colWidth;
     const now = this.now();
     if (this.gpuMotionViewportKey !== "" && this.gpuMotionViewportKey !== viewportKey) {
       this.gpuMotionChangedAt = now;
       this.scheduleGpuMotionSettleTimer();
     }
     this.gpuMotionViewportKey = viewportKey;
+    if (colWidthChanged) {
+      this.gpuMotionWindow = null;
+      return null;
+    }
     const moving = this.gpuMotionChangedAt > Number.NEGATIVE_INFINITY
       && now - this.gpuMotionChangedAt < HEATMAP_GPU_MOTION_SETTLE_MS;
     if (!moving) {

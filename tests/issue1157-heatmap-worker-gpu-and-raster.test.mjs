@@ -215,25 +215,35 @@ test("#1157: ChartHeatmapGpuCoordinator diagnostics report GPU upload stats even
 
 test("#1157: zoom frames do not allocate 3x overscan gpuMotionWindow while pure pan keeps motion reuse", async () => {
   await withOverlaySetup(240, async ({ overlay, series, clock }) => {
+    const reserve = () => ({ release() {} });
+    const visibleRange = (v) => [
+      Math.max(0, Math.floor(v.indexOfX(v.area.left))),
+      Math.min(239, Math.ceil(v.indexOfX(v.area.left + v.area.width))),
+    ];
     const viewInitial = makeView({ colWidth: 20, offsetX: -1_800 });
-    overlay.getPrepareCacheKey(viewInitial, series, [90, 130], false, true);
+    const initialRange = visibleRange(viewInitial);
+    overlay.getPrepareCacheKey(viewInitial, series, initialRange, false, true);
     await new Promise((r) => setTimeout(r, 20));
 
-    const initialFrame = overlay.prepareGpuCells(viewInitial, series, true);
+    const initialFrame = overlay.prepareGpuCells(viewInitial, series, initialRange, reserve, true);
     assert.ok(initialFrame);
 
-    // Pure pan (colWidth unchanged) should create a wider overscan motion window.
+    // Pure pan across bar boundaries (colWidth unchanged) should create a wider overscan motion window.
     clock.now += 16;
     const panView = makeView({ colWidth: 20, offsetX: -1_760 });
-    const panFrame = overlay.prepareGpuCells(panView, series, true);
+    const panRange = visibleRange(panView);
+    overlay.getPrepareCacheKey(panView, series, panRange, false, true);
+    const panFrame = overlay.prepareGpuCells(panView, series, panRange, reserve, true);
     assert.ok(panFrame);
     assert.ok(panFrame.main.length > initialFrame.main.length, "pure pan uses overscan motion window");
 
     // Wheel zoom (colWidth changes): must NOT prepare 3x overscan window; stay near exact visible range.
     clock.now += 16;
     const zoomView = makeView({ colWidth: 10, offsetX: -900 });
-    const exactZoomFrame = overlay.prepareGpuCells(zoomView, series, false);
-    const zoomWithMotionAllowed = overlay.prepareGpuCells(zoomView, series, true);
+    const zoomRange = visibleRange(zoomView);
+    const exactZoomFrame = overlay.prepareGpuCells(zoomView, series, zoomRange, reserve, false);
+    overlay.getPrepareCacheKey(zoomView, series, zoomRange, false, true);
+    const zoomWithMotionAllowed = overlay.prepareGpuCells(zoomView, series, zoomRange, reserve, true);
     assert.ok(exactZoomFrame && zoomWithMotionAllowed);
     assert.equal(
       zoomWithMotionAllowed.main.length,
@@ -310,7 +320,7 @@ test("#1157: non-canScrollInPlace motion strips paint via ImageData with zero fi
     fillRects.length = 0;
     putImageDataCalls = 0;
     overlay.draw(mainCtx, view1, series, [140, 220]);
-    assert.ok(overlay.getRasterStats().imageDataPaints >= 1, "initial draw warms raster cache via ImageData");
+    assert.ok(overlay.getRasterDiagnostics().imageDataPaints >= 1, "initial draw warms raster cache via ImageData");
 
     // Pan horizontally and shift priceTop by fractional 0.37px so canScrollInPlace is false
     // while retainedAreaRatio stays >= 0.72 and colWidth >= 1.
@@ -321,7 +331,7 @@ test("#1157: non-canScrollInPlace motion strips paint via ImageData with zero fi
     overlay.draw(mainCtx, view2, series, [136, 216]);
 
     const mainFillRects = fillRects.filter((r) => r.target === "main");
-    assert.equal(overlay.getRasterStats().motionReuses, 1, "expected tryMotionRasterReuse path to succeed");
+    assert.equal(overlay.getRasterDiagnostics().motionReuses, 1, "expected tryMotionRasterReuse path to succeed");
     assert.equal(
       mainFillRects.length,
       0,
@@ -341,8 +351,8 @@ test("#1157: ingestWorkerHeatmapChunk evicts oldest bars when exceeding worker c
       });
     }
     overlay.ingestWorkerHeatmapChunk({ resolution: "1m", bars: batch });
-    const stats = overlay.getRasterStats();
-    assert.equal(typeof stats.storedBars, "number", "getRasterStats must expose numeric storedBars");
+    const stats = overlay.getRasterDiagnostics();
+    assert.equal(typeof stats.storedBars, "number", "getRasterDiagnostics must expose numeric storedBars");
     assert.ok(
       stats.storedBars <= 12_000,
       `worker heatmap store must evict oldest bars above cap, got ${stats.storedBars}`,

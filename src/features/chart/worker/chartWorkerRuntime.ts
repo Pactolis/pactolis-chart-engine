@@ -120,6 +120,8 @@ export interface ChartWorkerPanelOptions {
   priceStep?: number;
   pricePrecision?: number;
   backendPreference?: GpuBackendPreference;
+  residentHeatmap?: boolean;
+  residentHeatmapExplicit?: boolean;
   initialGeneration?: number;
   createScratchCanvas?: () => CanvasTarget;
   getWebGl2Context?: (canvas: CanvasTarget) => WebGL2RenderingContext | null;
@@ -317,6 +319,7 @@ export class ChartWorkerPanelRuntime {
   private scaleMode: "linear" | "log" = "linear";
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
   private residentHeatmapEnabled: boolean = readGpuSettings().residentHeatmap;
+  private residentHeatmapExplicit: boolean = readGpuSettings().residentHeatmapExplicit === true;
   private candlesVisible: boolean = settings.candles;
   private heatVisible: boolean = settings.heat;
   private cellNumbersVisible: boolean = settings.cellNumbers;
@@ -381,6 +384,13 @@ export class ChartWorkerPanelRuntime {
 
     this.fetchOrderbookHeatmapOption = options.fetchOrderbookHeatmap;
 
+    if (options.residentHeatmap !== undefined) {
+      this.residentHeatmapEnabled = options.residentHeatmap;
+    }
+    if (options.residentHeatmapExplicit !== undefined) {
+      this.residentHeatmapExplicit = options.residentHeatmapExplicit === true;
+    }
+
     const self = this;
     this.heatmapGpuCoordinator = new ChartHeatmapGpuCoordinator({
       get backendKind() { return self.gpuSurface?.kind ?? "canvas2d"; },
@@ -395,7 +405,7 @@ export class ChartWorkerPanelRuntime {
         if (!this.disposed) this.invalidate(ChartChange.All);
       },
     });
-    this.heatmapGpuCoordinator.setResidentHeatmapEnabled(this.residentHeatmapEnabled, false);
+    this.heatmapGpuCoordinator.setResidentHeatmapEnabled(this.residentHeatmapEnabled, this.residentHeatmapExplicit);
 
     this.endpoint = new WorkerChartEndpoint({
       panelId: options.panelId,
@@ -749,6 +759,7 @@ export class ChartWorkerPanelRuntime {
       : null;
     this.heatmapGpuCoordinator?.setGl(resolvedGl);
     this.heatmapGpuCoordinator?.setSurface(nextSurface);
+    this.heatmapGpuCoordinator?.setResidentHeatmapEnabled(this.residentHeatmapEnabled, this.residentHeatmapExplicit);
 
     const annotationCtx = nextAnnotationCanvas.getContext?.("2d") as Canvas2dContext | null;
     const interactionCtx = nextInteractionCanvas.getContext?.("2d") as Canvas2dContext | null;
@@ -873,9 +884,12 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.residentHeatmap !== undefined) {
       this.residentHeatmapEnabled = patch.residentHeatmap;
+      if (patch.residentHeatmapExplicit !== undefined) {
+        this.residentHeatmapExplicit = patch.residentHeatmapExplicit === true;
+      }
       this.heatmapGpuCoordinator?.setResidentHeatmapEnabled(
         patch.residentHeatmap,
-        patch.residentHeatmapExplicit === true,
+        this.residentHeatmapExplicit,
       );
     }
     if (patch.priceStep !== undefined && Number.isFinite(patch.priceStep) && patch.priceStep > 0) {
@@ -940,6 +954,7 @@ export class ChartWorkerPanelRuntime {
           },
           getMarket: () => this.marketId,
           getPanelId: () => this.panelId,
+          getIntervalMs: () => this.series.config.intervalMs,
           isReplayActive: () => false,
         });
         for (const chunk of this.pendingHeatmapChunks.splice(0)) {
@@ -1285,6 +1300,7 @@ export class ChartWorkerPanelRuntime {
     switch (event.type) {
       case "pointerdown": {
         this.dragging = true;
+        this.orderbookHeatmap?.setPointerDragging(true);
         this.lastPointerX = event.x;
         this.crosshair.x = event.x;
         this.crosshair.y = event.y;
@@ -1313,6 +1329,7 @@ export class ChartWorkerPanelRuntime {
       }
       case "pointerup": {
         this.dragging = false;
+        this.orderbookHeatmap?.setPointerDragging(false);
         this.invalidate(ChartChange.Interaction);
         break;
       }
@@ -1327,6 +1344,7 @@ export class ChartWorkerPanelRuntime {
       }
       case "blur": {
         this.dragging = false;
+        this.orderbookHeatmap?.setPointerDragging(false);
         this.crosshair.visible = false;
         this.invalidate(ChartChange.Interaction);
         break;
