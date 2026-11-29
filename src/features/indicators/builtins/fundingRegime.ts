@@ -1,5 +1,5 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
-import { tOr } from "../../../core/chartLocaleFallbacks.js";
+import { trText } from "../../../core/chartLocaleFallbacks.js";
 import { DAY_MS, DEFAULT_ZSCORE_MIN_SPAN_MS, rollingZScore } from "../../../core/analysis/rollingZScore.js";
 import { bucketEnd } from "../../../core/time.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
@@ -157,15 +157,6 @@ export function resetFundingRegimeCachesForTests(): void {
 function rememberPreparedData(key: string, value: FundingRegimeData): FundingRegimeData {
   preparedCache.set(key, value);
   return value;
-}
-
-function trText(key: string, fallback: string, params?: Record<string, string | number>): string {
-  try {
-    return tOr(key, params);
-  } catch {
-    if (!params) return fallback;
-    return fallback.replace(/\{(\w+)\}/g, (match, name: string) => (name in params ? String(params[name]) : match));
-  }
 }
 
 function showLastValueLabel(settings: FundingRegimeSettings): boolean {
@@ -778,7 +769,7 @@ function formatFundingRegimeReadout(
     { label: trText("indicator.fundingRegime.venues", "borsa"), value: `${activeVenueCount}/4` },
   );
   if (data.meta.excludedVenues?.length) {
-    items.push({ label: trText("indicator.fundingRegime.excluded", "haric"), value: data.meta.excludedVenues.join(",") });
+    items.push({ label: trText("indicator.fundingRegime.excluded", "hariç"), value: data.meta.excludedVenues.join(",") });
   }
   if (data.meta.source) {
     items.push({ label: "src", value: data.meta.source });
@@ -968,7 +959,7 @@ function fundingRegimeHeaderLabel(ctx: {
   }
   parts.push(`${venues.length}/4 ${trText("indicator.fundingRegime.venues", "borsa")}`);
   if (meta?.excludedVenues?.length) {
-    parts.push(`${trText("indicator.fundingRegime.excluded", "haric")}:${meta.excludedVenues.join(",")}`);
+    parts.push(`${trText("indicator.fundingRegime.excluded", "hariç")}:${meta.excludedVenues.join(",")}`);
   }
   if (meta?.source) parts.push(meta.source);
   if (meta?.insufficientData) parts.push(trText("indicator.fundingRegime.insufficientData", "yetersiz veri"));

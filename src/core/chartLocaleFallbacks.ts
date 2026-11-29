@@ -324,3 +324,15 @@ export function tOr(key: string, params?: Record<string, string | number>): stri
   const text = lang === "tr" || lang.startsWith("tr-") || lang.startsWith("tr_") ? fallback.tr : fallback.en;
   return formatParams(text, params);
 }
+
+/**
+ * Translates via `tOr`, falling back to `fallback` (with `{param}` interpolation)
+ * when `chartLocale()` is not configured (e.g. headless unit tests).
+ */
+export function trText(key: string, fallback: string, params?: Record<string, string | number>): string {
+  try {
+    return tOr(key, params);
+  } catch {
+    return formatParams(fallback, params);
+  }
+}
