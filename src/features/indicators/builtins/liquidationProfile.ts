@@ -934,24 +934,33 @@ export function drawLiquidationProfileOverlay(
   let nextBadgeY = areaTop + 18;
   if (showPlotLabel) {
     if (activeSource === "model") {
-      const unverified = data.meta.modelVerified === false;
       drawIndicatorBadge(
         canvas,
-        unverified
-          ? safeTranslate(
-              "indicator.liquidationProfile.badgeModelUnverifiedSource",
-              "Model · tahmini · doğrulanmadı · Binance",
-            )
-          : safeTranslate("indicator.liquidationProfile.badgeModelSource", "Model · tahmini · Binance"),
+        safeTranslate("indicator.liquidationProfile.badgeModelSource", "Model · tahmini · Binance"),
         badgeX,
         nextBadgeY,
         {
-          color: unverified ? uiColor.warn : uiColor.info,
+          color: uiColor.info,
           align: placement,
           maxWidth: badgeMaxW,
         },
       );
       nextBadgeY += 24;
+
+      if (data.meta.modelVerified === false) {
+        drawIndicatorBadge(
+          canvas,
+          buildLiquidationModelStatusText("unverified"),
+          badgeX,
+          nextBadgeY,
+          {
+            color: uiColor.warn,
+            align: placement,
+            maxWidth: badgeMaxW,
+          },
+        );
+        nextBadgeY += 24;
+      }
     } else {
       drawIndicatorBadge(
         canvas,
