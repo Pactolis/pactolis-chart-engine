@@ -318,7 +318,7 @@ test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging bu
     assert.equal(fake.texSubImageCalls.length, 2);
     assert.equal(fake.texSubImageCalls[0].byteLength, 200 * 4, "density upload sliced to activeTexels");
     assert.equal(fake.texSubImageCalls[1].byteLength, 200, "validity upload sliced to activeTexels");
-    assert.equal(afterFirstSmall, peakReserved, "1 low-usage frame must not churn-shrink staging immediately");
+    assert.ok(afterFirstSmall < peakReserved, "instance/texture reservations reflect small frame");
 
     // clearUploadedFrameRefs clears retained frame array ref so identical ref/revision doesn't fast-reuse blindly.
     renderer.clearUploadedFrameRefs();
@@ -328,22 +328,42 @@ test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging bu
     assert.equal(renderer.renderFrame(fake.gl, smallFrame, plot), true);
     assert.equal(fake.texSubImageCalls.length, 1, "re-validated dirty texel after clearUploadedFrameRefs");
 
-    // 60+ sustained low-usage ensureResources passes trigger hysteresis staging shrink cleanly.
-    for (let f = 0; f < 62; f++) {
+    // Frames 2..59 keep staging + retained at 12,288 elements (no churn-shrink before 60 frames).
+    for (let f = 0; f < 57; f++) {
       assert.equal(
         renderer.renderFrame(fake.gl, {
           main: smallCells,
           extension: [],
           ceiling: 100,
           threshold: 1,
-          dataKey: `small-${f}`,
+          dataKey: `small-warm-${f}`,
           contentRevision: 10 + f,
         }, plot),
         true,
       );
     }
+    assert.equal(renderer.getReservedBytes(), afterFirstSmall, "staging must not shrink before 60 low-usage frames");
+
+    // Crossing the 60-frame hysteresis threshold shrinks staging (40,960 B) + retained (40,960 B) = 81,920 B.
+    for (let f = 0; f < 3; f++) {
+      assert.equal(
+        renderer.renderFrame(fake.gl, {
+          main: smallCells,
+          extension: [],
+          ceiling: 100,
+          threshold: 1,
+          dataKey: `small-shrink-${f}`,
+          contentRevision: 100 + f,
+        }, plot),
+        true,
+      );
+    }
     const afterHysteresis = renderer.getReservedBytes();
-    assert.ok(afterHysteresis < peakReserved / 2, `expected reserved bytes to shrink after hysteresis (${peakReserved} -> ${afterHysteresis})`);
+    assert.equal(
+      afterFirstSmall - afterHysteresis,
+      (12_288 - 4096) * 10,
+      `expected exact 81,920 B staging+retained shrink after 60 frames (${afterFirstSmall} -> ${afterHysteresis})`,
+    );
   } finally {
     renderer.dispose();
   }
