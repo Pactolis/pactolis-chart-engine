@@ -181,7 +181,7 @@ test("#1133 CE-3: ChartWorkerPanelRuntime ingress:ticks batch accumulation recyc
   for (let i = 0; i < tickCount; i += 1) {
     const off = i * INGRESS_TICKS_STRIDE;
     f64[off] = baseTs + i * 1000;
-    f64[off + 1] = 100 + i;
+    f64[off + 1] = 100_000 + i;
     f64[off + 2] = 2;
     f64[off + 3] = i % 2 === 0 ? 1 : -1;
   }
@@ -204,11 +204,12 @@ test("#1133 CE-3: ChartWorkerPanelRuntime ingress:ticks batch accumulation recyc
 
   assert.equal(runtime.series.length, 1);
   const bar = runtime.series.at(0);
-  assert.equal(bar.open, 100);
-  assert.equal(bar.high, 105);
-  assert.equal(bar.low, 100);
-  assert.equal(bar.close, 105);
+  assert.equal(bar.open, 100_000);
+  assert.equal(bar.high, 100_005);
+  assert.equal(bar.low, 100_000);
+  assert.equal(bar.close, 100_005);
   assert.equal(bar.volume, 12);
+  assert.equal(bar.cells.size, 6);
   assert.equal(recycled.length, 1);
   assert.equal(recycled[0].byteLength, tickCount * INGRESS_TICKS_STRIDE * 8);
 
