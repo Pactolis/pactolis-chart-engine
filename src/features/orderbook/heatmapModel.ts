@@ -460,6 +460,7 @@ export function resolveHeatmapColorRange(input: HeatmapColorRangeInput): Heatmap
   const contrast = input.contrast ?? "medium";
   const [floorQ, ceilingQ] = HEATMAP_AUTO_PERCENTILES[contrast] ?? HEATMAP_AUTO_PERCENTILES.medium;
   const { buf, count } = compactPositiveValues(input.values, input.inPlace === true);
+  let result: HeatmapColorRange;
 
   if (hasFixedCeiling) {
     const floor = count > 0
@@ -468,31 +469,32 @@ export function resolveHeatmapColorRange(input: HeatmapColorRangeInput): Heatmap
     const ceiling = floor > 0
       ? Math.max(input.fixedCeiling!, floor * HEATMAP_MIN_CEILING_RATIO)
       : input.fixedCeiling!;
-    return { floor, ceiling };
-  }
-
-  if (count === 0) {
-    return {
+    result = { floor, ceiling };
+  } else if (count === 0) {
+    result = {
       floor: threshold,
       ceiling: threshold > 0 ? threshold * 10 : 0,
     };
-  }
-
-  if (threshold > 0) {
+  } else if (threshold > 0) {
     const pCeiling = percentileFromBuffer(buf, count, ceilingQ, 0);
-    return {
+    result = {
       floor: threshold,
       ceiling: Math.max(pCeiling, threshold * HEATMAP_MIN_CEILING_RATIO),
     };
+  } else {
+    const loFloor = Math.floor((count - 1) * floorQ);
+    const pFloor = percentileFromBuffer(buf, count, floorQ, 0);
+    const pCeiling = percentileFromBuffer(buf, count, ceilingQ, loFloor);
+    result = {
+      floor: pFloor,
+      ceiling: Math.max(pCeiling, pFloor * HEATMAP_MIN_CEILING_RATIO),
+    };
   }
 
-  const loFloor = Math.floor((count - 1) * floorQ);
-  const pFloor = percentileFromBuffer(buf, count, floorQ, 0);
-  const pCeiling = percentileFromBuffer(buf, count, ceilingQ, loFloor);
-  return {
-    floor: pFloor,
-    ceiling: Math.max(pCeiling, pFloor * HEATMAP_MIN_CEILING_RATIO),
-  };
+  if (buf === colorRangeScratch && colorRangeScratch.length > 16_384 && count * 4 < colorRangeScratch.length) {
+    colorRangeScratch = new Float64Array(4096);
+  }
+  return result;
 }
 
 function kthOfTwoSorted(

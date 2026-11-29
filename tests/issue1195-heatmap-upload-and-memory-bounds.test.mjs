@@ -324,14 +324,16 @@ test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging bu
 });
 
 test("#1195: resolveHeatmapColorRange remains exact across large-to-small scratch shrink", () => {
+  const small = Array.from({ length: 100 }, (_, i) => i + 1);
+  const expectedSmall = resolveHeatmapColorRange({ values: small, threshold: 0, scaleMode: "auto" });
+
   const large = Float64Array.from({ length: 30_000 }, (_, i) => (i % 500) + 1);
   const largeRange = resolveHeatmapColorRange({ values: large, threshold: 0, scaleMode: "auto" });
   assert.ok(largeRange.floor > 0 && largeRange.ceiling > largeRange.floor);
 
-  const small = Array.from({ length: 100 }, (_, i) => i + 1);
   const smallRange = resolveHeatmapColorRange({ values: small, threshold: 0, scaleMode: "auto" });
-  assert.ok(Math.abs(smallRange.floor - 9.91) < 0.05);
-  assert.ok(Math.abs(smallRange.ceiling - 96.04) < 0.05);
+  assert.equal(smallRange.floor, expectedSmall.floor);
+  assert.equal(smallRange.ceiling, expectedSmall.ceiling);
 });
 
 test("#1195: QuadBatch shrinks internal buffer and GPU VBO after sustained low usage", () => {
@@ -394,6 +396,8 @@ test("#1195: AnnotationPassCache reuses invalidated canvas briefly then evicts s
       canvas,
       save() {},
       restore() {},
+      clearRect() {},
+      setTransform() {},
       getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
       drawImage() {},
     };

@@ -26,7 +26,8 @@ export function annotationPass(id: string, live = false): ChartRenderPass {
 }
 
 const MAX_RETAINED_BYTES = 16 * 1024 * 1024;
-interface Entry<T> { canvas: CanvasTarget; effects: T; key: string; valid: boolean }
+const MAX_STALE_FRAMES = 60;
+interface Entry<T> { canvas: CanvasTarget; effects: T; key: string; valid: boolean; staleFrames: number }
 
 export interface AnnotationDirtyRect {
   readonly x: number;
@@ -116,6 +117,20 @@ export class AnnotationPassCache<T> {
     if (!isCachePreservingChange(changes) || !this.sameGeometry) {
       for (const entry of this.entries.values()) entry.valid = false;
     }
+    for (const [id, entry] of this.entries) {
+      if (entry.valid) {
+        entry.staleFrames = 0;
+        continue;
+      }
+      entry.staleFrames += 1;
+      if (entry.staleFrames >= MAX_STALE_FRAMES) {
+        const entryBytes = entry.canvas.width * entry.canvas.height * 4;
+        entry.canvas.width = 0;
+        entry.canvas.height = 0;
+        this.bytes = Math.max(0, this.bytes - entryBytes);
+        this.entries.delete(id);
+      }
+    }
     this.frameKey = key;
   }
 
@@ -136,6 +151,7 @@ export class AnnotationPassCache<T> {
       return false;
     }
     if (isCachePreservingChange(changes) && (pass.interests & changes) === 0 && retained?.valid && retained.key === key) {
+      retained.staleFrames = 0;
       replay(retained.effects);
       if (dirtyRect) this.blitRegion(ctx, retained.canvas, dirtyRect);
       else this.blit(ctx, retained.canvas);
@@ -176,7 +192,7 @@ export class AnnotationPassCache<T> {
       effects = draw(target as CanvasRenderingContext2D);
       this.blit(ctx, bitmap);
     }
-    this.entries.set(pass.id, { canvas: bitmap, effects, key, valid: true });
+    this.entries.set(pass.id, { canvas: bitmap, effects, key, valid: true, staleFrames: 0 });
     this.bytes += required - previousBytes;
     return "miss";
   }

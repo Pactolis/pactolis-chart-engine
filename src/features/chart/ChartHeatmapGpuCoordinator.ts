@@ -476,9 +476,22 @@ export class ChartHeatmapGpuCoordinator {
         incrementPerformanceCounter("chart.gpu.heatmap.prepare.hit");
         const cached = this.cachedPrepareFrame;
         this.lastPreparedCells = (cached as { cellCount?: number }).cellCount ?? cached.main?.length ?? 0;
-        const panOffsetX = !isWebGpu && cached.anchorOffsetX !== undefined
-          ? v.offsetX - cached.anchorOffsetX
-          : 0;
+        let panScaleX = 1;
+        let panOffsetX = 0;
+        if (!isWebGpu && cached.anchorOffsetX !== undefined) {
+          if (
+            motionReuse
+            && cached.anchorColWidth !== undefined
+            && cached.anchorColWidth >= 1
+            && v.colWidth >= 1
+            && cached.anchorColWidth !== v.colWidth
+          ) {
+            panScaleX = v.colWidth / cached.anchorColWidth;
+            panOffsetX = v.area.left * (1 - panScaleX) + v.offsetX - cached.anchorOffsetX * panScaleX;
+          } else {
+            panOffsetX = v.offsetX - cached.anchorOffsetX;
+          }
+        }
         // y' = areaTop + (y - areaTop) * k0 / k1 + (priceTop1 - priceTop0) / k1 on a linear axis.
         let panScaleY = 1;
         let panOffsetY = 0;
@@ -494,6 +507,7 @@ export class ChartHeatmapGpuCoordinator {
         }
         return {
           ...cached,
+          panScaleX,
           panOffsetX,
           panScaleY,
           panOffsetY,
@@ -891,6 +905,7 @@ export class ChartHeatmapGpuCoordinator {
     this.cachedPrepareLease = null;
     this.cachedPrepareHandle = undefined;
     this.cachedPrepareEpoch++;
+    this.heatmapGpuRenderer?.clearUploadedFrameRefs?.();
     lease?.release();
   }
 
