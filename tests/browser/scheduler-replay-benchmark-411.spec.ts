@@ -30,7 +30,6 @@ const LEVELS_PER_BAR = 40;
 const BASE_PRICE = 50_000;
 const FIXED_CEILING_BTC = 200;
 const THRESHOLD_BTC = 10;
-const FROZEN_NOW = Date.UTC(2026, 0, 15, 12, 0, 0);
 
 interface ReplayWireBar {
   t: number;
@@ -59,8 +58,10 @@ function buildReplayHeatmapFootprintFixture(): {
   firstTime: number;
   lastTime: number;
   seekTime: number;
+  anchorNow: number;
 } {
-  const lastTime = Math.floor(FROZEN_NOW / INTERVAL_MS) * INTERVAL_MS;
+  const anchorNow = Date.now();
+  const lastTime = Math.floor(anchorNow / INTERVAL_MS) * INTERVAL_MS;
   const firstTime = lastTime - (BARS_COUNT - 1) * INTERVAL_MS;
   const bars: ReplayWireBar[] = [];
   const heatmapBars: HeatmapWireBar[] = [];
@@ -105,7 +106,7 @@ function buildReplayHeatmapFootprintFixture(): {
       lb: 0.4,
       ls: 0.35,
       completeness: "complete",
-      updatedAt: FROZEN_NOW,
+      updatedAt: anchorNow,
     });
 
     const hmCells: HeatmapWireBar["cells"] = [];
@@ -129,6 +130,7 @@ function buildReplayHeatmapFootprintFixture(): {
     firstTime,
     lastTime,
     seekTime: bars[START_CURSOR - 1].t + INTERVAL_MS,
+    anchorNow,
   };
 }
 
@@ -148,11 +150,14 @@ async function setupReplayAndHeatmapRoutes(
     const from = Number(q.get("from"));
     const to = Number(q.get("to"));
     const candleOnly = q.get("includeFootprint") === "0";
+    const matched = Number.isFinite(from) && Number.isFinite(to)
+      ? fixture.bars.filter((bar) => bar.t >= from && bar.t <= to)
+      : fixture.bars;
     const meta = candleOnly
-      ? { schemaVersion: 1, generatedAt: FROZEN_NOW }
+      ? { schemaVersion: 1, generatedAt: Date.now() }
       : {
           schemaVersion: 1,
-          generatedAt: FROZEN_NOW,
+          generatedAt: Date.now(),
           footprint: { available: true, allowed: true, priceStep: BUCKET_STEP },
           footprintCoverage: {
             status: "complete",
@@ -164,7 +169,7 @@ async function setupReplayAndHeatmapRoutes(
         };
     return route.fulfill({
       contentType: "application/json",
-      body: JSON.stringify({ ok: true, data: { bars: fixture.bars }, meta }),
+      body: JSON.stringify({ ok: true, data: { bars: matched }, meta }),
     });
   });
 
@@ -181,7 +186,7 @@ async function setupReplayAndHeatmapRoutes(
         ok: true,
         data: {
           schemaVersion: 1,
-          generatedAt: FROZEN_NOW,
+          generatedAt: Date.now(),
           base: "BTC",
           source: q.get("source") ?? "single",
           resolution: q.get("resolution") ?? TIMEFRAME,
@@ -246,6 +251,7 @@ interface RegimeResult {
     idleRafCalls: number;
     idleSchedulerFramesDelta: number;
     idleRafFramesDelta: number;
+    idleRafStacks: string[];
   };
   correctness: {
     allPanelsCompletedSteps: boolean;
@@ -395,6 +401,8 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
 
           let activeRegime: ActiveCollector | null = null;
           let rawRafCalls = 0;
+          let capturingIdleStacks = false;
+          let idleRafStacks: string[] = [];
           let currentRafTurn = 0;
           let turnActive = false;
           let turnStartMs = 0;
@@ -517,6 +525,9 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
             // Install instrumentation hooks cleanly before running regimes.
             window.requestAnimationFrame = ((callback: FrameRequestCallback): number => {
               rawRafCalls += 1;
+              if (capturingIdleStacks && idleRafStacks.length < 4) {
+                idleRafStacks.push(String(new Error("idle-raf").stack ?? "").split("\n").slice(1, 6).join(" | "));
+              }
               return origRaf((ts: number) => {
                 if (!turnActive) {
                   turnActive = true;
@@ -715,7 +726,10 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
               const rawRafBeforeIdle = rawRafCalls;
               const schedFramesBeforeIdle = preIdleSnap.counters["chart.scheduler.frames"] ?? 0;
               const rafFramesBeforeIdle = preIdleSnap.counters["chart.raf.frames"] ?? 0;
+              idleRafStacks = [];
+              capturingIdleStacks = true;
               await new Promise((r) => setTimeout(r, 250));
+              capturingIdleStacks = false;
               const afterIdleSnap = telemetry.snapshotPerformanceTelemetry();
 
               const annotation0 = roots[0].querySelector<HTMLCanvasElement>('canvas[data-chart-surface="annotation"]');
@@ -793,6 +807,7 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
                   idleRafCalls: rawRafCalls - rawRafBeforeIdle,
                   idleSchedulerFramesDelta: (afterIdleSnap.counters["chart.scheduler.frames"] ?? 0) - schedFramesBeforeIdle,
                   idleRafFramesDelta: (afterIdleSnap.counters["chart.raf.frames"] ?? 0) - rafFramesBeforeIdle,
+                  idleRafStacks,
                 },
                 correctness: {
                   allPanelsCompletedSteps: runtimes.every((r) => r.pipeline.series.length === cfg.startCursor + cfg.replaySteps),
@@ -884,7 +899,7 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
         expect(r.correctness.heatmapVisibleCells, `${r.regime} heatmap cells`).toBeGreaterThan(0);
         expect(r.correctness.annotationHasPixels, `${r.regime} annotation pixels`).toBe(true);
         expect(r.inputLatencyMs.count, `${r.regime} input samples`).toBeGreaterThanOrEqual(5);
-        expect(r.idleCheck.idleRafCalls, `${r.regime} zero-idle RAF`).toBe(0);
+        expect(r.idleCheck.idleRafCalls, `${r.regime} zero-idle RAF: stacks=${JSON.stringify(r.idleCheck.idleRafStacks)}`).toBe(0);
         expect(r.idleCheck.idleSchedulerFramesDelta, `${r.regime} zero-idle scheduler`).toBe(0);
         expect(r.idleCheck.idleRafFramesDelta, `${r.regime} zero-idle raf frames`).toBe(0);
       }
