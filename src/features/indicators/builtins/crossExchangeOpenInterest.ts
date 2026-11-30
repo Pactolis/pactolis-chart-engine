@@ -1,5 +1,5 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
-import { tOr } from "../../../core/chartLocaleFallbacks.js";
+import { trText } from "../../../core/chartLocaleFallbacks.js";
 import { bucketEnd } from "../../../core/time.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import type {
@@ -123,15 +123,6 @@ const preparedCache = new BoundedCache<CrossExchangeOpenInterestData>({ maxEntri
 function rememberPreparedData(key: string, value: CrossExchangeOpenInterestData): CrossExchangeOpenInterestData {
   preparedCache.set(key, value);
   return value;
-}
-
-function trText(key: string, fallback: string, params?: Record<string, string | number>): string {
-  try {
-    return tOr(key, params);
-  } catch {
-    if (!params) return fallback;
-    return fallback.replace(/\{(\w+)\}/g, (match, name: string) => (name in params ? String(params[name]) : match));
-  }
 }
 
 function safeFormatBoundaryTime(ms: number, intervalMs: number): string {

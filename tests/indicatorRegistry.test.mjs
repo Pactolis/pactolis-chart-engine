@@ -224,7 +224,7 @@ test("built-in header labels include compact metadata", async () => {
       },
     },
   });
-  assert.equal(fundingLabel, "Funding 1h | Z-Score | 30d | 4/4 borsa | haric:okxf | backend | truncated");
+  assert.equal(fundingLabel, "Funding 1h | Z-Score | 30d | 4/4 borsa | hariç:okxf | backend | kırpıldı");
 
   const positioningSettings = positioning.defaultSettings();
   const positioningLabel = positioning.getHeaderLabel({
