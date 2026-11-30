@@ -209,8 +209,10 @@ interface BudgetEval {
   jsBudgetMs: number;
   jsOverBudgetCount: number;
   jsOverBudgetPct: number;
-  frameOverTargetCount: number;
-  frameOverTargetPct: number;
+  jsOverTargetCount: number;
+  jsOverTargetPct: number;
+  wallFrameOverTargetCount: number;
+  wallFrameOverTargetPct: number;
   missedRafIntervalsCount: number;
   missedRafIntervalsPct: number;
 }
@@ -335,6 +337,7 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
           };
 
           const evalBudget = (
+            rafJsWorkMs: readonly number[],
             frameWorkMs: readonly number[],
             rafIntervalMs: readonly number[],
             jsBudgetMs: number,
@@ -342,18 +345,22 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
             missedIntervalThresholdMs: number,
           ): BudgetEval => {
             const r2 = (x: number) => Math.round(x * 100) / 100;
+            const jn = rafJsWorkMs.length || 1;
             const fn = frameWorkMs.length || 1;
             const rn = rafIntervalMs.length || 1;
-            const jsOver = frameWorkMs.filter((v) => v > jsBudgetMs).length;
-            const frmOver = frameWorkMs.filter((v) => v > targetFrameMs).length;
+            const jsOver = rafJsWorkMs.filter((v) => v > jsBudgetMs).length;
+            const jsOverTarget = rafJsWorkMs.filter((v) => v > targetFrameMs).length;
+            const wallOver = frameWorkMs.filter((v) => v > targetFrameMs).length;
             const missed = rafIntervalMs.filter((v) => v > missedIntervalThresholdMs).length;
             return {
               targetFrameMs,
               jsBudgetMs,
               jsOverBudgetCount: jsOver,
-              jsOverBudgetPct: frameWorkMs.length ? r2((jsOver * 100) / fn) : 0,
-              frameOverTargetCount: frameWorkMs.length ? frmOver : 0,
-              frameOverTargetPct: frameWorkMs.length ? r2((frmOver * 100) / fn) : 0,
+              jsOverBudgetPct: rafJsWorkMs.length ? r2((jsOver * 100) / jn) : 0,
+              jsOverTargetCount: jsOverTarget,
+              jsOverTargetPct: rafJsWorkMs.length ? r2((jsOverTarget * 100) / jn) : 0,
+              wallFrameOverTargetCount: frameWorkMs.length ? wallOver : 0,
+              wallFrameOverTargetPct: frameWorkMs.length ? r2((wallOver * 100) / fn) : 0,
               missedRafIntervalsCount: missed,
               missedRafIntervalsPct: rafIntervalMs.length ? r2((missed * 100) / rn) : 0,
             };
@@ -694,10 +701,15 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
               const snap = telemetry.snapshotPerformanceTelemetry();
 
               // Let 400ms heatmap motion/scale settle timers + hover debounce fire and drain before
-              // measuring true quiescent zero-idle RAF behavior over 250ms.
+              // measuring true quiescent zero-idle RAF behavior over 250ms. Multi-panel deferred renders
+              // can re-arm one-shot settle timers later, so drain until quiescent (bounded <= 3 passes).
               interactionCanvas0?.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true, cancelable: true }));
-              await new Promise((r) => setTimeout(r, 500));
-              await waitUntilSchedulerIdle();
+              for (let pass = 0; pass < 3; pass++) {
+                const rafBeforeDrain = rawRafCalls;
+                await new Promise((r) => setTimeout(r, 500));
+                await waitUntilSchedulerIdle();
+                if (rawRafCalls === rafBeforeDrain) break;
+              }
 
               const preIdleSnap = telemetry.snapshotPerformanceTelemetry();
               const rawRafBeforeIdle = rawRafCalls;
@@ -745,8 +757,8 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
                 rafJsWorkMs: summarize(collector.rafJsWorkMs),
                 rafIntervalMs: summarize(collector.rafIntervalMs),
                 inputLatencyMs: summarize(collector.inputLatencyMs),
-                budget60Hz: evalBudget(collector.frameWorkMs, collector.rafIntervalMs, 10, 16.67, 25),
-                budget120Hz: evalBudget(collector.frameWorkMs, collector.rafIntervalMs, 5, 8.33, 12.5),
+                budget60Hz: evalBudget(collector.rafJsWorkMs, collector.frameWorkMs, collector.rafIntervalMs, 10, 16.67, 25),
+                budget120Hz: evalBudget(collector.rafJsWorkMs, collector.frameWorkMs, collector.rafIntervalMs, 5, 8.33, 12.5),
                 schedulerTelemetry: {
                   frames: snap.counters["chart.scheduler.frames"] ?? 0,
                   deferred: snap.counters["chart.scheduler.deferred"] ?? 0,
@@ -801,6 +813,8 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
               return {
                 candidate: candName,
                 baseline: baseName,
+                jsFrameP95DeltaMs: r3(cand.rafJsWorkMs.p95Ms - base.rafJsWorkMs.p95Ms),
+                jsFrameP99DeltaMs: r3(cand.rafJsWorkMs.p99Ms - base.rafJsWorkMs.p99Ms),
                 frameP95DeltaMs: r3(cand.frameWorkMs.p95Ms - base.frameWorkMs.p95Ms),
                 frameP99DeltaMs: r3(cand.frameWorkMs.p99Ms - base.frameWorkMs.p99Ms),
                 frameMaxDeltaMs: r3(cand.frameWorkMs.maxMs - base.frameWorkMs.maxMs),
