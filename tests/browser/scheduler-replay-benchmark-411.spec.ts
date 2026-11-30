@@ -693,10 +693,16 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
               const heapAfter = perfWithMem.memory?.usedJSHeapSize ?? null;
               const snap = telemetry.snapshotPerformanceTelemetry();
 
-              // Idle zero-RAF verification over 250ms quiet window.
+              // Let 400ms heatmap motion/scale settle timers + hover debounce fire and drain before
+              // measuring true quiescent zero-idle RAF behavior over 250ms.
+              interactionCanvas0?.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true, cancelable: true }));
+              await new Promise((r) => setTimeout(r, 500));
+              await waitUntilSchedulerIdle();
+
+              const preIdleSnap = telemetry.snapshotPerformanceTelemetry();
               const rawRafBeforeIdle = rawRafCalls;
-              const schedFramesBeforeIdle = snap.counters["chart.scheduler.frames"] ?? 0;
-              const rafFramesBeforeIdle = snap.counters["chart.raf.frames"] ?? 0;
+              const schedFramesBeforeIdle = preIdleSnap.counters["chart.scheduler.frames"] ?? 0;
+              const rafFramesBeforeIdle = preIdleSnap.counters["chart.raf.frames"] ?? 0;
               await new Promise((r) => setTimeout(r, 250));
               const afterIdleSnap = telemetry.snapshotPerformanceTelemetry();
 
