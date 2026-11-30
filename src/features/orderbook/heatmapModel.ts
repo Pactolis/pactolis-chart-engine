@@ -496,7 +496,11 @@ export function resolveHeatmapColorRange(input: HeatmapColorRangeInput): Heatmap
     if (colorRangeScratch.length > 16_384 && count * 4 < colorRangeScratch.length) {
       colorRangeScratchLowCalls += 1;
       if (colorRangeScratchLowCalls >= 60) {
-        colorRangeScratch = new Float64Array(4096);
+        let targetLen = 4096;
+        while (targetLen < count * 2) targetLen *= 2;
+        if (targetLen < colorRangeScratch.length) {
+          colorRangeScratch = new Float64Array(targetLen);
+        }
         colorRangeScratchLowCalls = 0;
       }
     } else {
@@ -504,6 +508,10 @@ export function resolveHeatmapColorRange(input: HeatmapColorRangeInput): Heatmap
     }
   }
   return result;
+}
+
+export function getColorRangeScratchCapacityForTest(): number {
+  return colorRangeScratch.length;
 }
 
 function kthOfTwoSorted(

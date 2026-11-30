@@ -22,6 +22,7 @@ export interface ViewReadout {
   readonly colWidth: number;
   readonly offsetX: number;
   readonly timeScaleOptions: TimeScaleOptions;
+  /** Linear index-to-X mapping by default; non-linear X implementations must set `hasNonLinearX = true` so heatmap X-zoom scaling is disabled. */
   xOfIndex(index: number): number;
   indexOfX(x: number): number;
 }

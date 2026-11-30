@@ -10,7 +10,10 @@ import { HeatmapGpuRenderer } from "../dist/features/chart/heatmap/gpu/heatmapGp
 import { HEATMAP_GPU_VERT_SRC } from "../dist/features/chart/heatmap/gpu/heatmapGpuShaders.js";
 import { ChartHeatmapGpuCoordinator } from "../dist/features/chart/ChartHeatmapGpuCoordinator.js";
 import { OrderbookHeatmapOverlay } from "../dist/features/orderbook/heatmapOverlay.js";
-import { resolveHeatmapColorRange } from "../dist/features/orderbook/heatmapModel.js";
+import {
+  getColorRangeScratchCapacityForTest,
+  resolveHeatmapColorRange,
+} from "../dist/features/orderbook/heatmapModel.js";
 import {
   configureOrderbookHeatmapSettingsSource,
   orderbookHeatmapSettingsSource,
@@ -380,6 +383,23 @@ test("#1195: resolveHeatmapColorRange remains exact across large-to-small scratc
   const smallRange = resolveHeatmapColorRange({ values: small, threshold: 0, scaleMode: "auto" });
   assert.equal(smallRange.floor, expectedSmall.floor);
   assert.equal(smallRange.ceiling, expectedSmall.ceiling);
+
+  // Spike to >=65,536 then run 60 steady 10,000-element calls (10,000 * 4 < 65,536):
+  // shrink target must stay >= count * 2 (32,768) instead of dropping to 4,096 and immediately regrowing.
+  const spike = Array.from({ length: 65_536 }, (_, i) => (i % 500) + 1);
+  resolveHeatmapColorRange({ values: spike, threshold: 0, scaleMode: "auto" });
+  const spikeCap = getColorRangeScratchCapacityForTest();
+  assert.ok(spikeCap >= 65_536, `expected spike scratch >= 65536, got ${spikeCap}`);
+
+  const steady = Array.from({ length: 10_000 }, (_, i) => (i % 250) + 1);
+  for (let i = 0; i < 60; i++) {
+    const r = resolveHeatmapColorRange({ values: steady, threshold: 0, scaleMode: "auto" });
+    assert.ok(r.ceiling > r.floor);
+  }
+  const shrunkCap = getColorRangeScratchCapacityForTest();
+  assert.equal(shrunkCap, 32_768, `expected shrink target >= 2x steady count (32768), got ${shrunkCap}`);
+  resolveHeatmapColorRange({ values: steady, threshold: 0, scaleMode: "auto" });
+  assert.equal(getColorRangeScratchCapacityForTest(), 32_768, "61st steady call must not regrow scratch buffer");
 });
 
 test("#1195: QuadBatch shrinks internal buffer and GPU VBO after sustained low usage", () => {
