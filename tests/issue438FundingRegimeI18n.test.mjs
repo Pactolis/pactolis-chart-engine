@@ -122,7 +122,7 @@ function withHostLocale(localeTag, translateFn, fn) {
   }
 }
 
-function withMockFundingDataSource({ spanDays, excludedVenues = [] }, fn) {
+function withMockFundingDataSource({ spanDays, excludedVenues = [], truncated = false }, fn) {
   let prev = null;
   try {
     prev = indicatorDataSource();
@@ -155,6 +155,7 @@ function withMockFundingDataSource({ spanDays, excludedVenues = [] }, fn) {
           from: input.from,
           to: input.to,
           venues: input.venues,
+          truncated,
           series: [],
           aggregate: {
             points,
@@ -179,7 +180,7 @@ test("CE #438: fundingRegime localizes headerLabel, readout, and canvas message 
   const series = makeSeries(visibleStart, 24, HOUR_MS);
 
   // 1. Sufficient data with excluded venue -> EN & TR
-  withMockFundingDataSource({ spanDays: 35, excludedVenues: ["okxf"] }, () => {
+  withMockFundingDataSource({ spanDays: 35, excludedVenues: ["okxf"], truncated: true }, () => {
     const ctxEn = makeDrawContext(series, { mode: "zScore" });
     const prepared = fundingRegimeIndicatorDefinition.prepareData(ctxEn);
 
@@ -191,6 +192,7 @@ test("CE #438: fundingRegime localizes headerLabel, readout, and canvas message 
       });
       assert.ok(header.includes("4/4 exchanges"), `EN header missing exchanges: ${header}`);
       assert.ok(header.includes("excl:okxf"), `EN header missing excl: ${header}`);
+      assert.ok(header.includes("truncated"), `EN header missing truncated: ${header}`);
 
       const readout = fundingRegimeIndicatorDefinition.getReadout(ctxEn, prepared, null);
       const labels = readout.items.map((i) => i.label);
@@ -207,12 +209,28 @@ test("CE #438: fundingRegime localizes headerLabel, readout, and canvas message 
       });
       assert.ok(header.includes("4/4 borsa"), `TR header missing borsa: ${header}`);
       assert.ok(header.includes("hariç:okxf"), `TR header missing hariç: ${header}`);
+      assert.ok(header.includes("kırpıldı"), `TR header missing kırpıldı: ${header}`);
+      assert.equal(header.includes("truncated"), false, `TR header leaked English truncated: ${header}`);
 
       const readout = fundingRegimeIndicatorDefinition.getReadout(ctxEn, prepared, null);
       const labels = readout.items.map((i) => i.label);
       assert.ok(labels.includes("ort"), `TR readout missing ort: ${labels.join(",")}`);
       assert.ok(labels.includes("borsa"), `TR readout missing borsa: ${labels.join(",")}`);
       assert.ok(labels.includes("hariç"), `TR readout missing hariç: ${labels.join(",")}`);
+    });
+
+    const customTruncatedCatalog = {
+      "indicator.fundingRegime.venues": "CUSTOM_VENUES",
+      "indicator.fundingRegime.excluded": "CUSTOM_EXCL",
+      "indicator.fundingRegime.truncated": "CUSTOM_TRUNCATED",
+    };
+    withHostLocale("de-DE", (key) => customTruncatedCatalog[key] ?? key, () => {
+      const header = fundingRegimeIndicatorDefinition.getHeaderLabel({
+        settings: ctxEn.settings,
+        chart: ctxEn.chart,
+        prepared,
+      });
+      assert.ok(header.includes("CUSTOM_TRUNCATED"), `Custom header missing CUSTOM_TRUNCATED: ${header}`);
     });
   });
 

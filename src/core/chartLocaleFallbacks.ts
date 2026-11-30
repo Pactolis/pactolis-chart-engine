@@ -301,6 +301,10 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "ort",
     en: "avg",
   },
+  "indicator.fundingRegime.truncated": {
+    tr: "kırpıldı",
+    en: "truncated",
+  },
 };
 
 function formatParams(template: string, params?: Record<string, string | number>): string {

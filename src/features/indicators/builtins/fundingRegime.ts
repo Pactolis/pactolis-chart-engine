@@ -963,7 +963,7 @@ function fundingRegimeHeaderLabel(ctx: {
   }
   if (meta?.source) parts.push(meta.source);
   if (meta?.insufficientData) parts.push(trText("indicator.fundingRegime.insufficientData", "yetersiz veri"));
-  if (meta?.truncated) parts.push("truncated");
+  if (meta?.truncated) parts.push(trText("indicator.fundingRegime.truncated", "kırpıldı"));
   return parts.join(" | ");
 }
 
