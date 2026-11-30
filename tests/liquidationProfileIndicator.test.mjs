@@ -309,3 +309,230 @@ test("CE #429: Hyperliquid ratio is pinned per response so live Binance ticks do
   const expectedNewPrice = 74_450 * (75_600 / 75_000);
   assert.ok(Math.abs(nextPrepared.meta.clusters[1].alignedPrice - expectedNewPrice) < 1e-6);
 });
+
+test("CE #605: Auto preserves Hyperliquid priority with zero Model requests and falls back to Model when HL unavailable", () => {
+  setupTurkishLocale();
+  const baseBars = [{ t: Date.now() - 300_000, h: 74_500, l: 74_300, c: 74_430, v: 100, tb: 60, oi: 50_000 }];
+  const sampleModelState = (passed = true) => ({
+    schemaVersion: 1,
+    modelVersion: 1,
+    symbol: "NVDAUSDT",
+    params: { lev: [10, 25], lw: [0.5, 0.5], mmr: 0.005, bw: 0.001, p0: 70_000, nbk: 120 },
+    asOf: Date.now() - 600_000,
+    lastOi: 50_000,
+    longb: Array.from({ length: 120 }, (_, i) => (i === 50 ? 2_000_000 : 0)),
+    shortb: Array.from({ length: 120 }, (_, i) => (i === 75 ? 3_000_000 : 0)),
+    v1: { passed, tested: true, days: 200 },
+    seam: [],
+  });
+
+  let modelRequests = 0;
+  let hlRequests = 0;
+  configureIndicatorDataSource({
+    requestLiquidationSeries: () => ({ status: "idle" }),
+    requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
+    requestFuturesPositioningSeries: () => ({ status: "idle" }),
+    fetchOptionsGexSurface: () => Promise.reject(new Error("unused")),
+    requestLiquidationClusters: () => {
+      hlRequests += 1;
+      return {
+        status: "ready",
+        data: {
+          status: "ok",
+          source: "hyperliquid",
+          hlCoin: "xyz:NVDA",
+          takenAt: Date.now() - 5_000,
+          hlMarkPx: 74_430,
+          hlMarkAt: Date.now() - 1_000,
+          clusters: [
+            { price: 74_000, longNotional: 1_000_000, shortNotional: 0, longCount: 4, shortCount: 0 },
+          ],
+        },
+      };
+    },
+    requestLiquidationModel: () => {
+      modelRequests += 1;
+      return {
+        status: "ready",
+        data: { status: "ready", state: sampleModelState(true), bars: baseBars },
+      };
+    },
+  });
+
+  // 1. Auto with ready Hyperliquid keeps Hyperliquid active and triggers 0 Model requests.
+  const autoHlCtx = makeCtx(canvasRecorder().canvas, { source: "auto" });
+  autoHlCtx.chart.market = "BINANCE_FUTURES:nvdausdt";
+  const autoHlPrepared = prepareLiquidationProfile(autoHlCtx);
+  assert.equal(autoHlPrepared.status, "ok");
+  assert.equal(autoHlPrepared.meta.activeSource, "hyperliquid");
+  assert.equal(modelRequests, 0, "Auto must not start background Model requests when HL is valid");
+
+  // 2. Switching source explicitly to "model" on the same pair uses Binance Model directly.
+  const modelRec = canvasRecorder();
+  const modelCtx = makeCtx(modelRec.canvas, { source: "model" });
+  modelCtx.chart.market = "BINANCE_FUTURES:nvdausdt";
+  const modelPrepared = prepareLiquidationProfile(modelCtx);
+  drawLiquidationProfileOverlay(modelCtx, modelPrepared);
+  assert.equal(modelPrepared.status, "ok");
+  assert.equal(modelPrepared.meta.activeSource, "model");
+  assert.equal(modelRequests, 1);
+  assert.ok(modelRec.fills.length > 0);
+
+  // 3. Auto with HL unavailable falls back to ready Model.
+  configureIndicatorDataSource({
+    requestLiquidationSeries: () => ({ status: "idle" }),
+    requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
+    requestFuturesPositioningSeries: () => ({ status: "idle" }),
+    fetchOptionsGexSurface: () => Promise.reject(new Error("unused")),
+    requestLiquidationClusters: () => ({ status: "unavailable" }),
+    requestLiquidationModel: () => ({
+      status: "ready",
+      data: { status: "ready", state: sampleModelState(true), bars: baseBars },
+    }),
+  });
+  const fallbackRec = canvasRecorder();
+  const fallbackCtx = makeCtx(fallbackRec.canvas, { source: "auto" });
+  fallbackCtx.chart.market = "BINANCE_FUTURES:nvdausdt";
+  const fallbackPrepared = prepareLiquidationProfile(fallbackCtx);
+  drawLiquidationProfileOverlay(fallbackCtx, fallbackPrepared);
+  assert.equal(fallbackPrepared.status, "ok");
+  assert.equal(fallbackPrepared.meta.activeSource, "model");
+  assert.ok(fallbackRec.fills.length > 0);
+  assert.ok(hlRequests >= 1);
+});
+
+test("CE #605: unverified model respects showUnverifiedModel gate and explicitly labels unverified draws", () => {
+  setupTurkishLocale();
+  const baseBars = [{ t: Date.now() - 300_000, h: 74_500, l: 74_300, c: 74_430, v: 100, tb: 60, oi: 50_000 }];
+  const unverifiedState = {
+    schemaVersion: 1,
+    modelVersion: 1,
+    symbol: "0GUSDT",
+    params: { lev: [10, 25], lw: [0.5, 0.5], mmr: 0.005, bw: 0.001, p0: 70_000, nbk: 120 },
+    asOf: Date.now() - 600_000,
+    lastOi: 50_000,
+    longb: Array.from({ length: 120 }, (_, i) => (i === 50 ? 2_000_000 : 0)),
+    shortb: Array.from({ length: 120 }, (_, i) => (i === 75 ? 3_000_000 : 0)),
+    v1: { passed: false, tested: true, days: 45 },
+    seam: [],
+  };
+
+  configureIndicatorDataSource({
+    requestLiquidationSeries: () => ({ status: "idle" }),
+    requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
+    requestFuturesPositioningSeries: () => ({ status: "idle" }),
+    fetchOptionsGexSurface: () => Promise.reject(new Error("unused")),
+    requestLiquidationClusters: () => ({ status: "unsupported" }),
+    requestLiquidationModel: () => ({
+      status: "ready",
+      data: { status: "ready", state: unverifiedState, bars: baseBars },
+    }),
+  });
+
+  // Gate closed (default showUnverifiedModel=false): notifies unverified, draws 0 profile bars.
+  const hiddenRec = canvasRecorder();
+  const hiddenCtx = makeCtx(hiddenRec.canvas, { source: "auto", showUnverifiedModel: false });
+  const hiddenPrep = prepareLiquidationProfile(hiddenCtx);
+  drawLiquidationProfileOverlay(hiddenCtx, hiddenPrep);
+  assert.equal(hiddenPrep.status, "no-data");
+  assert.equal(hiddenPrep.meta.modelStatus, "unverified");
+  assert.equal(hiddenRec.fills.filter((f) => f.height === 1).length, 0);
+
+  // Gate open (showUnverifiedModel=true): draws profile AND shows explicit unverified warning badge.
+  const shownRec = canvasRecorder();
+  const shownCtx = makeCtx(shownRec.canvas, { source: "auto", showUnverifiedModel: true });
+  const shownPrep = prepareLiquidationProfile(shownCtx);
+  drawLiquidationProfileOverlay(shownCtx, shownPrep);
+  assert.equal(shownPrep.status, "ok");
+  assert.equal(shownPrep.meta.modelVerified, false);
+  assert.ok(shownRec.fills.filter((f) => f.height === 1).length > 0);
+  assert.ok(
+    shownRec.texts.some((t) => /doğrulanmadı|unverified/i.test(t.text) && t.color === uiColor.warn),
+    `expected unverified warning badge, got ${JSON.stringify(shownRec.texts)}`,
+  );
+});
+
+test("CE #605: missing-input reason codes localize across TR/EN and raw errors do not leak into badge", () => {
+  const cases = [
+    {
+      reason: "insufficient_history",
+      tr: "Model kullanılamıyor: yetersiz geçmiş verisi",
+      en: "Model unavailable: insufficient historical data",
+    },
+    {
+      reason: "missing_oi",
+      tr: "Model kullanılamıyor: açık pozisyon (OI) verisi eksik",
+      en: "Model unavailable: missing open interest data",
+    },
+    {
+      reason: "missing_pair_params",
+      tr: "Model kullanılamıyor: kontrat marjin parametreleri eksik",
+      en: "Model unavailable: missing contract margin parameters",
+    },
+    {
+      reason: "missing_inputs",
+      tr: "Model kullanılamıyor: gerekli veriler eksik",
+      en: "Model unavailable: required inputs missing",
+    },
+  ];
+  for (const item of cases) {
+    configureIndicatorDataSource({
+      requestLiquidationSeries: () => ({ status: "idle" }),
+      requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
+      requestFuturesPositioningSeries: () => ({ status: "idle" }),
+      fetchOptionsGexSurface: () => Promise.reject(new Error("unused")),
+      requestLiquidationClusters: () => ({ status: "unsupported" }),
+      requestLiquidationModel: () => ({ status: "unavailable", reason: item.reason }),
+    });
+
+    setupTurkishLocale();
+    const recTr = canvasRecorder();
+    const ctxTr = makeCtx(recTr.canvas, { source: "auto" });
+    const prepTr = prepareLiquidationProfile(ctxTr);
+    drawLiquidationProfileOverlay(ctxTr, prepTr);
+    assert.equal(prepTr.status, "no-data");
+    assert.equal(prepTr.meta.clusters.length, 0);
+    assert.equal(recTr.fills.filter((f) => f.height === 1).length, 0);
+    assert.ok(
+      recTr.texts.some((t) => t.text === item.tr),
+      `expected TR missing-input badge "${item.tr}", got ${JSON.stringify(recTr.texts)}`,
+    );
+
+    configureChartLocale({
+      locale: () => "en-US",
+      timeZone: () => "UTC",
+      translate: (key) => key,
+      onLocaleChange: () => () => {},
+    });
+    const recEn = canvasRecorder();
+    const ctxEn = makeCtx(recEn.canvas, { source: "auto" });
+    const prepEn = prepareLiquidationProfile(ctxEn);
+    drawLiquidationProfileOverlay(ctxEn, prepEn);
+    assert.ok(
+      recEn.texts.some((t) => t.text === item.en),
+      `expected EN missing-input badge "${item.en}", got ${JSON.stringify(recEn.texts)}`,
+    );
+  }
+
+  // Raw fetch/HTTP errors must fall back to localized status text and never leak into the canvas badge.
+  setupTurkishLocale();
+  configureIndicatorDataSource({
+    requestLiquidationSeries: () => ({ status: "idle" }),
+    requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
+    requestFuturesPositioningSeries: () => ({ status: "idle" }),
+    fetchOptionsGexSurface: () => Promise.reject(new Error("unused")),
+    requestLiquidationClusters: () => ({ status: "unsupported" }),
+    requestLiquidationModel: () => ({ status: "error", message: "Failed to fetch" }),
+  });
+  const errRec = canvasRecorder();
+  const errCtx = makeCtx(errRec.canvas, { source: "auto" });
+  const errPrep = prepareLiquidationProfile(errCtx);
+  drawLiquidationProfileOverlay(errCtx, errPrep);
+  assert.equal(errPrep.status, "error");
+  assert.equal(errRec.fills.filter((f) => f.height === 1).length, 0);
+  assert.ok(errRec.texts.every((t) => !t.text.includes("Failed to fetch")));
+  assert.ok(
+    errRec.texts.some((t) => t.text === "Likidasyon verisi yok"),
+    `expected localized unavailable badge on error, got ${JSON.stringify(errRec.texts)}`,
+  );
+});

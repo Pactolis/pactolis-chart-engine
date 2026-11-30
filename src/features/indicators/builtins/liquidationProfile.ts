@@ -68,6 +68,8 @@ export interface LiquidationProfileMeta extends Record<string, unknown> {
   activeSource: "hyperliquid" | "model";
   responseStatus: LiquidationClustersStatus;
   modelStatus?: LiquidationModelGateStatus;
+  modelReason?: string;
+  modelVerified?: boolean;
   modelAsOf?: number | null;
   replayedBars?: number;
   response?: LiquidationClustersResponse;
@@ -304,6 +306,33 @@ export function buildLiquidationModelStatusText(modelStatus: LiquidationModelGat
   }
 }
 
+export function buildLiquidationModelReasonText(reason: string | undefined): string | null {
+  switch (reason) {
+    case "insufficient_history":
+      return safeTranslate(
+        "indicator.liquidationProfile.reason.insufficient_history",
+        "Model kullanılamıyor: yetersiz geçmiş verisi",
+      );
+    case "missing_oi":
+      return safeTranslate(
+        "indicator.liquidationProfile.reason.missing_oi",
+        "Model kullanılamıyor: açık pozisyon (OI) verisi eksik",
+      );
+    case "missing_pair_params":
+      return safeTranslate(
+        "indicator.liquidationProfile.reason.missing_pair_params",
+        "Model kullanılamıyor: kontrat marjin parametreleri eksik",
+      );
+    case "missing_inputs":
+      return safeTranslate(
+        "indicator.liquidationProfile.reason.missing_inputs",
+        "Model kullanılamıyor: gerekli veriler eksik",
+      );
+    default:
+      return null;
+  }
+}
+
 function emptyPrepared(
   status: IndicatorPreparedData["status"],
   responseStatus: LiquidationClustersStatus,
@@ -311,6 +340,7 @@ function emptyPrepared(
   binanceLast: number | null = null,
   activeSource: "hyperliquid" | "model" = "hyperliquid",
   modelStatus?: LiquidationModelGateStatus,
+  modelReason?: string,
 ): LiquidationProfilePreparedData {
   return {
     status,
@@ -319,6 +349,7 @@ function emptyPrepared(
       activeSource,
       responseStatus,
       ...(modelStatus ? { modelStatus } : {}),
+      ...(modelReason ? { modelReason } : {}),
       binanceLast,
       hlMarkPx: null,
       hlMarkAt: null,
@@ -489,13 +520,18 @@ function prepareModelProfile(
     || state.status === "unavailable"
   ) {
     const prepStatus: IndicatorPreparedData["status"] = state.status === "unsupported" ? "unsupported" : "no-data";
+    const reason = state.status === "unavailable" && typeof state.reason === "string"
+      ? state.reason.trim()
+      : undefined;
+    const reasonText = buildLiquidationModelReasonText(reason);
     return emptyPrepared(
       prepStatus,
       state.status === "unsupported" ? "unsupported" : "unavailable",
-      state.message ?? buildLiquidationModelStatusText(state.status),
+      reasonText ?? buildLiquidationModelStatusText(state.status),
       binanceLast,
       "model",
       state.status,
+      reasonText ? reason : undefined,
     );
   }
 
@@ -564,6 +600,7 @@ function prepareModelProfile(
       activeSource: "model",
       responseStatus: "ready",
       modelStatus: "ready",
+      modelVerified: modelState.v1?.passed === true,
       modelAsOf: modelState.asOf,
       replayedBars: simResult.replayedBars,
       binanceLast,
@@ -786,6 +823,7 @@ export function drawLiquidationProfileOverlay(
     activeSource = "hyperliquid",
     responseStatus,
     modelStatus,
+    modelReason,
     modelAsOf,
     replayedBars,
     clusters,
@@ -804,9 +842,12 @@ export function drawLiquidationProfileOverlay(
     if (showPlotLabel && data.status !== "hidden" && data.status !== "loading") {
       const statusKey = modelStatus ?? "unavailable";
       const isWarn = statusKey === "stale" || statusKey === "seam-mismatch" || statusKey === "unverified" || statusKey === "unsupported";
+      // Only show localized known missing-input reasons on canvas; never surface raw error strings.
+      const badgeText = buildLiquidationModelReasonText(modelReason)
+        ?? buildLiquidationModelStatusText(statusKey);
       drawIndicatorBadge(
         canvas,
-        buildLiquidationModelStatusText(statusKey),
+        badgeText,
         badgeX,
         areaTop + 18,
         {
@@ -941,6 +982,21 @@ export function drawLiquidationProfileOverlay(
         },
       );
       nextBadgeY += 24;
+
+      if (data.meta.modelVerified === false) {
+        drawIndicatorBadge(
+          canvas,
+          buildLiquidationModelStatusText("unverified"),
+          badgeX,
+          nextBadgeY,
+          {
+            color: uiColor.warn,
+            align: placement,
+            maxWidth: badgeMaxW,
+          },
+        );
+        nextBadgeY += 24;
+      }
     } else {
       drawIndicatorBadge(
         canvas,

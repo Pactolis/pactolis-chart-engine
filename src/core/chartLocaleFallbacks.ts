@@ -205,6 +205,22 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Bu market desteklenmiyor",
     en: "Market not supported by model",
   },
+  "indicator.liquidationProfile.reason.insufficient_history": {
+    tr: "Model kullanılamıyor: yetersiz geçmiş verisi",
+    en: "Model unavailable: insufficient historical data",
+  },
+  "indicator.liquidationProfile.reason.missing_oi": {
+    tr: "Model kullanılamıyor: açık pozisyon (OI) verisi eksik",
+    en: "Model unavailable: missing open interest data",
+  },
+  "indicator.liquidationProfile.reason.missing_pair_params": {
+    tr: "Model kullanılamıyor: kontrat marjin parametreleri eksik",
+    en: "Model unavailable: missing contract margin parameters",
+  },
+  "indicator.liquidationProfile.reason.missing_inputs": {
+    tr: "Model kullanılamıyor: gerekli veriler eksik",
+    en: "Model unavailable: required inputs missing",
+  },
   "indicator.common.unit": {
     tr: "Birim",
     en: "Unit",
