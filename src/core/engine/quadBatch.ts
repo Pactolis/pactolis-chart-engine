@@ -38,8 +38,10 @@ export class QuadBatch implements QuadSink {
 
   private floatData: Float32Array;
   private byteData: Uint8Array;
+  private readonly initialBytes: number;
   private gpuCapacityBytes = 0;
   private count = 0; // number of instances (rects) queued
+  private lowUsageFlushes = 0;
   private disposed = false;
 
   constructor(private readonly gl: WebGL2RenderingContext, capacityQuads = 20000) {
@@ -71,6 +73,7 @@ export class QuadBatch implements QuadSink {
       this.instanceBuffer = instanceBuffer;
 
       const initialBytes = capacityQuads * STRIDE_BYTES;
+      this.initialBytes = initialBytes;
       const buffer = new ArrayBuffer(initialBytes);
       this.floatData = new Float32Array(buffer);
       this.byteData = new Uint8Array(buffer);
@@ -138,14 +141,38 @@ export class QuadBatch implements QuadSink {
     this.byteData = nextByte;
   }
 
+  private shrink(usedBytes: number): void {
+    let targetBytes = this.initialBytes;
+    while (targetBytes < usedBytes * 2) targetBytes *= 2;
+    targetBytes = Math.min(targetBytes, this.floatData.byteLength);
+    if (targetBytes >= this.floatData.byteLength) return;
+    const nextBuffer = new ArrayBuffer(targetBytes);
+    const nextFloat = new Float32Array(nextBuffer);
+    const nextByte = new Uint8Array(nextBuffer);
+    if (usedBytes > 0) nextByte.set(this.byteData.subarray(0, usedBytes));
+    this.floatData = nextFloat;
+    this.byteData = nextByte;
+  }
+
   flush(canvasWidth: number, canvasHeight: number): void {
     const gl = this.gl;
     if (this.disposed || this.count === 0) return;
 
+    const usedBytes = this.count * STRIDE_BYTES;
+    if (this.floatData.byteLength > this.initialBytes * 4 && usedBytes * 4 < this.floatData.byteLength) {
+      this.lowUsageFlushes += 1;
+      if (this.lowUsageFlushes >= 120) {
+        this.shrink(usedBytes);
+        this.lowUsageFlushes = 0;
+      }
+    } else {
+      this.lowUsageFlushes = 0;
+    }
+
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
-    if (this.gpuCapacityBytes === 0 || this.floatData.byteLength > this.gpuCapacityBytes) {
+    if (this.gpuCapacityBytes !== this.floatData.byteLength) {
       this.gpuCapacityBytes = this.floatData.byteLength;
       gl.bufferData(gl.ARRAY_BUFFER, this.gpuCapacityBytes, gl.DYNAMIC_DRAW);
     }

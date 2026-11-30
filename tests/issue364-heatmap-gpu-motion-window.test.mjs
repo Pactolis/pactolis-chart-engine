@@ -221,12 +221,19 @@ test("#364: leaving the window or zooming prepares a new one", async () => {
     const zoomed = makeView(-1_200);
     zoomed.colWidth = 21;
     const z = frameAt(zoomed);
-    assert.notEqual(z.main, far.main, "a column-width change re-prepares");
+    assert.equal(z.main, far.main, "column-width zoom within 2x reuses the motion window");
+    assert.ok(Math.abs(z.panScaleX - 21 / 20) < 1e-12);
+
+    clock.now += 16;
+    const zoomedFar = makeView(-1_200);
+    zoomedFar.colWidth = 45; // more than 2x from the anchor
+    const zFar = frameAt(zoomedFar);
+    assert.notEqual(zFar.main, far.main, "a large column-width zoom re-prepares");
 
     clock.now += 16;
     const scaled = makeView(-1_200);
-    scaled.colWidth = 21;
+    scaled.colWidth = 45;
     scaled.pricePerPx = 0.9; // more than 2x from the anchor
-    assert.notEqual(frameAt(scaled).main, z.main, "a large price-scale change re-prepares");
+    assert.notEqual(frameAt(scaled).main, zFar.main, "a large price-scale change re-prepares");
   });
 });

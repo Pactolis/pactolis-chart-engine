@@ -54,6 +54,8 @@ export interface HeatmapGpuCellFrame {
   dataKey: string;
   contentRevision?: number;
   readonly anchorOffsetX?: number;
+  readonly anchorColWidth?: number;
+  readonly panScaleX?: number;
   readonly panOffsetX?: number;
   /**
    * Linear-price motion reuse (WebGL2): y' = y * panScaleY + panOffsetY and
@@ -110,6 +112,7 @@ const UNIT_QUAD = new Float32Array([0, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1]); // two
 const GRID_MAX_WIDTH = 1024;
 const MAX_INSTANCE_BYTES = 64 * 1024 * 1024;
 const MAX_GRID_TEXELS = 16 * 1024 * 1024;
+const STAGING_SHRINK_HYSTERESIS_FRAMES = 60;
 /** Known CPU-side bytes per prepared cell (visible entry + rect objects + instance floats), matching the overlay's GPU_PREPARED_CELL_PAYLOAD_BYTES. */
 const KNOWN_FRAME_CELL_BYTES = 352;
 
@@ -122,6 +125,7 @@ export class HeatmapGpuRenderer {
   private densityTexture: WebGLTexture | null = null;
   private validityTexture: WebGLTexture | null = null;
   private uResolution: WebGLUniformLocation | null = null;
+  private uPanScaleX: WebGLUniformLocation | null = null;
   private uPanOffsetX: WebGLUniformLocation | null = null;
   private uPanY: WebGLUniformLocation | null = null;
   private uFloor: WebGLUniformLocation | null = null;
@@ -137,6 +141,7 @@ export class HeatmapGpuRenderer {
   private stagingValues: Float32Array | null = null;
   private stagingValidity: Uint8Array | null = null;
   private stagingReservedElements = 0;
+  private lowStagingFrames = 0;
   private uploadedValues: Float32Array | null = null;
   private uploadedValidity: Uint8Array | null = null;
   private uploadedDataKey = "";
@@ -189,6 +194,18 @@ export class HeatmapGpuRenderer {
       bufferSubDataCalls: this.bufferSubDataCalls,
       uploadedBytes: this.uploadedBytes,
     };
+  }
+
+  public getReservedBytes(): number {
+    return this.reservedBytes;
+  }
+
+  public clearUploadedFrameRefs(): void {
+    this.uploadedContentRevision = -1;
+    this.uploadedMainRef = null;
+    this.uploadedExtensionRef = null;
+    this.uploadedMainCount = -1;
+    this.uploadedExtensionCount = -1;
   }
 
   /**
@@ -260,11 +277,12 @@ export class HeatmapGpuRenderer {
     // A literal present zero stays accepted, exactly like present cell zeros.
     const floor = frame.floor ?? frame.threshold;
     const opacity = frame.opacity ?? 1;
+    const panScaleX = frame.panScaleX ?? 1;
     const panOffsetX = frame.panOffsetX ?? 0;
     const panScaleY = frame.panScaleY ?? 1;
     const panOffsetY = frame.panOffsetY ?? 0;
     if (!val(frame.threshold) || !val(frame.ceiling) || !val(floor)) return false;
-    if (!f32(panOffsetX) || !f32(panOffsetY) || !f32(panScaleY) || !(panScaleY > 0)) return false;
+    if (!f32(panScaleX) || !(panScaleX > 0) || !f32(panOffsetX) || !f32(panOffsetY) || !f32(panScaleY) || !(panScaleY > 0)) return false;
     if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) return false;
     if (!(plot.width > 0) || !(plot.height > 0)) return false;
     const canvas = gl.canvas as CanvasTarget | undefined;
@@ -393,6 +411,7 @@ export class HeatmapGpuRenderer {
     this.densityTexture = null;
     this.validityTexture = null;
     this.program = null;
+    this.uPanScaleX = null;
     this.uPanOffsetX = null;
     this.uPanY = null;
     this.gl = null;
@@ -417,6 +436,7 @@ export class HeatmapGpuRenderer {
     this.gridHeight = 0;
     this.textureReservedTexels = 0;
     this.stagingReservedElements = 0;
+    this.lowStagingFrames = 0;
     this.retainedReservedBytes = 0;
     this.maxTextureSize = 0;
     this.releaseReservation();
@@ -490,6 +510,7 @@ export class HeatmapGpuRenderer {
       this.reserve(UNIT_QUAD.byteLength);
       const program = createProgram(gl, HEATMAP_GPU_VERT_SRC, HEATMAP_GPU_FRAG_SRC);
       const uResolution = gl.getUniformLocation(program, "u_resolution");
+      const uPanScaleX = gl.getUniformLocation(program, "u_panScaleX");
       const uPanOffsetX = gl.getUniformLocation(program, "u_panOffsetX");
       const uPanY = gl.getUniformLocation(program, "u_panY");
       const uFloor = gl.getUniformLocation(program, "u_floor");
@@ -559,6 +580,7 @@ export class HeatmapGpuRenderer {
       // never make a retry skip them and still claim a drawn frame.
       this.program = program;
       this.uResolution = uResolution;
+      this.uPanScaleX = uPanScaleX;
       this.uPanOffsetX = uPanOffsetX;
       this.uPanY = uPanY;
       this.uFloor = uFloor;
@@ -628,7 +650,14 @@ export class HeatmapGpuRenderer {
     }
 
     const neededStaging = gridWidth * gridHeight;
-    if (!this.stagingValues || this.stagingValues.length < neededStaging) {
+    if (this.stagingReservedElements > 4096 && neededStaging * 4 < this.stagingReservedElements) {
+      this.lowStagingFrames += 1;
+    } else {
+      this.lowStagingFrames = 0;
+    }
+    const shouldShrinkStaging = this.lowStagingFrames >= STAGING_SHRINK_HYSTERESIS_FRAMES;
+    if (!this.stagingValues || this.stagingValues.length < neededStaging || shouldShrinkStaging) {
+      this.lowStagingFrames = 0;
       const elements = Math.max(neededStaging, 4096);
       // Replacement peak: the full new size is reserved while the old arrays
       // are still referenced; the old size is released after the swap.
@@ -662,8 +691,9 @@ export class HeatmapGpuRenderer {
     const staging = this.stagingValues!;
     const validity = this.stagingValidity!;
     const mainCount = frame.main.length;
-    staging.fill(0);
-    validity.fill(0);
+    const activeTexels = this.gridWidth * this.gridHeight;
+    staging.fill(0, 0, activeTexels);
+    validity.fill(0, 0, activeTexels);
     // MAIN scalars live in their own texels and are never overwritten; each
     // extension duplicates its source main scalar into its own EXT texel so
     // historical/live values stay correct wherever the live cells sit.
@@ -782,20 +812,22 @@ export class HeatmapGpuRenderer {
       return;
     }
 
+    const densityView = staging.subarray(0, activeTexels);
+    const validityView = validity.subarray(0, activeTexels);
     gl.bindTexture(gl.TEXTURE_2D, this.densityTexture);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.gridWidth, this.gridHeight, gl.RED, gl.FLOAT, staging);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.gridWidth, this.gridHeight, gl.RED, gl.FLOAT, densityView);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.bindTexture(gl.TEXTURE_2D, this.validityTexture);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.gridWidth, this.gridHeight, gl.RED, gl.UNSIGNED_BYTE, validity);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.gridWidth, this.gridHeight, gl.RED, gl.UNSIGNED_BYTE, validityView);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.bindTexture(gl.TEXTURE_2D, null);
     this.uploadCalls += 2;
     this.texSubImageCalls += 2;
-    this.uploadedBytes += staging.byteLength + validity.byteLength;
+    this.uploadedBytes += densityView.byteLength + validityView.byteLength;
     if (isPerformanceTelemetryEnabled()) {
       incrementPerformanceCounter("chart.gpu.heatmap.upload.calls", 2);
       incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D", 2);
-      incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", staging.byteLength + validity.byteLength);
+      incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", densityView.byteLength + validityView.byteLength);
     }
     const retainedNeeded = staging.length * 5; // retained copy of what the GPU holds
     if (this.retainedReservedBytes !== retainedNeeded) {
@@ -811,8 +843,8 @@ export class HeatmapGpuRenderer {
       }
       this.releaseBytes(oldRetained);
     }
-    this.uploadedValues!.set(staging);
-    this.uploadedValidity!.set(validity);
+    this.uploadedValues!.set(densityView, 0);
+    this.uploadedValidity!.set(validityView, 0);
     this.uploadedDataKey = frame.dataKey;
   }
 
@@ -934,12 +966,14 @@ export class HeatmapGpuRenderer {
 
     const floor = frame.floor ?? frame.threshold;
     const opacity = frame.opacity ?? 1;
+    const panScaleX = frame.panScaleX ?? 1;
     const panOffsetX = frame.panOffsetX ?? 0;
     const panScaleY = frame.panScaleY ?? 1;
     const panOffsetY = frame.panOffsetY ?? 0;
     const ceiling = floor > 0 ? Math.max(frame.ceiling, floor * HEATMAP_MIN_CEILING_RATIO) : frame.ceiling;
     if (!Number.isFinite(Math.fround(floor)) || !Number.isFinite(Math.fround(ceiling))
-      || !Number.isFinite(Math.fround(opacity)) || !Number.isFinite(Math.fround(panOffsetX))
+      || !Number.isFinite(Math.fround(opacity)) || !Number.isFinite(Math.fround(panScaleX))
+      || !(Math.fround(panScaleX) > 0) || !Number.isFinite(Math.fround(panOffsetX))
       || !Number.isFinite(Math.fround(panOffsetY)) || !(Math.fround(panScaleY) > 0)) {
       throw new Error("Heatmap GPU draw: non-finite uniforms");
     }
@@ -967,6 +1001,7 @@ export class HeatmapGpuRenderer {
       gl.useProgram(this.program);
       gl.bindVertexArray(this.vao);
       gl.uniform2f(this.uResolution, bufferWidth / dpr, bufferHeight / dpr);
+      if (this.uPanScaleX !== null) gl.uniform1f(this.uPanScaleX, panScaleX);
       if (this.uPanOffsetX !== null) gl.uniform1f(this.uPanOffsetX, panOffsetX);
       if (this.uPanY !== null) gl.uniform2f(this.uPanY, panScaleY, panOffsetY);
       gl.uniform1f(this.uFloor, floor);

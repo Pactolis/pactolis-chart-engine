@@ -212,6 +212,7 @@ interface HeatmapGpuMotionWindow {
   priceLo: number;
   priceHi: number;
   anchorPricePerPx: number;
+  anchorColWidth: number;
 }
 
 /** Overscan on each side of the viewport, as a fraction of its bar span. */
@@ -338,6 +339,8 @@ export class OrderbookHeatmapOverlay {
   private lastRasterViewportKey = "";
   private rasterViewportChangedAt = Number.NEGATIVE_INFINITY;
   private gpuMotionLastColWidth = 0;
+  private scratchLowFrames = 0;
+  private liveScratchLowFrames = 0;
   private visibilityObservedDoc: Document | null = null;
   private visibilityObservedCanvas: CanvasTarget | null = null;
   private visibilityObserver: IntersectionObserver | null = null;
@@ -1033,6 +1036,8 @@ export class OrderbookHeatmapOverlay {
     this.gpuMotionWindow = null;
     this.gpuMotionWindowDisabled = false;
     this.lastGpuExactPrepareKey = "";
+    this.scratchLowFrames = 0;
+    this.liveScratchLowFrames = 0;
     this.autoScaleCache = null;
     this.autoScaleHistCache = null;
     this.autoScaleInputSig = "";
@@ -2313,6 +2318,35 @@ export class OrderbookHeatmapOverlay {
     ctx.restore();
   }
 
+  private shrinkScratchBuffer(buf: Float64Array<ArrayBuffer>, used: number, minLen: number): Float64Array<ArrayBuffer> {
+    if (buf.length <= 16_384 || used * 4 >= buf.length) return buf;
+    let targetLen = minLen;
+    while (targetLen < used * 2) targetLen *= 2;
+    return targetLen < buf.length ? new Float64Array(targetLen) : buf;
+  }
+
+  private shrinkScratchWithHysteresis(live: boolean, used: number, minLen: number): void {
+    const buf = live ? this.liveScratchValues : this.scratchValues;
+    if (buf.length <= 16_384 || used * 4 >= buf.length) {
+      if (live) this.liveScratchLowFrames = 0;
+      else this.scratchLowFrames = 0;
+      return;
+    }
+    const low = (live ? this.liveScratchLowFrames : this.scratchLowFrames) + 1;
+    if (low < 60) {
+      if (live) this.liveScratchLowFrames = low;
+      else this.scratchLowFrames = low;
+      return;
+    }
+    if (live) {
+      this.liveScratchValues = this.shrinkScratchBuffer(this.liveScratchValues, used, minLen);
+      this.liveScratchLowFrames = 0;
+    } else {
+      this.scratchValues = this.shrinkScratchBuffer(this.scratchValues, used, minLen);
+      this.scratchLowFrames = 0;
+    }
+  }
+
   private pushScratchValue(value: number): void {
     if (this.scratchValueCount === this.scratchValues.length) {
       const next = new Float64Array(this.scratchValues.length * 2);
@@ -2871,16 +2905,17 @@ export class OrderbookHeatmapOverlay {
       return null;
     }
     try {
-      const visible: Array<{ x: number; yTop: number; cellHeight: number; value: number; live: boolean }> = [];
-      this.forEachVisibleCell(view, series, preamble, GPU_MAX_PREPARED_CELLS, (x, yTop, cellHeight, value, live) => {
-        visible.push({ x, yTop, cellHeight, value, live });
+      const mainWidth = Math.max(1, view.colWidth);
+      const main: HeatmapGpuCellFrame["main"] = [];
+      this.forEachVisibleCell(view, series, preamble, GPU_MAX_PREPARED_CELLS, (x, yTop, cellHeight, value) => {
+        main.push({ x, yTop, width: mainWidth, height: cellHeight, value });
       }, cellFirst, cellLast, top, height);
-      if (visible.length !== mainCount || visible.length >= GPU_MAX_PREPARED_CELLS) {
+      if (main.length !== mainCount || main.length >= GPU_MAX_PREPARED_CELLS) {
         lease.release();
         this.lastGpuPrepareRejectReason = "cell-cap";
         return null;
       }
-      const frame = this.buildGpuFrame(visible, view);
+      const frame = this.wrapGpuFrame(main, view);
       frame.preparedLease = lease;
       return frame;
     } catch (error) {
@@ -3079,16 +3114,7 @@ export class OrderbookHeatmapOverlay {
     }
   }
 
-  /** Builds the GPU instance frame from an already collected visible list. */
-  private buildGpuFrame(
-    visible: Array<{ x: number; yTop: number; cellHeight: number; value: number; live: boolean }>,
-    view: View,
-  ): HeatmapGpuCellFrame {
-    const mainWidth = Math.max(1, view.colWidth);
-    const main: HeatmapGpuCellFrame["main"] = [];
-    for (const cell of visible) {
-      main.push({ x: cell.x, yTop: cell.yTop, width: mainWidth, height: cell.cellHeight, value: cell.value });
-    }
+  private wrapGpuFrame(main: HeatmapGpuCellFrame["main"], view: View): HeatmapGpuCellFrame {
     return {
       main,
       extension: [],
@@ -3100,10 +3126,25 @@ export class OrderbookHeatmapOverlay {
       dataKey: this.dataKey,
       contentRevision: ++this.gpuFrameContentRevision,
       anchorOffsetX: view.offsetX,
+      anchorColWidth: view.colWidth,
+      panScaleX: 1,
       panOffsetX: 0,
       anchorPriceTop: view.priceTop,
       anchorPricePerPx: view.pricePerPx,
     };
+  }
+
+  /** Builds the GPU instance frame from an already collected visible list. */
+  private buildGpuFrame(
+    visible: Array<{ x: number; yTop: number; cellHeight: number; value: number; live: boolean }>,
+    view: View,
+  ): HeatmapGpuCellFrame {
+    const mainWidth = Math.max(1, view.colWidth);
+    const main: HeatmapGpuCellFrame["main"] = [];
+    for (const cell of visible) {
+      main.push({ x: cell.x, yTop: cell.yTop, width: mainWidth, height: cell.cellHeight, value: cell.value });
+    }
+    return this.wrapGpuFrame(main, view);
   }
 
   /** Returns the currently active palette identifier. */
@@ -3171,10 +3212,6 @@ export class OrderbookHeatmapOverlay {
       this.scheduleGpuMotionSettleTimer();
     }
     this.gpuMotionViewportKey = viewportKey;
-    if (colWidthChanged) {
-      this.gpuMotionWindow = null;
-      return null;
-    }
     const moving = this.gpuMotionChangedAt > Number.NEGATIVE_INFINITY
       && now - this.gpuMotionChangedAt < HEATMAP_GPU_MOTION_SETTLE_MS;
     if (!moving) {
@@ -3195,7 +3232,9 @@ export class OrderbookHeatmapOverlay {
     const scaleMode = frame.settings.scaleMode ?? "auto";
     const fixedCeiling = scaleMode === "fixed" ? (frame.settings.fixedCeiling?.[frame.settings.unit] ?? 0) : 0;
     const seriesStructRev = (series as { structureRevision?: number }).structureRevision ?? 0;
-    const baseKey = `${this.dataKey}|${frame.settings.unit}|${frame.threshold}|${scaleMode}|${fixedCeiling}|${frame.settings.contrast ?? "medium"}|${this.barsRevision}|${seriesIdentityId(series)}|${seriesStructRev}|${series.length}|${this.isReplayActive()}|${view.colWidth}|${left}|${top}|${width}|${height}|${view.priceScaleMode}`;
+    const hasNonLinearX = Boolean((view as { hasNonLinearX?: boolean }).hasNonLinearX) || Object.hasOwn(view, "xOfIndex");
+    const canScaleX = view.colWidth >= 1 && !hasNonLinearX;
+    const baseKey = `${this.dataKey}|${frame.settings.unit}|${frame.threshold}|${scaleMode}|${fixedCeiling}|${frame.settings.contrast ?? "medium"}|${this.barsRevision}|${seriesIdentityId(series)}|${seriesStructRev}|${series.length}|${this.isReplayActive()}|${canScaleX ? "w>=1" : view.colWidth}|${left}|${top}|${width}|${height}|${view.priceScaleMode}`;
     const priceHi = view.priceTop;
     const priceLo = view.priceTop - height * view.pricePerPx;
     const current = this.gpuMotionWindow;
@@ -3207,11 +3246,16 @@ export class OrderbookHeatmapOverlay {
       priceHi <= current.priceHi &&
       priceLo >= current.priceLo &&
       current.anchorPricePerPx / view.pricePerPx <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO &&
-      view.pricePerPx / current.anchorPricePerPx <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO
+      view.pricePerPx / current.anchorPricePerPx <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO &&
+      (canScaleX
+        ? current.anchorColWidth >= 1
+          && current.anchorColWidth / view.colWidth <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO
+          && view.colWidth / current.anchorColWidth <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO
+        : current.anchorColWidth === view.colWidth)
     ) {
       return current;
     }
-    if (!allowCreate) {
+    if (colWidthChanged || !allowCreate) {
       this.gpuMotionWindow = null;
       return null;
     }
@@ -3227,6 +3271,7 @@ export class OrderbookHeatmapOverlay {
       priceHi: priceHi + pxMargin * view.pricePerPx,
       priceLo: priceLo - pxMargin * view.pricePerPx,
       anchorPricePerPx: view.pricePerPx,
+      anchorColWidth: view.colWidth,
     };
     this.gpuMotionWindow = window;
     return window;
@@ -3509,6 +3554,8 @@ export class OrderbookHeatmapOverlay {
     });
     this.scratchValueCount = 0;
     this.liveScratchValueCount = 0;
+    this.shrinkScratchWithHysteresis(false, histCount, 1024);
+    this.shrinkScratchWithHysteresis(true, liveCount, 256);
     const resolved = {
       floor: rangeRes.floor,
       ceiling: rangeRes.ceiling,
@@ -3674,7 +3721,9 @@ export class OrderbookHeatmapOverlay {
       frame.threshold,
       fixedCeiling,
     );
+    const collectedCount = this.scratchValueCount;
     this.scratchValueCount = 0;
+    this.shrinkScratchWithHysteresis(false, collectedCount, 1024);
     this.visibleFloor = resolved.floor;
     this.visibleCeiling = resolved.ceiling;
     this.visibleThreshold = frame.threshold;

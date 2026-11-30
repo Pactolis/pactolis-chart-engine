@@ -333,6 +333,7 @@ export interface HeatmapColorRange {
 }
 
 let colorRangeScratch = new Float64Array(1024);
+let colorRangeScratchLowCalls = 0;
 
 /**
  * Deterministic median-of-3 + 3-way Dutch National Flag Quickselect (`< pivot`, `== pivot`, `> pivot`).
@@ -460,6 +461,7 @@ export function resolveHeatmapColorRange(input: HeatmapColorRangeInput): Heatmap
   const contrast = input.contrast ?? "medium";
   const [floorQ, ceilingQ] = HEATMAP_AUTO_PERCENTILES[contrast] ?? HEATMAP_AUTO_PERCENTILES.medium;
   const { buf, count } = compactPositiveValues(input.values, input.inPlace === true);
+  let result: HeatmapColorRange;
 
   if (hasFixedCeiling) {
     const floor = count > 0
@@ -468,31 +470,48 @@ export function resolveHeatmapColorRange(input: HeatmapColorRangeInput): Heatmap
     const ceiling = floor > 0
       ? Math.max(input.fixedCeiling!, floor * HEATMAP_MIN_CEILING_RATIO)
       : input.fixedCeiling!;
-    return { floor, ceiling };
-  }
-
-  if (count === 0) {
-    return {
+    result = { floor, ceiling };
+  } else if (count === 0) {
+    result = {
       floor: threshold,
       ceiling: threshold > 0 ? threshold * 10 : 0,
     };
-  }
-
-  if (threshold > 0) {
+  } else if (threshold > 0) {
     const pCeiling = percentileFromBuffer(buf, count, ceilingQ, 0);
-    return {
+    result = {
       floor: threshold,
       ceiling: Math.max(pCeiling, threshold * HEATMAP_MIN_CEILING_RATIO),
     };
+  } else {
+    const loFloor = Math.floor((count - 1) * floorQ);
+    const pFloor = percentileFromBuffer(buf, count, floorQ, 0);
+    const pCeiling = percentileFromBuffer(buf, count, ceilingQ, loFloor);
+    result = {
+      floor: pFloor,
+      ceiling: Math.max(pCeiling, pFloor * HEATMAP_MIN_CEILING_RATIO),
+    };
   }
 
-  const loFloor = Math.floor((count - 1) * floorQ);
-  const pFloor = percentileFromBuffer(buf, count, floorQ, 0);
-  const pCeiling = percentileFromBuffer(buf, count, ceilingQ, loFloor);
-  return {
-    floor: pFloor,
-    ceiling: Math.max(pCeiling, pFloor * HEATMAP_MIN_CEILING_RATIO),
-  };
+  if (buf === colorRangeScratch) {
+    if (colorRangeScratch.length > 16_384 && count * 4 < colorRangeScratch.length) {
+      colorRangeScratchLowCalls += 1;
+      if (colorRangeScratchLowCalls >= 60) {
+        let targetLen = 4096;
+        while (targetLen < count * 2) targetLen *= 2;
+        if (targetLen < colorRangeScratch.length) {
+          colorRangeScratch = new Float64Array(targetLen);
+        }
+        colorRangeScratchLowCalls = 0;
+      }
+    } else {
+      colorRangeScratchLowCalls = 0;
+    }
+  }
+  return result;
+}
+
+export function getColorRangeScratchCapacityForTest(): number {
+  return colorRangeScratch.length;
 }
 
 function kthOfTwoSorted(
