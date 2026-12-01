@@ -624,6 +624,7 @@ test("CE #419: whaleVsCrowd WeakMap cache never collides across different-market
 function withWhaleCrowdLocale(localeTag, fn) {
   const prev = chartLocale();
   configureChartLocale({
+    ...prev,
     locale: () => localeTag,
     translate: (key) => key,
   });
