@@ -551,7 +551,6 @@ export class OrderbookHeatmapOverlay {
 
     const parsed = parseMarket(market);
     const panelId = this.getPanelId?.();
-    const isHistoryMarket = isOrderbookHeatmapHistoryMarket(market);
     const request: LiveHeatmapTailRequest = settings?.mode === "custom"
       ? {
           market,
@@ -566,9 +565,6 @@ export class OrderbookHeatmapOverlay {
           ...(parsed.base ? { base: parsed.base } : {}),
         };
     if (settings && settings.mode !== "custom") {
-      if (!isHistoryMarket) {
-        request.source = settings.mode === "single" ? "single" : "aggregated";
-      }
       request.bucketStep = this.resolveBucketStep(settings);
       if (settings.mode !== "off" && settings.unit === "usd") {
         request.minQuantityUsd = activeOrderbookHeatmapThreshold(settings);
