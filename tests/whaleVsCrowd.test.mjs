@@ -620,3 +620,274 @@ test("CE #419: whaleVsCrowd WeakMap cache never collides across different-market
   );
   assert.equal(getWhaleCrowdNativeCacheStats().computes, 2);
 });
+
+function withWhaleCrowdLocale(localeTag, fn) {
+  const prev = chartLocale();
+  configureChartLocale({
+    locale: () => localeTag,
+    translate: (key) => key,
+  });
+  try {
+    return fn();
+  } finally {
+    configureChartLocale(prev);
+  }
+}
+
+test("CE #447: all 3 venues selected and all unavailable separates 0/3 Z from 3/3 selected", () => {
+  resetWhaleCrowdCachesForTests();
+  const series = makeSeries(T0, 24, HOUR_MS);
+  const response = {
+    status: "ready",
+    source: "browser",
+    venues: [
+      { venue: "binance", status: "unavailable", points: [] },
+      { venue: "okx", status: "unavailable", points: [] },
+      { venue: "hyperliquid", status: "unsupported", points: [] },
+    ],
+  };
+
+  configureIndicatorDataSource({
+    requestWhaleCrowdSeries: () => ({ status: "ready", data: response }),
+  });
+
+  const ctx = makeDrawContext(series, { mode: "zScore" });
+  const prepared = whaleVsCrowdIndicatorDefinition.prepareData(ctx);
+  assert.equal(prepared.status, "ok");
+
+  withWhaleCrowdLocale("en-US", () => {
+    const header = whaleVsCrowdIndicatorDefinition.getHeaderLabel({
+      settings: ctx.settings,
+      chart: ctx.chart,
+      prepared,
+    });
+    assert.ok(header.includes("0/3 Z"), `expected 0/3 Z in header: ${header}`);
+    assert.ok(header.includes("3/3 selected"), `expected 3/3 selected in header: ${header}`);
+  });
+
+  withWhaleCrowdLocale("tr-TR", () => {
+    const header = whaleVsCrowdIndicatorDefinition.getHeaderLabel({
+      settings: ctx.settings,
+      chart: ctx.chart,
+      prepared,
+    });
+    assert.ok(header.includes("0/3 Z"), `expected 0/3 Z in TR header: ${header}`);
+    assert.ok(header.includes("3/3 seçili"), `expected 3/3 seçili in TR header: ${header}`);
+  });
+});
+
+test("CE #447: warming venue does not count toward ready Z-producing venues", () => {
+  resetWhaleCrowdCachesForTests();
+  const startMs = T0 - 30 * DAY_MS;
+  const count = 30 * 24 + 24;
+  const series = makeSeries(T0, 24, HOUR_MS);
+  const readyPointsBn = buildVenuePoints({
+    startMs,
+    count,
+    stepMs: HOUR_MS,
+    resolution: "1h",
+    whaleFn: (i) => 1.4 + Math.sin(i * 0.1) * 0.25,
+    crowdFn: (i) => 1.0 + Math.cos(i * 0.08) * 0.1,
+  });
+  const readyPointsOkx = buildVenuePoints({
+    startMs,
+    count,
+    stepMs: HOUR_MS,
+    resolution: "1h",
+    whaleFn: (i) => 1.3 + Math.cos(i * 0.12) * 0.2,
+    crowdFn: (i) => 0.95 + Math.sin(i * 0.09) * 0.1,
+  });
+  const warmingPointsHl = buildVenuePoints({
+    startMs: T0 - 2 * DAY_MS,
+    count: 72,
+    stepMs: HOUR_MS,
+    resolution: "1h",
+    whaleFn: (i) => 1.2 + Math.sin(i * 0.2) * 0.1,
+    crowdFn: () => 1.0,
+  });
+
+  configureIndicatorDataSource({
+    requestWhaleCrowdSeries: () => ({
+      status: "ready",
+      data: {
+        status: "ready",
+        source: "browser",
+        venues: [
+          { venue: "binance", status: "ready", points: readyPointsBn },
+          { venue: "okx", status: "ready", points: readyPointsOkx },
+          { venue: "hyperliquid", status: "warming", points: warmingPointsHl },
+        ],
+      },
+    }),
+  });
+
+  const ctx = makeDrawContext(series, { mode: "zScore" });
+  const prepared = whaleVsCrowdIndicatorDefinition.prepareData(ctx);
+  assert.equal(prepared.status, "ok");
+
+  withWhaleCrowdLocale("en-US", () => {
+    const header = whaleVsCrowdIndicatorDefinition.getHeaderLabel({
+      settings: ctx.settings,
+      chart: ctx.chart,
+      prepared,
+    });
+    assert.ok(header.includes("2/3 Z"), `expected 2/3 Z when 1 venue warming: ${header}`);
+    assert.ok(header.includes("3/3 selected"), `expected 3/3 selected: ${header}`);
+  });
+});
+
+test("CE #447: disabled venue reports 2/2 Z and 2/3 selected across setting or series status", () => {
+  resetWhaleCrowdCachesForTests();
+  const startMs = T0 - 30 * DAY_MS;
+  const count = 30 * 24 + 24;
+  const series = makeSeries(T0, 24, HOUR_MS);
+  const readyPointsBn = buildVenuePoints({
+    startMs,
+    count,
+    stepMs: HOUR_MS,
+    resolution: "1h",
+    whaleFn: (i) => 1.4 + Math.sin(i * 0.1) * 0.25,
+    crowdFn: (i) => 1.0 + Math.cos(i * 0.08) * 0.1,
+  });
+  const readyPointsOkx = buildVenuePoints({
+    startMs,
+    count,
+    stepMs: HOUR_MS,
+    resolution: "1h",
+    whaleFn: (i) => 1.3 + Math.cos(i * 0.12) * 0.2,
+    crowdFn: (i) => 0.95 + Math.sin(i * 0.09) * 0.1,
+  });
+
+  configureIndicatorDataSource({
+    requestWhaleCrowdSeries: () => ({
+      status: "ready",
+      data: {
+        status: "ready",
+        source: "browser",
+        venues: [
+          { venue: "binance", status: "ready", points: readyPointsBn },
+          { venue: "okx", status: "ready", points: readyPointsOkx },
+          { venue: "hyperliquid", status: "disabled", points: [] },
+        ],
+      },
+    }),
+  });
+
+  for (const overrides of [
+    { mode: "zScore", venueHyperliquid: false },
+    { mode: "zScore" },
+  ]) {
+    const ctx = makeDrawContext(series, overrides);
+    const prepared = whaleVsCrowdIndicatorDefinition.prepareData(ctx);
+    assert.equal(prepared.status, "ok");
+    withWhaleCrowdLocale("en-US", () => {
+      const header = whaleVsCrowdIndicatorDefinition.getHeaderLabel({
+        settings: ctx.settings,
+        chart: ctx.chart,
+        prepared,
+      });
+      assert.ok(header.includes("2/2 Z"), `expected 2/2 Z with HL disabled: ${header}`);
+      assert.ok(header.includes("2/3 selected"), `expected 2/3 selected with HL disabled: ${header}`);
+    });
+  }
+});
+
+test("CE #447: all 3 ready venues produce 3/3 Z and 3/3 selected", () => {
+  resetWhaleCrowdCachesForTests();
+  const startMs = T0 - 30 * DAY_MS;
+  const count = 30 * 24 + 24;
+  const series = makeSeries(T0, 24, HOUR_MS);
+  const mkPoints = (offset) => buildVenuePoints({
+    startMs,
+    count,
+    stepMs: HOUR_MS,
+    resolution: "1h",
+    whaleFn: (i) => 1.3 + offset + Math.sin(i * 0.11) * 0.2,
+    crowdFn: (i) => 0.95 + Math.cos(i * 0.07) * 0.1,
+  });
+
+  configureIndicatorDataSource({
+    requestWhaleCrowdSeries: () => ({
+      status: "ready",
+      data: {
+        status: "ready",
+        source: "backend",
+        venues: [
+          { venue: "binance", status: "ready", points: mkPoints(0.1) },
+          { venue: "okx", status: "ready", points: mkPoints(0.2) },
+          { venue: "hyperliquid", status: "ready", points: mkPoints(0.3) },
+        ],
+      },
+    }),
+  });
+
+  const ctx = makeDrawContext(series, { mode: "zScore" });
+  const prepared = whaleVsCrowdIndicatorDefinition.prepareData(ctx);
+  assert.equal(prepared.status, "ok");
+
+  withWhaleCrowdLocale("en-US", () => {
+    const header = whaleVsCrowdIndicatorDefinition.getHeaderLabel({
+      settings: ctx.settings,
+      chart: ctx.chart,
+      prepared,
+    });
+    assert.ok(header.includes("3/3 Z"), `expected 3/3 Z: ${header}`);
+    assert.ok(header.includes("3/3 selected"), `expected 3/3 selected: ${header}`);
+  });
+});
+
+test("CE #447: venue with historical Z whose last sample is stale is excluded from ready Z and flagged", () => {
+  resetWhaleCrowdCachesForTests();
+  const startMs = T0 - 30 * DAY_MS;
+  const fullCount = 30 * 24 + 48;
+  const staleCount = 30 * 24 + 12; // OKX stopped 36h before chart end
+  const series = makeSeries(T0, 48, HOUR_MS);
+  const mkPoints = (cnt, offset) => buildVenuePoints({
+    startMs,
+    count: cnt,
+    stepMs: HOUR_MS,
+    resolution: "1h",
+    whaleFn: (i) => 1.3 + offset + Math.sin(i * 0.11) * 0.2,
+    crowdFn: (i) => 0.95 + Math.cos(i * 0.07) * 0.1,
+  });
+
+  configureIndicatorDataSource({
+    requestWhaleCrowdSeries: () => ({
+      status: "ready",
+      data: {
+        status: "ready",
+        source: "browser",
+        venues: [
+          { venue: "binance", status: "ready", points: mkPoints(fullCount, 0.1) },
+          { venue: "okx", status: "ready", points: mkPoints(staleCount, 0.2) },
+          { venue: "hyperliquid", status: "ready", points: mkPoints(fullCount, 0.3) },
+        ],
+      },
+    }),
+  });
+
+  const ctx = makeDrawContext(series, { mode: "zScore" });
+  withWhaleCrowdLocale("en-US", () => {
+    const prepared = whaleVsCrowdIndicatorDefinition.prepareData(ctx);
+    assert.equal(prepared.status, "ok");
+    assert.equal(prepared.meta.venues.okx.status, "stale");
+    assert.equal(prepared.meta.venues.okx.isStale, true);
+    assert.ok(
+      prepared.meta.badges.some((b) => b.venue === "okx" && b.kind === "stale"),
+      "expected stale badge for OKX",
+    );
+
+    const header = whaleVsCrowdIndicatorDefinition.getHeaderLabel({
+      settings: ctx.settings,
+      chart: ctx.chart,
+      prepared,
+    });
+    assert.ok(header.includes("2/3 Z"), `stale OKX must be excluded from 2/3 Z: ${header}`);
+    assert.ok(header.includes("3/3 selected"), `expected 3/3 selected: ${header}`);
+    assert.ok(header.includes("stale:OKX"), `expected stale:OKX flag in header: ${header}`);
+
+    const readout = whaleVsCrowdIndicatorDefinition.getReadout(ctx, prepared, null);
+    const okxItem = readout?.items.find((item) => item.label === "OKX");
+    assert.ok(okxItem?.value.includes("(stale)"), `expected stale tag in OKX readout: ${okxItem?.value}`);
+  });
+});
