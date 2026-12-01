@@ -166,4 +166,56 @@ test("renders browser-sourced heatmap for ETH and small-price altcoin without RE
     sourceLabel: "since app opened",
   });
   expect(heatmapRestRequests).toBe(0);
+
+  // 3) Coarse 15m ETHUSDT with relative bucketStep=0, zero threshold, and unaligned live tail bar
+  await openHarness(page, "?chart=BINANCE_FUTURES:ethusdt&timeframe=15m&priceStep=0.1&priceStepResolved=1");
+  await expect(hook).toHaveCount(1);
+  await expect(hook).toHaveAttribute("data-history-loading", "false");
+  const eth15mPanelId = await hook.getAttribute("data-panel-id");
+  if (!eth15mPanelId) throw new Error("Missing panel id for ETH 15m");
+
+  const eth15mResult = await page.evaluate(async (id) => {
+    const harness = await import("/harness/chart.ts");
+    const r = harness.getChartRuntime(id) as unknown as {
+      pipeline: { series: { length: number; timeOfIndex(i: number): number } };
+      heatmapGpuFrame: { main?: unknown[] } | null;
+      getDiagnostics(): { heatmapRaster?: { lastPaintedCells?: number } | null };
+      invalidate(): void;
+      invalidateOrderbookHeatmapLiveTail(event: unknown): void;
+      getOrderbookHeatmapStatus(): unknown;
+      whenOrderbookHeatmapReady?: () => Promise<void>;
+      session: { captureCompositePng(): Promise<{ blob: Blob }> };
+    };
+    harness.updateOrderbookHeatmapSettings({
+      unit: "usd",
+      bucketStep: 0,
+      bucketStepMultiplier: 1,
+      single: { usd: 0, btc: 0 },
+    });
+    harness.setOrderbookHeatmapModeFor("BINANCE_FUTURES:ethusdt", "single");
+    await r.whenOrderbookHeatmapReady?.();
+    r.invalidate();
+    await r.session.captureCompositePng();
+    const lastTime = r.pipeline.series.timeOfIndex(r.pipeline.series.length - 1);
+    r.invalidateOrderbookHeatmapLiveTail({
+      market: "BINANCE_FUTURES:ethusdt",
+      bars: [{ t: lastTime + 17_500, cells: [[3000, 250_000, 150_000], [3000.6, 120_000, 80_000]] }],
+    });
+    await r.session.captureCompositePng();
+    const diag = r.getDiagnostics();
+    return {
+      status: r.getOrderbookHeatmapStatus(),
+      rasterPaintedCells: diag.heatmapRaster?.lastPaintedCells ?? 0,
+      gpuMainCount: r.heatmapGpuFrame?.main?.length ?? 0,
+    };
+  }, eth15mPanelId);
+
+  expect(eth15mResult.status).toMatchObject({
+    state: "ready",
+    hasBars: true,
+    sourceKind: "browser",
+    sourceLabel: "since app opened",
+  });
+  expect(eth15mResult.rasterPaintedCells + eth15mResult.gpuMainCount).toBeGreaterThan(0);
+  expect(heatmapRestRequests).toBe(0);
 });

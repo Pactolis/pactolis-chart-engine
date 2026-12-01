@@ -314,3 +314,134 @@ test("numeric bucketStep works in cache keys across fractional altcoin steps", a
     }
   });
 });
+
+test("FE#1146: non-BTC coarse 15m tier accepts unaligned live tail, recalculates bucketStepMultiplier, and emits ready status", async () => {
+  await withLocale("en-US", async () => {
+    const tf15m = 15 * 60_000;
+    const series = new FootprintSeries({ intervalMs: tf15m, priceStep: 0.1 });
+    series.loadBars([{
+      startTime: tf15m,
+      open: 2998,
+      high: 3005,
+      low: 2995,
+      close: 3000,
+      volume: 20,
+      delta: 0,
+      count: 1,
+      cells: new Map(),
+      hasRef: true,
+    }]);
+
+    let multiplier = 1;
+    let mode = "single";
+    let customSources = [];
+    const listeners = new Set();
+    let prevSource = null;
+    try { prevSource = orderbookHeatmapSettingsSource(); } catch {}
+    configureOrderbookHeatmapSettingsSource({
+      settingsFor: () => ({
+        mode,
+        customSources,
+        unit: "usd",
+        bucketStep: 0,
+        bucketStepMultiplier: multiplier,
+        single: { usd: 0, btc: 0 },
+        aggregated: { usd: 0, btc: 0 },
+        custom: { usd: 0, btc: 0 },
+      }),
+      onChange(cb) {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    });
+
+    try {
+      let fetchCount = 0;
+      const subSteps = [];
+      let fillRectCalls = 0;
+      const ctx = {
+        ...mockCtx,
+        fillRect() {
+          fillRectCalls++;
+        },
+      };
+      const view = makeTestView(800);
+      view.colWidth = 20;
+      view.offsetX = 0;
+      view.priceTop = 3010;
+      view.pricePerPx = 0.05;
+
+      const overlay = new OrderbookHeatmapOverlay({
+        fetch: async () => {
+          fetchCount++;
+          throw new Error("REST fetch must not be called for non-BTC");
+        },
+        invalidate: () => {},
+        getMarket: () => "BINANCE_FUTURES:ethusdt",
+        subscribeLiveTail: (_listener, req) => {
+          subSteps.push(req?.bucketStep);
+          return () => {};
+        },
+      });
+      const statusEvents = [];
+      const unsubStatus = overlay.subscribeStatus((status) => statusEvents.push(status));
+
+      try {
+        // 1) Initial 15m draw computes relative step (0.6) and syncs subscription step
+        overlay.draw(ctx, view, series, [0, 0]);
+        assert.equal(fetchCount, 0);
+        assert.equal(subSteps[subSteps.length - 1], 0.6);
+
+        // Unaligned browser bar within 15m candle snaps to candle slot and draws
+        overlay.applyLiveTailBars([{
+          t: tf15m + 42_317,
+          cells: [[3000.0, 100_000, 50_000], [3000.6, 80_000, 20_000]],
+        }]);
+        assert.equal(overlay.cachedBarsCount(), 1);
+        assert.equal(overlay.getStatus().state, "ready");
+        assert.equal(overlay.getStatus().hasBars, true);
+        assert.ok(statusEvents.some((s) => s.state === "ready" && s.hasBars === true));
+
+        overlay.draw(ctx, view, series, [0, 0]);
+        assert.ok(fillRectCalls > 0, "15m browser heatmap must paint cells");
+
+        // 2) Live bucketStepMultiplier 1x -> 4x updates resolved step (0.6 -> 2.4) & re-buckets
+        multiplier = 4;
+        for (const cb of listeners) cb();
+        overlay.draw(ctx, view, series, [0, 0]);
+        assert.equal(overlay.currentDataKey().endsWith("|2.4"), true, `expected |2.4 in ${overlay.currentDataKey()}`);
+        assert.equal(subSteps[subSteps.length - 1], 2.4);
+        assert.equal(overlay.cachedBarsCount(), 1);
+
+        // 3) Non-BTC custom mode with canonicalBars on 15m tier projects with resolved step (2.4)
+        mode = "custom";
+        customSources = ["bybit:usd_perp"];
+        multiplier = 1;
+        statusEvents.length = 0;
+        for (const cb of listeners) cb();
+        overlay.draw(ctx, view, series, [0, 0]);
+        const beforeCustomFills = fillRectCalls;
+        overlay.invalidateLiveTail({
+          market: "BINANCE_FUTURES:ethusdt",
+          canonicalBars: [{
+            t: tf15m + 15_000,
+            sources: ["binance:usd_perp", "bybit:usd_perp"],
+            cells: [
+              [3000.0, [[0, 10_000, 10_000], [1, 50_000, 25_000]]],
+              [3000.6, [[1, 30_000, 10_000]]],
+            ],
+          }],
+        });
+        assert.equal(overlay.cachedBarsCount(), 1);
+        assert.ok(statusEvents.some((s) => s.state === "ready" && s.hasBars === true && s.sourceKind === "browser"));
+        overlay.draw(ctx, view, series, [0, 0]);
+        assert.ok(fillRectCalls > beforeCustomFills, "15m custom canonical browser heatmap must paint cells");
+      } finally {
+        unsubStatus();
+        overlay.dispose();
+      }
+    } finally {
+      if (prevSource) configureOrderbookHeatmapSettingsSource(prevSource);
+    }
+  });
+});
