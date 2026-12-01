@@ -49,6 +49,22 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Balina/Kalabalık veri kaynağı desteklenmiyor",
     en: "Whale vs Crowd data source unsupported",
   },
+  "indicator.whaleVsCrowd.selected": {
+    tr: "seçili",
+    en: "selected",
+  },
+  "indicator.whaleVsCrowd.active": {
+    tr: "aktif",
+    en: "active",
+  },
+  "indicator.whaleVsCrowd.staleBadge": {
+    tr: "{venue}: son veri eski",
+    en: "{venue}: stale",
+  },
+  "indicator.whaleVsCrowd.staleShort": {
+    tr: "eski",
+    en: "stale",
+  },
   "orderbook.heatmap.browserLiveSource": {
     tr: "uygulama açıldığından beri",
     en: "since app opened",
