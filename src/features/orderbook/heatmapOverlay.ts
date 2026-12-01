@@ -558,7 +558,7 @@ export class OrderbookHeatmapOverlay {
           ...(panelId ? { panelId } : {}),
           ...(parsed.base ? { base: parsed.base } : {}),
           source: "canonical",
-          bucketStep: isHistoryMarket ? 25 : this.resolveBucketStep(settings),
+          bucketStep: 25,
         }
       : {
           market,
@@ -566,7 +566,9 @@ export class OrderbookHeatmapOverlay {
           ...(parsed.base ? { base: parsed.base } : {}),
         };
     if (settings && settings.mode !== "custom") {
-      request.source = settings.mode === "single" ? "single" : "aggregated";
+      if (!isHistoryMarket) {
+        request.source = settings.mode === "single" ? "single" : "aggregated";
+      }
       request.bucketStep = this.resolveBucketStep(settings);
       if (settings.mode !== "off" && settings.unit === "usd") {
         request.minQuantityUsd = activeOrderbookHeatmapThreshold(settings);
