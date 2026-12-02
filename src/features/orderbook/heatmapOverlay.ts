@@ -426,6 +426,7 @@ export class OrderbookHeatmapOverlay {
   private explicitVisible = true;
   private needsRedrawOnVisible = false;
   private rasterCacheDisabledForTest = false;
+  private subpixelImageDataDisabledForTest = false;
   private lastGpuPrepareRejectReason: "cell-cap" | "budget-exceeded" | null = null;
   private pointerDragging = false;
   private lastRasterViewportKey = "";
@@ -1352,6 +1353,9 @@ export class OrderbookHeatmapOverlay {
     if (this.scratchValues.length > 65_536) {
       this.scratchValues = new Float64Array(1024);
     }
+    this.subpixelColMaxVal = null;
+    this.subpixelColEndY = null;
+    this.subpixelColActiveYs = null;
     this.reset("");
     this.statusListeners.clear();
   }
@@ -1765,6 +1769,11 @@ export class OrderbookHeatmapOverlay {
     }
   }
 
+  /** Test-only seam: disables ImageData column aggregation for colWidth < 0.5 to benchmark legacy fillRect. */
+  setSubpixelImageDataDisabledForTest(disabled: boolean): void {
+    this.subpixelImageDataDisabledForTest = disabled;
+  }
+
   /** Suppresses hover fetches while the pointer is actively dragging the chart. */
   setPointerDragging(active: boolean): void {
     this.pointerDragging = active;
@@ -2091,7 +2100,7 @@ export class OrderbookHeatmapOverlay {
           !viewportMoving
           || (
             offCtx !== null
-            && view.colWidth >= 1
+            && (view.colWidth >= 1 || (view.colWidth < 0.5 && !this.subpixelImageDataDisabledForTest))
             && transform.b === 0
             && transform.c === 0
             && transform.a > 0
@@ -3002,11 +3011,14 @@ export class OrderbookHeatmapOverlay {
     let clipPxBottom = 0;
     let dirtyW = 0;
     let dirtyH = 0;
-    // Narrow overlapping columns (colWidth < 1, where drawWidth = 1 > colWidth) fall back
-    // to fillRect to preserve exact Skia 8-bit premultiplied multi-layer coverage parity.
+    // Standard columns (colWidth >= 1) use per-cell ImageData rasterization; dense subpixel
+    // zoom-outs (colWidth < 0.5) use column-first bucket max aggregation via ImageData;
+    // moderate overlapping subpixel columns (0.5 <= colWidth < 1) fall back to fillRect to
+    // preserve exact Skia 8-bit premultiplied multi-layer coverage parity.
+    const useSubpixelImageData = colWidth < 0.5 && !this.subpixelImageDataDisabledForTest;
     if (
       imageDataTransform &&
-      colWidth >= 1 &&
+      (colWidth >= 1 || useSubpixelImageData) &&
       imageDataTransform.b === 0 &&
       imageDataTransform.c === 0 &&
       imageDataTransform.a > 0 &&
@@ -3063,6 +3075,61 @@ export class OrderbookHeatmapOverlay {
 
     const packedLut = u32 ? getHeatmapPackedRgbaLut(1, this.visibleOpacity, palette) : null;
     const mainLut = u32 ? null : getHeatmapColorLut(1, this.visibleOpacity, palette);
+    const useColumnBucket = Boolean(u32 && packedLut && useSubpixelImageData);
+
+    let colMaxVal: Float64Array | null = null;
+    let colEndY: Int32Array | null = null;
+    let colActiveYs: Int32Array | null = null;
+    let colActiveCount = 0;
+    let curPx = -1;
+    let curPxEnd = -1;
+    if (useColumnBucket) {
+      const scratch = this.ensureSubpixelScratchBuffers(canvasH);
+      colMaxVal = scratch.colMaxVal;
+      colEndY = scratch.colEndY;
+      colActiveYs = scratch.colActiveYs;
+      colMaxVal.fill(-1, clipPxTop, clipPxBottom);
+    }
+
+    const flushColumn = (): void => {
+      if (colActiveCount === 0 || curPx < 0 || !u32 || !packedLut || !colMaxVal || !colEndY || !colActiveYs) {
+        colActiveCount = 0;
+        return;
+      }
+      const pxStart = curPx;
+      const pxEnd = curPxEnd;
+      for (let i = 0; i < colActiveCount; i++) {
+        const iy0 = colActiveYs[i];
+        const val = colMaxVal[iy0];
+        colMaxVal[iy0] = -1;
+        if (val < 0) continue;
+        let k = 0;
+        if (val > 0) {
+          if (hasPositiveFloor) {
+            if (logSpan > 0) {
+              const ratio = Math.log10(val / floor) / logSpan;
+              k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
+            }
+          } else if (ceiling > 0) {
+            const ratio = Math.log10(1 + (val / ceiling) * 100) / log10_101;
+            k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
+          } else {
+            const ratio = Math.log10(1 + val) / 8;
+            k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
+          }
+        }
+        const srcPacked = packedLut[Math.round(k * 1000)];
+        if (srcPacked === 0) continue;
+        const iy1 = colEndY[iy0];
+        for (let py = iy0; py < iy1; py++) {
+          const rowOffset = py * canvasW;
+          for (let px = pxStart; px < pxEnd; px++) {
+            u32[rowOffset + px] = srcPacked;
+          }
+        }
+      }
+      colActiveCount = 0;
+    };
 
     if (!u32) {
       targetCtx.save();
@@ -3076,56 +3143,90 @@ export class OrderbookHeatmapOverlay {
       frame,
       null,
       (x, yTop, cellHeight, value) => {
-        let k = 0;
-        if (value > 0) {
-          if (hasPositiveFloor) {
-            if (logSpan > 0) {
-              const ratio = Math.log10(value / floor) / logSpan;
+        if (useColumnBucket && colMaxVal && colEndY && colActiveYs) {
+          const px0 = x * ta + te;
+          const px1 = (x + drawWidth) * ta + te;
+          const py0 = yTop * td + tf;
+          const py1 = (yTop + cellHeight) * td + tf;
+          let ix0 = Math.round(px0);
+          let ix1 = Math.round(px1);
+          if (ix1 <= ix0 && px1 > px0) ix1 = ix0 + 1;
+          if (ix0 < clipPxLeft) ix0 = clipPxLeft;
+          if (ix1 > clipPxRight) ix1 = clipPxRight;
+          let iy0 = Math.round(py0);
+          let iy1 = Math.round(py1);
+          if (iy1 <= iy0 && py1 > py0) iy1 = iy0 + 1;
+          if (iy0 < clipPxTop) iy0 = clipPxTop;
+          if (iy1 > clipPxBottom) iy1 = clipPxBottom;
+          if (ix1 > ix0 && iy1 > iy0) {
+            if (ix0 !== curPx) {
+              if (colActiveCount > 0) flushColumn();
+              curPx = ix0;
+              curPxEnd = ix1;
+            } else if (ix1 > curPxEnd) {
+              curPxEnd = ix1;
+            }
+            if (colMaxVal[iy0] < 0) {
+              colActiveYs[colActiveCount++] = iy0;
+              colMaxVal[iy0] = value;
+              colEndY[iy0] = iy1;
+            } else {
+              if (value > colMaxVal[iy0]) colMaxVal[iy0] = value;
+              if (iy1 > colEndY[iy0]) colEndY[iy0] = iy1;
+            }
+          }
+        } else {
+          let k = 0;
+          if (value > 0) {
+            if (hasPositiveFloor) {
+              if (logSpan > 0) {
+                const ratio = Math.log10(value / floor) / logSpan;
+                k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
+              }
+            } else if (ceiling > 0) {
+              const ratio = Math.log10(1 + (value / ceiling) * 100) / log10_101;
+              k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
+            } else {
+              const ratio = Math.log10(1 + value) / 8;
               k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
             }
-          } else if (ceiling > 0) {
-            const ratio = Math.log10(1 + (value / ceiling) * 100) / log10_101;
-            k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
-          } else {
-            const ratio = Math.log10(1 + value) / 8;
-            k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
           }
-        }
-        const q = Math.round(k * 1000);
-        if (u32 && packedLut) {
-          const srcPacked = packedLut[q];
-          if (srcPacked !== 0) {
-            const px0 = x * ta + te;
-            const px1 = (x + drawWidth) * ta + te;
-            const py0 = yTop * td + tf;
-            const py1 = (yTop + cellHeight) * td + tf;
-            let ix0 = Math.round(px0);
-            let ix1 = Math.round(px1);
-            let iy0 = Math.round(py0);
-            let iy1 = Math.round(py1);
-            if (ix1 <= ix0 && px1 > px0) ix1 = ix0 + 1;
-            if (iy1 <= iy0 && py1 > py0) iy1 = iy0 + 1;
-            if (ix0 < clipPxLeft) ix0 = clipPxLeft;
-            if (ix1 > clipPxRight) ix1 = clipPxRight;
-            if (iy0 < clipPxTop) iy0 = clipPxTop;
-            if (iy1 > clipPxBottom) iy1 = clipPxBottom;
-            for (let py = iy0; py < iy1; py++) {
-              const rowOffset = py * canvasW;
-              for (let px = ix0; px < ix1; px++) {
-                const idx = rowOffset + px;
-                const dstPacked = u32[idx];
-                u32[idx] = dstPacked === 0 ? srcPacked : blendPackedRgbaOver(dstPacked, srcPacked);
+          const q = Math.round(k * 1000);
+          if (u32 && packedLut) {
+            const srcPacked = packedLut[q];
+            if (srcPacked !== 0) {
+              const px0 = x * ta + te;
+              const px1 = (x + drawWidth) * ta + te;
+              const py0 = yTop * td + tf;
+              const py1 = (yTop + cellHeight) * td + tf;
+              let ix0 = Math.round(px0);
+              let ix1 = Math.round(px1);
+              let iy0 = Math.round(py0);
+              let iy1 = Math.round(py1);
+              if (ix1 <= ix0 && px1 > px0) ix1 = ix0 + 1;
+              if (iy1 <= iy0 && py1 > py0) iy1 = iy0 + 1;
+              if (ix0 < clipPxLeft) ix0 = clipPxLeft;
+              if (ix1 > clipPxRight) ix1 = clipPxRight;
+              if (iy0 < clipPxTop) iy0 = clipPxTop;
+              if (iy1 > clipPxBottom) iy1 = clipPxBottom;
+              for (let py = iy0; py < iy1; py++) {
+                const rowOffset = py * canvasW;
+                for (let px = ix0; px < ix1; px++) {
+                  const idx = rowOffset + px;
+                  const dstPacked = u32[idx];
+                  u32[idx] = dstPacked === 0 ? srcPacked : blendPackedRgbaOver(dstPacked, srcPacked);
+                }
               }
             }
+          } else if (mainLut) {
+            const mainColor = mainLut[q];
+            if (mainColor !== lastFillStyle) {
+              targetCtx.fillStyle = mainColor;
+              lastFillStyle = mainColor;
+            }
+            targetCtx.fillRect(x, yTop, drawWidth, cellHeight);
+            fillRectCalls++;
           }
-        } else if (mainLut) {
-          const mainColor = mainLut[q];
-          if (mainColor !== lastFillStyle) {
-            targetCtx.fillStyle = mainColor;
-            lastFillStyle = mainColor;
-          }
-          targetCtx.fillRect(x, yTop, drawWidth, cellHeight);
-          fillRectCalls++;
         }
         if (outBounds) {
           const cx0 = Math.max(clipLeft, x);
@@ -3146,6 +3247,9 @@ export class OrderbookHeatmapOverlay {
       clipTop,
       clipHeight,
     );
+    if (useColumnBucket && colActiveCount > 0) {
+      flushColumn();
+    }
     this.rasterStats.lastPaintedCells = paintedCount;
     this.rasterStats.lastFillRectCalls = fillRectCalls;
     this.rasterStats.totalPaintedCells += paintedCount;
@@ -4269,6 +4373,26 @@ export class OrderbookHeatmapOverlay {
   private rasterCacheBlitBounds: { x: number; y: number; w: number; h: number } | null = null;
   private rasterImageData: ImageData | null = null;
   private rasterImageDataU32: Uint32Array | null = null;
+  private subpixelColMaxVal: Float64Array | null = null;
+  private subpixelColEndY: Int32Array | null = null;
+  private subpixelColActiveYs: Int32Array | null = null;
+
+  private ensureSubpixelScratchBuffers(canvasH: number): {
+    colMaxVal: Float64Array;
+    colEndY: Int32Array;
+    colActiveYs: Int32Array;
+  } {
+    if (!this.subpixelColMaxVal || this.subpixelColMaxVal.length < canvasH) {
+      this.subpixelColMaxVal = new Float64Array(canvasH);
+      this.subpixelColEndY = new Int32Array(canvasH);
+      this.subpixelColActiveYs = new Int32Array(canvasH);
+    }
+    return {
+      colMaxVal: this.subpixelColMaxVal,
+      colEndY: this.subpixelColEndY!,
+      colActiveYs: this.subpixelColActiveYs!,
+    };
+  }
 
   private frameCacheKey(
     view: View,
