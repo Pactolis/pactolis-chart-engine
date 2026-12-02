@@ -206,6 +206,7 @@ export function computeBarOiDeltas(
   intervalMs: number,
   response: OpenInterestSeriesResponse,
   selectedVenues: readonly OpenInterestVenue[],
+  contextBars?: readonly FootprintBar[],
 ): OiDeltaComputationResult {
   const resolution = response.resolution || "";
   const resolutionMs = parseOiResolutionMs(resolution, intervalMs);
@@ -234,6 +235,26 @@ export function computeBarOiDeltas(
         if (delta !== null) coveredBarCount += 1;
       }
     } else {
+      let contextSlotTotals: Map<number, { volume: number; count: number }> | null = null;
+      if (contextBars && contextBars.length > 0) {
+        const rangeSlotStart = bucketStart(bars[0].startTime, resolutionMs);
+        const rangeSlotEnd = bucketEnd(bars[bars.length - 1].startTime, resolutionMs);
+        contextSlotTotals = new Map();
+        for (let k = 0; k < contextBars.length; k += 1) {
+          const cb = contextBars[k];
+          if (cb.startTime < rangeSlotStart || cb.startTime >= rangeSlotEnd) continue;
+          const cbSlot = bucketStart(cb.startTime, resolutionMs);
+          let entry = contextSlotTotals.get(cbSlot);
+          if (!entry) {
+            entry = { volume: 0, count: 0 };
+            contextSlotTotals.set(cbSlot, entry);
+          }
+          entry.count += 1;
+          const v = cb.volume;
+          if (typeof v === "number" && Number.isFinite(v) && v > 0) entry.volume += v;
+        }
+      }
+
       let i = 0;
       while (i < bars.length) {
         const slotStart = bucketStart(bars[i].startTime, resolutionMs);
@@ -246,19 +267,22 @@ export function computeBarOiDeltas(
         if (slotDelta !== null) {
           const count = j - i;
           coveredBarCount += count;
-          let totalSlotVol = 0;
+          let visibleSlotVol = 0;
           for (let k = i; k < j; k += 1) {
             const v = bars[k].volume;
-            if (typeof v === "number" && Number.isFinite(v) && v > 0) totalSlotVol += v;
+            if (typeof v === "number" && Number.isFinite(v) && v > 0) visibleSlotVol += v;
           }
-          if (totalSlotVol > 0) {
+          const ctxSlot = contextSlotTotals?.get(slotStart);
+          const denomVol = ctxSlot && ctxSlot.volume > visibleSlotVol ? ctxSlot.volume : visibleSlotVol;
+          const denomCount = ctxSlot && ctxSlot.count > count ? ctxSlot.count : count;
+          if (denomVol > 0) {
             for (let k = i; k < j; k += 1) {
               const v = bars[k].volume;
               const weight = typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
-              barDeltas[k] = slotDelta * (weight / totalSlotVol);
+              barDeltas[k] = slotDelta * (weight / denomVol);
             }
           } else {
-            const equalShare = slotDelta / count;
+            const equalShare = slotDelta / denomCount;
             for (let k = i; k < j; k += 1) {
               barDeltas[k] = equalShare;
             }
@@ -285,19 +309,60 @@ export function computeBarOiDeltas(
   };
 }
 
-export function buildOiRevisionKey(
+const hashF64 = new Float64Array(1);
+const hashU32 = new Uint32Array(hashF64.buffer);
+
+function mixU32(h: number, x: number): number {
+  let v = (h ^ (x >>> 0)) >>> 0;
+  v = Math.imul(v ^ (v >>> 16), 0x85ebca6b) >>> 0;
+  v = Math.imul(v ^ (v >>> 13), 0xc2b2ae35) >>> 0;
+  return (v ^ (v >>> 16)) >>> 0;
+}
+
+function mixNumber(state: [number, number], val: number): void {
+  if (!Number.isFinite(val)) {
+    state[0] = mixU32(state[0], 0x7ff80000);
+    state[1] = mixU32(state[1], 0xdeadbeef);
+    return;
+  }
+  hashF64[0] = val === 0 ? 0 : val;
+  state[0] = mixU32(state[0], hashU32[0]);
+  state[0] = mixU32(state[0], hashU32[1]);
+  state[1] = mixU32(state[1], hashU32[1] ^ 0x9e3779b9);
+  state[1] = mixU32(state[1], hashU32[0] ^ 0x517cc1b7);
+}
+
+function hashGapList(state: [number, number], gaps: readonly OpenInterestGap[] | undefined): number {
+  const len = gaps?.length ?? 0;
+  mixNumber(state, len);
+  if (gaps) {
+    for (let i = 0; i < gaps.length; i += 1) {
+      mixNumber(state, gaps[i].from);
+      mixNumber(state, gaps[i].to);
+    }
+  }
+  return len;
+}
+
+export function buildOiSeriesRevisionKey(
   response: OpenInterestSeriesResponse,
   selectedVenues: readonly OpenInterestVenue[],
-  oiDeltaDisplay: OiDeltaDisplay,
 ): string {
   const selectedSet = new Set(selectedVenues);
+  const respState: [number, number] = [0x811c9dc5, 0x243f6a88];
+  const respGapLen = hashGapList(respState, response.gaps);
   const venueTokens: string[] = [];
   for (const v of response.venues) {
     if (!selectedSet.has(v.venue)) continue;
-    const firstPt = v.points[0];
-    const lastPt = v.points[v.points.length - 1];
+    const h: [number, number] = [0x811c9dc5, 0x9e3779b9];
+    for (let i = 0; i < v.points.length; i += 1) {
+      const pt = v.points[i];
+      mixNumber(h, pt.time);
+      mixNumber(h, pt.value);
+    }
+    const vGapLen = hashGapList(h, v.gaps);
     venueTokens.push(
-      `${v.venue}:${v.points.length}:${firstPt?.time ?? ""}:${lastPt?.time ?? ""}:${lastPt?.value ?? ""}:${v.gaps?.length ?? 0}:${v.recordingStartedAt ?? ""}:${v.historyStartedAt ?? ""}`,
+      `${v.venue}:${v.points.length}:${vGapLen}:${h[0].toString(36)}_${h[1].toString(36)}:${v.source ?? ""}:${v.recordingStartedAt ?? ""}:${v.historyStartedAt ?? ""}`,
     );
   }
   return [
@@ -306,11 +371,18 @@ export function buildOiRevisionKey(
     response.source ?? "",
     response.recordingStartedAt ?? "",
     response.historyStartedAt ?? "",
-    response.gaps?.length ?? 0,
+    `${respGapLen}:${respState[0].toString(36)}_${respState[1].toString(36)}`,
     selectedVenues.join(","),
-    oiDeltaDisplay,
     venueTokens.join(";"),
   ].join("#");
+}
+
+export function buildOiRevisionKey(
+  response: OpenInterestSeriesResponse,
+  selectedVenues: readonly OpenInterestVenue[],
+  oiDeltaDisplay: OiDeltaDisplay,
+): string {
+  return `${oiDeltaDisplay}#${buildOiSeriesRevisionKey(response, selectedVenues)}`;
 }
 
 function formatResolutionLabel(resolution: string, isTurkish: boolean): string {

@@ -34,6 +34,7 @@ import {
 } from "../render/indicatorPaneUi.js";
 import { createIndicatorScale, indicatorDisplayRange, indicatorDisplayScaleMode } from "../scale/indicatorScale.js";
 import { uiColor, indicatorWarningMessageColor, openInterestLineColorDefault } from "../../../core/ui/seriesPalette.js";
+import { buildOiSeriesRevisionKey, parseOiResolutionMs } from "./oiDeltaProfile.js";
 import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
 
 export type CrossExchangeOpenInterestMode = "openInterestUsd" | "openInterestDeltaUsd";
@@ -84,11 +85,16 @@ export type ChartOpenInterestPoint = {
   candleEnd: number;
   time: number;
   openInterestUsd: number;
-  openInterestDeltaUsd: number;
+  openInterestDeltaUsd: number | null;
   openInterestBase: number;
-  openInterestDeltaBase: number;
+  openInterestDeltaBase: number | null;
   value: number;
   hasData: boolean;
+  hasDelta: boolean;
+  overlapVenueCount: number;
+  stale: boolean;
+  staleVenueCount: number;
+  maxSampleAgeMs: number;
 };
 
 export type OpenInterestVenueMeta = {
@@ -110,6 +116,11 @@ type CrossExchangeOpenInterestMeta = Record<string, unknown> & {
   activeVenueCount: number;
   selectedVenueCount: number;
   hasInstantOnlyVenue: boolean;
+  stalePointCount?: number;
+  hasStaleData?: boolean;
+  maxSampleAgeMs?: number;
+  latestSampleAgeMs?: number | null;
+  resolutionMs?: number;
 };
 
 type CrossExchangeOpenInterestData = IndicatorPreparedData<ChartOpenInterestPoint, CrossExchangeOpenInterestMeta> & {
@@ -272,8 +283,16 @@ function modeLabel(mode: CrossExchangeOpenInterestMode): string {
   return mode === "openInterestDeltaUsd" ? "OI Delta" : "Total OI";
 }
 
-function formatOiValue(value: number, unit: OpenInterestUnit): string {
+function formatOiValue(value: number | null | undefined, unit: OpenInterestUnit): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
   return unit === "base" ? compactNumber(value) : compactUsd(value);
+}
+
+function formatAgeMs(ageMs: number): string {
+  if (!Number.isFinite(ageMs) || ageMs <= 0) return "0s";
+  if (ageMs < 60_000) return `${Math.round(ageMs / 1000)}s`;
+  if (ageMs < 3_600_000) return `${Math.round(ageMs / 60_000)}m`;
+  return `${Math.round(ageMs / 3_600_000)}h`;
 }
 
 function scaleFormatter(unit: OpenInterestUnit): (value: number) => string {
@@ -285,10 +304,10 @@ function valueForMode(
   mode: CrossExchangeOpenInterestMode,
   unit: OpenInterestUnit,
 ): number {
-  if (unit === "base") {
-    return mode === "openInterestDeltaUsd" ? point.openInterestDeltaBase : point.openInterestBase;
-  }
-  return mode === "openInterestDeltaUsd" ? point.openInterestDeltaUsd : point.openInterestUsd;
+  const val = unit === "base"
+    ? (mode === "openInterestDeltaUsd" ? point.openInterestDeltaBase : point.openInterestBase)
+    : (mode === "openInterestDeltaUsd" ? point.openInterestDeltaUsd : point.openInterestUsd);
+  return val === null ? Number.NaN : val;
 }
 
 function finiteOrNull(value: unknown): number | null {
@@ -299,6 +318,14 @@ function isInGap(time: number, gaps: readonly OpenInterestGap[] | undefined): bo
   if (!gaps || !gaps.length) return false;
   for (const gap of gaps) {
     if (time >= gap.from && time < gap.to) return true;
+  }
+  return false;
+}
+
+function intervalOverlapsGap(start: number, end: number, gaps: readonly OpenInterestGap[] | undefined): boolean {
+  if (!gaps || !gaps.length) return false;
+  for (const gap of gaps) {
+    if (gap.from < end && gap.to > start) return true;
   }
   return false;
 }
@@ -339,7 +366,9 @@ function sampleVenueForCandle(
   candleStart: number,
   candleEnd: number,
   asOfTime: number | undefined,
-): { value: number; time: number; hasNewSample: boolean } | null {
+  resolutionMs: number,
+  responseGaps: readonly OpenInterestGap[] | undefined,
+): { value: number; time: number; hasNewSample: boolean; ageMs: number; stale: boolean } | null {
   const upperBound = asOfTime !== undefined ? Math.min(candleEnd, asOfTime) : candleEnd;
 
   while (state.cursor < state.sorted.length && state.sorted[state.cursor].time < candleStart) {
@@ -374,7 +403,19 @@ function sampleVenueForCandle(
 
   const chosen = latestInCandle ?? state.lastSeen;
   if (!chosen || !Number.isFinite(chosen.value)) return null;
-  if (state.startBoundary !== null && chosen.time < state.startBoundary && !latestInCandle) {
+  if (!latestInCandle) {
+    if (state.startBoundary !== null && chosen.time < state.startBoundary) {
+      return null;
+    }
+    if (intervalOverlapsGap(chosen.time, upperBound, state.gaps) || intervalOverlapsGap(chosen.time, upperBound, responseGaps)) {
+      state.lastSeen = null;
+      return null;
+    }
+  }
+
+  const elapsedEndMs = Math.max(0, upperBound - chosen.time);
+  const maxCarryAgeMs = resolutionMs * 2;
+  if (!latestInCandle && elapsedEndMs > maxCarryAgeMs) {
     return null;
   }
 
@@ -382,6 +423,8 @@ function sampleVenueForCandle(
     value: chosen.value,
     time: chosen.time,
     hasNewSample: latestInCandle !== null,
+    ageMs: latestInCandle ? 0 : Math.max(0, candleStart - chosen.time),
+    stale: !latestInCandle && elapsedEndMs > resolutionMs,
   };
 }
 
@@ -403,6 +446,7 @@ export function aggregateOpenInterestToChartCandles(
   const seriesStart = effectiveStartBoundary(response.historyStartedAt, response.recordingStartedAt);
   const asOfTime = ctx.chart?.asOfTime;
   const intervalMs = ctx.series.config.intervalMs;
+  const resolutionMs = parseOiResolutionMs(response.resolution, intervalMs);
   const startIndex = Math.max(0, Math.floor(from) - 1);
   const endIndex = Math.min(ctx.series.length, Math.ceil(to) + 1);
   const seedIndex = Math.max(0, startIndex - 1);
@@ -426,13 +470,24 @@ export function aggregateOpenInterestToChartCandles(
     const currentByVenue = new Map<OpenInterestVenue, number>();
     let latestTime = candleStart;
     let anyNewSample = false;
+    let staleVenueCount = 0;
+    let maxSampleAgeMs = 0;
 
     for (const cursor of venueCursors) {
-      const sample = sampleVenueForCandle(cursor, candleStart, candleEnd, asOfTime);
+      const sample = sampleVenueForCandle(
+        cursor,
+        candleStart,
+        candleEnd,
+        asOfTime,
+        resolutionMs,
+        response.gaps,
+      );
       if (beforeSeriesStart || inResponseGap || !sample) continue;
       currentByVenue.set(cursor.venue, sample.value);
       if (sample.time > latestTime) latestTime = sample.time;
       if (sample.hasNewSample) anyNewSample = true;
+      if (sample.stale) staleVenueCount += 1;
+      if (sample.ageMs > maxSampleAgeMs) maxSampleAgeMs = sample.ageMs;
     }
 
     if (beforeSeriesStart || inResponseGap || currentByVenue.size === 0) {
@@ -454,17 +509,19 @@ export function aggregateOpenInterestToChartCandles(
         overlapCount++;
       }
     }
-    if (overlapCount === 0) {
-      coinDelta = 0;
-    }
 
     prevByVenue = currentByVenue;
 
     if (index < startIndex) continue;
 
+    const hasDelta = overlapCount > 0;
     const closePrice = Number.isFinite(bar.close) ? bar.close : 0;
     const openInterestUsd = totalCoin * closePrice;
-    const openInterestDeltaUsd = coinDelta * closePrice;
+    const openInterestDeltaBase = hasDelta ? coinDelta : null;
+    const openInterestDeltaUsd = hasDelta ? coinDelta * closePrice : null;
+    const hasData = settings.mode === "openInterestDeltaUsd"
+      ? hasDelta
+      : (anyNewSample || currentByVenue.size > 0);
 
     const base = {
       index,
@@ -474,8 +531,13 @@ export function aggregateOpenInterestToChartCandles(
       openInterestUsd,
       openInterestDeltaUsd,
       openInterestBase: totalCoin,
-      openInterestDeltaBase: coinDelta,
-      hasData: anyNewSample || currentByVenue.size > 0,
+      openInterestDeltaBase,
+      hasData,
+      hasDelta,
+      overlapVenueCount: overlapCount,
+      stale: staleVenueCount > 0,
+      staleVenueCount,
+      maxSampleAgeMs,
     };
 
     points.push({
@@ -681,7 +743,7 @@ function prepareCrossExchangeOpenInterestData(
     };
   }
 
-  const pointCounts = response.venues.map((v) => `${v.venue}:${v.points.length}`).join(",");
+  const oiRevision = buildOiSeriesRevisionKey(response, venues);
   const cacheKey = [
     ctx.instance.id,
     ctx.series.revision,
@@ -690,36 +752,47 @@ function prepareCrossExchangeOpenInterestData(
     ctx.chart?.asOfTime ?? "",
     Math.floor(ctx.range[0]),
     Math.ceil(ctx.range[1]),
-    response.resolution,
-    pointCounts,
-    response.recordingStartedAt ?? "",
-    response.historyStartedAt ?? "",
-    response.gaps?.length ?? 0,
+    oiRevision,
     response.truncated === true ? "trunc" : "full",
     settings.mode,
     settings.unit,
-    venues.join(","),
   ].join("|");
 
   const cached = preparedCache.get(cacheKey);
   if (cached) return cached;
 
+  const resolutionMs = parseOiResolutionMs(response.resolution, intervalMs);
   const points = aggregateOpenInterestToChartCandles(ctx, response, settings);
   if (!points.length) {
     return rememberPreparedData(cacheKey, {
       status: "no-data",
       points: [],
       range: { min: 0, max: 1 },
-      meta,
+      meta: { ...meta, stalePointCount: 0, hasStaleData: false, maxSampleAgeMs: 0, latestSampleAgeMs: null, resolutionMs },
       message: emptyRangeMessage(response, venues, intervalMs),
     });
   }
+
+  let stalePointCount = 0;
+  let maxSampleAgeMs = 0;
+  for (const pt of points) {
+    if (pt.stale) stalePointCount += 1;
+    if (pt.maxSampleAgeMs > maxSampleAgeMs) maxSampleAgeMs = pt.maxSampleAgeMs;
+  }
+  const enrichedMeta: CrossExchangeOpenInterestMeta = {
+    ...meta,
+    stalePointCount,
+    hasStaleData: stalePointCount > 0,
+    maxSampleAgeMs,
+    latestSampleAgeMs: points[points.length - 1]?.maxSampleAgeMs ?? null,
+    resolutionMs,
+  };
 
   return rememberPreparedData(cacheKey, {
     status: "ok",
     points,
     range: rangeForPoints(points, settings.mode),
-    meta,
+    meta: enrichedMeta,
   });
 }
 
@@ -766,19 +839,28 @@ function formatCrossExchangeOpenInterestReadout(
   const totalValue = unit === "base" && Number.isFinite(point.openInterestBase)
     ? point.openInterestBase
     : point.openInterestUsd;
-  const deltaValue = unit === "base" && Number.isFinite(point.openInterestDeltaBase)
-    ? point.openInterestDeltaBase
-    : point.openInterestDeltaUsd;
+  const deltaValue = unit === "base"
+    ? (typeof point.openInterestDeltaBase === "number" && Number.isFinite(point.openInterestDeltaBase) ? point.openInterestDeltaBase : null)
+    : (typeof point.openInterestDeltaUsd === "number" && Number.isFinite(point.openInterestDeltaUsd) ? point.openInterestDeltaUsd : null);
+  const deltaAvailable = point.hasDelta !== undefined ? point.hasDelta : deltaValue !== null;
+  const primaryValue = point.hasData !== false && Number.isFinite(point.value) ? point.value : null;
 
   const items: IndicatorReadout["items"] = [
-    { label: modeLabel(data.meta.mode), value: formatOiValue(point.value, unit) },
+    { label: modeLabel(data.meta.mode), value: formatOiValue(primaryValue, unit) },
     { label: "OI", value: formatOiValue(totalValue, unit) },
-    { label: "dOI", value: formatOiValue(deltaValue, unit) },
+    { label: "dOI", value: formatOiValue(deltaAvailable ? deltaValue : null, unit) },
   ];
 
   const venueCount = data.meta.activeVenueCount ?? 0;
   if (venueCount > 0) {
     items.push({ label: "venues", value: String(venueCount) });
+  }
+
+  if (point.stale) {
+    items.push({
+      label: trText("indicator.crossExchangeOpenInterest.stale", "stale"),
+      value: formatAgeMs(point.maxSampleAgeMs ?? 0),
+    });
   }
 
   const venueList = Array.isArray(data.meta.venues) ? data.meta.venues : [];
@@ -965,7 +1047,7 @@ function drawCrossExchangeOpenInterest(
   if (settings.showAxisTicks) drawIndicatorAxisTicks(ctx, scale, top, bottom);
 
   const lastPoint = focusPoint(data, null);
-  if (showLastValueLabel(settings) && lastPoint) {
+  if (showLastValueLabel(settings) && lastPoint && lastPoint.hasData && Number.isFinite(lastPoint.value)) {
     const labelColor = mode === "openInterestDeltaUsd"
       ? lastPoint.value >= 0 ? settings.positiveColor : settings.negativeColor
       : settings.lineColor;
