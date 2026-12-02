@@ -97,14 +97,14 @@ export interface ChartWhaleCrowdVenuePoint {
 
 export interface PreparedVenueBadge {
   venue: WhaleCrowdVenue;
-  kind: "warming" | "unsupported" | "unavailable" | "disabled";
+  kind: "warming" | "stale" | "unsupported" | "unavailable" | "disabled";
   text: string;
   color: string;
 }
 
 export interface PreparedVenueData {
   venue: WhaleCrowdVenue;
-  status: "ready" | "warming" | "unsupported" | "unavailable" | "disabled";
+  status: "ready" | "warming" | "stale" | "unsupported" | "unavailable" | "disabled";
   definition?: string;
   thresholdUsd?: number;
   historyStartedAt?: number | null;
@@ -112,6 +112,9 @@ export interface PreparedVenueData {
   points: ChartWhaleCrowdVenuePoint[];
   warmingDays: number;
   isWarming: boolean;
+  isStale: boolean;
+  hasFiniteZ: boolean;
+  lastValidT: number | null;
   hasFiniteValue: boolean;
   badge?: PreparedVenueBadge;
 }
@@ -121,6 +124,10 @@ type WhaleCrowdMeta = Record<string, unknown> & {
   mode: WhaleCrowdMode;
   ratioVenue: WhaleCrowdVenue;
   activeVenues: WhaleCrowdVenue[];
+  selectedCount: number;
+  readyZCount: number;
+  readyDataCount: number;
+  staleVenues: WhaleCrowdVenue[];
   source: string;
   zWindowDays: number;
   zThreshold: number;
@@ -348,6 +355,8 @@ export function computeVenueNativeZSeries(
   cadenceMs: number;
   warmingDays: number;
   isWarming: boolean;
+  lastValidT: number | null;
+  hasFiniteZ: boolean;
 } {
   const gaps = normalizeGaps(series.gaps);
   const filtered = series.points
@@ -421,6 +430,8 @@ export function computeVenueNativeZSeries(
     cadenceMs,
     warmingDays,
     isWarming,
+    lastValidT,
+    hasFiniteZ,
   };
 }
 
@@ -567,6 +578,14 @@ function buildVenueBadge(
       color: venueColor(settings, venue),
     };
   }
+  if (status === "stale") {
+    return {
+      venue,
+      kind: "stale",
+      text: translateOrFallback("indicator.whaleVsCrowd.staleBadge", { venue: name }, `${name}: son veri eski`),
+      color: indicatorWarningMessageColor,
+    };
+  }
   return undefined;
 }
 
@@ -583,6 +602,10 @@ function emptyMeta(settings: WhaleCrowdSettings, interval: string): WhaleCrowdMe
     mode: settings.mode,
     ratioVenue: resolveRatioVenue(settings, activeVenues),
     activeVenues,
+    selectedCount: activeVenues.length,
+    readyZCount: 0,
+    readyDataCount: 0,
+    staleVenues: [],
     source: "",
     zWindowDays: clampZWindowDays(settings.zWindowDays),
     zThreshold: clampZThreshold(settings.zThreshold),
@@ -628,7 +651,7 @@ function computeRangeForMode(
   for (const venue of activeVenues) {
     const vData = venuesMap[venue];
     if (!vData) continue;
-    if (mode === "zScore" && (vData.isWarming || vData.status !== "ready")) continue;
+    if (mode === "zScore" && (vData.isWarming || (vData.status !== "ready" && vData.status !== "stale"))) continue;
     for (const pt of vData.points) {
       if (!Number.isFinite(pt.value)) continue;
       min = Math.min(min, pt.value);
@@ -772,6 +795,7 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
     zThreshold,
     activeVenues.join(","),
     chart.asOfTime ?? "live",
+    translateOrFallback("indicator.whaleVsCrowd.selected", undefined, "seçili"),
     response.status,
     response.source ?? "",
     response.venues.map((v) => {
@@ -784,6 +808,8 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
 
   const venuesMap: Partial<Record<WhaleCrowdVenue, PreparedVenueData>> = {};
   const badges: PreparedVenueBadge[] = [];
+  const nativeByVenue = new Map<WhaleCrowdVenue, { rawSeries: WhaleCrowdVenueSeries; declaredStatus: "ready" | "warming"; native: NativeVenueZSeriesResult }>();
+  let maxLastValidT: number | null = null;
 
   for (const venue of activeVenues) {
     const rawSeries = response.venues.find((v) => v.venue === venue);
@@ -797,6 +823,9 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
         points: [],
         warmingDays: 0,
         isWarming: false,
+        isStale: false,
+        hasFiniteZ: false,
+        lastValidT: null,
         hasFiniteValue: false,
         badge,
       };
@@ -817,6 +846,9 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
         points: [],
         warmingDays: 0,
         isWarming: false,
+        isStale: false,
+        hasFiniteZ: false,
+        lastValidT: null,
         hasFiniteValue: false,
         badge,
       };
@@ -824,7 +856,28 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
     }
 
     const native = getOrComputeVenueNativeZSeries(rawSeries, zWindowDays, chart.asOfTime);
-    const effectiveStatus: PreparedVenueData["status"] = native.isWarming ? "warming" : declaredStatus;
+    if (native.lastValidT !== null && (maxLastValidT === null || native.lastValidT > maxLastValidT)) {
+      maxLastValidT = native.lastValidT;
+    }
+    nativeByVenue.set(venue, { rawSeries, declaredStatus, native });
+  }
+
+  const baseAnchorMs = lastBar ? Math.min(lastBar.startTime, visibleToMs) : visibleToMs;
+  const anchorMs = maxLastValidT !== null ? Math.max(baseAnchorMs, maxLastValidT) : baseAnchorMs;
+
+  for (const venue of activeVenues) {
+    const entry = nativeByVenue.get(venue);
+    if (!entry) continue;
+    const { rawSeries, declaredStatus, native } = entry;
+    const staleThresholdMs = Math.max(native.cadenceMs * 3, ctx.series.config.intervalMs * 2);
+    const isStale = native.lastValidT !== null
+      && !native.isWarming
+      && (anchorMs - native.lastValidT > staleThresholdMs);
+    const effectiveStatus: PreparedVenueData["status"] = native.isWarming
+      ? "warming"
+      : isStale
+        ? "stale"
+        : declaredStatus;
     const suppressZScore = ctx.settings.mode === "zScore" && native.isWarming;
     const chartPoints = mapVenueSeriesToChartCandles(
       ctx,
@@ -835,6 +888,7 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
       suppressZScore,
     );
     const hasFiniteValue = chartPoints.some((p) => Number.isFinite(p.value));
+    const hasFiniteZ = native.hasFiniteZ && chartPoints.some((p) => Number.isFinite(p.zScore));
     const badge = buildVenueBadge(
       venue,
       effectiveStatus,
@@ -856,10 +910,24 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
       points: chartPoints,
       warmingDays: native.warmingDays,
       isWarming: native.isWarming,
+      isStale,
+      hasFiniteZ,
+      lastValidT: native.lastValidT,
       hasFiniteValue,
       badge,
     };
   }
+
+  const selectedCount = activeVenues.filter((v) => venuesMap[v]?.status !== "disabled").length;
+  const readyZCount = activeVenues.filter((v) => {
+    const vd = venuesMap[v];
+    return vd?.status === "ready" && !vd.isWarming && !vd.isStale && vd.hasFiniteZ;
+  }).length;
+  const readyDataCount = activeVenues.filter((v) => {
+    const vd = venuesMap[v];
+    return vd && (vd.status === "ready" || vd.status === "warming") && !vd.isStale && vd.hasFiniteValue;
+  }).length;
+  const staleVenues = activeVenues.filter((v) => venuesMap[v]?.isStale);
 
   const primaryPoints = (ctx.settings.mode === "ratios" ? venuesMap[ratioVenue]?.points : undefined)
     ?? activeVenues.map((v) => venuesMap[v]?.points ?? []).find((pts) => pts.length > 0)
@@ -870,6 +938,10 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
     mode: ctx.settings.mode,
     ratioVenue,
     activeVenues,
+    selectedCount,
+    readyZCount,
+    readyDataCount,
+    staleVenues,
     source: response.source ?? "",
     zWindowDays,
     zThreshold,
@@ -979,6 +1051,9 @@ function formatWhaleCrowdReadout(
       }
       if (typeof vData.thresholdUsd === "number" && Number.isFinite(vData.thresholdUsd) && vData.thresholdUsd > 0) {
         parts.push(`≥${compactUsd(vData.thresholdUsd)}`);
+      }
+      if (vData.isStale) {
+        parts.push(`(${translateOrFallback("indicator.whaleVsCrowd.staleShort", undefined, "eski")})`);
       }
       items.push({ label: short, value: parts.join(" ") });
     } else if (vData.definition) {
@@ -1236,6 +1311,7 @@ function whaleVsCrowdHeaderLabel(ctx: {
   const timeframe = ctx.chart?.timeframe ? ` ${ctx.chart.timeframe}` : "";
   const meta = ctx.prepared?.meta as WhaleCrowdMeta | undefined;
   const active = meta?.activeVenues ?? activeWhaleCrowdVenues(ctx.settings);
+  const selectedCount = meta?.selectedCount ?? active.length;
   const modeText = ctx.settings.mode === "zScore"
     ? "Z-Score"
     : ctx.settings.mode === "spread"
@@ -1244,8 +1320,17 @@ function whaleVsCrowdHeaderLabel(ctx: {
   const parts = [`Whale vs Crowd${timeframe}`, modeText];
   if (ctx.settings.mode === "zScore") {
     parts.push(`${clampZWindowDays(ctx.settings.zWindowDays)}d`);
+    parts.push(`${meta?.readyZCount ?? 0}/${selectedCount} Z`);
+  } else {
+    const activeLabel = translateOrFallback("indicator.whaleVsCrowd.active", undefined, "aktif");
+    parts.push(`${meta?.readyDataCount ?? 0}/${selectedCount} ${activeLabel}`);
   }
-  parts.push(`${active.length}/3`);
+  const selectedLabel = translateOrFallback("indicator.whaleVsCrowd.selected", undefined, "seçili");
+  parts.push(`${selectedCount}/${WHALE_CROWD_VENUES.length} ${selectedLabel}`);
+  if (meta?.staleVenues?.length) {
+    const staleLabel = translateOrFallback("indicator.whaleVsCrowd.staleShort", undefined, "eski");
+    parts.push(`${staleLabel}:${meta.staleVenues.map(venueShortName).join(",")}`);
+  }
   if (meta?.source) parts.push(meta.source);
   return parts.join(" | ");
 }
