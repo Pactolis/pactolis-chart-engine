@@ -294,19 +294,6 @@ export function alignVenueSeriesToHourEnd(
 
   const current = series.current && asOfAllowed(series.current.t, asOfTime) ? series.current : null;
   const isLiveBucket = current !== null && isCurrentHourBucket(current.t, hourEnd);
-  const hit = settledRateAtHourEnd(settledSorted, defaultHours, hourEnd, asOfTime);
-
-  if (hit) {
-    return {
-      rate8h: hit.rate8h,
-      settledRate8h: hit.rate8h,
-      currentRate8h: isLiveBucket ? current.rate8h : Number.NaN,
-      isCurrent: false,
-      isExactSettlement: hit.isExactSettlement,
-      intervalHours: hit.intervalHours,
-    };
-  }
-
   const afterLastSettled = !lastSettled || hourEnd > lastSettled.t;
   if (isLiveBucket && afterLastSettled && current) {
     return {
@@ -316,6 +303,18 @@ export function alignVenueSeriesToHourEnd(
       isCurrent: true,
       isExactSettlement: false,
       intervalHours: defaultHours,
+    };
+  }
+
+  const hit = settledRateAtHourEnd(settledSorted, defaultHours, hourEnd, asOfTime);
+  if (hit) {
+    return {
+      rate8h: hit.rate8h,
+      settledRate8h: hit.rate8h,
+      currentRate8h: isLiveBucket ? current.rate8h : Number.NaN,
+      isCurrent: false,
+      isExactSettlement: hit.isExactSettlement,
+      intervalHours: hit.intervalHours,
     };
   }
 
