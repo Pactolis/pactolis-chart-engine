@@ -153,8 +153,8 @@ test("#461: indicatorSeriesMutation and CVD detect candle-only delta/volume/coun
       id: "t-tail-1",
       price: 100, // identical to bar.close!
       qty: 25,
-      side: "buy",
-      timestamp: T0 + 11 * MINUTE_MS + 5_000,
+      isBuy: true,
+      time: T0 + 11 * MINUTE_MS + 5_000,
     },
   ]);
 
@@ -186,8 +186,8 @@ test("#461: indicatorSeriesMutation and CVD detect candle-only delta/volume/coun
       id: "t-hist-1",
       price: 100, // identical to bar.close!
       qty: 15,
-      side: "sell",
-      timestamp: T0 + 4 * MINUTE_MS + 5_000,
+      isBuy: false,
+      time: T0 + 4 * MINUTE_MS + 5_000,
     },
   ]);
   const nonTailMutation = indicatorSeriesMutation(series);
@@ -239,20 +239,14 @@ test("#462: CVD pan uses bounded prefix checkpoints with 0 full rebuilds, full p
   const hitBefore = countersBeforePan["indicator.incremental.hit.cvd"] ?? 0;
 
   const afterTimes = [];
+  const panOutputs = [];
   for (const s of panStarts.slice(1)) {
     const t0 = performance.now();
     const prep = cvdIndicatorDefinition.prepareData(
       makeCtx(series, { bucketMode: "preset" }, [s, s + WIN], "cvd-462-pan"),
     );
     afterTimes.push(performance.now() - t0);
-    // Spot-check oracle parity
-    const oracle = cvdIndicatorDefinition.prepareData(
-      makeCtx(series, { bucketMode: "preset" }, [s, s + WIN], `cvd-462-oracle-${s}`),
-    );
-    assert.deepEqual(
-      prep.meta.series.map((sr) => sr.points.map((pt) => pt.value)),
-      oracle.meta.series.map((sr) => sr.points.map((pt) => pt.value)),
-    );
+    panOutputs.push({ s, values: prep.meta.series.map((sr) => sr.points.map((pt) => pt.value)) });
   }
 
   const countersAfterPan = snapshotPerformanceTelemetry().counters;
@@ -266,6 +260,16 @@ test("#462: CVD pan uses bounded prefix checkpoints with 0 full rebuilds, full p
     panStarts.length - 1,
     "every pan frame must hit checkpointed incremental CVD path",
   );
+
+  for (const { s, values } of panOutputs) {
+    const oracle = cvdIndicatorDefinition.prepareData(
+      makeCtx(series, { bucketMode: "preset" }, [s, s + WIN], `cvd-462-oracle-${s}`),
+    );
+    assert.deepEqual(
+      values,
+      oracle.meta.series.map((sr) => sr.points.map((pt) => pt.value)),
+    );
+  }
 
   // Measure naive before baseline (0..start rescan across 3 preset groups) for reporting
   const readonlyBars = series.listReadonly();

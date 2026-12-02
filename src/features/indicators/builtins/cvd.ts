@@ -39,7 +39,6 @@ const MIN_CHECKPOINT_STRIDE = 64;
 const MAX_CHECKPOINTS = 2048;
 
 interface CvdIncrementalState {
-  instance: object;
   calcKey: string;
   styleKey: string;
   visible: boolean;
@@ -212,7 +211,6 @@ function prepareCvdData(ctx: IndicatorDrawContext<CvdIndicatorSettings>) {
 
   if (
     cached
-    && cached.instance === ctx.instance
     && cached.seriesRevision === ctx.series.revision
     && cached.start === start
     && cached.end === end
@@ -225,7 +223,6 @@ function prepareCvdData(ctx: IndicatorDrawContext<CvdIndicatorSettings>) {
 
   const mutation = indicatorSeriesMutation(ctx.series);
   const sameConfig = cached
-    && cached.instance === ctx.instance
     && cached.calcKey === calcKey
     && cached.styleKey === styleKey
     && cached.visible === visible;
@@ -444,7 +441,6 @@ function prepareCvdData(ctx: IndicatorDrawContext<CvdIndicatorSettings>) {
   );
 
   cvdIncrementalStates.set(ctx.series, ctx.instance.id, {
-    instance: ctx.instance,
     calcKey,
     styleKey,
     visible,
