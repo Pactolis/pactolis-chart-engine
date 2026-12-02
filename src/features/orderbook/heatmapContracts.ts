@@ -122,4 +122,10 @@ export interface OrderbookHeatmapRuntimeStatus {
   readonly sourceKind?: "history" | "browser";
   readonly sourceLabel?: string;
   readonly storedResolution?: OrderbookHeatmapStoredResolutionProvenance;
+  /** True when hard CPU budget limits caused LOD compaction, per-bar cell trimming, or chunk eviction. */
+  readonly coverageDegraded?: boolean;
+  /** True while stride LOD bar compaction is active on retained bars or pending refetch. */
+  readonly lodActive?: boolean;
+  /** True when excess cells per bar were trimmed under the `top-usd-per-bar` retention policy. */
+  readonly cellsTrimmed?: boolean;
 }

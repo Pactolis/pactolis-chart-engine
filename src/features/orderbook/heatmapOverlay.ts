@@ -108,6 +108,37 @@ export interface OrderbookHeatmapAutoScaleDiagnostics {
   visibleCeiling: number;
 }
 
+/**
+ * Hard-budget per-bar cell trimming policy: when `storedCells > hardMaxCells`, each bar
+ * retains at most `maxCellsPerBar = max(1, floor(hardMaxCells / storedBars))` highest-USD
+ * cells (ranked by `heatmapCellUsd(cell)`), preserving peak liquidity walls while dropping
+ * lower-value tail levels and signaling `cellsTrimmed = true` / `coverageDegraded = true`.
+ */
+export const HEATMAP_CELL_TRIM_POLICY = "top-usd-per-bar" as const;
+
+export interface OrderbookHeatmapMemoryBudgetTelemetry {
+  softWorkerTargetBars: number;
+  hardMaxBars: number;
+  softLiveMaxCells: number;
+  hardMaxCells: number;
+  hardMaxCachedChunks: number;
+  storedBars: number;
+  storedCells: number;
+  storedChunks: number;
+  estimatedBytes: number;
+  peakBars: number;
+  peakCells: number;
+  peakEstimatedBytes: number;
+  softEvictions: number;
+  hardLodCompactions: number;
+  lodActive: boolean;
+  lodStride: number;
+  coverageDegraded: boolean;
+  cellsTrimmed: boolean;
+  cellTrimPolicy: typeof HEATMAP_CELL_TRIM_POLICY;
+  cellTrimMaxPerBar: number;
+}
+
 /** Maximum RGBA byte footprint for a single chart's CPU heatmap offscreen raster cache (32 MiB). */
 export const HEATMAP_CPU_RASTER_CHART_BUDGET_BYTES = 32 * 1024 * 1024;
 /** Maximum combined RGBA byte footprint across all concurrent CPU heatmap raster caches (128 MiB). */
@@ -202,6 +233,8 @@ interface ChunkState {
   fullThreshold: number;
   /** The unit for `fullThreshold`. */
   fullUnit: OrderbookHeatmapUnit;
+  /** True when bars in this chunk were compacted/trimmed/evicted under hard CPU limits and need full-resolution refetch on zoom-in. */
+  stale?: boolean;
 }
 
 /** What `beginFrame` resolves for an active frame: settings, tier, threshold and the visible bar window. */
@@ -298,12 +331,23 @@ export interface OrderbookHeatmapOverlayOptions {
   ) => () => void;
   /** Bounded coalescing / debounce for live tail invalidations (default 200ms). */
   liveDebounceMs?: number;
+  /** Optional hard upper bound for retained heatmap bars in CPU memory. */
+  hardMaxBars?: number;
+  /** Optional hard upper bound for retained heatmap cells in CPU memory. */
+  hardMaxCells?: number;
+  /** Optional hard upper bound for retained historical chunk descriptors. */
+  hardMaxCachedChunks?: number;
 }
 
 export class OrderbookHeatmapOverlay {
   private static readonly MAX_CACHED_CHUNKS = 12;
+  private static readonly HARD_MAX_CACHED_CHUNKS = 24;
   private static readonly MAX_WORKER_HEATMAP_BARS = 12_000;
   private static readonly WORKER_HEATMAP_EVICT_TARGET = 10_800;
+  private static readonly HARD_MAX_TOTAL_BARS = 12_000;
+  private static readonly HARD_MAX_TOTAL_CELLS = 1_500_000;
+  private static readonly ESTIMATED_BYTES_PER_BAR = 96;
+  private static readonly ESTIMATED_BYTES_PER_CELL = 48;
   private static readonly MAX_EMPTY_CHUNK_KEYS = 64;
   private readonly fetchHeatmap?: OrderbookHeatmapFetch;
   private readonly invalidate: () => void;
@@ -339,6 +383,23 @@ export class OrderbookHeatmapOverlay {
   private barProvenance = new Map<number, HeatmapBarProvenanceEntry>();
   private chunkBarTimes = new Map<number, Set<number>>();
   private liveBarTimes = new Set<number>();
+  private readonly hardMaxBars: number;
+  private readonly hardMaxCells: number;
+  private readonly hardMaxCachedChunks: number;
+  private storedCells = 0;
+  private peakBars = 0;
+  private peakCells = 0;
+  private peakEstimatedBytes = 0;
+  private softEvictions = 0;
+  private hardLodCompactions = 0;
+  private lodActive = false;
+  private lodStride = 1;
+  private coverageDegraded = false;
+  private cellsTrimmed = false;
+  private cellTrimMaxPerBar = 0;
+  private readonly lodCompactedBarTimes = new Set<number>();
+  private readonly trimmedBarTimes = new Set<number>();
+  private readonly hardEvictedChunks = new Set<number>();
   private canonicalTailBars = new Map<number, CanonicalHeatmapTailBar>();
   private canonicalProjectionKey = "";
   private chunks = new Map<number, ChunkState>();
@@ -413,6 +474,12 @@ export class OrderbookHeatmapOverlay {
     this.now = options.now ?? Date.now;
     this.subscribeLiveTail = options.subscribeLiveTail;
     this.liveDebounceMs = Math.max(50, options.liveDebounceMs ?? DEFAULT_LIVE_DEBOUNCE_MS);
+    this.hardMaxBars = Math.max(16, Math.floor(options.hardMaxBars ?? OrderbookHeatmapOverlay.HARD_MAX_TOTAL_BARS));
+    this.hardMaxCells = Math.max(256, Math.floor(options.hardMaxCells ?? OrderbookHeatmapOverlay.HARD_MAX_TOTAL_CELLS));
+    this.hardMaxCachedChunks = Math.max(
+      OrderbookHeatmapOverlay.MAX_CACHED_CHUNKS,
+      Math.floor(options.hardMaxCachedChunks ?? OrderbookHeatmapOverlay.HARD_MAX_CACHED_CHUNKS),
+    );
     this.lastMarket = this.getMarket();
     this.lastActiveOnChange = this.isCurrentlyActive();
     this.unsubscribe = orderbookHeatmapSettingsSource().onChange(() => {
@@ -651,6 +718,29 @@ export class OrderbookHeatmapOverlay {
     });
   }
 
+  private estimatedBarCacheBytes(): number {
+    return (
+      this.bars.size * OrderbookHeatmapOverlay.ESTIMATED_BYTES_PER_BAR +
+      this.storedCells * OrderbookHeatmapOverlay.ESTIMATED_BYTES_PER_CELL
+    );
+  }
+
+  private updateMemoryPeaks(): void {
+    if (this.bars.size > this.peakBars) this.peakBars = this.bars.size;
+    if (this.storedCells > this.peakCells) this.peakCells = this.storedCells;
+    const est = this.estimatedBarCacheBytes();
+    if (est > this.peakEstimatedBytes) this.peakEstimatedBytes = est;
+  }
+
+  private recomputeStoredCells(): void {
+    let total = 0;
+    for (const bar of this.bars.values()) {
+      total += bar.cells.length;
+    }
+    this.storedCells = total;
+    this.updateMemoryPeaks();
+  }
+
   private indexBarTime(barTime: number, tier: HeatmapTier | null = this.currentTier): void {
     if (!tier) return;
     const chunkStart = heatmapChunkStart(barTime, tier);
@@ -663,7 +753,13 @@ export class OrderbookHeatmapOverlay {
   }
 
   private deleteBarTime(barTime: number, tier: HeatmapTier | null = this.currentTier): boolean {
+    const existing = this.bars.get(barTime);
+    this.lodCompactedBarTimes.delete(barTime);
+    this.trimmedBarTimes.delete(barTime);
     const removed = this.bars.delete(barTime);
+    if (existing) {
+      this.storedCells = Math.max(0, this.storedCells - existing.cells.length);
+    }
     this.rawLiveBars.delete(barTime);
     this.barProvenance.delete(barTime);
     this.liveBarTimes.delete(barTime);
@@ -680,12 +776,163 @@ export class OrderbookHeatmapOverlay {
     return removed;
   }
 
+  private deleteBarsInChunk(chunkStart: number, tier: HeatmapTier): number {
+    const chunkEnd = heatmapChunkEnd(chunkStart, tier);
+    let deleted = 0;
+    const indexedTimes = this.chunkBarTimes.get(chunkStart);
+    if (indexedTimes) {
+      for (const barTime of [...indexedTimes]) {
+        if (barTime >= chunkStart && barTime <= chunkEnd) {
+          if (this.deleteBarTime(barTime, tier)) deleted++;
+        }
+      }
+      this.chunkBarTimes.delete(chunkStart);
+    }
+    return deleted;
+  }
+
+  private markChunksStaleForTimes(times: Iterable<number>, tier: HeatmapTier | null): void {
+    if (!tier) return;
+    const seen = new Set<number>();
+    for (const t of times) {
+      const cs = heatmapChunkStart(t, tier);
+      if (seen.has(cs)) continue;
+      seen.add(cs);
+      const state = this.chunks.get(cs);
+      if (state) state.stale = true;
+    }
+  }
+
+  private mergeStrideGroup(times: readonly number[], start: number, end: number): OrderbookHeatmapCell[] {
+    const mergedByPrice = new Map<number, OrderbookHeatmapCell>();
+    for (let j = start; j < end; j++) {
+      const bar = this.bars.get(times[j]!);
+      if (!bar) continue;
+      for (const cell of bar.cells) {
+        const existing = mergedByPrice.get(cell[0]);
+        if (!existing) {
+          mergedByPrice.set(cell[0], [cell[0], cell[1], cell[2]]);
+        } else {
+          if (cell[1] > existing[1]) existing[1] = cell[1];
+          if (cell[2] > existing[2]) existing[2] = cell[2];
+        }
+      }
+    }
+    return Array.from(mergedByPrice.values()).sort((a, b) => a[0] - b[0]);
+  }
+
+  private refreshDegradationFlags(emitOnChange = true): void {
+    const prevLod = this.lodActive;
+    const prevTrimmed = this.cellsTrimmed;
+    const prevDegraded = this.coverageDegraded;
+
+    const underHardBudget =
+      this.bars.size <= this.hardMaxBars &&
+      this.storedCells <= this.hardMaxCells &&
+      this.chunks.size <= this.hardMaxCachedChunks;
+
+    const hasVisibleRange =
+      Number.isFinite(this.lastVisibleFromMs) &&
+      Number.isFinite(this.lastVisibleToMs) &&
+      this.lastVisibleToMs >= this.lastVisibleFromMs;
+
+    let hasVisibleLodBar = false;
+    for (const t of this.lodCompactedBarTimes) {
+      if (!this.bars.has(t)) {
+        this.lodCompactedBarTimes.delete(t);
+        continue;
+      }
+      if (!hasVisibleRange || (t >= this.lastVisibleFromMs && t <= this.lastVisibleToMs)) {
+        hasVisibleLodBar = true;
+        break;
+      }
+    }
+
+    let hasVisibleTrimmedBar = false;
+    for (const t of this.trimmedBarTimes) {
+      if (!this.bars.has(t)) {
+        this.trimmedBarTimes.delete(t);
+        continue;
+      }
+      if (!hasVisibleRange || (t >= this.lastVisibleFromMs && t <= this.lastVisibleToMs)) {
+        hasVisibleTrimmedBar = true;
+        break;
+      }
+    }
+
+    let hasVisibleStaleOrEvictedChunk = false;
+    if (this.currentTier) {
+      for (const [chunkStart, state] of this.chunks) {
+        if (!state.stale) continue;
+        if (!hasVisibleRange) {
+          hasVisibleStaleOrEvictedChunk = true;
+          break;
+        }
+        const chunkEnd = heatmapChunkEnd(chunkStart, this.currentTier);
+        if (chunkEnd >= this.lastVisibleFromMs && chunkStart <= this.lastVisibleToMs) {
+          hasVisibleStaleOrEvictedChunk = true;
+          break;
+        }
+      }
+      if (!hasVisibleStaleOrEvictedChunk && this.hardEvictedChunks.size > 0) {
+        for (const chunkStart of this.hardEvictedChunks) {
+          if (!hasVisibleRange) {
+            hasVisibleStaleOrEvictedChunk = true;
+            break;
+          }
+          const chunkEnd = heatmapChunkEnd(chunkStart, this.currentTier);
+          if (chunkEnd >= this.lastVisibleFromMs && chunkStart <= this.lastVisibleToMs) {
+            hasVisibleStaleOrEvictedChunk = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (underHardBudget && !hasVisibleLodBar && !hasVisibleTrimmedBar && !hasVisibleStaleOrEvictedChunk) {
+      this.lodActive = false;
+      this.lodStride = 1;
+      this.cellsTrimmed = false;
+      this.cellTrimMaxPerBar = 0;
+      this.coverageDegraded = false;
+    } else {
+      this.lodActive = this.lodCompactedBarTimes.size > 0;
+      if (!this.lodActive) this.lodStride = 1;
+      this.cellsTrimmed = this.trimmedBarTimes.size > 0;
+      if (!this.cellsTrimmed) this.cellTrimMaxPerBar = 0;
+    }
+
+    if (
+      emitOnChange &&
+      (prevLod !== this.lodActive || prevTrimmed !== this.cellsTrimmed || prevDegraded !== this.coverageDegraded)
+    ) {
+      this.emitStatus();
+    }
+  }
+
   private mergeIntoBars(
     bars: readonly OrderbookHeatmapBar[],
     provenance?: HeatmapBarProvenanceEntry,
   ): OrderbookHeatmapBar[] {
     const prevSize = this.bars.size;
+    const touched = new Set<number>();
+    let prevCells = 0;
+    for (const bar of bars) {
+      if (touched.has(bar.t)) continue;
+      touched.add(bar.t);
+      this.lodCompactedBarTimes.delete(bar.t);
+      this.trimmedBarTimes.delete(bar.t);
+      const existing = this.bars.get(bar.t);
+      if (existing) prevCells += existing.cells.length;
+    }
     const changed = mergeHeatmapBarsWithDiff(this.bars, bars);
+    let nextCells = 0;
+    for (const t of touched) {
+      const updated = this.bars.get(t);
+      if (updated) nextCells += updated.cells.length;
+    }
+    this.storedCells = Math.max(0, this.storedCells - prevCells + nextCells);
+    this.updateMemoryPeaks();
     for (const bar of bars) {
       this.indexBarTime(bar.t);
       if (provenance) {
@@ -945,35 +1192,51 @@ export class OrderbookHeatmapOverlay {
   }
 
   private evictExcessWorkerBars(): boolean {
-    if (this.bars.size <= OrderbookHeatmapOverlay.MAX_WORKER_HEATMAP_BARS) return false;
-    const target = OrderbookHeatmapOverlay.WORKER_HEATMAP_EVICT_TARGET;
-    const toRemove = this.bars.size - target;
-    const hasVisible =
-      Number.isFinite(this.lastVisibleFromMs) &&
-      Number.isFinite(this.lastVisibleToMs) &&
-      this.lastVisibleToMs >= this.lastVisibleFromMs;
-    const candidates: number[] = [];
-    for (const t of this.bars.keys()) {
-      if (hasVisible && t >= this.lastVisibleFromMs && t <= this.lastVisibleToMs) continue;
-      candidates.push(t);
+    if (
+      this.bars.size <= OrderbookHeatmapOverlay.MAX_WORKER_HEATMAP_BARS &&
+      this.bars.size <= this.hardMaxBars &&
+      this.storedCells <= this.hardMaxCells &&
+      this.chunks.size <= this.hardMaxCachedChunks
+    ) {
+      return false;
     }
-    if (candidates.length === 0) return false;
-    if (hasVisible) {
-      const center = (this.lastVisibleFromMs + this.lastVisibleToMs) * 0.5;
-      candidates.sort((a, b) => {
-        const distDiff = Math.abs(b - center) - Math.abs(a - center);
-        return distDiff !== 0 ? distDiff : a - b;
-      });
-    } else {
-      candidates.sort((a, b) => a - b);
+    let count = 0;
+    if (this.bars.size > OrderbookHeatmapOverlay.MAX_WORKER_HEATMAP_BARS) {
+      const target = OrderbookHeatmapOverlay.WORKER_HEATMAP_EVICT_TARGET;
+      const toRemove = this.bars.size - target;
+      const hasVisible =
+        Number.isFinite(this.lastVisibleFromMs) &&
+        Number.isFinite(this.lastVisibleToMs) &&
+        this.lastVisibleToMs >= this.lastVisibleFromMs;
+      const candidates: number[] = [];
+      for (const t of this.bars.keys()) {
+        if (hasVisible && t >= this.lastVisibleFromMs && t <= this.lastVisibleToMs) continue;
+        candidates.push(t);
+      }
+      if (candidates.length > 0) {
+        if (hasVisible) {
+          const center = (this.lastVisibleFromMs + this.lastVisibleToMs) * 0.5;
+          candidates.sort((a, b) => {
+            const distDiff = Math.abs(b - center) - Math.abs(a - center);
+            return distDiff !== 0 ? distDiff : a - b;
+          });
+        } else {
+          candidates.sort((a, b) => a - b);
+        }
+        const limit = Math.min(toRemove, candidates.length);
+        for (let i = 0; i < limit; i++) {
+          const t = candidates[i]!;
+          if (this.deleteBarTime(t)) count++;
+        }
+        if (count > 0) {
+          this.softEvictions += count;
+          this.barKeysRevision++;
+        }
+      }
     }
-    const count = Math.min(toRemove, candidates.length);
-    for (let i = 0; i < count; i++) {
-      const t = candidates[i]!;
-      this.deleteBarTime(t);
-    }
-    this.barKeysRevision++;
-    return count > 0;
+    const hardCompacted = this.enforceHardMemoryBudget();
+    this.refreshDegradationFlags(true);
+    return count > 0 || hardCompacted;
   }
 
   private scheduleLiveTailRefresh(): void {
@@ -1164,6 +1427,7 @@ export class OrderbookHeatmapOverlay {
         }
       }
       this.bars = nextBars;
+      this.recomputeStoredCells();
       this.dataKey = nextKey;
       this.hoverWindows = new Map();
       this.lastCollectedKey = "";
@@ -1238,6 +1502,15 @@ export class OrderbookHeatmapOverlay {
     this.barProvenance.clear();
     this.chunkBarTimes.clear();
     this.liveBarTimes.clear();
+    this.storedCells = 0;
+    this.lodActive = false;
+    this.lodStride = 1;
+    this.coverageDegraded = false;
+    this.cellsTrimmed = false;
+    this.cellTrimMaxPerBar = 0;
+    this.lodCompactedBarTimes.clear();
+    this.trimmedBarTimes.clear();
+    this.hardEvictedChunks.clear();
     this.canonicalProjectionKey = "";
     this.chunks = new Map();
     this.emptyChunkKeys.clear();
@@ -1433,6 +1706,9 @@ export class OrderbookHeatmapOverlay {
             sourceLabel: getOrderbookHeatmapBrowserSourceLabel(),
             ...(this.bars.size > 0 ? { storedResolution: this.getResolutionProvenance() } : {}),
           }),
+      ...(this.coverageDegraded ? { coverageDegraded: true } : {}),
+      ...(this.lodActive ? { lodActive: true } : {}),
+      ...(this.cellsTrimmed ? { cellsTrimmed: true } : {}),
     };
   }
 
@@ -1551,6 +1827,32 @@ export class OrderbookHeatmapOverlay {
     storedBars: number;
   } {
     return { ...this.rasterStats, storedBars: this.bars.size };
+  }
+
+  /** Returns soft vs hard CPU cache bounds, active utilization, and LOD degradation telemetry. */
+  getMemoryBudgetTelemetry(): OrderbookHeatmapMemoryBudgetTelemetry {
+    return {
+      softWorkerTargetBars: OrderbookHeatmapOverlay.WORKER_HEATMAP_EVICT_TARGET,
+      hardMaxBars: this.hardMaxBars,
+      softLiveMaxCells: MAX_LIVE_TAIL_CELLS,
+      hardMaxCells: this.hardMaxCells,
+      hardMaxCachedChunks: this.hardMaxCachedChunks,
+      storedBars: this.bars.size,
+      storedCells: this.storedCells,
+      storedChunks: this.chunks.size,
+      estimatedBytes: this.estimatedBarCacheBytes(),
+      peakBars: this.peakBars,
+      peakCells: this.peakCells,
+      peakEstimatedBytes: this.peakEstimatedBytes,
+      softEvictions: this.softEvictions,
+      hardLodCompactions: this.hardLodCompactions,
+      lodActive: this.lodActive,
+      lodStride: this.lodStride,
+      coverageDegraded: this.coverageDegraded,
+      cellsTrimmed: this.cellsTrimmed,
+      cellTrimPolicy: HEATMAP_CELL_TRIM_POLICY,
+      cellTrimMaxPerBar: this.cellTrimMaxPerBar,
+    };
   }
 
   /** Returns auto-scale cache hit/miss and quantile algorithm diagnostics. */
@@ -2931,6 +3233,7 @@ export class OrderbookHeatmapOverlay {
     // Chunk scheduling runs every frame so a quiet chart still honors the
     // live-refresh TTL and error retries.
     this.ensureChunks(this.lastVisibleFromMs, this.lastVisibleToMs, tier);
+    this.refreshDegradationFlags(true);
     return { settings, tier, bucketStep, threshold, first, last };
   }
 
@@ -4056,23 +4359,16 @@ export class OrderbookHeatmapOverlay {
 
     candidates.sort((a, b) => a.fetchedAt - b.fetchedAt);
 
-    let evictedAny = false;
+    let evictedCount = 0;
     for (let i = 0; i < candidates.length && this.chunks.size > OrderbookHeatmapOverlay.MAX_CACHED_CHUNKS; i++) {
       const { chunkStart } = candidates[i]!;
       this.chunks.delete(chunkStart);
       this.chunkCoverage.delete(chunkStart);
-      const indexedTimes = this.chunkBarTimes.get(chunkStart);
-      if (indexedTimes) {
-        for (const barTime of [...indexedTimes]) {
-          if (this.deleteBarTime(barTime, tier)) {
-            evictedAny = true;
-          }
-        }
-        this.chunkBarTimes.delete(chunkStart);
-      }
+      evictedCount += this.deleteBarsInChunk(chunkStart, tier);
     }
 
-    if (evictedAny) {
+    if (evictedCount > 0) {
+      this.softEvictions += evictedCount;
       this.barKeysRevision++;
       this.bumpBarsRevision();
     }
@@ -4080,7 +4376,9 @@ export class OrderbookHeatmapOverlay {
   }
 
   private evictStaleLiveBars(tier: HeatmapTier): boolean {
-    if (this.liveBarTimes.size === 0 && this.rawLiveBars.size === 0) return false;
+    if (this.liveBarTimes.size === 0 && this.rawLiveBars.size === 0) {
+      return this.enforceHardMemoryBudget();
+    }
     const hasVisibleRange = this.lastVisibleToMs > this.lastVisibleFromMs;
     const nonVisibleLiveTimes: number[] = [];
     let totalLiveCells = 0;
@@ -4100,7 +4398,7 @@ export class OrderbookHeatmapOverlay {
     }
 
     if (nonVisibleLiveTimes.length <= MAX_LIVE_TAIL_BARS && totalLiveCells <= MAX_LIVE_TAIL_CELLS) {
-      return false;
+      return this.enforceHardMemoryBudget();
     }
 
     nonVisibleLiveTimes.sort((a, b) => a - b);
@@ -4108,7 +4406,7 @@ export class OrderbookHeatmapOverlay {
     let remainingCells = totalLiveCells;
     const now = this.now();
     const touchedChunks = new Set<number>();
-    let evictedAny = false;
+    let evictedCount = 0;
 
     for (const barTime of nonVisibleLiveTimes) {
       if (remainingNonVisible <= 1) break;
@@ -4122,7 +4420,7 @@ export class OrderbookHeatmapOverlay {
         remainingCells -= rawBar.cells.length;
       }
       if (this.deleteBarTime(barTime, tier)) {
-        evictedAny = true;
+        evictedCount++;
       }
       remainingNonVisible--;
       touchedChunks.add(heatmapChunkStart(barTime, tier));
@@ -4140,11 +4438,215 @@ export class OrderbookHeatmapOverlay {
       }
     }
 
-    if (evictedAny) {
+    const hardCompacted = this.enforceHardMemoryBudget();
+    if (evictedCount > 0) {
+      this.softEvictions += evictedCount;
+      if (!hardCompacted) {
+        this.barKeysRevision++;
+        this.bumpBarsRevision();
+      }
+    }
+    return evictedCount > 0 || hardCompacted;
+  }
+
+  /**
+   * Enforces hard CPU cache bounds even when soft non-visible eviction is blocked by a
+   * wide zoomed-out visible span:
+   * 1. Compacts or drops non-visible bars first so the active viewport stays at full
+   *    resolution whenever `visibleBars <= hardMaxBars`; only if visible bars themselves
+   *    exceed `hardMaxBars` does it apply peak-preserving stride LOD across historical
+   *    bars, marking all compacted chunks `stale = true` so zooming back in automatically
+   *    refetches full resolution.
+   * 2. Trims excess per-bar cells under {@link HEATMAP_CELL_TRIM_POLICY} (`"top-usd-per-bar"`),
+   *    retaining up to `max(1, floor(hardMaxCells / storedBars))` highest-USD cells per bar.
+   * 3. Evicts oldest non-visible (then oldest visible) cached chunk headers and all bars
+   *    in `[chunkStart, chunkEnd]` (inclusive) when `chunks.size > hardMaxCachedChunks`.
+   */
+  private enforceHardMemoryBudget(): boolean {
+    if (
+      this.bars.size <= this.hardMaxBars &&
+      this.storedCells <= this.hardMaxCells &&
+      this.chunks.size <= this.hardMaxCachedChunks
+    ) {
+      return false;
+    }
+
+    let mutated = false;
+    const tier = this.currentTier;
+
+    if (this.bars.size > this.hardMaxBars) {
+      const sortedTimes = Array.from(this.bars.keys()).sort((a, b) => a - b);
+      const hasVisible =
+        Number.isFinite(this.lastVisibleFromMs) &&
+        Number.isFinite(this.lastVisibleToMs) &&
+        this.lastVisibleToMs >= this.lastVisibleFromMs;
+      const visibleTimes: number[] = [];
+      const nonVisibleTimes: number[] = [];
+      for (const t of sortedTimes) {
+        if (hasVisible && t >= this.lastVisibleFromMs && t <= this.lastVisibleToMs) {
+          visibleTimes.push(t);
+        } else {
+          nonVisibleTimes.push(t);
+        }
+      }
+
+      const targetTotalBars = Math.max(2, Math.floor(this.hardMaxBars * 0.8));
+
+      if (nonVisibleTimes.length > 0 && visibleTimes.length <= this.hardMaxBars) {
+        const nextBars = new Map<number, OrderbookHeatmapBar>();
+        for (const t of visibleTimes) {
+          const bar = this.bars.get(t);
+          if (bar) nextBars.set(t, bar);
+        }
+        const nonVisibleBudget =
+          visibleTimes.length < targetTotalBars
+            ? targetTotalBars - visibleTimes.length
+            : Math.max(0, this.hardMaxBars - visibleTimes.length);
+        let appliedStride = 1;
+        if (nonVisibleBudget > 0 && nonVisibleTimes.length > nonVisibleBudget) {
+          const stride = Math.max(2, Math.ceil(nonVisibleTimes.length / nonVisibleBudget));
+          appliedStride = stride;
+          for (let i = 0; i < nonVisibleTimes.length; i += stride) {
+            const end = Math.min(nonVisibleTimes.length, i + stride);
+            const repTime = nonVisibleTimes[end - 1]!;
+            const mergedCells = this.mergeStrideGroup(nonVisibleTimes, i, end);
+            nextBars.set(repTime, { t: repTime, cells: mergedCells });
+            this.lodCompactedBarTimes.add(repTime);
+          }
+        }
+        for (const t of nonVisibleTimes) {
+          this.rawLiveBars.delete(t);
+          if (!nextBars.has(t)) {
+            this.liveBarTimes.delete(t);
+            this.barProvenance.delete(t);
+            this.lodCompactedBarTimes.delete(t);
+            this.trimmedBarTimes.delete(t);
+          }
+        }
+        this.bars = nextBars;
+        this.chunkBarTimes.clear();
+        if (tier) {
+          for (const t of nextBars.keys()) this.indexBarTime(t, tier);
+        }
+        this.recomputeStoredCells();
+        this.markChunksStaleForTimes(nonVisibleTimes, tier);
+        this.lodActive = true;
+        this.coverageDegraded = true;
+        this.lodStride = Math.max(this.lodStride, appliedStride);
+        this.hardLodCompactions++;
+        mutated = true;
+      }
+
+      if (this.bars.size > this.hardMaxBars) {
+        const remTimes = Array.from(this.bars.keys()).sort((a, b) => a - b);
+        const newestTime = remTimes[remTimes.length - 1]!;
+        const newestBar = this.bars.get(newestTime);
+        const historicalCount = Math.max(0, remTimes.length - 1);
+        const stride = Math.max(2, Math.ceil(historicalCount / Math.max(1, targetTotalBars - 1)));
+        const nextBars = new Map<number, OrderbookHeatmapBar>();
+        const touchedTimes: number[] = [];
+
+        for (let i = 0; i < historicalCount; i += stride) {
+          const end = Math.min(historicalCount, i + stride);
+          const repTime = remTimes[end - 1]!;
+          const mergedCells = this.mergeStrideGroup(remTimes, i, end);
+          nextBars.set(repTime, { t: repTime, cells: mergedCells });
+          this.lodCompactedBarTimes.add(repTime);
+          for (let j = i; j < end; j++) touchedTimes.push(remTimes[j]!);
+        }
+        if (newestBar) {
+          nextBars.set(newestTime, newestBar);
+        }
+
+        for (const t of touchedTimes) {
+          this.rawLiveBars.delete(t);
+          if (!nextBars.has(t)) {
+            this.liveBarTimes.delete(t);
+            this.barProvenance.delete(t);
+            this.lodCompactedBarTimes.delete(t);
+            this.trimmedBarTimes.delete(t);
+          }
+        }
+        this.bars = nextBars;
+        this.chunkBarTimes.clear();
+        if (tier) {
+          for (const t of nextBars.keys()) this.indexBarTime(t, tier);
+        }
+        this.recomputeStoredCells();
+        this.markChunksStaleForTimes(touchedTimes, tier);
+        this.lodActive = true;
+        this.coverageDegraded = true;
+        this.lodStride = Math.max(this.lodStride, stride);
+        this.hardLodCompactions++;
+        mutated = true;
+      }
+    }
+
+    if (this.storedCells > this.hardMaxCells && this.bars.size > 0) {
+      const maxCellsPerBar = Math.max(1, Math.floor(this.hardMaxCells / this.bars.size));
+      const trimmedTimes: number[] = [];
+      for (const [t, bar] of this.bars) {
+        if (bar.cells.length <= maxCellsPerBar) continue;
+        const kept = bar.cells
+          .slice()
+          .sort((a, b) => heatmapCellUsd(b) - heatmapCellUsd(a))
+          .slice(0, maxCellsPerBar)
+          .sort((a, b) => a[0] - b[0]);
+        this.bars.set(t, { t, cells: kept });
+        this.rawLiveBars.delete(t);
+        this.trimmedBarTimes.add(t);
+        trimmedTimes.push(t);
+      }
+      if (trimmedTimes.length > 0) {
+        this.recomputeStoredCells();
+        this.markChunksStaleForTimes(trimmedTimes, tier);
+        this.cellsTrimmed = true;
+        this.cellTrimMaxPerBar = maxCellsPerBar;
+        this.lodActive = true;
+        this.coverageDegraded = true;
+        this.hardLodCompactions++;
+        mutated = true;
+      }
+    }
+
+    if (this.chunks.size > this.hardMaxCachedChunks) {
+      const hasVisible =
+        Number.isFinite(this.lastVisibleFromMs) &&
+        Number.isFinite(this.lastVisibleToMs) &&
+        this.lastVisibleToMs >= this.lastVisibleFromMs;
+      const chunkCandidates: Array<{ chunkStart: number; fetchedAt: number; visible: boolean }> = [];
+      for (const [chunkStart, state] of this.chunks) {
+        if (state.status === "loading") continue;
+        const chunkEnd = tier ? heatmapChunkEnd(chunkStart, tier) : chunkStart;
+        const visible = hasVisible && chunkEnd >= this.lastVisibleFromMs && chunkStart <= this.lastVisibleToMs;
+        chunkCandidates.push({ chunkStart, fetchedAt: state.fetchedAt, visible });
+      }
+      // Evict non-visible chunks before touching visible chunks, oldest fetched first.
+      chunkCandidates.sort((a, b) => {
+        if (a.visible !== b.visible) return a.visible ? 1 : -1;
+        return a.fetchedAt - b.fetchedAt;
+      });
+      while (this.chunks.size > this.hardMaxCachedChunks && chunkCandidates.length > 0) {
+        const { chunkStart } = chunkCandidates.shift()!;
+        this.chunks.delete(chunkStart);
+        this.chunkCoverage.delete(chunkStart);
+        if (tier) {
+          this.deleteBarsInChunk(chunkStart, tier);
+        }
+        this.hardEvictedChunks.add(chunkStart);
+        this.coverageDegraded = true;
+        mutated = true;
+      }
+    }
+
+    if (mutated) {
       this.barKeysRevision++;
       this.bumpBarsRevision();
+      this.updateMemoryPeaks();
+      this.refreshDegradationFlags(false);
+      this.emitStatus();
     }
-    return evictedAny;
+    return mutated;
   }
 
   private ensureChunks(from: number, to: number, tier: HeatmapTier): void {
@@ -4153,7 +4655,13 @@ export class OrderbookHeatmapOverlay {
     const key = this.dataKey;
     const threshold = activeOrderbookHeatmapThreshold(this.settings);
     const unit = this.settings.unit;
-    for (const chunkStart of heatmapChunksFor(from, Math.min(to, now), tier)) {
+    const boundedTo = Math.min(to, now);
+    const chunkStarts = heatmapChunksFor(from, boundedTo, tier);
+    const visibleSpanBars = Math.max(1, Math.floor((boundedTo - from) / tier.periodMs) + 1);
+    const viewportFitsHardBudget =
+      visibleSpanBars <= this.hardMaxBars &&
+      chunkStarts.length <= this.hardMaxCachedChunks;
+    for (const chunkStart of chunkStarts) {
       const chunkEnd = heatmapChunkEnd(chunkStart, tier);
       const state = this.chunks.get(chunkStart);
       const live = now <= chunkEnd + tier.periodMs;
@@ -4163,7 +4671,10 @@ export class OrderbookHeatmapOverlay {
       if (state?.status === "error" && now - state.fetchedAt < RETRY_MS) continue;
 
       const isSameUnit = state?.unit === unit;
-      const needsFullRefetch = state?.status === "ready" && (!isSameUnit || state.fullThreshold > threshold);
+      const isStaleRefetch = state?.status === "ready" && state.stale === true && viewportFitsHardBudget;
+      const needsFullRefetch =
+        (state?.status === "ready" && (!isSameUnit || state.fullThreshold > threshold)) ||
+        isStaleRefetch;
       const needsLowerTailThreshold = state?.status === "ready" && isSameUnit && state.threshold > threshold;
       const needsLowerThresholdData = needsFullRefetch || needsLowerTailThreshold;
 
@@ -4191,6 +4702,7 @@ export class OrderbookHeatmapOverlay {
         unit,
         fullThreshold,
         fullUnit,
+        ...(state?.stale ? { stale: true } : {}),
       });
       this.emitStatus();
       const controller = new AbortController();
@@ -4202,11 +4714,15 @@ export class OrderbookHeatmapOverlay {
         to: chunkEnd,
       }, controller.signal).then((response) => {
         if (key !== this.dataKey || controller.signal.aborted) return;
+        if (refreshFrom === chunkStart && state?.stale) {
+          this.deleteBarsInChunk(chunkStart, tier);
+        }
         const chunkStep =
           response.bucketStep !== undefined && Number.isFinite(response.bucketStep) && response.bucketStep > 0
             ? response.bucketStep
             : this.resolveBucketStep(this.settings);
         const changed = this.mergeIntoBars(response.bars, { source: "rest-chunk", bucketStep: chunkStep });
+        this.hardEvictedChunks.delete(chunkStart);
         this.recordChunkCoverage(chunkStart, response);
         const liveSettings = this.settings;
         let dataChanged = changed.length > 0;
@@ -4226,6 +4742,7 @@ export class OrderbookHeatmapOverlay {
             if (oldest !== undefined) this.emptyChunkKeys.delete(oldest);
           }
           this.emptyChunkKeys.add(emptyKey);
+          this.refreshDegradationFlags(false);
         } else {
           this.emptyChunkKeys.delete(emptyKey);
           this.chunks.set(chunkStart, {
@@ -4235,8 +4752,10 @@ export class OrderbookHeatmapOverlay {
             unit,
             fullThreshold,
             fullUnit,
+            stale: refreshFrom === chunkStart ? false : Boolean(state?.stale),
           });
           this.evictStaleChunks(tier);
+          this.refreshDegradationFlags(false);
         }
         this.emitStatus();
         if (dataChanged || state?.status !== "ready") this.invalidate();
@@ -4259,6 +4778,7 @@ export class OrderbookHeatmapOverlay {
           unit: state?.unit ?? unit,
           fullThreshold: state?.fullThreshold ?? fullThreshold,
           fullUnit: state?.fullUnit ?? fullUnit,
+          ...(state?.stale ? { stale: true } : {}),
         });
         this.emitStatus();
       }).finally(() => {
