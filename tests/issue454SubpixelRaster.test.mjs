@@ -131,6 +131,7 @@ function computeColumnMaxReference({
   floor,
   ceiling,
   opacity,
+  threshold = 1_000,
   palette = "pactolis",
   clipPxLeft = 0,
   clipPxTop = 0,
@@ -172,6 +173,7 @@ function computeColumnMaxReference({
       if (iy1 <= iy0) continue;
 
       const value = bid + ask;
+      if (threshold > 0 && value < threshold) continue;
       let bucket = colBuckets.get(ix0);
       if (!bucket) {
         bucket = { pxEnd: ix1, ys: new Map() };
@@ -302,6 +304,7 @@ test("#454: colWidth < 0.5 uses column-first bucket aggregation via ImageData wi
 
       // Moderate subpixel overlap (0.5 <= colWidth < 1) must preserve fillRect Skia parity.
       view.colWidth = 0.65;
+      overlayImg.releaseRasterCache();
       imageHarness.reset();
       overlayImg.draw(imageHarness.ctx, view, series, [0, totalBars - 1]);
       const midStats = imageHarness.stats();
