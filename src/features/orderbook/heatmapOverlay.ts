@@ -97,6 +97,8 @@ export interface OrderbookHeatmapAutoScaleDiagnostics {
   quickselectMisses: number;
   fixedBypassHits: number;
   lastCellCount: number;
+  visibleFloor: number;
+  visibleCeiling: number;
 }
 
 /** Maximum RGBA byte footprint for a single chart's CPU heatmap offscreen raster cache (32 MiB). */
@@ -353,7 +355,7 @@ export class OrderbookHeatmapOverlay {
   private gpuMotionLastColWidth = 0;
   private scratchLowFrames = 0;
   private liveScratchLowFrames = 0;
-  private autoScaleStats: OrderbookHeatmapAutoScaleDiagnostics = {
+  private autoScaleStats = {
     frozenHits: 0,
     incrementalLiveHits: 0,
     fullSortMisses: 0,
@@ -1367,7 +1369,11 @@ export class OrderbookHeatmapOverlay {
 
   /** Returns auto-scale cache hit/miss and quantile algorithm diagnostics. */
   getAutoScaleDiagnostics(): OrderbookHeatmapAutoScaleDiagnostics {
-    return { ...this.autoScaleStats };
+    return {
+      ...this.autoScaleStats,
+      visibleFloor: this.visibleFloor,
+      visibleCeiling: this.visibleCeiling,
+    };
   }
 
   private syncVisibilityTracking(canvas: CanvasTarget | undefined): void {

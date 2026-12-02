@@ -219,20 +219,22 @@ test("#455: auto-scale quantile benchmark (Quickselect vs full sort vs log-histo
         contrast: "medium",
         inPlace: true,
       });
-      const range = overlay.visibleColorRange();
-      assert.equal(range.floor, exact.floor);
-      assert.ok(Math.abs(range.ceiling - exact.ceiling) < 1e-6, "Quickselect ceiling must match exact oracle");
+      assert.equal(diagDense.visibleFloor, exact.floor);
+      assert.ok(Math.abs(diagDense.visibleCeiling - exact.ceiling) < 1e-6, "Quickselect ceiling must match exact oracle");
 
-      // 3. Moderate viewport (<=250k cells): pan reuse (frozenHits), 200ms live update (incrementalLiveHits), fixed ceiling bypass
-      nowMs += 200;
-      view.offsetX += 10; // simulate viewport motion
+      // 3. Moderate viewport (<=250k cells): pan reuse (frozenHits), settle cache miss (fullSortMisses), 200ms live update (incrementalLiveHits), fixed ceiling bypass
+      view.offsetX += 10; // simulate viewport motion -> reuses frozen scale while moving
+      nowMs += 20;
+      overlay.draw(ctx, view, series, [barCount - 200, barCount - 1]);
+      const afterPan = overlay.getAutoScaleDiagnostics();
+      assert.ok(afterPan.frozenHits >= 1, "active viewport pan/zoom must reuse frozen scale");
+
+      nowMs += 300; // settle past HEATMAP_CPU_RASTER_QUIET_MS (150ms) -> rebuilds <=250k sorted histCache
       overlay.draw(ctx, view, series, [barCount - 200, barCount - 1]);
       const afterMiss = overlay.getAutoScaleDiagnostics();
-      assert.ok(afterMiss.fullSortMisses >= 1, "moderate <=250k viewport populates sorted historical cache");
+      assert.ok(afterMiss.fullSortMisses >= 1, "settled moderate <=250k viewport populates sorted historical cache");
 
       // Quiet viewport + live bar push every 200ms hits incremental 2-sorted live path
-      nowMs += 500;
-      overlay.draw(ctx, view, series, [barCount - 200, barCount - 1]); // settle
       nowMs += 200;
       overlay.ingestWorkerHeatmapTail({
         bars: [{ t: (barCount - 1) * MINUTE_MS, cells: [[50_000, 999_000, 0]] }],
@@ -241,15 +243,8 @@ test("#455: auto-scale quantile benchmark (Quickselect vs full sort vs log-histo
       const afterLive = overlay.getAutoScaleDiagnostics();
       assert.ok(afterLive.incrementalLiveHits >= 1, "200ms live update on static viewport must hit incremental live scan");
 
-      // Pan within motion window reuses frozen range
-      view.offsetX += 2;
-      nowMs += 20;
-      overlay.draw(ctx, view, series, [barCount - 200, barCount - 1]);
-      const afterPan = overlay.getAutoScaleDiagnostics();
-      assert.ok(afterPan.frozenHits >= 1, "active viewport pan/zoom must reuse frozen scale");
-
       // Fixed ceiling mode bypasses scan completely
-      const beforeFixedMisses = afterPan.fullSortMisses + afterPan.quickselectMisses;
+      const beforeFixedMisses = afterLive.fullSortMisses + afterLive.quickselectMisses;
       updateSettings({ scaleMode: "fixed", fixedCeiling: { usd: 5_000_000, btc: 50 } });
       overlay.draw(ctx, view, series, [barCount - 200, barCount - 1]);
       const afterFixed = overlay.getAutoScaleDiagnostics();
