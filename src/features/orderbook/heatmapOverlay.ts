@@ -90,6 +90,15 @@ export interface OrderbookHeatmapCoverage {
   missingSources: string[];
 }
 
+export interface OrderbookHeatmapAutoScaleDiagnostics {
+  frozenHits: number;
+  incrementalLiveHits: number;
+  fullSortMisses: number;
+  quickselectMisses: number;
+  fixedBypassHits: number;
+  lastCellCount: number;
+}
+
 /** Maximum RGBA byte footprint for a single chart's CPU heatmap offscreen raster cache (32 MiB). */
 export const HEATMAP_CPU_RASTER_CHART_BUDGET_BYTES = 32 * 1024 * 1024;
 /** Maximum combined RGBA byte footprint across all concurrent CPU heatmap raster caches (128 MiB). */
@@ -344,6 +353,14 @@ export class OrderbookHeatmapOverlay {
   private gpuMotionLastColWidth = 0;
   private scratchLowFrames = 0;
   private liveScratchLowFrames = 0;
+  private autoScaleStats: OrderbookHeatmapAutoScaleDiagnostics = {
+    frozenHits: 0,
+    incrementalLiveHits: 0,
+    fullSortMisses: 0,
+    quickselectMisses: 0,
+    fixedBypassHits: 0,
+    lastCellCount: 0,
+  };
   private visibilityObservedDoc: Document | null = null;
   private visibilityObservedCanvas: CanvasTarget | null = null;
   private visibilityObserver: IntersectionObserver | null = null;
@@ -1346,6 +1363,11 @@ export class OrderbookHeatmapOverlay {
     storedBars: number;
   } {
     return { ...this.rasterStats, storedBars: this.bars.size };
+  }
+
+  /** Returns auto-scale cache hit/miss and quantile algorithm diagnostics. */
+  getAutoScaleDiagnostics(): OrderbookHeatmapAutoScaleDiagnostics {
+    return { ...this.autoScaleStats };
   }
 
   private syncVisibilityTracking(canvas: CanvasTarget | undefined): void {
@@ -3386,6 +3408,7 @@ export class OrderbookHeatmapOverlay {
     this.scaleViewportKey = viewportKey;
 
     if (!needsRange) {
+      this.autoScaleStats.fixedBypassHits++;
       return {
         needsScan: false,
         floor: threshold,
@@ -3402,6 +3425,7 @@ export class OrderbookHeatmapOverlay {
       && (this.autoScaleCache.hadCells || this.bars.size === 0)
       && (isMoving || (this.autoScaleViewportKey === viewportKey && this.autoScaleBarsRevision === this.barsRevision));
     if (canReuseFrozen) {
+      this.autoScaleStats.frozenHits++;
       return {
         needsScan: false,
         floor: this.autoScaleCache!.floor,
@@ -3493,6 +3517,7 @@ export class OrderbookHeatmapOverlay {
       && histCache.liveIndex === liveIndex;
 
     if (canIncrementalLive) {
+      this.autoScaleStats.incrementalLiveHits++;
       this.liveScratchValueCount = 0;
       let liveCells = 0;
       if (liveIndex >= frame.first && liveIndex <= frame.last) {
@@ -3584,12 +3609,13 @@ export class OrderbookHeatmapOverlay {
 
     const histCount = this.scratchValueCount;
     const liveCount = this.liveScratchValueCount;
-    const histSlice = this.scratchValues.subarray(0, histCount);
-    const liveSlice = this.liveScratchValues.subarray(0, liveCount);
-    histSlice.sort();
-    liveSlice.sort();
-
+    let rangeRes: { floor: number; ceiling: number };
     if (!replayActive && histCount <= 250_000) {
+      const histSlice = this.scratchValues.subarray(0, histCount);
+      const liveSlice = this.liveScratchValues.subarray(0, liveCount);
+      histSlice.sort();
+      liveSlice.sort();
+      this.autoScaleStats.fullSortMisses++;
       this.autoScaleHistCache = {
         scaleInputSig: scalePlan.scaleInputSig,
         viewportKey: scalePlan.viewportKey,
@@ -3601,20 +3627,34 @@ export class OrderbookHeatmapOverlay {
         histCount,
         histCells,
       };
+      rangeRes = resolveHeatmapColorRangeFromTwoSorted({
+        histSorted: histSlice,
+        histCount,
+        liveSorted: liveSlice,
+        liveCount,
+        threshold,
+        scaleMode: frame.settings.scaleMode,
+        fixedCeiling,
+        contrast: scalePlan.contrast,
+      });
     } else {
+      // Uncached or replay scans do not retain a reusable sorted historical array,
+      // so compute exact percentiles via O(N) in-place Quickselect instead of O(N log N) sort.
       this.autoScaleHistCache = null;
+      this.autoScaleStats.quickselectMisses++;
+      for (let i = 0; i < liveCount; i++) {
+        this.pushScratchValue(this.liveScratchValues[i]);
+      }
+      rangeRes = resolveHeatmapColorRange({
+        values: this.scratchValues.subarray(0, this.scratchValueCount),
+        threshold,
+        scaleMode: frame.settings.scaleMode,
+        fixedCeiling,
+        contrast: scalePlan.contrast,
+        inPlace: true,
+      });
     }
-
-    const rangeRes = resolveHeatmapColorRangeFromTwoSorted({
-      histSorted: histSlice,
-      histCount,
-      liveSorted: liveSlice,
-      liveCount,
-      threshold,
-      scaleMode: frame.settings.scaleMode,
-      fixedCeiling,
-      contrast: scalePlan.contrast,
-    });
+    this.autoScaleStats.lastCellCount = histCells + liveCells;
     this.scratchValueCount = 0;
     this.liveScratchValueCount = 0;
     this.shrinkScratchWithHysteresis(false, histCount, 1024);
