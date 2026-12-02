@@ -83,6 +83,33 @@ export interface LiveHeatmapTailRequest {
   bucketStep?: OrderbookHeatmapBucketStep;
 }
 
+/** Stored bar resolution provenance reported for rebucket transparency. */
+export type OrderbookHeatmapStoredResolutionKind =
+  | "empty"
+  | "raw-lossless"
+  | "canonical-25"
+  | "stored-bucketed"
+  | "mixed";
+
+/** Breakdown of retained bars, stored bucket resolution, and raw-copy RAM budget usage. */
+export interface OrderbookHeatmapStoredResolutionProvenance {
+  readonly kind: OrderbookHeatmapStoredResolutionKind;
+  readonly losslessRebucket: boolean;
+  readonly hasNonRawBars: boolean;
+  readonly storedBucketStep: number | null;
+  readonly totalBars: number;
+  readonly rawLiveBars: number;
+  readonly canonicalTailBars: number;
+  readonly workerChunkBars: number;
+  readonly restChunkBars: number;
+  readonly nonRawBars: number;
+  readonly rawLiveCells: number;
+  readonly barsCells: number;
+  readonly totalLiveBudgetCells: number;
+  readonly maxLiveTailCells: number;
+  readonly rawEstimatedBytes: number;
+}
+
 /** Read-only runtime status for one chart panel's orderbook heatmap overlay. */
 export interface OrderbookHeatmapRuntimeStatus {
   readonly state: "idle" | "loading" | "ready" | "error";
@@ -94,4 +121,5 @@ export interface OrderbookHeatmapRuntimeStatus {
   readonly hasBars: boolean;
   readonly sourceKind?: "history" | "browser";
   readonly sourceLabel?: string;
+  readonly storedResolution?: OrderbookHeatmapStoredResolutionProvenance;
 }
