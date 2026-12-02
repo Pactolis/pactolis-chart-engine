@@ -86,7 +86,7 @@ test("#456: preset & custom CVD do NOT duplicate total bar.delta when size-bucke
   assert.equal(missingPreset.meta?.sizeBucketAvailability, "unavailable");
   assert.equal(missingPreset.meta?.sizeBucketCoveredBars, 0);
   assert.equal(missingPreset.meta?.sizeBucketMissingBars, 3);
-  for (const s of missingPreset.series ?? []) {
+  for (const s of missingPreset.meta?.series ?? []) {
     assert.equal(
       s.points.every((pt) => pt.value === null),
       true,
@@ -106,7 +106,7 @@ test("#456: preset & custom CVD do NOT duplicate total bar.delta when size-bucke
   );
   assert.equal(totalOnly.status, "ok");
   assert.equal(totalOnly.meta?.sizeBucketAvailability, "not-required");
-  assert.deepEqual(totalOnly.series[0].points.map((pt) => pt.value), [100, 200, 300]);
+  assert.deepEqual(totalOnly.meta.series[0].points.map((pt) => pt.value), [100, 200, 300]);
 
   // 2. Partial coverage: first 2 bars miss deltaBySize (+100 total), next 2 bars have exact size buckets (+10 retail, +20 mid, +30 whale)
   const partialSeries = new FootprintSeries({ intervalMs: MINUTE_MS, priceStep: 1 });
@@ -125,9 +125,9 @@ test("#456: preset & custom CVD do NOT duplicate total bar.delta when size-bucke
   assert.equal(partialPreset.meta?.sizeBucketCoveredBars, 2);
   assert.equal(partialPreset.meta?.sizeBucketMissingBars, 2);
 
-  const retail = partialPreset.series.find((s) => s.key === "retail");
-  const mid = partialPreset.series.find((s) => s.key === "mid");
-  const whale = partialPreset.series.find((s) => s.key === "whale");
+  const retail = partialPreset.meta.series.find((s) => s.key === "retail");
+  const mid = partialPreset.meta.series.find((s) => s.key === "mid");
+  const whale = partialPreset.meta.series.find((s) => s.key === "whale");
   assert.ok(retail && mid && whale);
   assert.deepEqual(retail.points.map((p) => p.value), [null, null, 10, 20]);
   assert.deepEqual(mid.points.map((p) => p.value), [null, null, 20, 40]);
@@ -145,7 +145,7 @@ test("#461: indicatorSeriesMutation and CVD detect candle-only delta/volume/coun
   const firstPrep = cvdIndicatorDefinition.prepareData(
     makeCtx(series, { bucketMode: "total" }, [0, 12], "cvd-461-cache"),
   );
-  assert.equal(firstPrep.series[0].points.at(-1)?.value, 120);
+  assert.equal(firstPrep.meta.series[0].points.at(-1)?.value, 120);
 
   // Measure listReadonly index reads on tail candle-only mutation (#288 invariant <= 2)
   series.addCandleTrades([
@@ -178,7 +178,7 @@ test("#461: indicatorSeriesMutation and CVD detect candle-only delta/volume/coun
   const afterTailPrep = cvdIndicatorDefinition.prepareData(
     makeCtx(series, { bucketMode: "total" }, [0, 12], "cvd-461-cache"),
   );
-  assert.equal(afterTailPrep.series[0].points.at(-1)?.value, 145);
+  assert.equal(afterTailPrep.meta.series[0].points.at(-1)?.value, 145);
 
   // Non-tail candle-only trade at identical close price
   series.addCandleTrades([
@@ -200,10 +200,10 @@ test("#461: indicatorSeriesMutation and CVD detect candle-only delta/volume/coun
     makeCtx(series, { bucketMode: "total" }, [0, 12], "cvd-461-oracle"),
   );
   assert.deepEqual(
-    afterNonTailPrep.series[0].points.map((p) => p.value),
-    freshOracle.series[0].points.map((p) => p.value),
+    afterNonTailPrep.meta.series[0].points.map((p) => p.value),
+    freshOracle.meta.series[0].points.map((p) => p.value),
   );
-  assert.equal(afterNonTailPrep.series[0].points.at(-1)?.value, 130);
+  assert.equal(afterNonTailPrep.meta.series[0].points.at(-1)?.value, 130);
 
   // Pure metadata change (setPricePrecision) still stays 'metadata'
   series.setPricePrecision(0.5);
@@ -250,8 +250,8 @@ test("#462: CVD pan uses bounded prefix checkpoints with 0 full rebuilds, full p
       makeCtx(series, { bucketMode: "preset" }, [s, s + WIN], `cvd-462-oracle-${s}`),
     );
     assert.deepEqual(
-      prep.series.map((sr) => sr.points.map((pt) => pt.value)),
-      oracle.series.map((sr) => sr.points.map((pt) => pt.value)),
+      prep.meta.series.map((sr) => sr.points.map((pt) => pt.value)),
+      oracle.meta.series.map((sr) => sr.points.map((pt) => pt.value)),
     );
   }
 
@@ -295,8 +295,8 @@ test("#462: CVD pan uses bounded prefix checkpoints with 0 full rebuilds, full p
     makeCtx(series, { bucketMode: "preset" }, [N + 1 - WIN, N + 1], "cvd-462-append-oracle"),
   );
   assert.deepEqual(
-    appendPrep.series.map((sr) => sr.points.map((pt) => pt.value)),
-    appendOracle.series.map((sr) => sr.points.map((pt) => pt.value)),
+    appendPrep.meta.series.map((sr) => sr.points.map((pt) => pt.value)),
+    appendOracle.meta.series.map((sr) => sr.points.map((pt) => pt.value)),
   );
 
   // 100k bar pan benchmark (bounded checkpoints <= 2048)
@@ -316,7 +316,7 @@ test("#462: CVD pan uses bounded prefix checkpoints with 0 full rebuilds, full p
     const t0 = performance.now();
     const prep = cvdIndicatorDefinition.prepareData(makeCtx(series100, { bucketMode: "preset" }, [s, s + WIN], "cvd-462-100k"));
     after100.push(performance.now() - t0);
-    assert.equal(prep.series[0].points.length, WIN);
+    assert.equal(prep.meta.series[0].points.length, WIN);
   }
   assert.equal((snapshotPerformanceTelemetry().counters["indicator.incremental.full.cvd"] ?? 0) - full100Before, 0);
   const readonly100 = series100.listReadonly();

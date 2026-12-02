@@ -15,6 +15,9 @@ interface MutationState {
   nonTailRevision: number;
   cellRevisions: number[];
   closes: number[];
+  deltas: number[];
+  volumes: number[];
+  counts: number[];
   summary: IndicatorSeriesMutationSummary;
 }
 
@@ -52,10 +55,17 @@ export function indicatorSeriesMutation(series: FootprintSeries): IndicatorSerie
     nonTailRevision: series.nonTailRevision,
     cellRevisions: bars.map((bar) => bar.cellRevision ?? 0),
     closes: bars.map((bar) => bar.close),
+    deltas: bars.map((bar) => bar.delta),
+    volumes: bars.map((bar) => bar.volume),
+    counts: bars.map((bar) => bar.count),
     summary: { kind: cached ? "structure" : "initial", revision: series.revision, structureRevision: series.structureRevision, tailIndex },
   });
 
-  if (!cached || cached.structureRevision !== series.structureRevision || cached.cellRevisions.length !== bars.length) {
+  if (
+    !cached
+    || cached.structureRevision !== series.structureRevision
+    || cached.cellRevisions.length !== bars.length
+  ) {
     const next = snapshot();
     mutationStates.set(series, next);
     return next.summary;
@@ -71,10 +81,17 @@ export function indicatorSeriesMutation(series: FootprintSeries): IndicatorSerie
     }
     const tail = bars[tailIndex];
     const cellRevision = tail.cellRevision ?? 0;
-    const changed = cellRevision !== cached.cellRevisions[tailIndex] || tail.close !== cached.closes[tailIndex];
+    const changed = cellRevision !== cached.cellRevisions[tailIndex]
+      || tail.close !== cached.closes[tailIndex]
+      || tail.delta !== cached.deltas[tailIndex]
+      || tail.volume !== cached.volumes[tailIndex]
+      || tail.count !== cached.counts[tailIndex];
     if (changed) {
       cached.cellRevisions[tailIndex] = cellRevision;
       cached.closes[tailIndex] = tail.close;
+      cached.deltas[tailIndex] = tail.delta;
+      cached.volumes[tailIndex] = tail.volume;
+      cached.counts[tailIndex] = tail.count;
     }
     cached.revision = series.revision;
     cached.structureRevision = series.structureRevision;
@@ -91,14 +108,27 @@ export function indicatorSeriesMutation(series: FootprintSeries): IndicatorSerie
   let changedIndex = -1;
   let multiple = false;
   for (let i = 0; i < bars.length; i++) {
-    const cellRevision = bars[i].cellRevision ?? 0;
-    const close = bars[i].close;
-    if (cellRevision !== cached.cellRevisions[i] || close !== cached.closes[i]) {
+    const bar = bars[i];
+    const cellRevision = bar.cellRevision ?? 0;
+    const close = bar.close;
+    const delta = bar.delta;
+    const volume = bar.volume;
+    const count = bar.count;
+    if (
+      cellRevision !== cached.cellRevisions[i]
+      || close !== cached.closes[i]
+      || delta !== cached.deltas[i]
+      || volume !== cached.volumes[i]
+      || count !== cached.counts[i]
+    ) {
       if (changedIndex >= 0 && changedIndex !== i) multiple = true;
       changedIndex = i;
     }
     cached.cellRevisions[i] = cellRevision;
     cached.closes[i] = close;
+    cached.deltas[i] = delta;
+    cached.volumes[i] = volume;
+    cached.counts[i] = count;
   }
 
   const kind: IndicatorSeriesMutationKind = changedIndex < 0
