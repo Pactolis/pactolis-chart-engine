@@ -168,8 +168,8 @@ test("#455: auto-scale quantile benchmark (Quickselect vs full sort vs log-histo
 
   // 2. Overlay diagnostics & exact O(N) Quickselect path for >250k visible cells (histCache bypassed)
   await withHeatmapSettings({}, async (updateSettings) => {
-    const barCount = 15_000;
-    const cellsPerBar = 18; // 15,000 * 18 = 270,000 > 250,000 histCache limit
+    const barCount = 10_000;
+    const cellsPerBar = 28; // 9,999 * 28 = 279,972 > 250,000 histCache limit without hitting 12k worker bar cap
     const series = makeSeries(barCount);
     const view = new View();
     view.area = { left: 0, top: 0, width: 1200, height: 600 };
