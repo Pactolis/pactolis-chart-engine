@@ -689,18 +689,26 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
                   const rect = interactionCanvas0.getBoundingClientRect();
                   const clientX = Math.round(rect.left + rect.width * (0.25 + ((step / 2) % 6) * 0.08));
                   const clientY = Math.round(rect.top + rect.height * (0.3 + ((step / 2) % 5) * 0.08));
-                  collector.pendingInputAt = performance.now();
-                  interactionCanvas0.dispatchEvent(new PointerEvent("pointermove", {
-                    clientX,
-                    clientY,
-                    bubbles: true,
-                    cancelable: true,
-                    pointerId: 1,
-                    pointerType: "mouse",
-                  }));
+                  // Do not overwrite an unmeasured pending probe under 8-panel 5ms budget contention;
+                  // wait briefly for panel 0 to render and record its input latency sample.
+                  if (collector.pendingInputAt === null) {
+                    collector.pendingInputAt = performance.now();
+                    interactionCanvas0.dispatchEvent(new PointerEvent("pointermove", {
+                      clientX,
+                      clientY,
+                      bubbles: true,
+                      cancelable: true,
+                      pointerId: 1,
+                      pointerType: "mouse",
+                    }));
+                  }
+                  const probeDeadline = performance.now() + 250;
+                  while (collector.pendingInputAt !== null && performance.now() < probeDeadline) {
+                    await new Promise((r) => setTimeout(r, 10));
+                  }
+                } else {
+                  await new Promise((r) => setTimeout(r, 20));
                 }
-
-                await new Promise((r) => setTimeout(r, 20));
               }
 
               await waitUntilSchedulerIdle();
