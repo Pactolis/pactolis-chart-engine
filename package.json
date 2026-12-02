@@ -59,6 +59,10 @@
       "types": "./dist/core/analysis/referenceLevels.d.ts",
       "default": "./dist/core/analysis/referenceLevels.js"
     },
+    "./core/analysis/rollingPercentile": {
+      "types": "./dist/core/analysis/rollingPercentile.d.ts",
+      "default": "./dist/core/analysis/rollingPercentile.js"
+    },
     "./core/analysis/rollingZScore": {
       "types": "./dist/core/analysis/rollingZScore.d.ts",
       "default": "./dist/core/analysis/rollingZScore.js"

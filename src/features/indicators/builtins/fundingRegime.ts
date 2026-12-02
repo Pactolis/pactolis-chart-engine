@@ -1,5 +1,6 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
+import { evaluateWeightedPercentile } from "../../../core/analysis/rollingPercentile.js";
 import { DAY_MS, DEFAULT_ZSCORE_MIN_SPAN_MS } from "../../../core/analysis/rollingZScore.js";
 import { bucketEnd } from "../../../core/time.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
@@ -37,7 +38,7 @@ export const FUNDING_VENUES: readonly FundingVenue[] = ["binancef", "bybitf", "o
 const FUNDING_VENUE_SET = new Set<string>(FUNDING_VENUES);
 const HOUR_MS = 3_600_000;
 
-export type FundingRegimeMode = "zScore" | "fundingRate" | "predictedFundingRate" | "spread";
+export type FundingRegimeMode = "zScore" | "percentile" | "fundingRate" | "predictedFundingRate" | "spread";
 export type FundingZSource = "aggregate" | "venues";
 
 export interface FundingRegimeSettings extends IndicatorSettings {
@@ -100,6 +101,7 @@ type ChartFundingPoint = {
   predictedFundingRate: number;
   spread: number;
   zScore: number;
+  percentile: number;
   windowMean: number;
   value: number;
   hasData: boolean;
@@ -141,8 +143,10 @@ interface HourlyAlignedFunding {
 
 interface HourlyZFunding extends HourlyAlignedFunding {
   zScore: number;
+  percentile: number;
   windowMean: number;
   insufficientData: boolean;
+  percentileInsufficientData?: boolean;
   sampleCount?: number;
   effectiveSamples?: number;
   spanMs?: number;
@@ -194,6 +198,7 @@ function clampZThreshold(value: unknown): number {
 
 function modeLabel(mode: FundingRegimeMode): string {
   if (mode === "zScore") return "Z-Score";
+  if (mode === "percentile") return trText("indicator.fundingRegime.mode.percentile", "Yüzdelik");
   if (mode === "predictedFundingRate") return "Anlik tahmin";
   if (mode === "spread") return "Anlik - Son odenen";
   return "Odenmis";
@@ -201,6 +206,7 @@ function modeLabel(mode: FundingRegimeMode): string {
 
 function valueForMode(point: Omit<ChartFundingPoint, "value">, mode: FundingRegimeMode): number {
   if (mode === "zScore") return point.zScore;
+  if (mode === "percentile") return point.percentile;
   if (mode === "predictedFundingRate") return point.predictedFundingRate;
   if (mode === "spread") return point.spread;
   return point.fundingRate;
@@ -219,12 +225,19 @@ function formatZScore(value: number): string {
   return `${value >= 0 ? "+" : ""}${value.toFixed(2)}σ`;
 }
 
+function formatPercentile(value: number): string {
+  if (!Number.isFinite(value)) return "n/a";
+  return Math.abs(value - Math.round(value)) < 1e-6 ? `${Math.round(value)}%` : `${value.toFixed(1)}%`;
+}
+
 function formatModeValue(mode: FundingRegimeMode, value: number): string {
-  return mode === "zScore" ? formatZScore(value) : formatFundingRate(value);
+  if (mode === "zScore") return formatZScore(value);
+  if (mode === "percentile") return formatPercentile(value);
+  return formatFundingRate(value);
 }
 
 function colorForMode(settings: FundingRegimeSettings, mode: FundingRegimeMode): string {
-  if (mode === "zScore") return settings.zScoreColor || uiColor.info;
+  if (mode === "zScore" || mode === "percentile") return settings.zScoreColor || uiColor.info;
   if (mode === "predictedFundingRate") return settings.predictedColor || fundingPredictedColorDefault;
   if (mode === "spread") return settings.spreadColor || uiColor.special;
   return settings.fundingColor || uiColor.buy;
@@ -478,13 +491,24 @@ function evaluateWeightedWindow(
   evalT: number,
   evalValue: number,
   minSpanMs: number,
-): { zScore: number; windowMean: number; insufficientData: boolean; sampleCount: number; effectiveSamples: number; spanMs: number } {
+): {
+  zScore: number;
+  percentile: number;
+  windowMean: number;
+  insufficientData: boolean;
+  percentileInsufficientData: boolean;
+  sampleCount: number;
+  effectiveSamples: number;
+  spanMs: number;
+} {
   const sampleCount = queue.length - head;
   if (sampleCount <= 0) {
     return {
       zScore: Number.NaN,
+      percentile: Number.NaN,
       windowMean: Number.NaN,
       insufficientData: true,
+      percentileInsufficientData: true,
       sampleCount: 0,
       effectiveSamples: 0,
       spanMs: 0,
@@ -512,6 +536,14 @@ function evaluateWeightedWindow(
   const variance = denom > 0 ? sumSq / denom : 0;
   const std = Math.sqrt(Math.max(0, variance));
 
+  const pctEval = evaluateWeightedPercentile(queue, evalT, evalValue, {
+    head,
+    minSpanMs,
+    minEffectiveSamples: MIN_EFFECTIVE_Z_SAMPLES,
+  });
+  const percentile = pctEval.percentile ?? Number.NaN;
+  const percentileInsufficientData = pctEval.insufficientData;
+
   if (
     !Number.isFinite(evalValue)
     || !Number.isFinite(mean)
@@ -521,8 +553,10 @@ function evaluateWeightedWindow(
   ) {
     return {
       zScore: Number.NaN,
+      percentile,
       windowMean: mean,
       insufficientData: true,
+      percentileInsufficientData,
       sampleCount,
       effectiveSamples,
       spanMs,
@@ -531,8 +565,10 @@ function evaluateWeightedWindow(
 
   return {
     zScore: (evalValue - mean) / std,
+    percentile,
     windowMean: mean,
     insufficientData: false,
+    percentileInsufficientData,
     sampleCount,
     effectiveSamples,
     spanMs,
@@ -551,15 +587,19 @@ function attachRollingZScores(
   let prevEventT: number | null = null;
   let lastSettledEval: {
     zScore: number;
+    percentile: number;
     windowMean: number;
     insufficientData: boolean;
+    percentileInsufficientData: boolean;
     sampleCount: number;
     effectiveSamples: number;
     spanMs: number;
   } = {
     zScore: Number.NaN,
+    percentile: Number.NaN,
     windowMean: Number.NaN,
     insufficientData: true,
+    percentileInsufficientData: true,
     sampleCount: 0,
     effectiveSamples: 0,
     spanMs: 0,
@@ -645,12 +685,15 @@ function mapToVisibleChartCandles(
       predictedFundingRate: matched.predictedFundingRate,
       spread: matched.spread,
       zScore: matched.zScore,
+      percentile: matched.percentile,
       windowMean: matched.windowMean,
       hasData: true,
-      insufficientData: matched.insufficientData,
+      insufficientData: ctx.settings.mode === "percentile"
+        ? (matched.percentileInsufficientData ?? matched.insufficientData)
+        : matched.insufficientData,
     };
     const value = valueForMode(base, ctx.settings.mode);
-    if (ctx.settings.mode !== "zScore" && !Number.isFinite(value)) continue;
+    if (ctx.settings.mode !== "zScore" && ctx.settings.mode !== "percentile" && !Number.isFinite(value)) continue;
     points.push({ ...base, value });
   }
 
@@ -894,12 +937,14 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
   meta.zSpanMs = latestHourly?.spanMs ?? 0;
   meta.zFallbackToVenues = cachedNative.zFallbackToVenues;
 
-  const hasFiniteZScore = points.some((p) => Number.isFinite(p.value));
-  const insufficientData = ctx.settings.mode === "zScore" && !hasFiniteZScore;
+  const hasFiniteNormalized = points.some((p) => Number.isFinite(p.value));
+  const insufficientData = (ctx.settings.mode === "zScore" || ctx.settings.mode === "percentile") && !hasFiniteNormalized;
   meta.insufficientData = insufficientData;
 
   let range = rangeForPoints(points);
-  if (ctx.settings.mode === "zScore" && hasFiniteZScore) {
+  if (ctx.settings.mode === "percentile") {
+    range = { min: 0, max: 100, baseline: 50 };
+  } else if (ctx.settings.mode === "zScore" && hasFiniteNormalized) {
     range = {
       min: Math.min(range.min, -zThreshold),
       max: Math.max(range.max, zThreshold),
@@ -945,7 +990,7 @@ function formatFundingRegimeReadout(
   const items: IndicatorReadout["items"] = [
     { label: modeLabel(data.meta.mode), value: formatModeValue(data.meta.mode, point.value) },
   ];
-  if (data.meta.mode === "zScore" && data.meta.insufficientData) {
+  if ((data.meta.mode === "zScore" || data.meta.mode === "percentile") && data.meta.insufficientData) {
     items.push({
       label: trText("indicator.fundingRegime.status", "durum"),
       value: trText("indicator.fundingRegime.insufficientData", "yetersiz veri"),
@@ -1026,7 +1071,7 @@ function drawFundingRegime(ctx: IndicatorDrawContext<FundingRegimeSettings>, pre
   const data = asFundingRegimeData(prepared ?? prepareFundingRegimeData(ctx), settings);
   if (drawStatus(ctx, data)) return;
 
-  if (data.meta.mode === "zScore" && data.meta.insufficientData) {
+  if ((data.meta.mode === "zScore" || data.meta.mode === "percentile") && data.meta.insufficientData) {
     drawIndicatorMessage(ctx, trText("indicator.fundingRegime.insufficientData", "yetersiz veri"), indicatorWarningMessageColor);
     return;
   }
@@ -1035,23 +1080,25 @@ function drawFundingRegime(ctx: IndicatorDrawContext<FundingRegimeSettings>, pre
   const color = colorForMode(settings, data.meta.mode);
   const displayRange = indicatorDisplayRange(settings, data.range.min, data.range.max);
   const isZ = data.meta.mode === "zScore";
+  const isPct = data.meta.mode === "percentile";
+  const baselineLevel = isPct ? 50 : 0;
   const scale = createIndicatorScale({
-    mode: isZ ? "signed-zero" : "percent",
+    mode: isZ ? "signed-zero" : isPct ? "linear" : "percent",
     min: displayRange.min,
     max: displayRange.max,
-    baseline: 0,
-    formatter: isZ ? formatZScore : formatFundingRate,
+    baseline: baselineLevel,
+    formatter: (v) => formatModeValue(data.meta.mode, v),
     displayMode: indicatorDisplayScaleMode(settings),
     paddingFraction: 0.12,
   }, { top, bottom });
 
-  if (scale.contains(0)) {
-    const zeroY = scale.y(0);
+  if (scale.contains(baselineLevel)) {
+    const baseY = scale.y(baselineLevel);
     canvas.save();
     canvas.strokeStyle = settings.baselineColor || uiColor.separatorStrong;
     canvas.beginPath();
-    canvas.moveTo(view.area.left, zeroY);
-    canvas.lineTo(view.area.left + view.area.width, zeroY);
+    canvas.moveTo(view.area.left, baseY);
+    canvas.lineTo(view.area.left + view.area.width, baseY);
     canvas.stroke();
     canvas.restore();
   }
@@ -1064,6 +1111,19 @@ function drawFundingRegime(ctx: IndicatorDrawContext<FundingRegimeSettings>, pre
     }
     if (scale.contains(-threshold)) {
       drawDashedHorizontalLine(canvas, view.area.left, view.area.width, scale.y(-threshold), thresholdColor);
+    }
+  } else if (isPct) {
+    const unusualColor = settings.thresholdColor || uiColor.warn;
+    const extremeColor = uiColor.sell;
+    for (const level of [10, 90]) {
+      if (scale.contains(level)) {
+        drawDashedHorizontalLine(canvas, view.area.left, view.area.width, scale.y(level), unusualColor);
+      }
+    }
+    for (const level of [5, 95]) {
+      if (scale.contains(level)) {
+        drawDashedHorizontalLine(canvas, view.area.left, view.area.width, scale.y(level), extremeColor);
+      }
     }
   }
 
@@ -1140,12 +1200,13 @@ function drawFundingRegimeInteraction(
 
   const displayRange = indicatorDisplayRange(settings, data.range.min, data.range.max);
   const isZ = data.meta.mode === "zScore";
+  const isPct = data.meta.mode === "percentile";
   const scale = createIndicatorScale({
-    mode: isZ ? "signed-zero" : "percent",
+    mode: isZ ? "signed-zero" : isPct ? "linear" : "percent",
     min: displayRange.min,
     max: displayRange.max,
-    baseline: 0,
-    formatter: isZ ? formatZScore : formatFundingRate,
+    baseline: isPct ? 50 : 0,
+    formatter: (v) => formatModeValue(data.meta.mode, v),
     displayMode: indicatorDisplayScaleMode(settings),
     paddingFraction: 0.12,
   }, { top, bottom });
@@ -1163,7 +1224,7 @@ function fundingRegimeHeaderLabel(ctx: {
   const meta = ctx.prepared?.meta as FundingRegimeMeta | undefined;
   const venues = meta?.activeVenues ?? activeFundingVenues(ctx.settings.exchanges);
   const parts = [`Funding${timeframe}`, modeLabel(ctx.settings.mode)];
-  if (ctx.settings.mode === "zScore") {
+  if (ctx.settings.mode === "zScore" || ctx.settings.mode === "percentile") {
     parts.push(`${clampZWindowDays(ctx.settings.zWindowDays)}d`);
   }
   parts.push(`${venues.length}/4 ${trText("indicator.fundingRegime.venues", "borsa")}`);
@@ -1218,6 +1279,7 @@ export const fundingRegimeIndicatorDefinition: IndicatorDefinition<FundingRegime
             requiresRecalc: true,
             options: [
               { label: "Z-Score", value: "zScore", labelKey: "indicator.fundingRegime.mode.zScore" },
+              { label: "Yüzdelik", value: "percentile", labelKey: "indicator.fundingRegime.mode.percentile" },
               { label: "Ödenmiş", value: "fundingRate", labelKey: "indicator.fundingRegime.mode.funding" },
               { label: "Anlık tahmin", value: "predictedFundingRate", labelKey: "indicator.fundingRegime.mode.predicted" },
               { label: "Anlık − Son ödenen", value: "spread", labelKey: "indicator.fundingRegime.mode.spread" },
@@ -1231,7 +1293,7 @@ export const fundingRegimeIndicatorDefinition: IndicatorDefinition<FundingRegime
             max: 90,
             step: 1,
             requiresRecalc: true,
-            visibleWhen: { key: "mode", values: ["zScore"] },
+            visibleWhen: { key: "mode", values: ["zScore", "percentile"] },
           },
           {
             kind: "number",
@@ -1248,7 +1310,7 @@ export const fundingRegimeIndicatorDefinition: IndicatorDefinition<FundingRegime
             key: "zSource",
             label: "Z-Score Source",
             requiresRecalc: true,
-            visibleWhen: { key: "mode", values: ["zScore"] },
+            visibleWhen: { key: "mode", values: ["zScore", "percentile"] },
             options: [
               { label: "Aggregate (OI-weighted)", value: "aggregate" },
               { label: "Selected Venues (Equal)", value: "venues" },
@@ -1272,8 +1334,8 @@ export const fundingRegimeIndicatorDefinition: IndicatorDefinition<FundingRegime
         title: "Colors",
         titleKey: "indicator.common.section.colors",
         fields: [
-          { kind: "color", key: "zScoreColor", label: "Z-Score Color", visibleWhen: { key: "mode", values: ["zScore"] } },
-          { kind: "color", key: "thresholdColor", label: "Threshold Color", visibleWhen: { key: "mode", values: ["zScore"] } },
+          { kind: "color", key: "zScoreColor", label: "Z-Score Color", visibleWhen: { key: "mode", values: ["zScore", "percentile"] } },
+          { kind: "color", key: "thresholdColor", label: "Threshold Color", visibleWhen: { key: "mode", values: ["zScore", "percentile"] } },
           { kind: "color", key: "fundingColor", label: "Funding Color", labelKey: "indicator.fundingRegime.fundingColor" },
           { kind: "color", key: "predictedColor", label: "Predicted Color", labelKey: "indicator.fundingRegime.predictedColor" },
           { kind: "color", key: "spreadColor", label: "Spread Color", labelKey: "indicator.fundingRegime.spreadColor" },

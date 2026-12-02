@@ -17,8 +17,8 @@ import type {
 } from "./types.js";
 
 const VISIBLE_RANGE_TYPES = new Set(["bar-stats", "volume-profile"]);
-const POINT_ADAPTER_TYPES = new Set(["cross-exchange-open-interest", "funding-regime", "futures-positioning", "liquidations"]);
-const PERCENT_TYPES = new Set(["rsi", "stochastic", "stoch-rsi", "williams-r", "mfi", "funding-regime"]);
+const POINT_ADAPTER_TYPES = new Set(["cross-exchange-open-interest", "funding-regime", "futures-positioning", "liquidations", "new-money"]);
+const PERCENT_TYPES = new Set(["rsi", "stochastic", "stoch-rsi", "williams-r", "mfi", "funding-regime", "new-money"]);
 const PRICE_TYPES = new Set(["ema", "sma", "moving-average", "vwap", "bollinger", "ichimoku", "ichimoku-cloud", "atr", "volume-profile"]);
 const USD_TYPES = new Set(["cross-exchange-open-interest", "futures-positioning", "liquidations", "options-gex-wall"]);
 // One cache per series, so it goes away with the chart's data. Analysis reads

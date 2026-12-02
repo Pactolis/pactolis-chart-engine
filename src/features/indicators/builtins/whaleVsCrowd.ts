@@ -1,4 +1,5 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
+import { rollingPercentile } from "../../../core/analysis/rollingPercentile.js";
 import { DAY_MS, DEFAULT_ZSCORE_MIN_SPAN_MS, rollingZScore } from "../../../core/analysis/rollingZScore.js";
 import { tOr } from "../../../core/chartLocaleFallbacks.js";
 import { bucketEnd } from "../../../core/time.js";
@@ -39,7 +40,7 @@ import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
 export const WHALE_CROWD_VENUES: readonly WhaleCrowdVenue[] = ["binance", "okx", "hyperliquid"];
 const WHALE_CROWD_VENUE_SET = new Set<string>(WHALE_CROWD_VENUES);
 
-export type WhaleCrowdMode = "zScore" | "spread" | "ratios";
+export type WhaleCrowdMode = "zScore" | "percentile" | "spread" | "ratios";
 
 export interface WhaleCrowdSettings extends IndicatorSettings {
   mode: WhaleCrowdMode;
@@ -76,6 +77,7 @@ export interface NativeWhaleCrowdPoint {
   crowdRatio: number;
   spread: number;
   zScore: number;
+  percentile: number;
   windowMean: number;
   insufficientData: boolean;
 }
@@ -89,6 +91,7 @@ export interface ChartWhaleCrowdVenuePoint {
   crowdRatio: number;
   spread: number;
   zScore: number;
+  percentile: number;
   windowMean: number;
   value: number;
   hasData: boolean;
@@ -116,6 +119,7 @@ export interface PreparedVenueData {
   hasFiniteZ: boolean;
   lastValidT: number | null;
   hasFiniteValue: boolean;
+  hasFinitePercentile?: boolean;
   badge?: PreparedVenueBadge;
 }
 
@@ -126,6 +130,7 @@ type WhaleCrowdMeta = Record<string, unknown> & {
   activeVenues: WhaleCrowdVenue[];
   selectedCount: number;
   readyZCount: number;
+  readyPercentileCount?: number;
   readyDataCount: number;
   staleVenues: WhaleCrowdVenue[];
   source: string;
@@ -357,6 +362,7 @@ export function computeVenueNativeZSeries(
   isWarming: boolean;
   lastValidT: number | null;
   hasFiniteZ: boolean;
+  hasFinitePercentile: boolean;
 } {
   const gaps = normalizeGaps(series.gaps);
   const filtered = series.points
@@ -375,11 +381,16 @@ export function computeVenueNativeZSeries(
     windowMs: zWindowDays * DAY_MS,
     minSpanMs: DEFAULT_ZSCORE_MIN_SPAN_MS,
   });
+  const pctResults = rollingPercentile(zInputs, {
+    windowMs: zWindowDays * DAY_MS,
+    minSpanMs: DEFAULT_ZSCORE_MIN_SPAN_MS,
+  });
 
   let firstValidT: number | null = null;
   let lastValidT: number | null = null;
   let maxSpanMs = 0;
   let hasFiniteZ = false;
+  let hasFinitePercentile = false;
 
   const nativePoints: NativeWhaleCrowdPoint[] = filtered.map((pt, idx) => {
     const inGap = isTimeInGap(pt.t, gaps);
@@ -391,7 +402,9 @@ export function computeVenueNativeZSeries(
       : Number.NaN;
     const spread = zInputs[idx].value;
     const z = zResults[idx];
+    const p = pctResults[idx];
     const zScore = z?.zScore ?? Number.NaN;
+    const percentile = p?.percentile ?? Number.NaN;
     const windowMean = z?.mean ?? Number.NaN;
     const insufficientData = z ? z.insufficientData : true;
 
@@ -401,6 +414,7 @@ export function computeVenueNativeZSeries(
     }
     if (z && z.spanMs > maxSpanMs) maxSpanMs = z.spanMs;
     if (Number.isFinite(zScore)) hasFiniteZ = true;
+    if (Number.isFinite(percentile)) hasFinitePercentile = true;
 
     return {
       t: pt.t,
@@ -408,6 +422,7 @@ export function computeVenueNativeZSeries(
       crowdRatio,
       spread,
       zScore,
+      percentile,
       windowMean,
       insufficientData,
     };
@@ -422,7 +437,7 @@ export function computeVenueNativeZSeries(
   const warmingDays = Math.max(0, Math.min(zWindowDays, Math.floor(elapsedMs / DAY_MS)));
   const isWarming = series.status === "warming"
     || (series.status !== "unsupported" && series.status !== "unavailable" && series.status !== "disabled"
-      && (!hasFiniteZ || elapsedMs < DEFAULT_ZSCORE_MIN_SPAN_MS));
+      && ((!hasFiniteZ && !hasFinitePercentile) || elapsedMs < DEFAULT_ZSCORE_MIN_SPAN_MS));
 
   return {
     points: nativePoints,
@@ -432,6 +447,7 @@ export function computeVenueNativeZSeries(
     isWarming,
     lastValidT,
     hasFiniteZ,
+    hasFinitePercentile,
   };
 }
 
@@ -485,7 +501,7 @@ export function mapVenueSeriesToChartCandles(
   mode: WhaleCrowdMode,
   cadenceMs: number,
   gaps: readonly WhaleCrowdGap[],
-  suppressZScore: boolean,
+  suppressNormalized: boolean,
 ): ChartWhaleCrowdVenuePoint[] {
   const [from, to] = ctx.range;
   if (from >= to || ctx.series.length === 0 || !native.length) return [];
@@ -503,12 +519,15 @@ export function mapVenueSeriesToChartCandles(
     const matched = findNativePointForCandle(native, cursorRef, candleStart, candleEnd, cadenceMs, gaps);
     if (!matched) continue;
 
-    const zScore = suppressZScore ? Number.NaN : matched.zScore;
+    const zScore = suppressNormalized ? Number.NaN : matched.zScore;
+    const percentile = suppressNormalized ? Number.NaN : matched.percentile;
     const value = mode === "zScore"
       ? zScore
-      : mode === "spread"
-        ? matched.spread
-        : matched.whaleRatio;
+      : mode === "percentile"
+        ? percentile
+        : mode === "spread"
+          ? matched.spread
+          : matched.whaleRatio;
 
     points.push({
       index,
@@ -519,10 +538,11 @@ export function mapVenueSeriesToChartCandles(
       crowdRatio: matched.crowdRatio,
       spread: matched.spread,
       zScore,
+      percentile,
       windowMean: matched.windowMean,
       value,
       hasData: Number.isFinite(value) || Number.isFinite(matched.whaleRatio) || Number.isFinite(matched.crowdRatio),
-      insufficientData: suppressZScore || matched.insufficientData,
+      insufficientData: suppressNormalized || (mode === "percentile" ? !Number.isFinite(percentile) : matched.insufficientData),
     });
   }
 
@@ -566,7 +586,7 @@ function buildVenueBadge(
       color: indicatorWarningMessageColor,
     };
   }
-  if (mode === "zScore" && isWarming) {
+  if ((mode === "zScore" || mode === "percentile") && isWarming) {
     return {
       venue,
       kind: "warming",
@@ -604,6 +624,7 @@ function emptyMeta(settings: WhaleCrowdSettings, interval: string): WhaleCrowdMe
     activeVenues,
     selectedCount: activeVenues.length,
     readyZCount: 0,
+    readyPercentileCount: 0,
     readyDataCount: 0,
     staleVenues: [],
     source: "",
@@ -621,6 +642,10 @@ function computeRangeForMode(
   activeVenues: readonly WhaleCrowdVenue[],
   venuesMap: Partial<Record<WhaleCrowdVenue, PreparedVenueData>>,
 ): { min: number; max: number; baseline: number } {
+  if (mode === "percentile") {
+    return { min: 0, max: 100, baseline: 50 };
+  }
+
   let min = Infinity;
   let max = -Infinity;
 
@@ -825,6 +850,7 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
         isWarming: false,
         isStale: false,
         hasFiniteZ: false,
+        hasFinitePercentile: false,
         lastValidT: null,
         hasFiniteValue: false,
         badge,
@@ -848,6 +874,7 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
         isWarming: false,
         isStale: false,
         hasFiniteZ: false,
+        hasFinitePercentile: false,
         lastValidT: null,
         hasFiniteValue: false,
         badge,
@@ -878,17 +905,18 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
       : isStale
         ? "stale"
         : declaredStatus;
-    const suppressZScore = ctx.settings.mode === "zScore" && native.isWarming;
+    const suppressNormalized = (ctx.settings.mode === "zScore" || ctx.settings.mode === "percentile") && native.isWarming;
     const chartPoints = mapVenueSeriesToChartCandles(
       ctx,
       native.points,
       ctx.settings.mode,
       native.cadenceMs,
       native.gaps,
-      suppressZScore,
+      suppressNormalized,
     );
     const hasFiniteValue = chartPoints.some((p) => Number.isFinite(p.value));
     const hasFiniteZ = native.hasFiniteZ && chartPoints.some((p) => Number.isFinite(p.zScore));
+    const hasFinitePercentile = native.hasFinitePercentile && chartPoints.some((p) => Number.isFinite(p.percentile));
     const badge = buildVenueBadge(
       venue,
       effectiveStatus,
@@ -912,6 +940,7 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
       isWarming: native.isWarming,
       isStale,
       hasFiniteZ,
+      hasFinitePercentile,
       lastValidT: native.lastValidT,
       hasFiniteValue,
       badge,
@@ -922,6 +951,10 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
   const readyZCount = activeVenues.filter((v) => {
     const vd = venuesMap[v];
     return vd?.status === "ready" && !vd.isWarming && !vd.isStale && vd.hasFiniteZ;
+  }).length;
+  const readyPercentileCount = activeVenues.filter((v) => {
+    const vd = venuesMap[v];
+    return vd?.status === "ready" && !vd.isWarming && !vd.isStale && vd.hasFinitePercentile;
   }).length;
   const readyDataCount = activeVenues.filter((v) => {
     const vd = venuesMap[v];
@@ -940,6 +973,7 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
     activeVenues,
     selectedCount,
     readyZCount,
+    readyPercentileCount,
     readyDataCount,
     staleVenues,
     source: response.source ?? "",
@@ -1001,8 +1035,14 @@ function formatZScore(value: number): string {
   return `${value >= 0 ? "+" : ""}${value.toFixed(2)}σ`;
 }
 
+function formatPercentile(value: number): string {
+  if (!Number.isFinite(value)) return "n/a";
+  return Math.abs(value - Math.round(value)) < 1e-6 ? `${Math.round(value)}%` : `${value.toFixed(1)}%`;
+}
+
 function formatModeAxisValue(mode: WhaleCrowdMode, value: number): string {
   if (mode === "zScore") return formatZScore(value);
+  if (mode === "percentile") return formatPercentile(value);
   if (mode === "spread") return formatSpread(value);
   return formatRatio(value);
 }
@@ -1040,11 +1080,14 @@ function formatWhaleCrowdReadout(
       const zPart = vData.isWarming
         ? `${vData.warmingDays}/${data.meta.zWindowDays}g`
         : formatZScore(pt.zScore);
+      const pctPart = vData.isWarming
+        ? `${vData.warmingDays}/${data.meta.zWindowDays}g`
+        : formatPercentile(pt.percentile);
       const parts = [
         `W:${formatRatio(pt.whaleRatio)}`,
         `C:${formatRatio(pt.crowdRatio)}`,
         `S:${formatSpread(pt.spread)}`,
-        `Z:${zPart}`,
+        data.meta.mode === "percentile" ? `P:${pctPart}` : `Z:${zPart}`,
       ];
       if (vData.definition) {
         parts.push(vData.definition);
@@ -1188,7 +1231,7 @@ function drawWhaleVsCrowd(ctx: IndicatorDrawContext<WhaleCrowdSettings>, prepare
   const displayRange = indicatorDisplayRange(settings, data.range.min, data.range.max);
   const mode = data.meta.mode;
   const scale = createIndicatorScale({
-    mode: mode === "ratios" ? "linear" : "signed-zero",
+    mode: mode === "ratios" || mode === "percentile" ? "linear" : "signed-zero",
     min: displayRange.min,
     max: displayRange.max,
     baseline: data.range.baseline,
@@ -1218,6 +1261,19 @@ function drawWhaleVsCrowd(ctx: IndicatorDrawContext<WhaleCrowdSettings>, prepare
     if (scale.contains(-threshold)) {
       drawDashedHorizontalLine(canvas, view.area.left, view.area.width, scale.y(-threshold), thresholdColor);
     }
+  } else if (mode === "percentile") {
+    const unusualColor = settings.thresholdColor || uiColor.warn;
+    const extremeColor = uiColor.sell;
+    for (const level of [10, 90]) {
+      if (scale.contains(level)) {
+        drawDashedHorizontalLine(canvas, view.area.left, view.area.width, scale.y(level), unusualColor);
+      }
+    }
+    for (const level of [5, 95]) {
+      if (scale.contains(level)) {
+        drawDashedHorizontalLine(canvas, view.area.left, view.area.width, scale.y(level), extremeColor);
+      }
+    }
   }
 
   const lineWidth = settings.lineWidth || 1.75;
@@ -1240,7 +1296,7 @@ function drawWhaleVsCrowd(ctx: IndicatorDrawContext<WhaleCrowdSettings>, prepare
       const vData = data.meta.venues[venue];
       if (!vData || !vData.points.length) continue;
       if (vData.status === "unsupported" || vData.status === "unavailable" || vData.status === "disabled") continue;
-      if (mode === "zScore" && vData.isWarming) continue;
+      if ((mode === "zScore" || mode === "percentile") && vData.isWarming) continue;
 
       const color = venueColor(settings, venue);
       drawPolylineWithGaps(ctx, vData.points, (pt) => pt.value, vData.gaps, scale, color, lineWidth);
@@ -1286,7 +1342,7 @@ function drawWhaleVsCrowdInteraction(
   const displayRange = indicatorDisplayRange(settings, data.range.min, data.range.max);
   const mode = data.meta.mode;
   const scale = createIndicatorScale({
-    mode: mode === "ratios" ? "linear" : "signed-zero",
+    mode: mode === "ratios" || mode === "percentile" ? "linear" : "signed-zero",
     min: displayRange.min,
     max: displayRange.max,
     baseline: data.range.baseline,
@@ -1314,13 +1370,18 @@ function whaleVsCrowdHeaderLabel(ctx: {
   const selectedCount = meta?.selectedCount ?? active.length;
   const modeText = ctx.settings.mode === "zScore"
     ? "Z-Score"
-    : ctx.settings.mode === "spread"
-      ? "Spread"
-      : `Ratios (${venueShortName(meta?.ratioVenue ?? resolveRatioVenue(ctx.settings, active))})`;
+    : ctx.settings.mode === "percentile"
+      ? translateOrFallback("indicator.whaleVsCrowd.mode.percentile", undefined, "Percentile")
+      : ctx.settings.mode === "spread"
+        ? "Spread"
+        : `Ratios (${venueShortName(meta?.ratioVenue ?? resolveRatioVenue(ctx.settings, active))})`;
   const parts = [`Whale vs Crowd${timeframe}`, modeText];
   if (ctx.settings.mode === "zScore") {
     parts.push(`${clampZWindowDays(ctx.settings.zWindowDays)}d`);
     parts.push(`${meta?.readyZCount ?? 0}/${selectedCount} Z`);
+  } else if (ctx.settings.mode === "percentile") {
+    parts.push(`${clampZWindowDays(ctx.settings.zWindowDays)}d`);
+    parts.push(`${meta?.readyPercentileCount ?? 0}/${selectedCount} P`);
   } else {
     const activeLabel = translateOrFallback("indicator.whaleVsCrowd.active", undefined, "aktif");
     parts.push(`${meta?.readyDataCount ?? 0}/${selectedCount} ${activeLabel}`);
@@ -1380,6 +1441,7 @@ export const whaleVsCrowdIndicatorDefinition: IndicatorDefinition<WhaleCrowdSett
             requiresRecalc: true,
             options: [
               { label: "Z-Score", value: "zScore" },
+              { label: "Percentile (0–100)", value: "percentile", labelKey: "indicator.whaleVsCrowd.mode.percentile" },
               { label: "Spread (ln W/C)", value: "spread" },
               { label: "Whale & Crowd Ratios", value: "ratios" },
             ],
@@ -1404,7 +1466,7 @@ export const whaleVsCrowdIndicatorDefinition: IndicatorDefinition<WhaleCrowdSett
             max: 90,
             step: 1,
             requiresRecalc: true,
-            visibleWhen: { key: "mode", values: ["zScore"] },
+            visibleWhen: { key: "mode", values: ["zScore", "percentile"] },
           },
           {
             kind: "number",
@@ -1441,7 +1503,7 @@ export const whaleVsCrowdIndicatorDefinition: IndicatorDefinition<WhaleCrowdSett
           { kind: "color", key: "hyperliquidColor", label: "Hyperliquid Color" },
           { kind: "color", key: "whaleColor", label: "Whale Ratio Color", visibleWhen: { key: "mode", values: ["ratios"] } },
           { kind: "color", key: "crowdColor", label: "Crowd Ratio Color", visibleWhen: { key: "mode", values: ["ratios"] } },
-          { kind: "color", key: "thresholdColor", label: "Threshold Color", visibleWhen: { key: "mode", values: ["zScore"] } },
+          { kind: "color", key: "thresholdColor", label: "Threshold Color", visibleWhen: { key: "mode", values: ["zScore", "percentile"] } },
           { kind: "color", key: "baselineColor", label: "Baseline Color", labelKey: "indicator.common.baselineColor" },
         ],
       },
