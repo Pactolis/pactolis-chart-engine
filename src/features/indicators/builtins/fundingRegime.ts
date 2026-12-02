@@ -1,6 +1,6 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
-import { DAY_MS, DEFAULT_ZSCORE_MIN_SPAN_MS, rollingZScore } from "../../../core/analysis/rollingZScore.js";
+import { DAY_MS, DEFAULT_ZSCORE_MIN_SPAN_MS } from "../../../core/analysis/rollingZScore.js";
 import { bucketEnd } from "../../../core/time.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import type {
@@ -117,6 +117,10 @@ type FundingRegimeMeta = Record<string, unknown> & {
   zWindowDays: number;
   zThreshold: number;
   zSource: FundingZSource;
+  zSampleCount?: number;
+  zEffectiveSamples?: number;
+  zSpanMs?: number;
+  zFallbackToVenues?: boolean;
 };
 
 type FundingRegimeData = IndicatorPreparedData<ChartFundingPoint, FundingRegimeMeta> & {
@@ -130,16 +134,25 @@ interface HourlyAlignedFunding {
   fundingRate: number;
   predictedFundingRate: number;
   spread: number;
+  isEvent?: boolean;
+  isLiveOnly?: boolean;
+  eventDurationMs?: number;
 }
 
 interface HourlyZFunding extends HourlyAlignedFunding {
   zScore: number;
   windowMean: number;
   insufficientData: boolean;
+  sampleCount?: number;
+  effectiveSamples?: number;
+  spanMs?: number;
 }
 
+const MIN_EFFECTIVE_Z_SAMPLES = 14;
+const MAX_EVENT_DURATION_MS = 24 * HOUR_MS;
+
 const preparedCache = new BoundedCache<FundingRegimeData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
-let nativeFundingZCache = new WeakMap<object, Map<string, HourlyZFunding[]>>();
+let nativeFundingZCache = new WeakMap<object, Map<string, { hourlyZ: HourlyZFunding[]; zFallbackToVenues: boolean }>>();
 let nativeFundingComputeCount = 0;
 let nativeFundingCacheHitCount = 0;
 
@@ -149,7 +162,7 @@ export function getFundingRegimeNativeCacheStats(): { computes: number; hits: nu
 
 export function resetFundingRegimeCachesForTests(): void {
   preparedCache.clear();
-  nativeFundingZCache = new WeakMap<object, Map<string, HourlyZFunding[]>>();
+  nativeFundingZCache = new WeakMap<object, Map<string, { hourlyZ: HourlyZFunding[]; zFallbackToVenues: boolean }>>();
   nativeFundingComputeCount = 0;
   nativeFundingCacheHitCount = 0;
 }
@@ -227,21 +240,30 @@ function asOfAllowed(t: number, asOfTime: number | undefined): boolean {
   return asOfTime === undefined || t < asOfTime;
 }
 
+function isCurrentHourBucket(currentT: number, hourEnd: number): boolean {
+  return Number.isFinite(currentT) && Math.ceil(currentT / HOUR_MS) * HOUR_MS === hourEnd;
+}
+
 function settledRateAtHourEnd(
   settled: readonly VenueFundingSettledPoint[],
   defaultIntervalHours: number,
   hourEnd: number,
   asOfTime: number | undefined,
-): { rate8h: number; settledEnd: number } | null {
+): { rate8h: number; settledEnd: number; intervalHours: number; isExactSettlement: boolean } | null {
   for (let i = settled.length - 1; i >= 0; i--) {
     const pt = settled[i];
-    if (!asOfAllowed(pt.t, asOfTime)) continue;
+    if (!asOfAllowed(pt.t, asOfTime) || pt.t > hourEnd) continue;
     const hours = Number.isFinite(pt.intervalHours) && pt.intervalHours > 0 ? pt.intervalHours : defaultIntervalHours;
-    const periodStart = pt.t - hours * HOUR_MS;
-    if (hourEnd > periodStart && hourEnd <= pt.t) {
-      return { rate8h: pt.rate8h, settledEnd: pt.t };
+    const carryMs = Math.max(hours, defaultIntervalHours) * HOUR_MS;
+    if (hourEnd - pt.t <= carryMs) {
+      return {
+        rate8h: pt.rate8h,
+        settledEnd: pt.t,
+        intervalHours: hours,
+        isExactSettlement: hourEnd - pt.t < HOUR_MS,
+      };
     }
-    if (pt.t < hourEnd - hours * HOUR_MS) break;
+    break;
   }
   return null;
 }
@@ -250,39 +272,49 @@ export function alignVenueSeriesToHourEnd(
   series: VenueFundingSeries,
   hourEnd: number,
   asOfTime?: number,
-): { rate8h: number; settledRate8h: number; currentRate8h: number; isCurrent: boolean } | null {
+): {
+  rate8h: number;
+  settledRate8h: number;
+  currentRate8h: number;
+  isCurrent: boolean;
+  isExactSettlement?: boolean;
+  intervalHours?: number;
+} | null {
   const defaultHours = Number.isFinite(series.intervalHours) && (series.intervalHours ?? 0) > 0
     ? Number(series.intervalHours)
     : 8;
   const settledSorted = series.settled;
   let lastSettled: VenueFundingSettledPoint | null = null;
   for (let i = settledSorted.length - 1; i >= 0; i--) {
-    if (asOfAllowed(settledSorted[i].t, asOfTime)) {
+    if (asOfAllowed(settledSorted[i].t, asOfTime) && settledSorted[i].t <= hourEnd) {
       lastSettled = settledSorted[i];
       break;
     }
   }
 
   const current = series.current && asOfAllowed(series.current.t, asOfTime) ? series.current : null;
-  const currentRate8h = current ? current.rate8h : Number.NaN;
-  const hit = settledRateAtHourEnd(settledSorted, defaultHours, hourEnd, asOfTime);
-
-  if (hit) {
-    return {
-      rate8h: hit.rate8h,
-      settledRate8h: hit.rate8h,
-      currentRate8h,
-      isCurrent: false,
-    };
-  }
-
+  const isLiveBucket = current !== null && isCurrentHourBucket(current.t, hourEnd);
   const afterLastSettled = !lastSettled || hourEnd > lastSettled.t;
-  if (afterLastSettled && current) {
+  if (isLiveBucket && afterLastSettled && current) {
     return {
       rate8h: current.rate8h,
       settledRate8h: lastSettled ? lastSettled.rate8h : Number.NaN,
       currentRate8h: current.rate8h,
       isCurrent: true,
+      isExactSettlement: false,
+      intervalHours: defaultHours,
+    };
+  }
+
+  const hit = settledRateAtHourEnd(settledSorted, defaultHours, hourEnd, asOfTime);
+  if (hit) {
+    return {
+      rate8h: hit.rate8h,
+      settledRate8h: hit.rate8h,
+      currentRate8h: isLiveBucket ? current.rate8h : Number.NaN,
+      isCurrent: false,
+      isExactSettlement: hit.isExactSettlement,
+      intervalHours: hit.intervalHours,
     };
   }
 
@@ -298,7 +330,7 @@ export function buildHourlyFundingTimeline(
   asOfTime?: number,
 ): HourlyAlignedFunding[] {
   if (!(toMs > fromMs)) return [];
-  const startHourEnd = Math.floor(fromMs / HOUR_MS) * HOUR_MS + HOUR_MS;
+  const startHourEnd = Math.floor(fromMs / HOUR_MS) * HOUR_MS;
   const endHourEnd = Math.ceil(toMs / HOUR_MS) * HOUR_MS;
   const out: HourlyAlignedFunding[] = [];
 
@@ -331,27 +363,47 @@ export function buildHourlyFundingTimeline(
       ? response.aggregate.current
       : null;
     const lastAgg = aggPoints[aggPoints.length - 1];
-    let cursor = 0;
+    let cursor = -1;
+    let lastSettledAggRate = Number.NaN;
 
     for (let hourEnd = startHourEnd; hourEnd <= endHourEnd; hourEnd += HOUR_MS) {
       const hourStart = hourEnd - HOUR_MS;
-      while (cursor < aggPoints.length && aggPoints[cursor].t <= hourStart) {
+      let matched: VenueFundingSettledPoint | { t: number; rate8h: number } | null = null;
+      while (cursor + 1 < aggPoints.length && aggPoints[cursor + 1].t <= hourEnd) {
         cursor++;
+        matched = aggPoints[cursor];
       }
-      let matched = cursor < aggPoints.length && aggPoints[cursor].t <= hourEnd ? aggPoints[cursor] : null;
-      if (!matched && cursor > 0 && aggPoints[cursor - 1].t === hourStart) {
-        matched = aggPoints[cursor - 1];
+      if (!matched && cursor >= 0 && aggPoints[cursor].t === hourStart) {
+        matched = aggPoints[cursor];
       }
-      let fundingRate = matched && Number.isFinite(matched.rate8h) ? matched.rate8h : Number.NaN;
-      if (!Number.isFinite(fundingRate) && aggCurrent && (!lastAgg || hourEnd > lastAgg.t)) {
-        fundingRate = aggCurrent.rate8h;
+      const isEvent = matched !== null && matched.t > hourStart && matched.t <= hourEnd;
+      if (matched && Number.isFinite(matched.rate8h)) {
+        lastSettledAggRate = matched.rate8h;
       }
-      const predictedFundingRate = aggCurrent ? aggCurrent.rate8h : Number.NaN;
-      const spread = Number.isFinite(fundingRate) && Number.isFinite(predictedFundingRate)
-        ? predictedFundingRate - fundingRate
+      const isLiveBucket = aggCurrent !== null && isCurrentHourBucket(aggCurrent.t, hourEnd);
+      const isLiveOnly = (!matched || !Number.isFinite(matched.rate8h))
+        && isLiveBucket
+        && (!lastAgg || hourEnd > lastAgg.t);
+
+      const fundingRate = matched && Number.isFinite(matched.rate8h)
+        ? matched.rate8h
+        : isLiveOnly && aggCurrent
+          ? aggCurrent.rate8h
+          : Number.NaN;
+      const predictedFundingRate = isLiveBucket && aggCurrent ? aggCurrent.rate8h : Number.NaN;
+      const spread = Number.isFinite(predictedFundingRate) && Number.isFinite(lastSettledAggRate)
+        ? predictedFundingRate - lastSettledAggRate
         : Number.NaN;
       if (Number.isFinite(fundingRate) || Number.isFinite(predictedFundingRate)) {
-        out.push({ t: hourEnd, fundingRate, predictedFundingRate, spread });
+        out.push({
+          t: hourEnd,
+          fundingRate,
+          predictedFundingRate,
+          spread,
+          isEvent: isEvent && Number.isFinite(fundingRate),
+          isLiveOnly,
+          eventDurationMs: HOUR_MS,
+        });
       }
     }
     return out;
@@ -362,15 +414,29 @@ export function buildHourlyFundingTimeline(
   for (let hourEnd = startHourEnd; hourEnd <= endHourEnd; hourEnd += HOUR_MS) {
     let rateSum = 0;
     let rateCount = 0;
+    let settledSum = 0;
+    let settledCount = 0;
     let predSum = 0;
     let predCount = 0;
+    let hasEvent = false;
+    let hasSettledRow = false;
+    let minIntervalHours = 8;
 
     for (const venueSeries of activeSeries) {
       const aligned = alignVenueSeriesToHourEnd(venueSeries, hourEnd, asOfTime);
       if (!aligned) continue;
+      if (aligned.isExactSettlement) hasEvent = true;
+      if (!aligned.isCurrent) hasSettledRow = true;
+      if (aligned.intervalHours !== undefined && aligned.intervalHours < minIntervalHours) {
+        minIntervalHours = aligned.intervalHours;
+      }
       if (Number.isFinite(aligned.rate8h)) {
         rateSum += aligned.rate8h;
         rateCount += 1;
+      }
+      if (Number.isFinite(aligned.settledRate8h)) {
+        settledSum += aligned.settledRate8h;
+        settledCount += 1;
       }
       if (Number.isFinite(aligned.currentRate8h)) {
         predSum += aligned.currentRate8h;
@@ -380,14 +446,97 @@ export function buildHourlyFundingTimeline(
 
     if (rateCount === 0 && predCount === 0) continue;
     const fundingRate = rateCount > 0 ? rateSum / rateCount : Number.NaN;
+    const settledRate = settledCount > 0 ? settledSum / settledCount : Number.NaN;
     const predictedFundingRate = predCount > 0 ? predSum / predCount : Number.NaN;
-    const spread = Number.isFinite(fundingRate) && Number.isFinite(predictedFundingRate)
-      ? predictedFundingRate - fundingRate
+    const spread = Number.isFinite(predictedFundingRate) && Number.isFinite(settledRate)
+      ? predictedFundingRate - settledRate
       : Number.NaN;
-    out.push({ t: hourEnd, fundingRate, predictedFundingRate, spread });
+    const isLiveOnly = !hasSettledRow && predCount > 0;
+    out.push({
+      t: hourEnd,
+      fundingRate,
+      predictedFundingRate,
+      spread,
+      isEvent: hasEvent && Number.isFinite(fundingRate),
+      isLiveOnly,
+      eventDurationMs: minIntervalHours * HOUR_MS,
+    });
   }
 
   return out;
+}
+
+interface WeightedEventSample {
+  t: number;
+  value: number;
+  weight: number;
+}
+
+function evaluateWeightedWindow(
+  queue: readonly WeightedEventSample[],
+  head: number,
+  evalT: number,
+  evalValue: number,
+  minSpanMs: number,
+): { zScore: number; windowMean: number; insufficientData: boolean; sampleCount: number; effectiveSamples: number; spanMs: number } {
+  const sampleCount = queue.length - head;
+  if (sampleCount <= 0) {
+    return {
+      zScore: Number.NaN,
+      windowMean: Number.NaN,
+      insufficientData: true,
+      sampleCount: 0,
+      effectiveSamples: 0,
+      spanMs: 0,
+    };
+  }
+  const spanMs = Math.max(0, evalT - queue[head].t);
+  let sumW = 0;
+  let sumW2 = 0;
+  let sumWX = 0;
+  for (let i = head; i < queue.length; i++) {
+    const item = queue[i];
+    sumW += item.weight;
+    sumW2 += item.weight * item.weight;
+    sumWX += item.weight * item.value;
+  }
+  const effectiveSamples = sumW2 > 0 ? (sumW * sumW) / sumW2 : 0;
+  const mean = sumW > 0 ? sumWX / sumW : Number.NaN;
+
+  let sumSq = 0;
+  for (let i = head; i < queue.length; i++) {
+    const diff = queue[i].value - mean;
+    sumSq += queue[i].weight * diff * diff;
+  }
+  const denom = sumW - (sumW > 0 ? sumW2 / sumW : 0);
+  const variance = denom > 0 ? sumSq / denom : 0;
+  const std = Math.sqrt(Math.max(0, variance));
+
+  if (
+    !Number.isFinite(evalValue)
+    || !Number.isFinite(mean)
+    || !(std > 0)
+    || spanMs < minSpanMs
+    || effectiveSamples < MIN_EFFECTIVE_Z_SAMPLES
+  ) {
+    return {
+      zScore: Number.NaN,
+      windowMean: mean,
+      insufficientData: true,
+      sampleCount,
+      effectiveSamples,
+      spanMs,
+    };
+  }
+
+  return {
+    zScore: (evalValue - mean) / std,
+    windowMean: mean,
+    insufficientData: false,
+    sampleCount,
+    effectiveSamples,
+    spanMs,
+  };
 }
 
 function attachRollingZScores(
@@ -395,22 +544,55 @@ function attachRollingZScores(
   zWindowDays: number,
 ): HourlyZFunding[] {
   if (!hourly.length) return [];
-  const zResults = rollingZScore(
-    hourly.map((pt) => ({ t: pt.t, value: pt.fundingRate })),
-    {
-      windowMs: zWindowDays * DAY_MS,
-      minSpanMs: DEFAULT_ZSCORE_MIN_SPAN_MS,
-    },
-  );
-  return hourly.map((pt, idx) => {
-    const z = zResults[idx];
-    return {
-      ...pt,
-      zScore: z?.zScore ?? Number.NaN,
-      windowMean: z?.mean ?? Number.NaN,
-      insufficientData: z ? z.insufficientData : true,
-    };
-  });
+  const windowMs = zWindowDays * DAY_MS;
+  const minSpanMs = DEFAULT_ZSCORE_MIN_SPAN_MS;
+  const queue: WeightedEventSample[] = [];
+  let head = 0;
+  let prevEventT: number | null = null;
+  let lastSettledEval: {
+    zScore: number;
+    windowMean: number;
+    insufficientData: boolean;
+    sampleCount: number;
+    effectiveSamples: number;
+    spanMs: number;
+  } = {
+    zScore: Number.NaN,
+    windowMean: Number.NaN,
+    insufficientData: true,
+    sampleCount: 0,
+    effectiveSamples: 0,
+    spanMs: 0,
+  };
+
+  const out: HourlyZFunding[] = [];
+  for (let i = 0; i < hourly.length; i++) {
+    const pt = hourly[i];
+    const cutoff = pt.t - windowMs;
+    while (head < queue.length && queue[head].t < cutoff) {
+      head++;
+    }
+    if (head > 64 && head * 2 >= queue.length) {
+      queue.splice(0, head);
+      head = 0;
+    }
+
+    if (pt.isEvent && Number.isFinite(pt.fundingRate)) {
+      const evaluated = evaluateWeightedWindow(queue, head, pt.t, pt.fundingRate, minSpanMs);
+      lastSettledEval = evaluated;
+      const elapsed = prevEventT !== null ? pt.t - prevEventT : (pt.eventDurationMs ?? HOUR_MS);
+      const weight = Math.min(Math.max(HOUR_MS, elapsed), MAX_EVENT_DURATION_MS);
+      queue.push({ t: pt.t, value: pt.fundingRate, weight });
+      prevEventT = pt.t;
+      out.push({ ...pt, ...evaluated });
+    } else if (pt.isLiveOnly && Number.isFinite(pt.fundingRate)) {
+      const evaluated = evaluateWeightedWindow(queue, head, pt.t, pt.fundingRate, minSpanMs);
+      out.push({ ...pt, ...evaluated });
+    } else {
+      out.push({ ...pt, ...lastSettledEval });
+    }
+  }
+  return out;
 }
 
 function findHourlyPointForCandle(
@@ -430,9 +612,6 @@ function findHourlyPointForCandle(
       last = hourly[cursorRef.i];
     }
     return last;
-  }
-  if (cursorRef.i < hourly.length && candleEnd <= hourly[cursorRef.i].t && candleStart >= hourly[cursorRef.i].t - HOUR_MS) {
-    return hourly[cursorRef.i];
   }
   return cursorRef.i > 0 ? hourly[cursorRef.i - 1] : null;
 }
@@ -671,8 +850,8 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
     aggSignature,
   ].join("|");
   let responseCache = nativeFundingZCache.get(response);
-  let hourlyZ = responseCache?.get(innerKey);
-  if (hourlyZ) {
+  let cachedNative = responseCache?.get(innerKey);
+  if (cachedNative) {
     nativeFundingCacheHitCount += 1;
   } else {
     nativeFundingComputeCount += 1;
@@ -684,13 +863,17 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
       nativeToMs,
       chart.asOfTime,
     );
-    hourlyZ = attachRollingZScores(hourly, zWindowDays);
+    const hourlyZ = attachRollingZScores(hourly, zWindowDays);
+    const aggCount = response.aggregate?.points?.length ?? 0;
+    const zFallbackToVenues = zSource === "aggregate" && (aggCount === 0 || (hourlyZ.length > 0 && hourlyZ[0]?.eventDurationMs !== HOUR_MS));
+    cachedNative = { hourlyZ, zFallbackToVenues };
     if (!responseCache) {
-      responseCache = new Map<string, HourlyZFunding[]>();
+      responseCache = new Map();
       nativeFundingZCache.set(response, responseCache);
     }
-    responseCache.set(innerKey, hourlyZ);
+    responseCache.set(innerKey, cachedNative);
   }
+  const hourlyZ = cachedNative.hourlyZ;
   const points = mapToVisibleChartCandles(ctx, hourlyZ);
 
   if (!points.length) {
@@ -702,6 +885,14 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
       message: "bu gorunumde funding verisi yok",
     });
   }
+
+  const latestHourly = hourlyZ[hourlyZ.length - 1];
+  meta.zSampleCount = latestHourly?.sampleCount ?? 0;
+  meta.zEffectiveSamples = latestHourly?.effectiveSamples !== undefined
+    ? Math.round(latestHourly.effectiveSamples * 10) / 10
+    : 0;
+  meta.zSpanMs = latestHourly?.spanMs ?? 0;
+  meta.zFallbackToVenues = cachedNative.zFallbackToVenues;
 
   const hasFiniteZScore = points.some((p) => Number.isFinite(p.value));
   const insufficientData = ctx.settings.mode === "zScore" && !hasFiniteZScore;
@@ -878,14 +1069,22 @@ function drawFundingRegime(ctx: IndicatorDrawContext<FundingRegimeSettings>, pre
 
   canvas.save();
   canvas.strokeStyle = color;
+  canvas.fillStyle = color;
   canvas.lineJoin = "round";
   canvas.lineCap = "round";
-  canvas.lineWidth = Math.max(1, settings.lineWidth || 1.5);
+  const lineWidth = Math.max(1, settings.lineWidth || 1.5);
+  canvas.lineWidth = lineWidth;
   canvas.beginPath();
   let penDown = false;
+  let segmentCount = 0;
+  let singlePoint: { x: number; y: number } | null = null;
+  const singlePoints: Array<{ x: number; y: number }> = [];
   for (const point of data.points) {
     if (!Number.isFinite(point.value)) {
+      if (penDown && segmentCount === 1 && singlePoint) singlePoints.push(singlePoint);
       penDown = false;
+      segmentCount = 0;
+      singlePoint = null;
       continue;
     }
     const x = pointX(ctx, point);
@@ -893,11 +1092,21 @@ function drawFundingRegime(ctx: IndicatorDrawContext<FundingRegimeSettings>, pre
     if (!penDown) {
       canvas.moveTo(x, y);
       penDown = true;
+      segmentCount = 1;
+      singlePoint = { x, y };
     } else {
       canvas.lineTo(x, y);
+      segmentCount += 1;
+      singlePoint = null;
     }
   }
+  if (penDown && segmentCount === 1 && singlePoint) singlePoints.push(singlePoint);
   canvas.stroke();
+  for (const pt of singlePoints) {
+    canvas.beginPath();
+    canvas.arc(pt.x, pt.y, Math.max(3, lineWidth + 1), 0, Math.PI * 2);
+    canvas.fill();
+  }
   canvas.restore();
 
   if (settings.showAxisTicks) drawIndicatorAxisTicks(ctx, scale, top, bottom);

@@ -146,12 +146,15 @@ test("migrateFundingExchanges keeps known 4 venues, drops legacy keys, and falls
   assert.deepEqual(allFalse, { binancef: true, bybitf: true, okxf: true, hyperliquid: true });
 });
 
-test("hourly alignment maps mixed 1h, 4h, and 8h periods to settled rate8h and fills open period with current", () => {
-  // 8h period ending at 08:00 covers 00:00..08:00; 08:00..09:00 is open -> current
+test("hourly alignment maps mixed 1h, 4h, and 8h periods causally to settled rate8h and scopes current to the live hour", () => {
+  // Causal 8h settlements at T0 and T0+8h; T0+8h..T0+9h is the live open hour
   const binance8h = {
     venue: "binancef",
     intervalHours: 8,
-    settled: [{ t: T0 + 8 * HOUR_MS, rate: 0.0008, intervalHours: 8, rate8h: 0.0008 }],
+    settled: [
+      { t: T0, rate: 0.0008, intervalHours: 8, rate8h: 0.0008 },
+      { t: T0 + 8 * HOUR_MS, rate: 0.0008, intervalHours: 8, rate8h: 0.0008 },
+    ],
     current: { t: T0 + 8 * HOUR_MS + 1800_000, rate: 0.0012, rate8h: 0.0012 },
   };
   const h1 = alignVenueSeriesToHourEnd(binance8h, T0 + 1 * HOUR_MS);
@@ -175,7 +178,8 @@ test("hourly alignment maps mixed 1h, 4h, and 8h periods to settled rate8h and f
         venue: "bybitf",
         intervalHours: 4,
         settled: [
-          { t: T0 + 4 * HOUR_MS, rate: 0.0002, intervalHours: 4, rate8h: 0.0004 },
+          { t: T0, rate: 0.0002, intervalHours: 4, rate8h: 0.0004 },
+          { t: T0 + 4 * HOUR_MS, rate: 0.0003, intervalHours: 4, rate8h: 0.0006 },
           { t: T0 + 8 * HOUR_MS, rate: 0.0003, intervalHours: 4, rate8h: 0.0006 },
         ],
         current: { t: T0 + 8 * HOUR_MS + 1800_000, rate: 0.0006, rate8h: 0.0012 },
@@ -183,8 +187,8 @@ test("hourly alignment maps mixed 1h, 4h, and 8h periods to settled rate8h and f
       {
         venue: "hyperliquid",
         intervalHours: 1,
-        settled: Array.from({ length: 8 }, (_, k) => ({
-          t: T0 + (k + 1) * HOUR_MS,
+        settled: Array.from({ length: 9 }, (_, k) => ({
+          t: T0 + k * HOUR_MS,
           rate: 0.00015,
           intervalHours: 1,
           rate8h: 0.0012,
@@ -201,12 +205,16 @@ test("hourly alignment maps mixed 1h, 4h, and 8h periods to settled rate8h and f
     T0,
     T0 + 9 * HOUR_MS,
   );
-  // Hour ending at 01:00: mean(0.0008, 0.0004, 0.0012) = 0.0008
-  assert.ok(Math.abs(timeline[0].fundingRate - 0.0008) < 1e-12);
+  // Hour ending at 01:00 (timeline index 1): mean(0.0008, 0.0004, 0.0012) = 0.0008
+  const h01 = timeline.find((p) => p.t === T0 + 1 * HOUR_MS);
+  const h05 = timeline.find((p) => p.t === T0 + 5 * HOUR_MS);
+  const h09 = timeline.find((p) => p.t === T0 + 9 * HOUR_MS);
+  assert.ok(h01 && h05 && h09);
+  assert.ok(Math.abs(h01.fundingRate - 0.0008) < 1e-12);
   // Hour ending at 05:00: mean(0.0008, 0.0006, 0.0012) = 0.0026 / 3
-  assert.ok(Math.abs(timeline[4].fundingRate - 0.0026 / 3) < 1e-12);
+  assert.ok(Math.abs(h05.fundingRate - 0.0026 / 3) < 1e-12);
   // Open hour ending at 09:00: mean(0.0012, 0.0012, 0.0012) = 0.0012
-  assert.ok(Math.abs(timeline[8].fundingRate - 0.0012) < 1e-12);
+  assert.ok(Math.abs(h09.fundingRate - 0.0012) < 1e-12);
 });
 
 test("fundingRegime requests from - zWindowDays warmup, computes zScore before slicing, draws threshold lines & readout", () => {
