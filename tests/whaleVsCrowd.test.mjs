@@ -163,7 +163,7 @@ test("whaleVsCrowd settings schema and defaults match specification", () => {
 
   const fields = whaleVsCrowdIndicatorDefinition.settingsSchema.sections.flatMap((s) => s.fields);
   const modeField = fields.find((f) => f.key === "mode");
-  assert.deepEqual(modeField?.options?.map((o) => o.value), ["zScore", "spread", "ratios"]);
+  assert.deepEqual(modeField?.options?.map((o) => o.value), ["zScore", "percentile", "spread", "ratios"]);
   const zWindowField = fields.find((f) => f.key === "zWindowDays");
   assert.deepEqual({ min: zWindowField?.min, max: zWindowField?.max }, { min: 7, max: 90 });
 });

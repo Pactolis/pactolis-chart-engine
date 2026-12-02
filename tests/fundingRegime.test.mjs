@@ -339,7 +339,7 @@ test("fundingRegime settingsSchema exposes expected mode labels", () => {
   const modeField = dataSection?.fields.find((f) => f.key === "mode");
   assert.ok(modeField && modeField.kind === "select");
   const labels = modeField.options.map((o) => o.label);
-  assert.deepEqual(labels, ["Z-Score", "Ödenmiş", "Anlık tahmin", "Anlık − Son ödenen"]);
+  assert.deepEqual(labels, ["Z-Score", "Yüzdelik", "Ödenmiş", "Anlık tahmin", "Anlık − Son ödenen"]);
 });
 
 function buildFourVenueSettledSeries(fromMs, toMs, rateFn) {
