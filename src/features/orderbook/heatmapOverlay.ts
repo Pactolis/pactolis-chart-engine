@@ -321,6 +321,8 @@ export class OrderbookHeatmapOverlay {
   /** Identifies what the cached bars were fetched for; any change drops the cache. */
   private dataKey = "";
   private bars = new Map<number, OrderbookHeatmapBar>();
+  private rawLiveBars = new Map<number, OrderbookHeatmapBar>();
+  private chunkBarTimes = new Map<number, Set<number>>();
   private liveBarTimes = new Set<number>();
   private canonicalTailBars = new Map<number, CanonicalHeatmapTailBar>();
   private canonicalProjectionKey = "";
@@ -634,9 +636,40 @@ export class OrderbookHeatmapOverlay {
     });
   }
 
+  private indexBarTime(barTime: number, tier: HeatmapTier | null = this.currentTier): void {
+    if (!tier) return;
+    const chunkStart = heatmapChunkStart(barTime, tier);
+    let times = this.chunkBarTimes.get(chunkStart);
+    if (!times) {
+      times = new Set();
+      this.chunkBarTimes.set(chunkStart, times);
+    }
+    times.add(barTime);
+  }
+
+  private deleteBarTime(barTime: number, tier: HeatmapTier | null = this.currentTier): boolean {
+    const removed = this.bars.delete(barTime);
+    this.rawLiveBars.delete(barTime);
+    this.liveBarTimes.delete(barTime);
+    if (tier) {
+      const chunkStart = heatmapChunkStart(barTime, tier);
+      const times = this.chunkBarTimes.get(chunkStart);
+      if (times) {
+        times.delete(barTime);
+        if (times.size === 0) {
+          this.chunkBarTimes.delete(chunkStart);
+        }
+      }
+    }
+    return removed;
+  }
+
   private mergeIntoBars(bars: readonly OrderbookHeatmapBar[]): OrderbookHeatmapBar[] {
     const prevSize = this.bars.size;
     const changed = mergeHeatmapBarsWithDiff(this.bars, bars);
+    for (const bar of bars) {
+      this.indexBarTime(bar.t);
+    }
     if (this.bars.size !== prevSize) {
       this.barKeysRevision++;
     }
@@ -787,9 +820,11 @@ export class OrderbookHeatmapOverlay {
         const alignedByTime = new Map<number, OrderbookHeatmapBar>();
         for (const bar of barsToMerge) {
           const snappedT = Math.floor(bar.t / periodMs) * periodMs;
+          const rawBar = snappedT === bar.t ? bar : { t: snappedT, cells: bar.cells };
+          this.rawLiveBars.set(snappedT, rawBar);
           const normalized = resolvedStep > 0
-            ? rebucketHeatmapBar({ t: snappedT, cells: bar.cells }, resolvedStep)
-            : (snappedT === bar.t ? bar : { t: snappedT, cells: bar.cells });
+            ? rebucketHeatmapBar(rawBar, resolvedStep)
+            : rawBar;
           alignedByTime.set(snappedT, normalized);
         }
         barsToMerge = Array.from(alignedByTime.values());
@@ -897,8 +932,7 @@ export class OrderbookHeatmapOverlay {
     const count = Math.min(toRemove, candidates.length);
     for (let i = 0; i < count; i++) {
       const t = candidates[i]!;
-      this.bars.delete(t);
-      this.liveBarTimes.delete(t);
+      this.deleteBarTime(t);
     }
     this.barKeysRevision++;
     return count > 0;
@@ -1054,13 +1088,16 @@ export class OrderbookHeatmapOverlay {
     if (
       !isOrderbookHeatmapHistoryMarket(this.getMarket())
       && this.dataKey.startsWith(prefix)
-      && this.bars.size > 0
+      && (this.bars.size > 0 || this.rawLiveBars.size > 0)
       && nextStep > 0
     ) {
-      const rebucketed = rebucketHeatmapBars(this.bars.values(), nextStep);
+      const sourceBars = this.rawLiveBars.size > 0 ? this.rawLiveBars.values() : this.bars.values();
+      const rebucketed = rebucketHeatmapBars(sourceBars, nextStep);
       const nextBars = new Map<number, OrderbookHeatmapBar>();
+      this.chunkBarTimes.clear();
       for (const bar of rebucketed) {
         nextBars.set(bar.t, bar);
+        this.indexBarTime(bar.t, tier);
       }
       this.bars = nextBars;
       this.dataKey = nextKey;
@@ -1132,6 +1169,8 @@ export class OrderbookHeatmapOverlay {
     this.abortAllHoverRequests();
     this.dataKey = key;
     this.bars = new Map();
+    this.rawLiveBars.clear();
+    this.chunkBarTimes.clear();
     this.liveBarTimes.clear();
     this.canonicalProjectionKey = "";
     this.chunks = new Map();
@@ -3871,16 +3910,18 @@ export class OrderbookHeatmapOverlay {
     candidates.sort((a, b) => a.fetchedAt - b.fetchedAt);
 
     let evictedAny = false;
-    while (this.chunks.size > OrderbookHeatmapOverlay.MAX_CACHED_CHUNKS && candidates.length > 0) {
-      const { chunkStart, chunkEnd } = candidates.shift()!;
+    for (let i = 0; i < candidates.length && this.chunks.size > OrderbookHeatmapOverlay.MAX_CACHED_CHUNKS; i++) {
+      const { chunkStart } = candidates[i]!;
       this.chunks.delete(chunkStart);
       this.chunkCoverage.delete(chunkStart);
-      for (const barTime of [...this.bars.keys()]) {
-        if (barTime >= chunkStart && barTime < chunkEnd) {
-          this.bars.delete(barTime);
-          this.liveBarTimes.delete(barTime);
-          evictedAny = true;
+      const indexedTimes = this.chunkBarTimes.get(chunkStart);
+      if (indexedTimes) {
+        for (const barTime of [...indexedTimes]) {
+          if (this.deleteBarTime(barTime, tier)) {
+            evictedAny = true;
+          }
         }
+        this.chunkBarTimes.delete(chunkStart);
       }
     }
 
@@ -3928,11 +3969,11 @@ export class OrderbookHeatmapOverlay {
       if (bar) {
         remainingCells -= bar.cells.length;
       }
-      this.bars.delete(barTime);
-      this.liveBarTimes.delete(barTime);
+      if (this.deleteBarTime(barTime, tier)) {
+        evictedAny = true;
+      }
       remainingNonVisible--;
       touchedChunks.add(heatmapChunkStart(barTime, tier));
-      evictedAny = true;
     }
 
     for (const chunkStart of touchedChunks) {

@@ -167,7 +167,6 @@ test("#451: custom mode with relative bucketStep=0 projects canonical tail using
       assert.ok(listener, "custom mode must subscribe to live tail");
       listener({
         type: "canonical",
-        bars: [],
         canonicalBars: [{
           t: 60_000,
           sources: ["binance:usd_perp"],
@@ -202,8 +201,8 @@ test("#452: evictStaleChunks evicts inclusive chunkEnd bars without full map sca
       fetch: async (req) => ({
         bars: [
           { t: req.from, cells: [[100, 500, 0]] },
-          // Boundary bar sitting at exact inclusive chunkEnd (req.from + 999 * MINUTE)
-          { t: req.to, cells: [[100, 0, 500]] },
+          // Boundary bar sitting at exact inclusive chunkEnd (chunkStart + 999 * MINUTE)
+          { t: req.from + 999 * MINUTE, cells: [[100, 0, 500]] },
         ],
         complete: true,
       }),
@@ -235,6 +234,55 @@ test("#452: evictStaleChunks evicts inclusive chunkEnd bars without full map sca
         overlay.cachedChunksCount() * 2,
         "evicted chunks must drop inclusive chunkEnd bars with zero boundary leaks",
       );
+    } finally {
+      overlay.dispose();
+    }
+  });
+});
+
+test("#452: indexed chunk eviction drops all bars in evicted chunks across 15,000+ bars cleanly", async () => {
+  const MINUTE = 60_000;
+  const CHUNK_SPAN = 1000 * MINUTE;
+  const simulatedTime = 18 * CHUNK_SPAN;
+
+  await withSettings(() => ({
+    mode: "single",
+    unit: "usd",
+    bucketStep: 25,
+    single: { usd: 100, btc: 1 },
+    aggregated: { usd: 100, btc: 1 },
+  }), async () => {
+    const overlay = new OrderbookHeatmapOverlay({
+      fetch: async (req) => {
+        const bars = [];
+        for (let t = req.from; t <= req.to; t += MINUTE) {
+          bars.push({ t, cells: [[100, 200, 0]] });
+        }
+        return { bars, complete: true };
+      },
+      invalidate: () => {},
+      getMarket: () => "BINANCE_FUTURES:btcusdt",
+      now: () => simulatedTime,
+    });
+
+    try {
+      const series = {
+        length: 16_000,
+        config: { intervalMs: MINUTE },
+        timeOfIndex: (i) => i * MINUTE,
+      };
+      const view = makeView(400);
+      const ctx = makeRecordingCtx();
+
+      for (let c = 0; c < 16; c++) {
+        const fromIdx = c * 1000;
+        overlay.draw(ctx, view, series, [fromIdx, fromIdx + 999]);
+      }
+
+      await new Promise((r) => setTimeout(r, 80));
+
+      assert.ok(overlay.cachedChunksCount() <= 12);
+      assert.equal(overlay.cachedBarsCount(), overlay.cachedChunksCount() * 1000);
     } finally {
       overlay.dispose();
     }
