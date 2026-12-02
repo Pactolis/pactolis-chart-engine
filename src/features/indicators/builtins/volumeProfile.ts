@@ -28,7 +28,7 @@ import {
   type ProfileLineStyle,
 } from "../../../core/orderFlowProfileSettings.js";
 import { lineDash, profileHistogramParts, stepSegments } from "../../../core/render/orderFlowProfile.js";
-import { bucketEnd } from "../../../core/time.js";
+import { bucketEnd, bucketStart } from "../../../core/time.js";
 import type { FootprintBar } from "../../../core/types.js";
 import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { incrementPerformanceCounter } from "../../../core/performanceTelemetry.js";
@@ -41,6 +41,7 @@ import {
   buildOiRevisionKey,
   computeBarOiDeltas,
   formatOiDeltaBadge,
+  parseOiResolutionMs,
   type OiDeltaComputationResult,
 } from "./oiDeltaProfile.js";
 import { numericSetting, stringSetting } from "./taShared.js";
@@ -329,6 +330,8 @@ function prepareOiDeltaVolumeProfile(
   const oiRev = buildOiRevisionKey(response, venues, oiDeltaDisplay);
   const key = `oi-delta|${oiRev}|${series.config.priceStep}|${mode}|${numericSetting(settings, "lookbackBars", 200, 1, 10_000)}`;
   const all = series.listReadonly();
+  const resolutionMs = parseOiResolutionMs(response.resolution, intervalMs);
+  const expandSlots = intervalMs < resolutionMs;
   const cached = volumeProfileCaches.get(series, ctx.instance.id);
 
   if (
@@ -341,7 +344,11 @@ function prepareOiDeltaVolumeProfile(
     && cached.length === bars.length
   ) {
     if (cached.seriesRevision === series.revision) return cached.prepared;
-    if (all[all.length - 1] !== lastBar) {
+    const tailBar = all[all.length - 1];
+    const tailOutsideSlotContext =
+      tailBar !== lastBar
+      && (!expandSlots || !tailBar || tailBar.startTime >= bucketEnd(lastBar.startTime, resolutionMs));
+    if (tailOutsideSlotContext) {
       cached.seriesRevision = series.revision;
       return cached.prepared;
     }
@@ -369,7 +376,28 @@ function prepareOiDeltaVolumeProfile(
 
   const ascending = isSeriesSliceAscending(series, all, bars, startIndex);
   const orderedBars = ascending ? bars : [...bars].sort((a, b) => a.startTime - b.startTime);
-  const oiComp = computeBarOiDeltas(orderedBars, intervalMs, response, venues);
+  let slotContextBars: readonly FootprintBar[] | undefined;
+  if (expandSlots && orderedBars.length > 0) {
+    const slotFrom = bucketStart(orderedBars[0].startTime, resolutionMs);
+    const slotTo = bucketEnd(orderedBars[orderedBars.length - 1].startTime, resolutionMs);
+    if (ascending && all.length > 0) {
+      let lo = 0;
+      let hi = all.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (all[mid].startTime < slotFrom) lo = mid + 1;
+        else hi = mid;
+      }
+      const slice: FootprintBar[] = [];
+      for (let i = lo; i < all.length && all[i].startTime < slotTo; i += 1) {
+        slice.push(all[i]);
+      }
+      slotContextBars = slice;
+    } else {
+      slotContextBars = all.filter((b) => b.startTime >= slotFrom && b.startTime < slotTo);
+    }
+  }
+  const oiComp = computeBarOiDeltas(orderedBars, intervalMs, response, venues, slotContextBars);
   if (oiComp.coveredBarCount === 0) {
     return emptyOi();
   }

@@ -228,9 +228,11 @@ test("multi-venue summation and late-starting venue exclusion prevent step-jump 
 
   assert.equal(prepared.status, "ok");
   assert.equal(prepared.points.length, 4);
-  // Bar 0: total=1500, delta=0
+  // Bar 0: total=1500, no prior bar -> delta is unavailable (null)
   assert.equal(prepared.points[0].openInterestBase, 1500);
-  assert.equal(prepared.points[0].openInterestDeltaBase, 0);
+  assert.equal(prepared.points[0].openInterestDeltaBase, null);
+  assert.equal(prepared.points[0].hasDelta, false);
+  assert.equal(prepared.points[0].hasData, false);
   // Bar 1: total=1510, delta=(1020-1000)+(490-500)=+10
   assert.equal(prepared.points[1].openInterestBase, 1510);
   assert.equal(prepared.points[1].openInterestDeltaBase, 10);
@@ -269,7 +271,9 @@ test("USD mode computes OI = totalCoin * close and deltaUsd = coinDelta * close 
 
   assert.equal(prepared.status, "ok");
   assert.equal(prepared.points[0].openInterestUsd, 100_000);
-  assert.equal(prepared.points[0].openInterestDeltaUsd, 0);
+  assert.equal(prepared.points[0].openInterestDeltaUsd, null);
+  assert.equal(prepared.points[0].hasDelta, false);
+  assert.equal(prepared.points[0].hasData, false);
   assert.equal(prepared.points[1].openInterestUsd, 150_000);
   assert.equal(prepared.points[1].openInterestDeltaUsd, 0);
   assert.equal(prepared.points[2].openInterestUsd, 202_000);
