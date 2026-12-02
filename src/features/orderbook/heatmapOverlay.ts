@@ -444,7 +444,7 @@ export class OrderbookHeatmapOverlay {
 
     // Redraws pull the live tail; this keeps it moving on a quiet chart when live tail subscription is inactive/idle.
     this.liveTimer = setInterval(() => {
-      if (!this.active() || this.isVisibilityHidden(this.visibilityObservedCanvas ?? undefined)) return;
+      if (!this.active() || this.isReplayActive() || this.isVisibilityHidden(this.visibilityObservedCanvas ?? undefined)) return;
       const now = this.now();
       // If live-tail push/invalidation is active and healthy, suppress unconditional timer redraws
       if (this.isLiveTailHealthy(now)) return;
