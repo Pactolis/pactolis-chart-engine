@@ -41,6 +41,8 @@ import type {
   OrderbookHeatmapRequest,
   OrderbookHeatmapResponse,
   OrderbookHeatmapRuntimeStatus,
+  OrderbookHeatmapStoredResolutionKind,
+  OrderbookHeatmapStoredResolutionProvenance,
 } from "./heatmapContracts.js";
 import {
   HEATMAP_HOVER_SPAN,
@@ -66,7 +68,6 @@ import {
   mergeHeatmapBarsWithDiff,
   projectCanonicalHeatmapTailBar,
   rebucketHeatmapBar,
-  rebucketHeatmapBars,
   resolveHeatmapColorRange,
   resolveHeatmapColorRangeFromTwoSorted,
   snapHeatmapPriceToBucket,
@@ -77,7 +78,13 @@ import type { HeatmapGpuCellFrame } from "../chart/heatmap/gpu/heatmapGpuRendere
 import type { GpuNativeHeatmapResidentCell, GpuNativeHeatmapResidentFrame } from "../../core/gpu/gpuBackend.js";
 import { setGpuFeaturePath } from "../../core/gpu/gpuDiagnostics.js";
 
-export type { LiveHeatmapTailEvent, LiveHeatmapTailRequest, OrderbookHeatmapRuntimeStatus } from "./heatmapContracts.js";
+export type {
+  LiveHeatmapTailEvent,
+  LiveHeatmapTailRequest,
+  OrderbookHeatmapRuntimeStatus,
+  OrderbookHeatmapStoredResolutionKind,
+  OrderbookHeatmapStoredResolutionProvenance,
+} from "./heatmapContracts.js";
 
 export type OrderbookHeatmapFetch = (
   request: OrderbookHeatmapRequest,
@@ -252,6 +259,13 @@ interface HoverRangeRequest {
   consumers: Set<string>;
 }
 
+type HeatmapBarProvenanceSource = "raw-live" | "canonical-tail" | "worker-chunk" | "rest-chunk";
+
+interface HeatmapBarProvenanceEntry {
+  source: HeatmapBarProvenanceSource;
+  bucketStep: number;
+}
+
 /** Resolves the localized status label for browser-sourced (non-BTC) orderbook heatmaps. */
 export function getOrderbookHeatmapBrowserSourceLabel(): string {
   try {
@@ -321,6 +335,9 @@ export class OrderbookHeatmapOverlay {
   /** Identifies what the cached bars were fetched for; any change drops the cache. */
   private dataKey = "";
   private bars = new Map<number, OrderbookHeatmapBar>();
+  private rawLiveBars = new Map<number, OrderbookHeatmapBar>();
+  private barProvenance = new Map<number, HeatmapBarProvenanceEntry>();
+  private chunkBarTimes = new Map<number, Set<number>>();
   private liveBarTimes = new Set<number>();
   private canonicalTailBars = new Map<number, CanonicalHeatmapTailBar>();
   private canonicalProjectionKey = "";
@@ -634,9 +651,50 @@ export class OrderbookHeatmapOverlay {
     });
   }
 
-  private mergeIntoBars(bars: readonly OrderbookHeatmapBar[]): OrderbookHeatmapBar[] {
+  private indexBarTime(barTime: number, tier: HeatmapTier | null = this.currentTier): void {
+    if (!tier) return;
+    const chunkStart = heatmapChunkStart(barTime, tier);
+    let times = this.chunkBarTimes.get(chunkStart);
+    if (!times) {
+      times = new Set();
+      this.chunkBarTimes.set(chunkStart, times);
+    }
+    times.add(barTime);
+  }
+
+  private deleteBarTime(barTime: number, tier: HeatmapTier | null = this.currentTier): boolean {
+    const removed = this.bars.delete(barTime);
+    this.rawLiveBars.delete(barTime);
+    this.barProvenance.delete(barTime);
+    this.liveBarTimes.delete(barTime);
+    if (tier) {
+      const chunkStart = heatmapChunkStart(barTime, tier);
+      const times = this.chunkBarTimes.get(chunkStart);
+      if (times) {
+        times.delete(barTime);
+        if (times.size === 0) {
+          this.chunkBarTimes.delete(chunkStart);
+        }
+      }
+    }
+    return removed;
+  }
+
+  private mergeIntoBars(
+    bars: readonly OrderbookHeatmapBar[],
+    provenance?: HeatmapBarProvenanceEntry,
+  ): OrderbookHeatmapBar[] {
     const prevSize = this.bars.size;
     const changed = mergeHeatmapBarsWithDiff(this.bars, bars);
+    for (const bar of bars) {
+      this.indexBarTime(bar.t);
+      if (provenance) {
+        this.barProvenance.set(bar.t, { ...provenance });
+        if (provenance.source !== "raw-live") {
+          this.rawLiveBars.delete(bar.t);
+        }
+      }
+    }
     if (this.bars.size !== prevSize) {
       this.barKeysRevision++;
     }
@@ -692,7 +750,7 @@ export class OrderbookHeatmapOverlay {
     for (const bar of this.canonicalTailBars.values()) {
       projected.push(this.projectCanonicalBar(bar, settings));
     }
-    const reprojectedChanged = this.mergeIntoBars(projected);
+    const reprojectedChanged = this.mergeIntoBars(projected, { source: "canonical-tail", bucketStep: 25 });
     this.canonicalProjectionKey = this.canonicalProjectionKeyFor(settings, tier);
     const threshold = activeOrderbookHeatmapThreshold(settings);
     if (Number.isFinite(this.residentCoverageThreshold) && threshold > this.residentCoverageThreshold) {
@@ -763,6 +821,7 @@ export class OrderbookHeatmapOverlay {
         this.liveDebounceTimer = null;
       }
       let barsToMerge = event.bars;
+      let mergeProvenance: HeatmapBarProvenanceEntry | undefined;
       const periodMs = this.currentTier.periodMs;
       if (barsToMerge === undefined && event.canonicalBars !== undefined) {
         const projectedIncoming: OrderbookHeatmapBar[] = [];
@@ -779,6 +838,7 @@ export class OrderbookHeatmapOverlay {
         }
         barsToMerge = projectedIncoming;
         this.canonicalProjectionKey = this.canonicalProjectionKeyFor(settings, this.currentTier);
+        mergeProvenance = { source: "canonical-tail", bucketStep: 25 };
       } else if (barsToMerge && !isHistoryMarket) {
         const hasStep =
           (Number.isFinite(settings.bucketStep) && settings.bucketStep > 0)
@@ -787,16 +847,21 @@ export class OrderbookHeatmapOverlay {
         const alignedByTime = new Map<number, OrderbookHeatmapBar>();
         for (const bar of barsToMerge) {
           const snappedT = Math.floor(bar.t / periodMs) * periodMs;
+          const rawBar = snappedT === bar.t ? bar : { t: snappedT, cells: bar.cells };
+          this.rawLiveBars.set(snappedT, rawBar);
           const normalized = resolvedStep > 0
-            ? rebucketHeatmapBar({ t: snappedT, cells: bar.cells }, resolvedStep)
-            : (snappedT === bar.t ? bar : { t: snappedT, cells: bar.cells });
+            ? rebucketHeatmapBar(rawBar, resolvedStep)
+            : rawBar;
           alignedByTime.set(snappedT, normalized);
         }
         barsToMerge = Array.from(alignedByTime.values());
+        mergeProvenance = { source: "raw-live", bucketStep: 0 };
+      } else if (barsToMerge) {
+        mergeProvenance = { source: "rest-chunk", bucketStep: this.resolveBucketStep(settings) };
       }
       if (barsToMerge && barsToMerge.length > 0) {
         const hadBarsBefore = this.bars.size > 0;
-        const changed = this.mergeIntoBars(barsToMerge);
+        const changed = this.mergeIntoBars(barsToMerge, mergeProvenance);
         for (const bar of barsToMerge) {
           this.liveBarTimes.add(bar.t);
         }
@@ -849,9 +914,17 @@ export class OrderbookHeatmapOverlay {
       this.dataKey = this.dataKeyFor(settings, this.currentTier);
     }
     if (response.bars.length === 0) return 0;
-    const changed = this.mergeIntoBars(response.bars);
+    const hadBarsBefore = this.bars.size > 0;
+    const resolvedStep =
+      response.bucketStep !== undefined && Number.isFinite(response.bucketStep) && response.bucketStep > 0
+        ? response.bucketStep
+        : this.resolveBucketStep(settings);
+    const changed = this.mergeIntoBars(response.bars, { source: "worker-chunk", bucketStep: resolvedStep });
     const evicted = this.evictExcessWorkerBars();
     this.bumpBarsRevision(changed, true);
+    if (!hadBarsBefore && this.bars.size > 0) {
+      this.emitStatus();
+    }
     if (changed.length > 0 || evicted) {
       this.invalidate();
     }
@@ -897,8 +970,7 @@ export class OrderbookHeatmapOverlay {
     const count = Math.min(toRemove, candidates.length);
     for (let i = 0; i < count; i++) {
       const t = candidates[i]!;
-      this.bars.delete(t);
-      this.liveBarTimes.delete(t);
+      this.deleteBarTime(t);
     }
     this.barKeysRevision++;
     return count > 0;
@@ -953,7 +1025,11 @@ export class OrderbookHeatmapOverlay {
       to: chunkEnd,
     }, controller.signal).then((response) => {
       if (key !== this.dataKey || controller.signal.aborted) return;
-      const changed = this.mergeIntoBars(response.bars);
+      const chunkStep =
+        response.bucketStep !== undefined && Number.isFinite(response.bucketStep) && response.bucketStep > 0
+          ? response.bucketStep
+          : this.resolveBucketStep(this.settings);
+      const changed = this.mergeIntoBars(response.bars, { source: "rest-chunk", bucketStep: chunkStep });
       this.recordChunkCoverage(chunkStart, response);
       const liveSettings = this.settings;
       let dataChanged = changed.length > 0;
@@ -1054,13 +1130,38 @@ export class OrderbookHeatmapOverlay {
     if (
       !isOrderbookHeatmapHistoryMarket(this.getMarket())
       && this.dataKey.startsWith(prefix)
-      && this.bars.size > 0
+      && (this.bars.size > 0 || this.rawLiveBars.size > 0)
       && nextStep > 0
     ) {
-      const rebucketed = rebucketHeatmapBars(this.bars.values(), nextStep);
+      // Time-based union over bars ∪ rawLiveBars: prefer rawLiveBars when present so live bars
+      // rebucket losslessly without dropping worker chunk / canonical / REST bars lacking raw copies.
+      const unionTimes = new Set<number>();
+      for (const t of this.bars.keys()) unionTimes.add(t);
+      for (const t of this.rawLiveBars.keys()) unionTimes.add(t);
+      const sortedUnionTimes = Array.from(unionTimes).sort((a, b) => a - b);
       const nextBars = new Map<number, OrderbookHeatmapBar>();
-      for (const bar of rebucketed) {
-        nextBars.set(bar.t, bar);
+      this.chunkBarTimes.clear();
+      for (const t of sortedUnionTimes) {
+        const raw = this.rawLiveBars.get(t);
+        const sourceBar = raw ?? this.bars.get(t);
+        if (!sourceBar) continue;
+        const rebucketedBar = rebucketHeatmapBar(sourceBar, nextStep);
+        nextBars.set(t, rebucketedBar);
+        this.indexBarTime(t, tier);
+        if (raw) {
+          this.barProvenance.set(t, { source: "raw-live", bucketStep: 0 });
+        } else {
+          const prevProv = this.barProvenance.get(t);
+          if (prevProv?.source === "canonical-tail" || this.canonicalTailBars.has(t)) {
+            this.barProvenance.set(t, { source: "canonical-tail", bucketStep: 25 });
+          } else {
+            const prevStep = prevProv?.bucketStep ?? 0;
+            this.barProvenance.set(t, {
+              source: prevProv?.source ?? "worker-chunk",
+              bucketStep: prevStep > 0 ? Math.max(prevStep, nextStep) : nextStep,
+            });
+          }
+        }
       }
       this.bars = nextBars;
       this.dataKey = nextKey;
@@ -1079,6 +1180,7 @@ export class OrderbookHeatmapOverlay {
       this.residentPriceOriginInitializedFromBars = false;
       this.releaseRasterCache();
       this.barKeysRevision++;
+      this.evictStaleLiveBars(tier);
       this.bumpBarsRevision();
       this.emitStatus();
       return;
@@ -1132,6 +1234,9 @@ export class OrderbookHeatmapOverlay {
     this.abortAllHoverRequests();
     this.dataKey = key;
     this.bars = new Map();
+    this.rawLiveBars.clear();
+    this.barProvenance.clear();
+    this.chunkBarTimes.clear();
     this.liveBarTimes.clear();
     this.canonicalProjectionKey = "";
     this.chunks = new Map();
@@ -1208,6 +1313,81 @@ export class OrderbookHeatmapOverlay {
     };
   }
 
+  /** Returns stored bar resolution provenance and live-tail raw-copy RAM budget accounting. */
+  getResolutionProvenance(): OrderbookHeatmapStoredResolutionProvenance {
+    let rawLiveBars = 0;
+    let canonicalTailBars = 0;
+    let workerChunkBars = 0;
+    let restChunkBars = 0;
+    let nonRawBars = 0;
+    let coarsestNonRawStep: number | null = null;
+    let barsCells = 0;
+    let rawLiveCells = 0;
+
+    for (const [t, bar] of this.bars) {
+      barsCells += bar.cells.length;
+      if (this.rawLiveBars.has(t)) {
+        rawLiveBars++;
+        continue;
+      }
+      nonRawBars++;
+      const prov = this.barProvenance.get(t);
+      const source = prov?.source ?? (this.canonicalTailBars.has(t) ? "canonical-tail" : "worker-chunk");
+      const step = source === "canonical-tail" ? 25 : (prov && prov.bucketStep > 0 ? prov.bucketStep : null);
+      if (source === "canonical-tail") {
+        canonicalTailBars++;
+      } else if (source === "rest-chunk") {
+        restChunkBars++;
+      } else {
+        workerChunkBars++;
+      }
+      if (step !== null && (coarsestNonRawStep === null || step > coarsestNonRawStep)) {
+        coarsestNonRawStep = step;
+      }
+    }
+
+    for (const rawBar of this.rawLiveBars.values()) {
+      rawLiveCells += rawBar.cells.length;
+    }
+
+    let totalLiveBudgetCells = rawLiveCells;
+    for (const barTime of this.liveBarTimes) {
+      const bar = this.bars.get(barTime);
+      if (bar) totalLiveBudgetCells += bar.cells.length;
+    }
+
+    let kind: OrderbookHeatmapStoredResolutionKind;
+    if (this.bars.size === 0 && this.rawLiveBars.size === 0) {
+      kind = "empty";
+    } else if (nonRawBars === 0) {
+      kind = "raw-lossless";
+    } else if (rawLiveBars > 0 || (canonicalTailBars > 0 && (workerChunkBars > 0 || restChunkBars > 0))) {
+      kind = "mixed";
+    } else if (canonicalTailBars > 0) {
+      kind = "canonical-25";
+    } else {
+      kind = "stored-bucketed";
+    }
+
+    return {
+      kind,
+      losslessRebucket: nonRawBars === 0,
+      hasNonRawBars: nonRawBars > 0,
+      storedBucketStep: coarsestNonRawStep,
+      totalBars: this.bars.size,
+      rawLiveBars,
+      canonicalTailBars,
+      workerChunkBars,
+      restChunkBars,
+      nonRawBars,
+      rawLiveCells,
+      barsCells,
+      totalLiveBudgetCells,
+      maxLiveTailCells: MAX_LIVE_TAIL_CELLS,
+      rawEstimatedBytes: this.rawLiveBars.size * 64 + rawLiveCells * 48,
+    };
+  }
+
   /** Returns current loading, error, and source-coverage status for this overlay instance. */
   getStatus(): OrderbookHeatmapRuntimeStatus {
     const isHistoryMarket = isOrderbookHeatmapHistoryMarket(this.getMarket());
@@ -1246,7 +1426,13 @@ export class OrderbookHeatmapOverlay {
       observedSources: coverage.observedSources,
       missingSources: coverage.missingSources,
       hasBars: this.bars.size > 0,
-      ...(isHistoryMarket ? {} : { sourceKind: "browser" as const, sourceLabel: getOrderbookHeatmapBrowserSourceLabel() }),
+      ...(isHistoryMarket
+        ? {}
+        : {
+            sourceKind: "browser" as const,
+            sourceLabel: getOrderbookHeatmapBrowserSourceLabel(),
+            ...(this.bars.size > 0 ? { storedResolution: this.getResolutionProvenance() } : {}),
+          }),
     };
   }
 
@@ -3871,16 +4057,18 @@ export class OrderbookHeatmapOverlay {
     candidates.sort((a, b) => a.fetchedAt - b.fetchedAt);
 
     let evictedAny = false;
-    while (this.chunks.size > OrderbookHeatmapOverlay.MAX_CACHED_CHUNKS && candidates.length > 0) {
-      const { chunkStart, chunkEnd } = candidates.shift()!;
+    for (let i = 0; i < candidates.length && this.chunks.size > OrderbookHeatmapOverlay.MAX_CACHED_CHUNKS; i++) {
+      const { chunkStart } = candidates[i]!;
       this.chunks.delete(chunkStart);
       this.chunkCoverage.delete(chunkStart);
-      for (const barTime of [...this.bars.keys()]) {
-        if (barTime >= chunkStart && barTime < chunkEnd) {
-          this.bars.delete(barTime);
-          this.liveBarTimes.delete(barTime);
-          evictedAny = true;
+      const indexedTimes = this.chunkBarTimes.get(chunkStart);
+      if (indexedTimes) {
+        for (const barTime of [...indexedTimes]) {
+          if (this.deleteBarTime(barTime, tier)) {
+            evictedAny = true;
+          }
         }
+        this.chunkBarTimes.delete(chunkStart);
       }
     }
 
@@ -3892,18 +4080,19 @@ export class OrderbookHeatmapOverlay {
   }
 
   private evictStaleLiveBars(tier: HeatmapTier): boolean {
-    if (this.liveBarTimes.size === 0) return false;
+    if (this.liveBarTimes.size === 0 && this.rawLiveBars.size === 0) return false;
     const hasVisibleRange = this.lastVisibleToMs > this.lastVisibleFromMs;
     const nonVisibleLiveTimes: number[] = [];
     let totalLiveCells = 0;
 
     for (const barTime of [...this.liveBarTimes]) {
       const bar = this.bars.get(barTime);
-      if (!bar) {
+      const rawBar = this.rawLiveBars.get(barTime);
+      if (!bar && !rawBar) {
         this.liveBarTimes.delete(barTime);
         continue;
       }
-      totalLiveCells += bar.cells.length;
+      totalLiveCells += (bar?.cells.length ?? 0) + (rawBar?.cells.length ?? 0);
       const isVisible = hasVisibleRange && barTime >= this.lastVisibleFromMs && barTime <= this.lastVisibleToMs;
       if (!isVisible) {
         nonVisibleLiveTimes.push(barTime);
@@ -3925,14 +4114,18 @@ export class OrderbookHeatmapOverlay {
       if (remainingNonVisible <= 1) break;
       if (remainingNonVisible <= MAX_LIVE_TAIL_BARS && remainingCells <= MAX_LIVE_TAIL_CELLS) break;
       const bar = this.bars.get(barTime);
+      const rawBar = this.rawLiveBars.get(barTime);
       if (bar) {
         remainingCells -= bar.cells.length;
       }
-      this.bars.delete(barTime);
-      this.liveBarTimes.delete(barTime);
+      if (rawBar) {
+        remainingCells -= rawBar.cells.length;
+      }
+      if (this.deleteBarTime(barTime, tier)) {
+        evictedAny = true;
+      }
       remainingNonVisible--;
       touchedChunks.add(heatmapChunkStart(barTime, tier));
-      evictedAny = true;
     }
 
     for (const chunkStart of touchedChunks) {
@@ -4009,7 +4202,11 @@ export class OrderbookHeatmapOverlay {
         to: chunkEnd,
       }, controller.signal).then((response) => {
         if (key !== this.dataKey || controller.signal.aborted) return;
-        const changed = this.mergeIntoBars(response.bars);
+        const chunkStep =
+          response.bucketStep !== undefined && Number.isFinite(response.bucketStep) && response.bucketStep > 0
+            ? response.bucketStep
+            : this.resolveBucketStep(this.settings);
+        const changed = this.mergeIntoBars(response.bars, { source: "rest-chunk", bucketStep: chunkStep });
         this.recordChunkCoverage(chunkStart, response);
         const liveSettings = this.settings;
         let dataChanged = changed.length > 0;
