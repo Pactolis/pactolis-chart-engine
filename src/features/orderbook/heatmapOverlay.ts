@@ -65,6 +65,7 @@ import {
   mergeHeatmapBars,
   mergeHeatmapBarsWithDiff,
   projectCanonicalHeatmapTailBar,
+  rebucketHeatmapBar,
   rebucketHeatmapBars,
   resolveHeatmapColorRange,
   resolveHeatmapColorRangeFromTwoSorted,
@@ -303,6 +304,8 @@ export class OrderbookHeatmapOverlay {
   private lastVisibleToMs = 0;
   private relativeStepAnchorPrice = Number.NaN;
   private resolvedRelativeBucketStep = Number.NaN;
+  private resolvedRelativeBucketMultiplier = Number.NaN;
+  private resolvedRelativePriceStep = Number.NaN;
 
   /** Identifies what the cached bars were fetched for; any change drops the cache. */
   private dataKey = "";
@@ -455,6 +458,7 @@ export class OrderbookHeatmapOverlay {
     if (Number.isFinite(settings.bucketStep) && settings.bucketStep > 0) {
       return settings.bucketStep;
     }
+    const multiplier = settings.bucketStepMultiplier ?? 1;
     if (series && series.length > 0) {
       const lastBar = series.at(series.length - 1);
       if (lastBar) {
@@ -462,17 +466,32 @@ export class OrderbookHeatmapOverlay {
         const priceStep = series.config.priceStep;
         if (
           !(this.resolvedRelativeBucketStep > 0)
+          || this.resolvedRelativeBucketMultiplier !== multiplier
+          || this.resolvedRelativePriceStep !== priceStep
           || shouldRecalculateRelativeBucketStep(this.relativeStepAnchorPrice, lastPrice, 0.2)
         ) {
           this.relativeStepAnchorPrice = lastPrice;
+          this.resolvedRelativeBucketMultiplier = multiplier;
+          this.resolvedRelativePriceStep = priceStep;
           this.resolvedRelativeBucketStep = computeRelativeHeatmapBucketStep({
             lastPrice,
             priceStep,
-            multiplier: settings.bucketStepMultiplier ?? 1,
+            multiplier,
           });
         }
       }
       if (this.resolvedRelativeBucketStep > 0) return this.resolvedRelativeBucketStep;
+    } else if (
+      this.relativeStepAnchorPrice > 0
+      && this.resolvedRelativePriceStep > 0
+      && this.resolvedRelativeBucketMultiplier !== multiplier
+    ) {
+      this.resolvedRelativeBucketMultiplier = multiplier;
+      this.resolvedRelativeBucketStep = computeRelativeHeatmapBucketStep({
+        lastPrice: this.relativeStepAnchorPrice,
+        priceStep: this.resolvedRelativePriceStep,
+        multiplier,
+      });
     }
     return this.resolvedRelativeBucketStep > 0 ? this.resolvedRelativeBucketStep : 1;
   }
@@ -567,6 +586,8 @@ export class OrderbookHeatmapOverlay {
     this.currentTier = null;
     this.relativeStepAnchorPrice = Number.NaN;
     this.resolvedRelativeBucketStep = Number.NaN;
+    this.resolvedRelativeBucketMultiplier = Number.NaN;
+    this.resolvedRelativePriceStep = Number.NaN;
     this.canonicalTailBars.clear();
     this.reset("");
     this.syncLiveTailSubscription();
@@ -582,12 +603,14 @@ export class OrderbookHeatmapOverlay {
   }
 
   private projectCanonicalBar(bar: CanonicalHeatmapTailBar, settings: OrderbookHeatmapSettings): OrderbookHeatmapBar {
+    const bucketStep = this.resolveBucketStep(settings);
+    if (!(bucketStep > 0)) return { t: bar.t, cells: [] };
     const threshold = activeOrderbookHeatmapThreshold(settings);
     const source = settings.mode === "custom" ? "custom" : settings.mode === "single" ? "single" : "aggregated";
     return projectCanonicalHeatmapTailBar(bar, {
       source,
       customSources: settings.customSources,
-      bucketStep: settings.bucketStep,
+      bucketStep,
       ...(settings.unit === "btc" ? { minBtc: threshold } : { minUsd: threshold }),
     });
   }
@@ -680,7 +703,13 @@ export class OrderbookHeatmapOverlay {
   }
 
   private syncCanonicalTailProjection(settings: OrderbookHeatmapSettings, tier: HeatmapTier): void {
-    if (settings.mode !== "custom" || tier.name !== "1m" || this.canonicalTailBars.size === 0) return;
+    if (
+      settings.mode !== "custom"
+      || (isOrderbookHeatmapHistoryMarket(this.getMarket()) && tier.name !== "1m")
+      || this.canonicalTailBars.size === 0
+    ) {
+      return;
+    }
     const nextKey = this.canonicalProjectionKeyFor(settings, tier);
     if (nextKey === this.canonicalProjectionKey) return;
     this.reprojectCanonicalTailBars(settings, tier);
@@ -692,7 +721,8 @@ export class OrderbookHeatmapOverlay {
     const currentMarket = this.getMarket();
     if (event?.market && event.market !== currentMarket) return;
 
-    // Direct push: only the 1m tier accepts 1m live-tail bars so coarse tiers (>= 5m) stay uncontaminated.
+    // Direct push: history markets only accept 1m live-tail bars so coarse REST tiers (>= 5m) stay uncontaminated;
+    // non-BTC browser markets snap incoming live bars to the active chart tier slot.
     if (event?.bars !== undefined || event?.canonicalBars !== undefined) {
       if (!this.currentTier && this.getIntervalMs) {
         const intervalMs = this.getIntervalMs();
@@ -700,9 +730,12 @@ export class OrderbookHeatmapOverlay {
           this.currentTier = heatmapTierFor(intervalMs);
         }
       }
-      if (this.currentTier?.name !== "1m") return;
+      if (!this.currentTier) return;
+      const isHistoryMarket = isOrderbookHeatmapHistoryMarket(currentMarket);
+      if (isHistoryMarket && this.currentTier.name !== "1m") return;
+      const settings = this.settings;
       if (this.dataKey === "") {
-        this.dataKey = this.dataKeyFor(this.settings, this.currentTier);
+        this.dataKey = this.dataKeyFor(settings, this.currentTier);
       }
       const now = this.now();
       this.lastLiveEventAt = now;
@@ -711,20 +744,39 @@ export class OrderbookHeatmapOverlay {
         this.liveDebounceTimer = null;
       }
       let barsToMerge = event.bars;
+      const periodMs = this.currentTier.periodMs;
       if (barsToMerge === undefined && event.canonicalBars !== undefined) {
-        for (const bar of event.canonicalBars) {
-          this.canonicalTailBars.set(bar.t, bar);
+        const projectedIncoming: OrderbookHeatmapBar[] = [];
+        for (const rawBar of event.canonicalBars) {
+          const snappedT = isHistoryMarket ? rawBar.t : Math.floor(rawBar.t / periodMs) * periodMs;
+          const bar = snappedT === rawBar.t ? rawBar : { ...rawBar, t: snappedT };
+          this.canonicalTailBars.set(snappedT, bar);
+          projectedIncoming.push(this.projectCanonicalBar(bar, settings));
         }
         while (this.canonicalTailBars.size > 1000) {
           const oldest = this.canonicalTailBars.keys().next().value;
           if (oldest === undefined) break;
           this.canonicalTailBars.delete(oldest);
         }
-        const settings = this.settings;
-        barsToMerge = event.canonicalBars.map((bar) => this.projectCanonicalBar(bar, settings));
+        barsToMerge = projectedIncoming;
         this.canonicalProjectionKey = this.canonicalProjectionKeyFor(settings, this.currentTier);
+      } else if (barsToMerge && !isHistoryMarket) {
+        const hasStep =
+          (Number.isFinite(settings.bucketStep) && settings.bucketStep > 0)
+          || this.resolvedRelativeBucketStep > 0;
+        const resolvedStep = hasStep ? this.resolveBucketStep(settings) : 0;
+        const alignedByTime = new Map<number, OrderbookHeatmapBar>();
+        for (const bar of barsToMerge) {
+          const snappedT = Math.floor(bar.t / periodMs) * periodMs;
+          const normalized = resolvedStep > 0
+            ? rebucketHeatmapBar({ t: snappedT, cells: bar.cells }, resolvedStep)
+            : (snappedT === bar.t ? bar : { t: snappedT, cells: bar.cells });
+          alignedByTime.set(snappedT, normalized);
+        }
+        barsToMerge = Array.from(alignedByTime.values());
       }
       if (barsToMerge && barsToMerge.length > 0) {
+        const hadBarsBefore = this.bars.size > 0;
         const changed = this.mergeIntoBars(barsToMerge);
         for (const bar of barsToMerge) {
           this.liveBarTimes.add(bar.t);
@@ -736,6 +788,9 @@ export class OrderbookHeatmapOverlay {
         const existing = this.chunks.get(liveChunkStart);
         if (existing && existing.status === "ready") {
           existing.fetchedAt = now;
+        }
+        if (!hadBarsBefore && this.bars.size > 0) {
+          this.emitStatus();
         }
         if (changed.length > 0 || evicted) this.invalidate();
       }
@@ -2617,6 +2672,10 @@ export class OrderbookHeatmapOverlay {
     const market = this.getMarket();
     if (this.lastMarket !== "" && market !== this.lastMarket) {
       this.currentTier = null;
+      this.relativeStepAnchorPrice = Number.NaN;
+      this.resolvedRelativeBucketStep = Number.NaN;
+      this.resolvedRelativeBucketMultiplier = Number.NaN;
+      this.resolvedRelativePriceStep = Number.NaN;
       this.canonicalTailBars.clear();
       this.reset("");
     }
@@ -2634,7 +2693,11 @@ export class OrderbookHeatmapOverlay {
     const tier = heatmapTierFor(series.config.intervalMs);
     this.currentTier = tier;
     const settings = this.settings;
+    const prevRelativeStep = this.resolvedRelativeBucketStep;
     const bucketStep = this.resolveBucketStep(settings, series);
+    if (!isOrderbookHeatmapHistoryMarket(market) && bucketStep !== prevRelativeStep) {
+      this.syncLiveTailSubscription();
+    }
     const threshold = activeOrderbookHeatmapThreshold(settings);
     // Threshold and unit only filter or convert a compatible mode/sources/tier/step
     // dataset. Raising threshold or switching visual settings reuses the compatible cache.
