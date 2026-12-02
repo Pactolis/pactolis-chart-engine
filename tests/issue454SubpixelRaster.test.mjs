@@ -52,7 +52,7 @@ function makeMockCanvasHarness(pxW = 400, pxH = 400, enableImageData = true, dpr
 
   const offCtx = {
     fillStyle: "",
-    canvas: { width: pxW, height: pxH },
+    canvas: null,
     save() {},
     restore() {},
     beginPath() {},
@@ -70,6 +70,7 @@ function makeMockCanvasHarness(pxW = 400, pxH = 400, enableImageData = true, dpr
     },
   };
   const offCanvas = { width: 0, height: 0, getContext: () => offCtx };
+  offCtx.canvas = offCanvas;
   const ctx = {
     canvas: { width: pxW, height: pxH, ownerDocument: { createElement: () => offCanvas } },
     fillStyle: "",
