@@ -29,6 +29,9 @@ type RuntimeProbe = {
   setVisibleTimeRange(range: { from: number; to: number }): void;
   invalidate(): void;
   orderbookHeatmap: {
+    hardMaxBars?: number;
+    hardMaxCells?: number;
+    hardMaxCachedChunks?: number;
     bars: Map<number, { t: number; cells: number[][] }>;
     chunks: Map<number, { status: string }>;
     inFlight: Set<AbortController>;
@@ -221,6 +224,17 @@ test("#454 15k bars x 20 levels (dpr=2, colWidth<0.5) Chromium benchmark: legacy
     setOrderbookHeatmapModeFor("BINANCE_FUTURES:btcusdt", "single");
     await r.whenOrderbookHeatmapReady?.();
     if (!r.orderbookHeatmap) throw new Error("Runtime/orderbookHeatmap unavailable");
+
+    // #453 caps retained bars at 12,000 by default; raise the runtime overlay budget
+    // for this 15k-bar subpixel render benchmark so all 15,000 bars stay loaded.
+    const heatmapBudget = r.orderbookHeatmap as unknown as {
+      hardMaxBars: number;
+      hardMaxCells: number;
+      hardMaxCachedChunks: number;
+    };
+    heatmapBudget.hardMaxBars = Math.max(heatmapBudget.hardMaxBars ?? 0, 20_000);
+    heatmapBudget.hardMaxCells = Math.max(heatmapBudget.hardMaxCells ?? 0, expectedCells * 2);
+    heatmapBudget.hardMaxCachedChunks = Math.max(heatmapBudget.hardMaxCachedChunks ?? 0, 32);
 
     for (let attempt = 0; attempt < 120; attempt++) {
       r.invalidate();

@@ -507,11 +507,15 @@ const LITERAL_CELLS: number[][] = [
   [102, 1, 0, 0, 0, 1, 1, 0],
   [103, 1, 0, 0, 0, 1, 1, 0],
 ];
+// Exact 10-bucket deltaBySize (SIZE_BUCKET_COUNT_V1) for the 4 literal trades above:
+// each trade has qty=1 at price 99..103 (< $1,000 notional -> bucket 0), net delta = +2.
+const LITERAL_DELTA_BY_SIZE: readonly number[] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 const FIXTURE_SOURCE = "multi-market-census-fixture";
 const FIXTURE_GENERATED_AT = Date.now();
 
 interface LiteralBar {
   t: number; o: number; h: number; l: number; c: number; v: number; d: number; n: number;
+  dbs?: number[];
   cells: number[][];
   completeness: "complete";
   updatedAt: number;
@@ -541,6 +545,7 @@ function bucketStartOf(ms: number): number {
 function fixtureBar(t: number, withCells: boolean): LiteralBar {
   return {
     t, o: 100, h: 103, l: 99, c: 102, v: 4, d: 2, n: 4,
+    ...(withCells ? { dbs: [...LITERAL_DELTA_BY_SIZE] } : {}),
     cells: withCells ? LITERAL_CELLS.map((cell) => [...cell]) : [],
     completeness: "complete",
     updatedAt: t + INTERVAL_MS,
@@ -2175,6 +2180,83 @@ test("census heap trend accurately tracks slope and detects excessive drift (#50
   const leakingTrend = heapTrend(leakingSamples);
   expect(leakingTrend).not.toBeNull();
   expect(leakingTrend!.growthBytesPerMinute).toBeGreaterThan(ENDURANCE_MAX_HEAP_GROWTH_BYTES_PER_MINUTE);
+});
+
+test("#482 census fixtureBar provides deltaBySize buckets so CVD preset evaluates ok", async ({ page }) => {
+  await page.route("**/fapi/v1/klines*", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
+  await page.route("**/api/**", (route) => route.abort());
+  await page.route(/\/history(?:\?|$)/, (route) => {
+    const url = new URL(route.request().url());
+    const market = url.searchParams.get("markets") ?? FOOTPRINT_MARKETS[0];
+    const from = Number(url.searchParams.get("from"));
+    const to = Number(url.searchParams.get("to"));
+    const streamed = url.searchParams.has("stream");
+    const newestClosed = bucketStartOf(to) - INTERVAL_MS;
+    const times = Array.from({ length: 64 }, (_, i) => newestClosed - (63 - i) * INTERVAL_MS)
+      .filter((t) => t >= from && t <= to);
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ok: true,
+        data: { bars: times.map((t) => fixtureBar(t, streamed)) },
+        meta: envelopeMeta(market, from, to, streamed),
+      }),
+    });
+  });
+  await page.goto("/harness/blank.html");
+  const cvdStatus = await page.evaluate(async (market) => {
+    const meta = document.createElement("meta");
+    meta.name = "footprint-config";
+    meta.content = "targetBars=64";
+    document.head.append(meta);
+    const { mountChart, createChartSurfaceModel, getChartRuntime } = await import("/harness/chart.ts");
+    const { createHarnessServices } = await import("/harness/services.ts");
+    const { createIndicatorInstanceAsync } = await import("/src/features/indicators/registry.ts");
+    const cvd = await createIndicatorInstanceAsync("cvd", 0);
+    const root = document.createElement("div");
+    root.style.cssText = "position:fixed;left:0;top:0;width:640px;height:360px;";
+    document.body.appendChild(root);
+    const services = createHarnessServices({ priceStep: 1, priceStepResolved: true });
+    const handle = mountChart(
+      root,
+      { type: "chart", market, timeframe: "1m", scaleMode: "linear", indicators: [cvd] } as never,
+      services,
+      "ce-482-cvd-probe",
+      createChartSurfaceModel() as never,
+    );
+    try {
+      const runtime = getChartRuntime("ce-482-cvd-probe")!;
+      const deadline = performance.now() + 15_000;
+      while (performance.now() < deadline) {
+        const series = runtime.pipeline.series;
+        if (series.length >= 64) {
+          const from = series.timeOfIndex(0);
+          const to = series.timeOfIndex(series.length - 1);
+          const snapshot = runtime.getAnalysisSnapshot({
+            now: to + 60_000,
+            visibleTimeRange: { from, to },
+            maxLevelsAndDrawings: 0,
+            maxIndicatorSamples: 3,
+          });
+          const ind = snapshot.indicators.find((item: any) => item.type === "cvd");
+          if (ind && ind.status !== "loading") {
+            return {
+              status: ind.status,
+              bucketMode: cvd.settings.bucketMode,
+              deltaBySizeLen: series.at(series.length - 1)?.deltaBySize?.length ?? 0,
+            };
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      throw new Error("timeout waiting for CVD indicator status");
+    } finally {
+      handle.dispose();
+      root.remove();
+    }
+  }, FOOTPRINT_MARKETS[0]);
+  expect(cvdStatus).toEqual({ status: "ok", bucketMode: "preset", deltaBySizeLen: 10 });
 });
 
 for (const scenario of SCENARIOS) test(scenario.title, ({ page }, testInfo) => runScenario(scenario, page, testInfo));
