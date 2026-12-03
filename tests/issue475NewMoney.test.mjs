@@ -228,11 +228,11 @@ test("#475: computeNewMoneySeries matches computeBarOiDeltas base units and enfo
     ],
   };
 
-  const oiCheck = computeBarOiDeltas(bars, FIVE_MIN_MS, oiResponse, ["binance", "bybit"]);
+  const oiCheck = computeBarOiDeltas(bars, FIVE_MIN_MS, oiResponse, ["binance"]);
   assert.equal(oiCheck.barDeltas[0], 25);
   assert.equal(oiCheck.barDeltas[2], null);
   assert.equal(oiCheck.barDeltas[3], -30);
-  assert.equal(oiCheck.barDeltas[4], 20);
+  assert.equal(oiCheck.barDeltas[4], 16);
 
   // Early open bar (< 1/3 of 5m = 100s; use +60s = 20%)
   const earlyRes = mod.computeNewMoneySeries(bars, oiResponse, {
@@ -247,14 +247,15 @@ test("#475: computeNewMoneySeries matches computeBarOiDeltas base units and enfo
   assert.ok(Math.abs(earlyRes.points[3].value - (-20)) < 1e-12);
   assert.ok(Number.isNaN(earlyRes.points[4].value), "open bar < 1/3 elapsed must produce NaN");
 
-  // Mature open bar (>= 1/3 of 5m; use +150s = 50%): 100 * 20 / 80 = +25%
+  // Mature open bar (>= 1/3 of 5m; use +150s = 50%): single-venue binance only (100 * 16 / 80 = +20%, ignoring bybit +4)
   const matureRes = mod.computeNewMoneySeries(bars, oiResponse, {
     intervalMs: FIVE_MIN_MS,
     selectedVenues: ["binance", "bybit"],
     effectiveNow: T0 + 4 * FIVE_MIN_MS + 150_000,
     market: "BINANCE_FUTURES:btcusdt",
   });
-  assert.ok(Math.abs(matureRes.points[4].value - 25) < 1e-12);
+  assert.equal(matureRes.points[4].oiDeltaBase, 16);
+  assert.ok(Math.abs(matureRes.points[4].value - 20) < 1e-12);
 
   // < 5m guard (1m)
   const sub5m = mod.computeNewMoneySeries(makeBars(T0, 3, MIN_MS, [10, 10, 10]), oiResponse, {
@@ -349,6 +350,190 @@ test("#475: newMoneyIndicator prepareData handles spot / <5m informative status,
   assert.ok(readout && readout.items.some((item) => item.value.includes("%")));
 });
 
+test("#475: single-exchange scope matches chart market only, drops multi-exchange toggles, and marks unsupported exchanges", async () => {
+  const mod = await loadNewMoneyModule();
+  assert.ok(mod && mod.newMoneyIndicator, "newMoneyIndicator must be exported");
+  const def = mod.newMoneyIndicator;
+
+  const defaults = def.defaultSettings();
+  assert.equal(Object.hasOwn(defaults, "exchanges"), false, "multi-exchange toggle map must be removed from defaultSettings");
+  const hasExchangeMatrix = def.settingsSchema.sections.some((section) =>
+    section.fields.some((field) => field.kind === "exchange-matrix"),
+  );
+  assert.equal(hasExchangeMatrix, false, "settingsSchema must not expose multi-exchange exchange-matrix toggle");
+
+  const bars = makeBars(T0, 3, FIVE_MIN_MS, [100, 100, 100]);
+  const series = new FootprintSeries({ intervalMs: FIVE_MIN_MS, priceStep: 1 });
+  series.loadBars(bars);
+
+  const view = new View();
+  view.area = { left: 0, top: 0, width: 600, height: 112 };
+  view.colWidth = 20;
+  view.offsetX = 0;
+
+  const multiVenueResponse = {
+    status: "ok",
+    unit: "base",
+    resolution: "5m",
+    venues: [
+      {
+        venue: "binance",
+        points: [
+          { time: T0, value: 1000 },
+          { time: T0 + FIVE_MIN_MS, value: 1010 },
+          { time: T0 + 2 * FIVE_MIN_MS, value: 1030 },
+          { time: T0 + 3 * FIVE_MIN_MS, value: 1060 },
+        ],
+      },
+      {
+        venue: "bybit",
+        points: [
+          { time: T0, value: 500 },
+          { time: T0 + FIVE_MIN_MS, value: 590 },
+          { time: T0 + 2 * FIVE_MIN_MS, value: 680 },
+          { time: T0 + 3 * FIVE_MIN_MS, value: 760 },
+        ],
+      },
+      {
+        venue: "okx",
+        points: [
+          { time: T0, value: 300 },
+          { time: T0 + FIVE_MIN_MS, value: 350 },
+          { time: T0 + 2 * FIVE_MIN_MS, value: 400 },
+          { time: T0 + 3 * FIVE_MIN_MS, value: 450 },
+        ],
+      },
+      {
+        venue: "hyperliquid",
+        points: [
+          { time: T0, value: 200 },
+          { time: T0 + FIVE_MIN_MS, value: 225 },
+          { time: T0 + 2 * FIVE_MIN_MS, value: 250 },
+          { time: T0 + 3 * FIVE_MIN_MS, value: 275 },
+        ],
+      },
+    ],
+  };
+
+  // Pure calculation on BINANCE_FUTURES:btcusdt must use binance ΔOI ONLY (+10, +20, +30 -> +10%, +20%, +30%), ignoring bybit/okx/hl
+  const binancePure = mod.computeNewMoneySeries(bars, multiVenueResponse, {
+    intervalMs: FIVE_MIN_MS,
+    selectedVenues: ["binance", "bybit", "okx", "hyperliquid"],
+    effectiveNow: T0 + 10 * FIVE_MIN_MS,
+    market: "BINANCE_FUTURES:btcusdt",
+  });
+  assert.equal(binancePure.meta.activeVenueCount, 1);
+  assert.deepEqual(
+    binancePure.points.map((p) => p.value),
+    [10, 20, 30],
+  );
+
+  // BYBIT:btcusdt must use bybit ΔOI ONLY (+90, +90, +80 -> +90%, +90%, +80%)
+  const bybitPure = mod.computeNewMoneySeries(bars, multiVenueResponse, {
+    intervalMs: FIVE_MIN_MS,
+    selectedVenues: ["binance", "bybit"],
+    effectiveNow: T0 + 10 * FIVE_MIN_MS,
+    market: "BYBIT:btcusdt",
+  });
+  assert.equal(bybitPure.meta.activeVenueCount, 1);
+  assert.deepEqual(
+    bybitPure.points.map((p) => p.value),
+    [90, 90, 80],
+  );
+
+  // OKX perp & Hyperliquid perp map to okx and hyperliquid respectively
+  const okxPure = mod.computeNewMoneySeries(bars, multiVenueResponse, {
+    intervalMs: FIVE_MIN_MS,
+    effectiveNow: T0 + 10 * FIVE_MIN_MS,
+    market: "OKX:btc-usdt-swap",
+  });
+  assert.equal(okxPure.meta.activeVenueCount, 1);
+  assert.deepEqual(
+    okxPure.points.map((p) => p.value),
+    [50, 50, 50],
+  );
+
+  const hlPure = mod.computeNewMoneySeries(bars, multiVenueResponse, {
+    intervalMs: FIVE_MIN_MS,
+    effectiveNow: T0 + 10 * FIVE_MIN_MS,
+    market: "HYPERLIQUID:btc",
+  });
+  assert.equal(hlPure.meta.activeVenueCount, 1);
+  assert.deepEqual(
+    hlPure.points.map((p) => p.value),
+    [25, 25, 25],
+  );
+
+  // prepareData must request ONLY [chartVenue] from indicatorDataSource and plot only that venue
+  const requestedVenues = [];
+  const preparedBinance = withSource(
+    (input) => {
+      requestedVenues.push([...input.venues]);
+      return multiVenueResponse;
+    },
+    () =>
+      def.prepareData({
+        ctx: makeCanvasMock().ctx,
+        view,
+        series,
+        rect: { top: 0, height: 112 },
+        range: [0, 3],
+        instance: { id: "nm-single-bn", type: "new-money", title: "New Money", visible: true, paneId: "p", order: 0, settings: defaults },
+        settings: defaults,
+        chart: { market: "BINANCE_FUTURES:btcusdt", timeframe: "5m", intervalMs: FIVE_MIN_MS, asOfTime: T0 + 10 * FIVE_MIN_MS },
+        requestRefresh() {},
+      }),
+  );
+  assert.deepEqual(requestedVenues, [["binance"]]);
+  assert.equal(preparedBinance.status, "ok");
+  assert.equal(preparedBinance.meta.activeVenueCount, 1);
+  assert.deepEqual(
+    preparedBinance.points.map((p) => p.value),
+    [10, 20, 30],
+  );
+
+  // Unsupported exchanges (DERIBIT:btcusdt, DERIBIT:BTC-PERP, BITGET:btcusdt) & spot (BINANCE:btcusdt) -> unsupported + 0 plotted points
+  for (const unsupportedMarket of ["DERIBIT:btcusdt", "DERIBIT:BTC-PERP", "BITGET:btcusdt", "BINANCE:btcusdt"]) {
+    const pureUnsupported = mod.computeNewMoneySeries(bars, multiVenueResponse, {
+      intervalMs: FIVE_MIN_MS,
+      effectiveNow: T0 + 10 * FIVE_MIN_MS,
+      market: unsupportedMarket,
+    });
+    assert.ok(pureUnsupported.unsupportedReason, `${unsupportedMarket} must set unsupportedReason`);
+    assert.equal(
+      pureUnsupported.points.filter((p) => p.hasData).length,
+      0,
+      `${unsupportedMarket} must have 0 plotted points`,
+    );
+
+    let oiCalled = false;
+    withLocale("tr-TR", () => {
+      const prep = withSource(
+        () => {
+          oiCalled = true;
+          return multiVenueResponse;
+        },
+        () =>
+          def.prepareData({
+            ctx: makeCanvasMock().ctx,
+            view,
+            series,
+            rect: { top: 0, height: 112 },
+            range: [0, 3],
+            instance: { id: `nm-unsup-${unsupportedMarket}`, type: "new-money", title: "New Money", visible: true, paneId: "p", order: 0, settings: defaults },
+            settings: defaults,
+            chart: { market: unsupportedMarket, timeframe: "5m", intervalMs: FIVE_MIN_MS, asOfTime: T0 + 10 * FIVE_MIN_MS },
+            requestRefresh() {},
+          }),
+      );
+      assert.equal(oiCalled, false, `${unsupportedMarket} must not request OI feed`);
+      assert.equal(prep.status, "unsupported", `${unsupportedMarket} must return unsupported status`);
+      assert.equal(prep.points.length, 0, `${unsupportedMarket} must return zero plotted points`);
+      assert.ok(prep.message && prep.message.length > 0, `${unsupportedMarket} must provide TR unsupported message`);
+    });
+  }
+});
+
 test("#475: real BTCUSDT 5m fixture volume distribution yields bounded New Money summary stats", async () => {
   const mod = await loadNewMoneyModule();
   assert.ok(mod && typeof mod.computeNewMoneySeries === "function", "computeNewMoneySeries must exist");
@@ -397,11 +582,11 @@ test("#475: real BTCUSDT 5m fixture volume distribution yields bounded New Money
     { status: "ok", unit: "base", resolution: "5m", venues: [{ venue: "binance", points: oiPoints }] },
     {
       intervalMs: FIVE_MIN_MS,
-      selectedVenues: ["binance"],
       effectiveNow: bars5m[bars5m.length - 1].startTime + FIVE_MIN_MS,
       market: "BINANCE_FUTURES:btcusdt",
     },
   );
+  assert.equal(res.meta.activeVenueCount, 1);
 
   const vals = res.points.map((p) => p.value).filter(Number.isFinite).sort((a, b) => a - b);
   assert.equal(vals.length, bars5m.length);
@@ -412,7 +597,7 @@ test("#475: real BTCUSDT 5m fixture volume distribution yields bounded New Money
   const p95 = quantile(0.95);
   const max = vals[vals.length - 1];
   console.log(
-    `[#475] BTC 5m distribution (n=${vals.length}): min=${min.toFixed(2)}%, p5=${p5.toFixed(2)}%, median=${median.toFixed(2)}%, p95=${p95.toFixed(2)}%, max=${max.toFixed(2)}%`,
+    `[#475] BTC 5m single-exchange binance distribution (n=${vals.length}): min=${min.toFixed(2)}%, p5=${p5.toFixed(2)}%, median=${median.toFixed(2)}%, p95=${p95.toFixed(2)}%, max=${max.toFixed(2)}%`,
   );
 
   assert.ok(min > -100 && max < 100, `Realistic BTC 5m range expected within [-100%, 100%], got [${min}, ${max}]`);
