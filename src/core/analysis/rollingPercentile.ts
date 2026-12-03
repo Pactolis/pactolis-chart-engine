@@ -111,7 +111,8 @@ function upperBound(arr: readonly number[], target: number): number {
 
 /**
  * Incremental sliding-window percentile calculator over `[t - windowMs, t)` using
- * a sorted array maintained via binary search (O(log n) rank & search).
+ * a sorted array: rank lookup and search are O(log n) via binary search, while
+ * insert and eviction use `Array.prototype.splice` (O(n), negligible for 30d windows).
  * Samples must be pushed in non-decreasing timestamp order.
  */
 export class RollingPercentileWindow {

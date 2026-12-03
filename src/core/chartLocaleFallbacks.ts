@@ -357,9 +357,9 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "New Money için zaman dilimi en az 5m olmalıdır",
     en: "New Money requires a 5m or higher timeframe",
   },
-  "indicator.newMoney.noExchangeSelected": {
-    tr: "New Money için en az bir borsa seçilmelidir",
-    en: "Select at least one exchange for New Money",
+  "indicator.newMoney.unsupportedExchange": {
+    tr: "Bu borsa için OI verisi desteklenmiyor (Binance, Bybit, OKX, Hyperliquid)",
+    en: "OI data is unsupported for this exchange (Binance, Bybit, OKX, Hyperliquid)",
   },
   "indicator.newMoney.noDataInRange": {
     tr: "Bu aralıkta New Money verisi yok",

@@ -42,14 +42,28 @@ import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
 export const MIN_NEW_MONEY_INTERVAL_MS = 5 * 60_000;
 export const OPEN_BAR_MIN_PROGRESS = 1 / 3;
 
-const NEW_MONEY_VENUES: readonly OpenInterestVenue[] = ["binance", "bybit", "okx", "hyperliquid"];
-
-const DEFAULT_EXCHANGES: Record<OpenInterestVenue, boolean> = {
-  binance: true,
-  bybit: true,
-  okx: true,
-  hyperliquid: true,
+const EXCHANGE_TO_OI_VENUE: Readonly<Record<string, OpenInterestVenue>> = {
+  binance_futures: "binance",
+  binancef: "binance",
+  bybit: "bybit",
+  bybit_linear: "bybit",
+  bybitf: "bybit",
+  okx: "okx",
+  okex: "okx",
+  okx_swap: "okx",
+  okxf: "okx",
+  hyperliquid: "hyperliquid",
 };
+
+/**
+ * Maps a perp chart's market id (`EXCHANGE:symbol`) to the single matching
+ * `OpenInterestVenue`, or `null` for non-perp markets and unsupported exchanges.
+ */
+export function resolveNewMoneyVenue(market: string): OpenInterestVenue | null {
+  const parsed = parseMarket(market);
+  if (parsed.venue !== "perp") return null;
+  return EXCHANGE_TO_OI_VENUE[parsed.exchange.trim().toLowerCase()] ?? null;
+}
 
 export interface NewMoneySettings extends IndicatorSettings {
   paneScaleMode: IndicatorDisplayScaleMode;
@@ -61,7 +75,6 @@ export interface NewMoneySettings extends IndicatorSettings {
   showReadout?: boolean;
   showAxisTicks?: boolean;
   showPlotLabel: boolean;
-  exchanges: Record<OpenInterestVenue, boolean>;
 }
 
 export interface NewMoneyPoint {
@@ -77,7 +90,7 @@ export interface NewMoneyPoint {
 
 export interface ComputeNewMoneyOptions {
   intervalMs: number;
-  selectedVenues: readonly OpenInterestVenue[];
+  selectedVenues?: readonly OpenInterestVenue[];
   effectiveNow?: number;
   startIndex?: number;
   contextBars?: readonly FootprintBar[];
@@ -87,13 +100,14 @@ export interface ComputeNewMoneyOptions {
 export interface NewMoneyComputationResult {
   points: NewMoneyPoint[];
   meta: OiDeltaComputationResult;
-  unsupportedReason?: "non-perp" | "timeframe-too-small";
+  unsupportedReason?: "non-perp" | "unsupported-exchange" | "timeframe-too-small";
 }
 
 type NewMoneyPreparedMeta = Record<string, unknown> & {
   interval: string;
   resolution: string;
   resolutionMs: number;
+  venue: OpenInterestVenue | null;
   activeVenueCount: number;
   selectedVenueCount: number;
   coveragePercent: number;
@@ -113,29 +127,6 @@ function rememberPreparedData(key: string, value: NewMoneyPreparedData): NewMone
   return value;
 }
 
-function normalizeExchanges(raw: unknown): Record<OpenInterestVenue, boolean> {
-  const exchanges: Record<OpenInterestVenue, boolean> = {
-    binance: false,
-    bybit: false,
-    okx: false,
-    hyperliquid: false,
-  };
-  let anyExplicit = false;
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    const obj = raw as Record<string, unknown>;
-    for (const venue of NEW_MONEY_VENUES) {
-      if (typeof obj[venue] === "boolean") {
-        exchanges[venue] = Boolean(obj[venue]);
-        anyExplicit = true;
-      }
-    }
-  }
-  if (!anyExplicit) {
-    return { ...DEFAULT_EXCHANGES };
-  }
-  return exchanges;
-}
-
 function normalizeNewMoneySettings(raw: unknown): NewMoneySettings {
   const src = raw && typeof raw === "object" && !Array.isArray(raw)
     ? (raw as Record<string, unknown>)
@@ -150,12 +141,7 @@ function normalizeNewMoneySettings(raw: unknown): NewMoneySettings {
     showReadout: typeof src.showReadout === "boolean" ? src.showReadout : true,
     showAxisTicks: typeof src.showAxisTicks === "boolean" ? src.showAxisTicks : true,
     showPlotLabel: typeof src.showPlotLabel === "boolean" ? src.showPlotLabel : true,
-    exchanges: normalizeExchanges(src.exchanges),
   };
-}
-
-function selectedVenues(settings: NewMoneySettings): OpenInterestVenue[] {
-  return NEW_MONEY_VENUES.filter((venue) => settings.exchanges[venue] === true);
 }
 
 function showLastValueLabel(settings: NewMoneySettings): boolean {
@@ -181,9 +167,27 @@ function isOpenBarTooEarly(barStart: number, barEnd: number, effectiveNow: numbe
   return (effectiveNow - barStart) / duration < OPEN_BAR_MIN_PROGRESS;
 }
 
+function emptyNewMoneyPoints(
+  bars: readonly FootprintBar[],
+  intervalMs: number,
+  startIndex: number,
+): NewMoneyPoint[] {
+  return bars.map((bar, i) => ({
+    index: startIndex + i,
+    candleStart: bar.startTime,
+    candleEnd: bucketEnd(bar.startTime, intervalMs),
+    time: bar.startTime,
+    oiDeltaBase: null,
+    volumeBase: Number.isFinite(bar.volume) && bar.volume > 0 ? bar.volume : 0,
+    value: Number.NaN,
+    hasData: false,
+  }));
+}
+
 /**
  * Pure New Money series computation: `100 * ΔOI / bar.volume` (matching base asset units).
- * Reuses `computeBarOiDeltas` as the single source of truth for ΔOI and gap checks.
+ * Reuses `computeBarOiDeltas` as the single source of truth for ΔOI and gap checks,
+ * restricted strictly to the single OI venue matching the chart's exchange.
  */
 export function computeNewMoneySeries(
   bars: readonly FootprintBar[],
@@ -203,37 +207,39 @@ export function computeNewMoneySeries(
     source: response.source,
   };
 
-  if (options.market !== undefined && parseMarket(options.market).venue !== "perp") {
-    return {
-      unsupportedReason: "non-perp",
-      meta: emptyMeta,
-      points: bars.map((bar, i) => ({
-        index: startIndex + i,
-        candleStart: bar.startTime,
-        candleEnd: bucketEnd(bar.startTime, options.intervalMs),
-        time: bar.startTime,
-        oiDeltaBase: null,
-        volumeBase: Number.isFinite(bar.volume) && bar.volume > 0 ? bar.volume : 0,
-        value: Number.NaN,
-        hasData: false,
-      })),
-    };
+  let chartVenue: OpenInterestVenue | null = null;
+  if (options.market !== undefined) {
+    if (parseMarket(options.market).venue !== "perp") {
+      return {
+        unsupportedReason: "non-perp",
+        meta: emptyMeta,
+        points: emptyNewMoneyPoints(bars, options.intervalMs, startIndex),
+      };
+    }
+    chartVenue = resolveNewMoneyVenue(options.market);
+    if (!chartVenue) {
+      return {
+        unsupportedReason: "unsupported-exchange",
+        meta: emptyMeta,
+        points: emptyNewMoneyPoints(bars, options.intervalMs, startIndex),
+      };
+    }
   }
 
   if (!(options.intervalMs >= MIN_NEW_MONEY_INTERVAL_MS)) {
     return {
       unsupportedReason: "timeframe-too-small",
       meta: emptyMeta,
-      points: bars.map((bar, i) => ({
-        index: startIndex + i,
-        candleStart: bar.startTime,
-        candleEnd: bucketEnd(bar.startTime, options.intervalMs),
-        time: bar.startTime,
-        oiDeltaBase: null,
-        volumeBase: Number.isFinite(bar.volume) && bar.volume > 0 ? bar.volume : 0,
-        value: Number.NaN,
-        hasData: false,
-      })),
+      points: emptyNewMoneyPoints(bars, options.intervalMs, startIndex),
+    };
+  }
+
+  const singleVenue = chartVenue ?? (options.selectedVenues?.length ? options.selectedVenues[0] : null);
+  if (!singleVenue) {
+    return {
+      unsupportedReason: "unsupported-exchange",
+      meta: emptyMeta,
+      points: emptyNewMoneyPoints(bars, options.intervalMs, startIndex),
     };
   }
 
@@ -241,7 +247,7 @@ export function computeNewMoneySeries(
     bars,
     options.intervalMs,
     response,
-    options.selectedVenues,
+    [singleVenue],
     options.contextBars,
   );
 
@@ -290,15 +296,13 @@ function rangeForPoints(points: readonly NewMoneyPoint[]): { min: number; max: n
 }
 
 function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMoneyPreparedData {
-  const settings = normalizeNewMoneySettings(ctx.settings);
-  const venues = selectedVenues(settings);
-
-  const emptyMeta = (interval: string): NewMoneyPreparedMeta => ({
+  const emptyMeta = (interval: string, venue: OpenInterestVenue | null = null): NewMoneyPreparedMeta => ({
     interval,
     resolution: "",
     resolutionMs: ctx.series.config.intervalMs,
+    venue,
     activeVenueCount: 0,
-    selectedVenueCount: venues.length,
+    selectedVenueCount: venue ? 1 : 0,
     coveragePercent: 0,
     truncated: false,
   });
@@ -335,34 +339,39 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
     };
   }
 
+  const chartVenue = resolveNewMoneyVenue(chart.market);
+  if (!chartVenue) {
+    return {
+      status: "unsupported",
+      points: [],
+      range: { min: -10, max: 10, baseline: 0 },
+      meta: emptyMeta(chart.timeframe),
+      message: trText(
+        "indicator.newMoney.unsupportedExchange",
+        "Bu borsa için OI verisi desteklenmiyor (Binance, Bybit, OKX, Hyperliquid)",
+      ),
+    };
+  }
+
   const intervalMs = chart.intervalMs || ctx.series.config.intervalMs;
   if (!(intervalMs >= MIN_NEW_MONEY_INTERVAL_MS)) {
     return {
       status: "unsupported",
       points: [],
       range: { min: -10, max: 10, baseline: 0 },
-      meta: emptyMeta(chart.timeframe),
+      meta: emptyMeta(chart.timeframe, chartVenue),
       message: trText("indicator.newMoney.minTimeframe", "New Money için zaman dilimi en az 5m olmalıdır"),
     };
   }
 
-  if (venues.length === 0) {
-    return {
-      status: "no-data",
-      points: [],
-      range: { min: -10, max: 10, baseline: 0 },
-      meta: emptyMeta(chart.timeframe),
-      message: trText("indicator.newMoney.noExchangeSelected", "New Money için en az bir borsa seçilmelidir"),
-    };
-  }
-
+  const venues: OpenInterestVenue[] = [chartVenue];
   const requestFn = indicatorDataSource().requestOpenInterestSeries;
   if (!requestFn) {
     return {
       status: "no-data",
       points: [],
       range: { min: -10, max: 10, baseline: 0 },
-      meta: emptyMeta(chart.timeframe),
+      meta: emptyMeta(chart.timeframe, chartVenue),
       message: trText("indicator.crossExchangeOpenInterest.unrecorded", "OI kaydı yok (bu market kaydedilmiyor)"),
     };
   }
@@ -380,18 +389,21 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
       status: "loading",
       points: [],
       range: { min: -10, max: 10, baseline: 0 },
-      meta: emptyMeta(chart.timeframe),
+      meta: emptyMeta(chart.timeframe, chartVenue),
       message: "yukleniyor...",
     };
   }
 
   if (state.status === "unsupported") {
     return {
-      status: "no-data",
+      status: "unsupported",
       points: [],
       range: { min: -10, max: 10, baseline: 0 },
-      meta: emptyMeta(chart.timeframe),
-      message: state.message || trText("indicator.crossExchangeOpenInterest.unrecorded", "OI kaydı yok (bu market kaydedilmiyor)"),
+      meta: emptyMeta(chart.timeframe, chartVenue),
+      message: state.message || trText(
+        "indicator.newMoney.unsupportedExchange",
+        "Bu borsa için OI verisi desteklenmiyor (Binance, Bybit, OKX, Hyperliquid)",
+      ),
     };
   }
 
@@ -400,19 +412,31 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
       status: "error",
       points: [],
       range: { min: -10, max: 10, baseline: 0 },
-      meta: emptyMeta(chart.timeframe),
+      meta: emptyMeta(chart.timeframe, chartVenue),
       message: state.message,
       error: state.message,
     };
   }
 
   const response = state.data;
-  if (response.status === "unsupported" || response.status === "no-data" || response.venues.length === 0) {
+  if (response.status === "unsupported") {
+    return {
+      status: "unsupported",
+      points: [],
+      range: { min: -10, max: 10, baseline: 0 },
+      meta: emptyMeta(chart.timeframe, chartVenue),
+      message: response.message || trText(
+        "indicator.newMoney.unsupportedExchange",
+        "Bu borsa için OI verisi desteklenmiyor (Binance, Bybit, OKX, Hyperliquid)",
+      ),
+    };
+  }
+  if (response.status === "no-data" || response.venues.length === 0) {
     return {
       status: "no-data",
       points: [],
       range: { min: -10, max: 10, baseline: 0 },
-      meta: emptyMeta(chart.timeframe),
+      meta: emptyMeta(chart.timeframe, chartVenue),
       message: response.message || trText("indicator.newMoney.noDataInRange", "Bu aralıkta New Money verisi yok"),
     };
   }
@@ -425,7 +449,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
       status: "no-data",
       points: [],
       range: { min: -10, max: 10, baseline: 0 },
-      meta: emptyMeta(chart.timeframe),
+      meta: emptyMeta(chart.timeframe, chartVenue),
       message: trText("indicator.newMoney.noDataInRange", "Bu aralıkta New Money verisi yok"),
     };
   }
@@ -446,6 +470,8 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
   const oiRevision = buildOiSeriesRevisionKey(response, venues);
   const cacheKey = [
     ctx.instance.id,
+    chart.market,
+    chartVenue,
     ctx.series.revision,
     ctx.series.length,
     intervalMs,
@@ -472,8 +498,9 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
     interval: chart.timeframe,
     resolution: computed.meta.resolution || chart.timeframe,
     resolutionMs: computed.meta.resolutionMs,
+    venue: chartVenue,
     activeVenueCount: computed.meta.activeVenueCount,
-    selectedVenueCount: venues.length,
+    selectedVenueCount: 1,
     coveragePercent: computed.meta.coveragePercent,
     truncated: response.truncated === true,
   };
@@ -506,8 +533,9 @@ function asNewMoneyData(prepared: IndicatorPreparedData | undefined): NewMoneyPr
       interval: "",
       resolution: "",
       resolutionMs: MIN_NEW_MONEY_INTERVAL_MS,
+      venue: null,
       activeVenueCount: 0,
-      selectedVenueCount: 4,
+      selectedVenueCount: 1,
       coveragePercent: 0,
       truncated: false,
     },
@@ -537,8 +565,8 @@ function formatNewMoneyReadout(
     { label: "dOI", value: point.oiDeltaBase !== null ? compactNumber(point.oiDeltaBase) : "—" },
     { label: "Vol", value: compactNumber(point.volumeBase) },
   ];
-  if (data.meta.activeVenueCount > 0) {
-    items.push({ label: "venues", value: String(data.meta.activeVenueCount) });
+  if (data.meta.venue) {
+    items.push({ label: "venue", value: data.meta.venue });
   }
   return {
     title: isLast ? "Last" : "*",
@@ -681,14 +709,16 @@ function drawNewMoneyInteraction(
 
 function newMoneyHeaderLabel(ctx: {
   settings: NewMoneySettings;
-  chart?: { timeframe: string };
+  chart?: { market?: string; timeframe: string };
   prepared?: IndicatorPreparedData;
 }): string {
   const settings = normalizeNewMoneySettings(ctx.settings);
   if (settings.showPlotLabel === false) return "";
   const timeframe = ctx.chart?.timeframe ? ` ${ctx.chart.timeframe}` : "";
   const meta = ctx.prepared?.meta as NewMoneyPreparedMeta | undefined;
-  const parts = [`New Money${timeframe}`, `${selectedVenues(settings).length}ex`];
+  const venue = meta?.venue ?? (ctx.chart?.market ? resolveNewMoneyVenue(ctx.chart.market) : null);
+  const parts = [`New Money${timeframe}`];
+  if (venue) parts.push(venue);
   if (meta?.resolution) parts.push(`src ${meta.resolution}`);
   if (meta?.truncated) parts.push("truncated");
   return parts.join(" | ");
@@ -713,17 +743,9 @@ export const newMoneyIndicatorDefinition: IndicatorDefinition<NewMoneySettings> 
     showReadout: true,
     showAxisTicks: true,
     showPlotLabel: true,
-    exchanges: structuredClone(DEFAULT_EXCHANGES),
   }),
   settingsSchema: {
     sections: [
-      {
-        title: "Data",
-        titleKey: "indicator.common.section.data",
-        fields: [
-          { kind: "exchange-matrix", key: "exchangeMatrix", label: "Aggregate Exchanges", labelKey: "indicator.common.aggregateExchanges", requiresRecalc: true },
-        ],
-      },
       {
         title: "Display",
         titleKey: "indicator.common.section.display",
