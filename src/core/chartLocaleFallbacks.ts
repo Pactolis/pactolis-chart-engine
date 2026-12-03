@@ -65,6 +65,10 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "eski",
     en: "stale",
   },
+  "indicator.whaleVsCrowd.mode.percentile": {
+    tr: "Yüzdelik",
+    en: "Percentile",
+  },
   "orderbook.heatmap.browserLiveSource": {
     tr: "uygulama açıldığından beri",
     en: "since app opened",
@@ -340,6 +344,26 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
   "indicator.fundingRegime.truncated": {
     tr: "kırpıldı",
     en: "truncated",
+  },
+  "indicator.fundingRegime.mode.percentile": {
+    tr: "Yüzdelik",
+    en: "Percentile",
+  },
+  "indicator.newMoney.perpOnly": {
+    tr: "New Money yalnız perp marketlerde kullanılabilir",
+    en: "New Money is only available on perp markets",
+  },
+  "indicator.newMoney.minTimeframe": {
+    tr: "New Money için zaman dilimi en az 5m olmalıdır",
+    en: "New Money requires a 5m or higher timeframe",
+  },
+  "indicator.newMoney.unsupportedExchange": {
+    tr: "Bu borsa için OI verisi desteklenmiyor (Binance, Bybit, OKX, Hyperliquid)",
+    en: "OI data is unsupported for this exchange (Binance, Bybit, OKX, Hyperliquid)",
+  },
+  "indicator.newMoney.noDataInRange": {
+    tr: "Bu aralıkta New Money verisi yok",
+    en: "No New Money data in this range",
   },
 };
 
