@@ -671,6 +671,7 @@ export class LiveTradeRepairController {
     generation: number,
     controller: AbortController,
     ownership: number,
+    reason: "degraded" | "pending_unresolved" = "degraded",
   ): void {
     const intervalMs = this.host.getIntervalMs();
     const start = bucketStart(session.boundaryAt, intervalMs);
@@ -680,7 +681,7 @@ export class LiveTradeRepairController {
       return;
     }
 
-    const watermark = decimalId(meta?.repairSnapshot?.watermark);
+    const watermark = decimalId(meta?.repairSnapshot?.watermark) ?? decimalId(meta?.footprintCoverage?.projectionThroughId);
     const seen = new Set<string>();
     const buffered = this.reconcileBuffer.filter((trade) => {
       if (trade.market !== undefined && trade.market !== this.host.getMarket()) return false;
@@ -710,7 +711,7 @@ export class LiveTradeRepairController {
     }
     const applied = this.host.series.get(start);
     if (applied) applied.completeness = "partial";
-    this.host.trace?.("repair.snapshot.fallback", { start, bufferedTrades: buffered.length, watermark: watermark?.toString() ?? null });
+    this.host.trace?.("repair.snapshot.fallback", { start, bufferedTrades: buffered.length, watermark: watermark?.toString() ?? null, reason });
     this.host.emitHistoryPatch(previous);
   }
 
@@ -850,7 +851,22 @@ export class LiveTradeRepairController {
       const reason = repairSnapshotReason(
         latestMeta, market, from, repairTo, intervalMs, this.host.series.config.priceStep, this.lastAcceptedWatermark,
       );
-      if (reason) throw reason;
+      if (reason) {
+        const coverageInstrument = latestMeta?.footprintCoverage?.instrument;
+        const canFallback = reason.state === "pending"
+          && this.repairUnresolved()
+          && latestMeta?.footprint?.available !== false
+          && reason.detail !== "Trade-id repair snapshot identity mismatch"
+          && reason.detail !== "Trade-id repair snapshot bucket selection mismatch"
+          && reason.detail !== LIVE_EVIDENCE_PENDING_DETAIL
+          && (coverageInstrument === undefined || coverageInstrument === market);
+        if (canFallback) {
+          this.applyDegradedHistoryFallback(
+            bars, latestMeta, session, generation, controller, ownership, "pending_unresolved",
+          );
+        }
+        throw reason;
+      }
       const snapshot = latestMeta!.repairSnapshot as TradeIdRepairSnapshot;
       const watermark = decimalId(snapshot.watermark)!;
       if (!(await this.waitForLiveEvidence(session, controller.signal))) {
