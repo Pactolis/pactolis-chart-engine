@@ -2226,11 +2226,12 @@ test("#482 census fixtureBar provides deltaBySize buckets so CVD preset evaluate
       createChartSurfaceModel() as never,
     );
     try {
-      const runtime = getChartRuntime("ce-482-cvd-probe")!;
+      let lastObserved: unknown = null;
       const deadline = performance.now() + 15_000;
       while (performance.now() < deadline) {
-        const series = runtime.pipeline.series;
-        if (series.length >= 64) {
+        const runtime = getChartRuntime("ce-482-cvd-probe");
+        const series = runtime?.pipeline.series;
+        if (runtime && series && series.length >= 64) {
           const from = series.timeOfIndex(0);
           const to = series.timeOfIndex(series.length - 1);
           const snapshot = runtime.getAnalysisSnapshot({
@@ -2240,17 +2241,19 @@ test("#482 census fixtureBar provides deltaBySize buckets so CVD preset evaluate
             maxIndicatorSamples: 3,
           });
           const ind = snapshot.indicators.find((item: any) => item.type === "cvd");
-          if (ind && ind.status !== "loading") {
-            return {
-              status: ind.status,
-              bucketMode: cvd.settings.bucketMode,
-              deltaBySizeLen: series.at(series.length - 1)?.deltaBySize?.length ?? 0,
-            };
+          const deltaBySizeLen = series.at(series.length - 1)?.deltaBySize?.length ?? 0;
+          lastObserved = {
+            status: ind?.status ?? null,
+            bucketMode: cvd.settings.bucketMode,
+            deltaBySizeLen,
+          };
+          if (ind?.status === "ok" && deltaBySizeLen === 10) {
+            return lastObserved;
           }
         }
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
-      throw new Error("timeout waiting for CVD indicator status");
+      throw new Error(`timeout waiting for CVD indicator ok: ${JSON.stringify(lastObserved)}`);
     } finally {
       handle.dispose();
       root.remove();
