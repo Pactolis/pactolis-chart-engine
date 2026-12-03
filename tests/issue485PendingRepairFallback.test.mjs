@@ -111,7 +111,7 @@ function captureTraces(t) {
   return traces;
 }
 
-function fixture(fetchHistory) {
+function fixture(fetchHistory, intervalMs = INTERVAL) {
   let trade;
   let session;
   let scheduled = null;
@@ -121,7 +121,7 @@ function fixture(fetchHistory) {
   const retry = [];
   const pipeline = new ChartDataPipeline({
     market: MARKET,
-    intervalMs: INTERVAL,
+    intervalMs,
     priceStep: 1,
     services: {
       subscribeToTrades(_market, cb) {
@@ -409,6 +409,7 @@ test("issue485: overflow resync preserves repairFailingSince so pending_unresolv
   t.after(() => mock.timers.reset());
 
   let returnSnapshot = false;
+  // Use 1D intervalMs so +90s overflow ticks remain within the START open bar.
   const f = fixture(async (q) => {
     if (!returnSnapshot) {
       q.onMeta?.(coverageMeta(q, { projectionThroughId: "100" }));
@@ -416,7 +417,7 @@ test("issue485: overflow resync preserves repairFailingSince so pending_unresolv
     }
     q.onMeta?.(validSnapshotMeta(q, "20105"));
     return [repairBar(START, 20105, 100)];
-  });
+  }, 86_400_000);
 
   try {
     f.session(START + 1_000);
