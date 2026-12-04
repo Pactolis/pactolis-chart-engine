@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 globalThis.$state = (value) => value;
 
 const { FootprintRenderer, computeBarImbalances } = await import("../dist/core/render/footprintRenderer.js");
 const { FootprintSeries } = await import("../dist/core/model/footprint.js");
 const { View } = await import("../dist/core/engine/view.js");
+const { neighbourBin } = await import("../dist/core/priceStep.js");
 const {
   DEFAULT_IMBALANCE_MIN_SHARE,
   DEFAULT_IMBALANCE_RATIO,
@@ -328,15 +330,22 @@ test("#473: imbalanceRatio 2 / 3 / 4 boundaries and WeakMap cache invalidation w
     renderer.render(view, ratio25Series);
     assert.equal(quads.length, 0, "2.5x stack must NOT draw after switching imbalanceRatio to 3");
 
-    // Changing imbalanceMinShare on the same FootprintBar without changing cellRevision must also invalidate cache.
-    renderer.setChartConfig(makeConfig({ imbalanceRatio: 2, imbalanceMinShare: 0.25 }));
-    renderer.render(view, ratio25Series);
-    // 250 / 1050 ~= 0.238 < 0.25
-    assert.equal(quads.length, 0, "23.8% share stack must NOT draw when imbalanceMinShare is 0.25");
+    // Changing imbalanceMinShare on a bar with zero opposite diagonal neighbors (without changing
+    // cellRevision) must also invalidate the WeakMap cache.
+    // Total = 10 + 100 + 100 + 100 = 310 -> 100 / 310 ~= 32.3%.
+    const emptyOppSeries = makeSeriesFromCells([
+      { priceBin: 100, buyVol: 10, sellVol: 0 },
+      { priceBin: 110, buyVol: 100, sellVol: 0 },
+      { priceBin: 120, buyVol: 100, sellVol: 0 },
+      { priceBin: 130, buyVol: 100, sellVol: 0 },
+    ]);
+    renderer.setChartConfig(makeConfig({ imbalanceRatio: 2, imbalanceMinShare: 0.4 }));
+    renderer.render(view, emptyOppSeries);
+    assert.equal(quads.length, 0, "32.3% empty-neighbor stack must NOT draw when imbalanceMinShare is 0.40");
 
     renderer.setChartConfig(makeConfig({ imbalanceRatio: 2, imbalanceMinShare: 0.2 }));
-    renderer.render(view, ratio25Series);
-    assert.equal(quads.length, 3, "23.8% share stack must draw when imbalanceMinShare is lowered to 0.20");
+    renderer.render(view, emptyOppSeries);
+    assert.equal(quads.length, 3, "32.3% empty-neighbor stack must draw when imbalanceMinShare is lowered to 0.20");
 
     // Ratio 3.5x stack: draws at ratio 3, does NOT draw at ratio 4.
     const ratio35Series = makeSeriesFromCells([
@@ -435,6 +444,22 @@ test("#473: worker config forwarding (imbalanceRatio & imbalanceMinShare) matche
               [130, 250, 0],
             ],
           },
+          {
+            time: T0 + 60_000,
+            open: 100,
+            high: 140,
+            low: 100,
+            close: 135,
+            volume: 310,
+            delta: 310,
+            count: 4,
+            cells: [
+              [100, 10, 0],
+              [110, 100, 0],
+              [120, 100, 0],
+              [130, 100, 0],
+            ],
+          },
         ],
       },
     });
@@ -455,22 +480,140 @@ test("#473: worker config forwarding (imbalanceRatio & imbalanceMinShare) matche
     await new Promise((r) => setTimeout(r, 0));
     fillRects.length = 0;
     assert.equal(runtime.renderNow(), true);
-    assert.equal(countWorkerBuyImbStrips(), 3, "worker must draw 3 buy imbalance strips at imbalanceRatio=2");
+    assert.equal(countWorkerBuyImbStrips(), 6, "worker must draw 6 buy imbalance strips across both bars at imbalanceRatio=2");
 
     bridge.sendStateUpdate({ imbalanceRatio: 3 });
     await new Promise((r) => setTimeout(r, 0));
     fillRects.length = 0;
     assert.equal(runtime.renderNow(), true);
-    assert.equal(countWorkerBuyImbStrips(), 0, "worker must draw 0 strips after updating imbalanceRatio=3");
+    assert.equal(countWorkerBuyImbStrips(), 3, "worker must drop 2.5x bar and keep 3 empty-neighbor strips at imbalanceRatio=3");
 
-    bridge.sendStateUpdate({ imbalanceRatio: 2, imbalanceMinShare: 0.25 });
+    bridge.sendStateUpdate({ imbalanceMinShare: 0.4 });
     await new Promise((r) => setTimeout(r, 0));
     fillRects.length = 0;
     assert.equal(runtime.renderNow(), true);
-    assert.equal(countWorkerBuyImbStrips(), 0, "worker must draw 0 strips after updating imbalanceMinShare=0.25");
+    assert.equal(countWorkerBuyImbStrips(), 0, "worker must draw 0 strips after updating imbalanceMinShare=0.40");
+
+    bridge.sendStateUpdate({ imbalanceMinShare: 0.2 });
+    await new Promise((r) => setTimeout(r, 0));
+    fillRects.length = 0;
+    assert.equal(runtime.renderNow(), true);
+    assert.equal(countWorkerBuyImbStrips(), 3, "worker must restore 3 empty-neighbor strips after lowering imbalanceMinShare=0.20");
   } finally {
     settings.grid = prevGrid;
     runtime.dispose();
     bridge.dispose();
   }
+});
+
+function countConsecutiveStackedRuns(cells, flags, step, minRun = 3) {
+  let stacked = 0;
+  let run = 0;
+  for (let k = 0; k < flags.length; k++) {
+    if (!flags[k]) {
+      if (run >= minRun) stacked++;
+      run = 0;
+      continue;
+    }
+    if (run > 0 && cells[k].priceBin !== neighbourBin(cells[k - 1].priceBin, step, 1)) {
+      if (run >= minRun) stacked++;
+      run = 0;
+    }
+    run++;
+  }
+  if (run >= minRun) stacked++;
+  return stacked;
+}
+
+function measureFixtureBars(bars, priceStep, ratio, minShare) {
+  let imbalances = 0;
+  let stacked = 0;
+  for (const bar of bars) {
+    const series = makeSeriesFromCells(bar.cells, { priceStep, low: bar.l, high: bar.h });
+    const fpBar = series.at(0);
+    const res = computeBarImbalances(fpBar, priceStep, ratio, minShare);
+    for (let i = 0; i < res.cells.length; i++) {
+      if (res.buyImb[i]) imbalances++;
+      if (res.sellImb[i]) imbalances++;
+    }
+    stacked += countConsecutiveStackedRuns(res.cells, res.buyImb, priceStep);
+    stacked += countConsecutiveStackedRuns(res.cells, res.sellImb, priceStep);
+  }
+  return { imbalances, stacked };
+}
+
+test("#473 Rule A Test A: real BTC 15m and 1h bars preserve >= 50% of main stacked strips without collapsing", () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL("./fixtures/issue473-btc-real-bars.json", import.meta.url), "utf8"),
+  );
+  const step = fixture.priceStep;
+  const m15Main = measureFixtureBars(fixture.bars15m, step, 3, 0);
+  const m15Rework = measureFixtureBars(fixture.bars15m, step, 3, 0.05);
+  const m1hMain = measureFixtureBars(fixture.bars1h, step, 3, 0);
+  const m1hRework = measureFixtureBars(fixture.bars1h, step, 3, 0.05);
+
+  console.log(
+    `[ISSUE-473-MEASUREMENT] 15m bars=${fixture.bars15m.length} main_imbalances=${m15Main.imbalances} main_stacked=${m15Main.stacked} rework_imbalances=${m15Rework.imbalances} rework_stacked=${m15Rework.stacked}`,
+  );
+  console.log(
+    `[ISSUE-473-MEASUREMENT] 1h bars=${fixture.bars1h.length} main_imbalances=${m1hMain.imbalances} main_stacked=${m1hMain.stacked} rework_imbalances=${m1hRework.imbalances} rework_stacked=${m1hRework.stacked}`,
+  );
+
+  assert.ok(m15Main.imbalances > 0 && m15Main.stacked > 0, "15m real BTC fixture must have non-zero main imbalances and stacked strips");
+  assert.ok(m1hMain.imbalances > 0 && m1hMain.stacked > 0, "1h real BTC fixture must have non-zero main imbalances and stacked strips");
+  assert.ok(m15Rework.stacked > 0, "15m Rule A stacked count must remain > 0");
+  assert.ok(
+    m15Rework.stacked >= Math.ceil(m15Main.stacked * 0.5),
+    `15m Rule A stacked (${m15Rework.stacked}) must be >= 50% of main (${m15Main.stacked})`,
+  );
+  assert.ok(m1hRework.stacked > 0, "1h Rule A stacked count must remain > 0");
+  assert.ok(
+    m1hRework.stacked >= Math.ceil(m1hMain.stacked * 0.5),
+    `1h Rule A stacked (${m1hRework.stacked}) must be >= 50% of main (${m1hMain.stacked})`,
+  );
+});
+
+test("#473 Rule A Test B: zero/missing opposite cell with tiny trade (< 5% of bar total) produces no imbalance", () => {
+  // Total = 2 + 498 + 498 + 2 = 1000 -> 5% threshold = 50.
+  const series = makeSeriesFromCells([
+    { priceBin: 100, buyVol: 0, sellVol: 2 },
+    { priceBin: 110, buyVol: 0, sellVol: 498 },
+    { priceBin: 120, buyVol: 498, sellVol: 0 },
+    { priceBin: 130, buyVol: 2, sellVol: 0 },
+  ]);
+  const res = computeBarImbalances(series.at(0), 10, 3, 0.05);
+  assert.equal(res.sellImb[0], false, "tiny sell trade (2 < 50) with aboveBuy === 0 must not trigger");
+  assert.equal(res.buyImb[3], false, "tiny buy trade (2 < 50) with belowSell === 0 must not trigger");
+});
+
+test("#473 Rule A Test C: non-zero opposite cell uses ratio only even when cell volume < 5% of bar total (scale invariance)", () => {
+  // Dense bar simulation: total = 910 + 4*(15+5) + 10 = 1000 -> 5% = 50.
+  // Levels 210, 220, 230 each have buyVol = 15 (1.5% < 5% minShare!) against belowSell = 5 -> 15 >= 3 * 5 (true).
+  // Level 190 has sellVol = 15 (1.5% < 5% minShare!) against aboveBuy = 5 -> 15 >= 3 * 5 (true).
+  const denseSeries = makeSeriesFromCells(
+    [
+      { priceBin: 100, buyVol: 455, sellVol: 455 },
+      { priceBin: 190, buyVol: 0, sellVol: 15 },
+      { priceBin: 200, buyVol: 5, sellVol: 5 },
+      { priceBin: 210, buyVol: 15, sellVol: 5 },
+      { priceBin: 220, buyVol: 15, sellVol: 5 },
+      { priceBin: 230, buyVol: 15, sellVol: 5 },
+      { priceBin: 240, buyVol: 0, sellVol: 10 },
+    ],
+    { low: 100, high: 240 },
+  );
+  const res = computeBarImbalances(denseSeries.at(0), 10, 3, 0.05);
+  assert.equal(res.sellImb[1], true, "sellVol=15 (1.5% < 5%) >= 3 * aboveBuy=5 must trigger under Rule A");
+  assert.equal(res.buyImb[3], true, "buyVol=15 (1.5% < 5%) >= 3 * belowSell=5 must trigger under Rule A");
+  assert.equal(res.buyImb[4], true, "buyVol=15 (1.5% < 5%) >= 3 * belowSell=5 must trigger under Rule A");
+  assert.equal(res.buyImb[5], true, "buyVol=15 (1.5% < 5%) >= 3 * belowSell=5 must trigger under Rule A");
+
+  withNoGrid(() => {
+    const { surface, quads } = makeSpySurface();
+    const renderer = new FootprintRenderer(surface);
+    renderer.setChartConfig(makeConfig({ imbalanceRatio: 3, imbalanceMinShare: 0.05 }));
+    const view = makeView({ priceTop: 250, pricePerPx: 1 });
+    renderer.render(view, denseSeries);
+    assert.equal(quads.length, 3, "dense-bar 3-level stack (< 5% per cell, >= 3x non-zero opposite) must draw");
+  });
 });

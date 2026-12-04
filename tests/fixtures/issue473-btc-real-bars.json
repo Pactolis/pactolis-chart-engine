@@ -1,0 +1,1728 @@
+{
+    "source":  "https://api.pactolis.com/history",
+    "market":  "BINANCE_FUTURES:btcusdt",
+    "priceStep":  50,
+    "bars15m":  [
+                    {
+                        "t":  1796366700000,
+                        "o":  52515,
+                        "h":  52532,
+                        "l":  51240.6,
+                        "c":  51448.2,
+                        "v":  14896.216,
+                        "d":  -2983.33,
+                        "n":  304713,
+                        "cells":  [
+                                      {
+                                          "priceBin":  51200,
+                                          "buyVol":  10.203,
+                                          "sellVol":  55.048
+                                      },
+                                      {
+                                          "priceBin":  51250,
+                                          "buyVol":  41.495,
+                                          "sellVol":  101.445
+                                      },
+                                      {
+                                          "priceBin":  51300,
+                                          "buyVol":  181.105,
+                                          "sellVol":  355.128
+                                      },
+                                      {
+                                          "priceBin":  51350,
+                                          "buyVol":  561.83,
+                                          "sellVol":  648.467
+                                      },
+                                      {
+                                          "priceBin":  51400,
+                                          "buyVol":  653.654,
+                                          "sellVol":  1176.105
+                                      },
+                                      {
+                                          "priceBin":  51450,
+                                          "buyVol":  374.544,
+                                          "sellVol":  630.725
+                                      },
+                                      {
+                                          "priceBin":  51500,
+                                          "buyVol":  238.702,
+                                          "sellVol":  320.759
+                                      },
+                                      {
+                                          "priceBin":  51550,
+                                          "buyVol":  115.448,
+                                          "sellVol":  342.968
+                                      },
+                                      {
+                                          "priceBin":  51600,
+                                          "buyVol":  406.301,
+                                          "sellVol":  640.532
+                                      },
+                                      {
+                                          "priceBin":  51650,
+                                          "buyVol":  514.316,
+                                          "sellVol":  589.535
+                                      },
+                                      {
+                                          "priceBin":  51700,
+                                          "buyVol":  915.968,
+                                          "sellVol":  866.384
+                                      },
+                                      {
+                                          "priceBin":  51750,
+                                          "buyVol":  246.242,
+                                          "sellVol":  301.928
+                                      },
+                                      {
+                                          "priceBin":  51800,
+                                          "buyVol":  145.698,
+                                          "sellVol":  232.061
+                                      },
+                                      {
+                                          "priceBin":  51850,
+                                          "buyVol":  33.541,
+                                          "sellVol":  68.58
+                                      },
+                                      {
+                                          "priceBin":  51900,
+                                          "buyVol":  139.283,
+                                          "sellVol":  449.655
+                                      },
+                                      {
+                                          "priceBin":  51950,
+                                          "buyVol":  571.419,
+                                          "sellVol":  152.605
+                                      },
+                                      {
+                                          "priceBin":  52000,
+                                          "buyVol":  27.703,
+                                          "sellVol":  194.217
+                                      },
+                                      {
+                                          "priceBin":  52050,
+                                          "buyVol":  183.727,
+                                          "sellVol":  308.725
+                                      },
+                                      {
+                                          "priceBin":  52100,
+                                          "buyVol":  182.767,
+                                          "sellVol":  248.308
+                                      },
+                                      {
+                                          "priceBin":  52150,
+                                          "buyVol":  36.365,
+                                          "sellVol":  170.424
+                                      },
+                                      {
+                                          "priceBin":  52200,
+                                          "buyVol":  34.951,
+                                          "sellVol":  196.816
+                                      },
+                                      {
+                                          "priceBin":  52250,
+                                          "buyVol":  19.933,
+                                          "sellVol":  109.432
+                                      },
+                                      {
+                                          "priceBin":  52300,
+                                          "buyVol":  10.701,
+                                          "sellVol":  287.601
+                                      },
+                                      {
+                                          "priceBin":  52350,
+                                          "buyVol":  121.141,
+                                          "sellVol":  228.727
+                                      },
+                                      {
+                                          "priceBin":  52400,
+                                          "buyVol":  115.152,
+                                          "sellVol":  150.12
+                                      },
+                                      {
+                                          "priceBin":  52450,
+                                          "buyVol":  37.767,
+                                          "sellVol":  82.817
+                                      },
+                                      {
+                                          "priceBin":  52500,
+                                          "buyVol":  36.487,
+                                          "sellVol":  30.661
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796367600000,
+                        "o":  51448.1,
+                        "h":  51448.1,
+                        "l":  50959.2,
+                        "c":  51033,
+                        "v":  9277.717,
+                        "d":  -1602.715,
+                        "n":  280454,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50950,
+                                          "buyVol":  76.35,
+                                          "sellVol":  175.126
+                                      },
+                                      {
+                                          "priceBin":  51000,
+                                          "buyVol":  255.189,
+                                          "sellVol":  872.329
+                                      },
+                                      {
+                                          "priceBin":  51050,
+                                          "buyVol":  255.57,
+                                          "sellVol":  759.754
+                                      },
+                                      {
+                                          "priceBin":  51100,
+                                          "buyVol":  619.111,
+                                          "sellVol":  695.743
+                                      },
+                                      {
+                                          "priceBin":  51150,
+                                          "buyVol":  1107.45,
+                                          "sellVol":  1168.111
+                                      },
+                                      {
+                                          "priceBin":  51200,
+                                          "buyVol":  576.516,
+                                          "sellVol":  779.344
+                                      },
+                                      {
+                                          "priceBin":  51250,
+                                          "buyVol":  491.6,
+                                          "sellVol":  533.966
+                                      },
+                                      {
+                                          "priceBin":  51300,
+                                          "buyVol":  262.085,
+                                          "sellVol":  288.258
+                                      },
+                                      {
+                                          "priceBin":  51350,
+                                          "buyVol":  103.854,
+                                          "sellVol":  106.551
+                                      },
+                                      {
+                                          "priceBin":  51400,
+                                          "buyVol":  89.776,
+                                          "sellVol":  61.034
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796368500000,
+                        "o":  51033.1,
+                        "h":  51463.5,
+                        "l":  51033,
+                        "c":  51363.2,
+                        "v":  4248.333,
+                        "d":  8.4510000000000218,
+                        "n":  144428,
+                        "cells":  [
+                                      {
+                                          "priceBin":  51000,
+                                          "buyVol":  22.172,
+                                          "sellVol":  13.362
+                                      },
+                                      {
+                                          "priceBin":  51050,
+                                          "buyVol":  206.701,
+                                          "sellVol":  283.156
+                                      },
+                                      {
+                                          "priceBin":  51100,
+                                          "buyVol":  211.549,
+                                          "sellVol":  206.658
+                                      },
+                                      {
+                                          "priceBin":  51150,
+                                          "buyVol":  399.269,
+                                          "sellVol":  365.562
+                                      },
+                                      {
+                                          "priceBin":  51200,
+                                          "buyVol":  301.056,
+                                          "sellVol":  254.507
+                                      },
+                                      {
+                                          "priceBin":  51250,
+                                          "buyVol":  225.524,
+                                          "sellVol":  172.367
+                                      },
+                                      {
+                                          "priceBin":  51300,
+                                          "buyVol":  161.432,
+                                          "sellVol":  241.978
+                                      },
+                                      {
+                                          "priceBin":  51350,
+                                          "buyVol":  314.807,
+                                          "sellVol":  409.522
+                                      },
+                                      {
+                                          "priceBin":  51400,
+                                          "buyVol":  243.028,
+                                          "sellVol":  164.628
+                                      },
+                                      {
+                                          "priceBin":  51450,
+                                          "buyVol":  42.854,
+                                          "sellVol":  8.201
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796369400000,
+                        "o":  51363.3,
+                        "h":  51592.8,
+                        "l":  51062.7,
+                        "c":  51121.1,
+                        "v":  5300.728,
+                        "d":  -262.97000000000025,
+                        "n":  174571,
+                        "cells":  [
+                                      {
+                                          "priceBin":  51050,
+                                          "buyVol":  230.984,
+                                          "sellVol":  177.408
+                                      },
+                                      {
+                                          "priceBin":  51100,
+                                          "buyVol":  199.357,
+                                          "sellVol":  320.974
+                                      },
+                                      {
+                                          "priceBin":  51150,
+                                          "buyVol":  105.82,
+                                          "sellVol":  162.036
+                                      },
+                                      {
+                                          "priceBin":  51200,
+                                          "buyVol":  70.997,
+                                          "sellVol":  164.483
+                                      },
+                                      {
+                                          "priceBin":  51250,
+                                          "buyVol":  286.6,
+                                          "sellVol":  332.932
+                                      },
+                                      {
+                                          "priceBin":  51300,
+                                          "buyVol":  358.57,
+                                          "sellVol":  455.847
+                                      },
+                                      {
+                                          "priceBin":  51350,
+                                          "buyVol":  294.319,
+                                          "sellVol":  228.824
+                                      },
+                                      {
+                                          "priceBin":  51400,
+                                          "buyVol":  188.82,
+                                          "sellVol":  184.336
+                                      },
+                                      {
+                                          "priceBin":  51450,
+                                          "buyVol":  278.835,
+                                          "sellVol":  406.19
+                                      },
+                                      {
+                                          "priceBin":  51500,
+                                          "buyVol":  377.583,
+                                          "sellVol":  252.22
+                                      },
+                                      {
+                                          "priceBin":  51550,
+                                          "buyVol":  126.994,
+                                          "sellVol":  96.604
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796370300000,
+                        "o":  51121.1,
+                        "h":  51173,
+                        "l":  50144,
+                        "c":  50589.7,
+                        "v":  22046.437,
+                        "d":  -2178.0930000000008,
+                        "n":  472888,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50100,
+                                          "buyVol":  1.044,
+                                          "sellVol":  8.598
+                                      },
+                                      {
+                                          "priceBin":  50150,
+                                          "buyVol":  161.584,
+                                          "sellVol":  278.749
+                                      },
+                                      {
+                                          "priceBin":  50200,
+                                          "buyVol":  303.869,
+                                          "sellVol":  588.145
+                                      },
+                                      {
+                                          "priceBin":  50250,
+                                          "buyVol":  560.891,
+                                          "sellVol":  676.955
+                                      },
+                                      {
+                                          "priceBin":  50300,
+                                          "buyVol":  733.128,
+                                          "sellVol":  870.885
+                                      },
+                                      {
+                                          "priceBin":  50350,
+                                          "buyVol":  649.818,
+                                          "sellVol":  690.156
+                                      },
+                                      {
+                                          "priceBin":  50400,
+                                          "buyVol":  1097.811,
+                                          "sellVol":  849.553
+                                      },
+                                      {
+                                          "priceBin":  50450,
+                                          "buyVol":  1188.175,
+                                          "sellVol":  1189.063
+                                      },
+                                      {
+                                          "priceBin":  50500,
+                                          "buyVol":  1690.515,
+                                          "sellVol":  1476.884
+                                      },
+                                      {
+                                          "priceBin":  50550,
+                                          "buyVol":  942.029,
+                                          "sellVol":  1120.34
+                                      },
+                                      {
+                                          "priceBin":  50600,
+                                          "buyVol":  643.31,
+                                          "sellVol":  915.495
+                                      },
+                                      {
+                                          "priceBin":  50650,
+                                          "buyVol":  372.52,
+                                          "sellVol":  597.929
+                                      },
+                                      {
+                                          "priceBin":  50700,
+                                          "buyVol":  284.495,
+                                          "sellVol":  625.75
+                                      },
+                                      {
+                                          "priceBin":  50750,
+                                          "buyVol":  28.265,
+                                          "sellVol":  252.273
+                                      },
+                                      {
+                                          "priceBin":  50800,
+                                          "buyVol":  45.651,
+                                          "sellVol":  200.481
+                                      },
+                                      {
+                                          "priceBin":  50850,
+                                          "buyVol":  304.452,
+                                          "sellVol":  399.051
+                                      },
+                                      {
+                                          "priceBin":  50900,
+                                          "buyVol":  144.548,
+                                          "sellVol":  298.724
+                                      },
+                                      {
+                                          "priceBin":  50950,
+                                          "buyVol":  137.735,
+                                          "sellVol":  303.987
+                                      },
+                                      {
+                                          "priceBin":  51000,
+                                          "buyVol":  164.959,
+                                          "sellVol":  268.354
+                                      },
+                                      {
+                                          "priceBin":  51050,
+                                          "buyVol":  266.465,
+                                          "sellVol":  288.545
+                                      },
+                                      {
+                                          "priceBin":  51100,
+                                          "buyVol":  185.57,
+                                          "sellVol":  195.923
+                                      },
+                                      {
+                                          "priceBin":  51150,
+                                          "buyVol":  27.338,
+                                          "sellVol":  16.42
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796371200000,
+                        "o":  50589.1,
+                        "h":  50825,
+                        "l":  50211,
+                        "c":  50554.9,
+                        "v":  8344.888,
+                        "d":  477.76199999999881,
+                        "n":  251880,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50200,
+                                          "buyVol":  160.017,
+                                          "sellVol":  44.344
+                                      },
+                                      {
+                                          "priceBin":  50250,
+                                          "buyVol":  333.867,
+                                          "sellVol":  268.475
+                                      },
+                                      {
+                                          "priceBin":  50300,
+                                          "buyVol":  251.209,
+                                          "sellVol":  338.737
+                                      },
+                                      {
+                                          "priceBin":  50350,
+                                          "buyVol":  296.311,
+                                          "sellVol":  294.83
+                                      },
+                                      {
+                                          "priceBin":  50400,
+                                          "buyVol":  256.507,
+                                          "sellVol":  279.803
+                                      },
+                                      {
+                                          "priceBin":  50450,
+                                          "buyVol":  96.33,
+                                          "sellVol":  101.938
+                                      },
+                                      {
+                                          "priceBin":  50500,
+                                          "buyVol":  395.111,
+                                          "sellVol":  388.807
+                                      },
+                                      {
+                                          "priceBin":  50550,
+                                          "buyVol":  754.065,
+                                          "sellVol":  819.632
+                                      },
+                                      {
+                                          "priceBin":  50600,
+                                          "buyVol":  708.503,
+                                          "sellVol":  450.967
+                                      },
+                                      {
+                                          "priceBin":  50650,
+                                          "buyVol":  305.365,
+                                          "sellVol":  257.388
+                                      },
+                                      {
+                                          "priceBin":  50700,
+                                          "buyVol":  403.238,
+                                          "sellVol":  337.09
+                                      },
+                                      {
+                                          "priceBin":  50750,
+                                          "buyVol":  418.047,
+                                          "sellVol":  342.234
+                                      },
+                                      {
+                                          "priceBin":  50800,
+                                          "buyVol":  32.755,
+                                          "sellVol":  9.318
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796372100000,
+                        "o":  50554.9,
+                        "h":  50609.6,
+                        "l":  50078.4,
+                        "c":  50161.7,
+                        "v":  9636.831,
+                        "d":  -482.51699999999983,
+                        "n":  278415,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50050,
+                                          "buyVol":  9.95,
+                                          "sellVol":  48.373
+                                      },
+                                      {
+                                          "priceBin":  50100,
+                                          "buyVol":  567.423,
+                                          "sellVol":  831.169
+                                      },
+                                      {
+                                          "priceBin":  50150,
+                                          "buyVol":  871.859,
+                                          "sellVol":  1022.023
+                                      },
+                                      {
+                                          "priceBin":  50200,
+                                          "buyVol":  291.81,
+                                          "sellVol":  462.913
+                                      },
+                                      {
+                                          "priceBin":  50250,
+                                          "buyVol":  341.381,
+                                          "sellVol":  391.307
+                                      },
+                                      {
+                                          "priceBin":  50300,
+                                          "buyVol":  305.646,
+                                          "sellVol":  580.926
+                                      },
+                                      {
+                                          "priceBin":  50350,
+                                          "buyVol":  404.28,
+                                          "sellVol":  346.924
+                                      },
+                                      {
+                                          "priceBin":  50400,
+                                          "buyVol":  528.973,
+                                          "sellVol":  426.626
+                                      },
+                                      {
+                                          "priceBin":  50450,
+                                          "buyVol":  633.604,
+                                          "sellVol":  609.758
+                                      },
+                                      {
+                                          "priceBin":  50500,
+                                          "buyVol":  543.905,
+                                          "sellVol":  274.242
+                                      },
+                                      {
+                                          "priceBin":  50550,
+                                          "buyVol":  71.732,
+                                          "sellVol":  56.565
+                                      },
+                                      {
+                                          "priceBin":  50600,
+                                          "buyVol":  6.594,
+                                          "sellVol":  8.848
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796373000000,
+                        "o":  50161.6,
+                        "h":  51646.4,
+                        "l":  50078.3,
+                        "c":  50738.4,
+                        "v":  19908.226,
+                        "d":  1098.304,
+                        "n":  459722,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50050,
+                                          "buyVol":  35.553,
+                                          "sellVol":  23.223
+                                      },
+                                      {
+                                          "priceBin":  50100,
+                                          "buyVol":  206.313,
+                                          "sellVol":  211.134
+                                      },
+                                      {
+                                          "priceBin":  50150,
+                                          "buyVol":  94.495,
+                                          "sellVol":  81.017
+                                      },
+                                      {
+                                          "priceBin":  50200,
+                                          "buyVol":  383.384,
+                                          "sellVol":  264.422
+                                      },
+                                      {
+                                          "priceBin":  50250,
+                                          "buyVol":  99.352,
+                                          "sellVol":  29.392
+                                      },
+                                      {
+                                          "priceBin":  50300,
+                                          "buyVol":  58.864,
+                                          "sellVol":  6.269
+                                      },
+                                      {
+                                          "priceBin":  50350,
+                                          "buyVol":  47.35,
+                                          "sellVol":  30.202
+                                      },
+                                      {
+                                          "priceBin":  50400,
+                                          "buyVol":  45.202,
+                                          "sellVol":  8.215
+                                      },
+                                      {
+                                          "priceBin":  50450,
+                                          "buyVol":  58.326,
+                                          "sellVol":  17.617
+                                      },
+                                      {
+                                          "priceBin":  50500,
+                                          "buyVol":  182.63,
+                                          "sellVol":  47.933
+                                      },
+                                      {
+                                          "priceBin":  50550,
+                                          "buyVol":  278.474,
+                                          "sellVol":  91.339
+                                      },
+                                      {
+                                          "priceBin":  50600,
+                                          "buyVol":  271.27,
+                                          "sellVol":  96.191
+                                      },
+                                      {
+                                          "priceBin":  50650,
+                                          "buyVol":  341.953,
+                                          "sellVol":  326.183
+                                      },
+                                      {
+                                          "priceBin":  50700,
+                                          "buyVol":  415.209,
+                                          "sellVol":  428.695
+                                      },
+                                      {
+                                          "priceBin":  50750,
+                                          "buyVol":  642.2,
+                                          "sellVol":  512.518
+                                      },
+                                      {
+                                          "priceBin":  50800,
+                                          "buyVol":  244.587,
+                                          "sellVol":  213.658
+                                      },
+                                      {
+                                          "priceBin":  50850,
+                                          "buyVol":  383.049,
+                                          "sellVol":  318.921
+                                      },
+                                      {
+                                          "priceBin":  50900,
+                                          "buyVol":  440.854,
+                                          "sellVol":  398.179
+                                      },
+                                      {
+                                          "priceBin":  50950,
+                                          "buyVol":  457.901,
+                                          "sellVol":  491.233
+                                      },
+                                      {
+                                          "priceBin":  51000,
+                                          "buyVol":  389.939,
+                                          "sellVol":  392.267
+                                      },
+                                      {
+                                          "priceBin":  51050,
+                                          "buyVol":  748.268,
+                                          "sellVol":  623.121
+                                      },
+                                      {
+                                          "priceBin":  51100,
+                                          "buyVol":  873.975,
+                                          "sellVol":  902.646
+                                      },
+                                      {
+                                          "priceBin":  51150,
+                                          "buyVol":  473.404,
+                                          "sellVol":  616.495
+                                      },
+                                      {
+                                          "priceBin":  51200,
+                                          "buyVol":  508.72,
+                                          "sellVol":  700.484
+                                      },
+                                      {
+                                          "priceBin":  51250,
+                                          "buyVol":  544.086,
+                                          "sellVol":  533.297
+                                      },
+                                      {
+                                          "priceBin":  51300,
+                                          "buyVol":  263.679,
+                                          "sellVol":  291.376
+                                      },
+                                      {
+                                          "priceBin":  51350,
+                                          "buyVol":  303.023,
+                                          "sellVol":  346.276
+                                      },
+                                      {
+                                          "priceBin":  51400,
+                                          "buyVol":  500.577,
+                                          "sellVol":  419.563
+                                      },
+                                      {
+                                          "priceBin":  51450,
+                                          "buyVol":  263.596,
+                                          "sellVol":  292.707
+                                      },
+                                      {
+                                          "priceBin":  51500,
+                                          "buyVol":  236.677,
+                                          "sellVol":  117.818
+                                      },
+                                      {
+                                          "priceBin":  51550,
+                                          "buyVol":  448.95,
+                                          "sellVol":  413.142
+                                      },
+                                      {
+                                          "priceBin":  51600,
+                                          "buyVol":  261.405,
+                                          "sellVol":  159.428
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796373900000,
+                        "o":  50738.3,
+                        "h":  51189.4,
+                        "l":  50543.2,
+                        "c":  51157.5,
+                        "v":  6408.793,
+                        "d":  316.16700000000037,
+                        "n":  205555,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50500,
+                                          "buyVol":  4.553,
+                                          "sellVol":  4.546
+                                      },
+                                      {
+                                          "priceBin":  50550,
+                                          "buyVol":  258.491,
+                                          "sellVol":  376.821
+                                      },
+                                      {
+                                          "priceBin":  50600,
+                                          "buyVol":  276.247,
+                                          "sellVol":  326.493
+                                      },
+                                      {
+                                          "priceBin":  50650,
+                                          "buyVol":  362.406,
+                                          "sellVol":  426.629
+                                      },
+                                      {
+                                          "priceBin":  50700,
+                                          "buyVol":  221.171,
+                                          "sellVol":  208.998
+                                      },
+                                      {
+                                          "priceBin":  50750,
+                                          "buyVol":  178.97,
+                                          "sellVol":  77.596
+                                      },
+                                      {
+                                          "priceBin":  50800,
+                                          "buyVol":  238.768,
+                                          "sellVol":  124.171
+                                      },
+                                      {
+                                          "priceBin":  50850,
+                                          "buyVol":  176.777,
+                                          "sellVol":  85.971
+                                      },
+                                      {
+                                          "priceBin":  50900,
+                                          "buyVol":  277.298,
+                                          "sellVol":  95.956
+                                      },
+                                      {
+                                          "priceBin":  50950,
+                                          "buyVol":  239.868,
+                                          "sellVol":  138.896
+                                      },
+                                      {
+                                          "priceBin":  51000,
+                                          "buyVol":  226.902,
+                                          "sellVol":  142.817
+                                      },
+                                      {
+                                          "priceBin":  51050,
+                                          "buyVol":  390.001,
+                                          "sellVol":  398.297
+                                      },
+                                      {
+                                          "priceBin":  51100,
+                                          "buyVol":  332.944,
+                                          "sellVol":  504.347
+                                      },
+                                      {
+                                          "priceBin":  51150,
+                                          "buyVol":  178.084,
+                                          "sellVol":  134.775
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796374800000,
+                        "o":  51157.2,
+                        "h":  51259.3,
+                        "l":  50828.7,
+                        "c":  50954,
+                        "v":  4601.838,
+                        "d":  -209.558,
+                        "n":  167111,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50800,
+                                          "buyVol":  7.18,
+                                          "sellVol":  31.271
+                                      },
+                                      {
+                                          "priceBin":  50850,
+                                          "buyVol":  187.738,
+                                          "sellVol":  233.869
+                                      },
+                                      {
+                                          "priceBin":  50900,
+                                          "buyVol":  235.052,
+                                          "sellVol":  263.036
+                                      },
+                                      {
+                                          "priceBin":  50950,
+                                          "buyVol":  156.362,
+                                          "sellVol":  241.016
+                                      },
+                                      {
+                                          "priceBin":  51000,
+                                          "buyVol":  348.318,
+                                          "sellVol":  509.05
+                                      },
+                                      {
+                                          "priceBin":  51050,
+                                          "buyVol":  376.648,
+                                          "sellVol":  455.526
+                                      },
+                                      {
+                                          "priceBin":  51100,
+                                          "buyVol":  252.313,
+                                          "sellVol":  209.822
+                                      },
+                                      {
+                                          "priceBin":  51150,
+                                          "buyVol":  438.954,
+                                          "sellVol":  222.174
+                                      },
+                                      {
+                                          "priceBin":  51200,
+                                          "buyVol":  178.408,
+                                          "sellVol":  235.637
+                                      },
+                                      {
+                                          "priceBin":  51250,
+                                          "buyVol":  15.167,
+                                          "sellVol":  4.297
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796375700000,
+                        "o":  50953.9,
+                        "h":  51184.3,
+                        "l":  50764.6,
+                        "c":  50855.4,
+                        "v":  4115.593,
+                        "d":  200.067,
+                        "n":  138796,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50750,
+                                          "buyVol":  37.801,
+                                          "sellVol":  151.185
+                                      },
+                                      {
+                                          "priceBin":  50800,
+                                          "buyVol":  97.366,
+                                          "sellVol":  108.807
+                                      },
+                                      {
+                                          "priceBin":  50850,
+                                          "buyVol":  278.131,
+                                          "sellVol":  272.594
+                                      },
+                                      {
+                                          "priceBin":  50900,
+                                          "buyVol":  287.978,
+                                          "sellVol":  272.083
+                                      },
+                                      {
+                                          "priceBin":  50950,
+                                          "buyVol":  221.117,
+                                          "sellVol":  226.723
+                                      },
+                                      {
+                                          "priceBin":  51000,
+                                          "buyVol":  769.237,
+                                          "sellVol":  531.182
+                                      },
+                                      {
+                                          "priceBin":  51050,
+                                          "buyVol":  224.551,
+                                          "sellVol":  231.641
+                                      },
+                                      {
+                                          "priceBin":  51100,
+                                          "buyVol":  195.923,
+                                          "sellVol":  146.567
+                                      },
+                                      {
+                                          "priceBin":  51150,
+                                          "buyVol":  45.726,
+                                          "sellVol":  16.981
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796376600000,
+                        "o":  50855.5,
+                        "h":  51096.2,
+                        "l":  50718.3,
+                        "c":  50772.6,
+                        "v":  3337.938,
+                        "d":  214.98599999999988,
+                        "n":  115212,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50700,
+                                          "buyVol":  23.57,
+                                          "sellVol":  68.59
+                                      },
+                                      {
+                                          "priceBin":  50750,
+                                          "buyVol":  147.943,
+                                          "sellVol":  234.767
+                                      },
+                                      {
+                                          "priceBin":  50800,
+                                          "buyVol":  186.579,
+                                          "sellVol":  219.369
+                                      },
+                                      {
+                                          "priceBin":  50850,
+                                          "buyVol":  502.844,
+                                          "sellVol":  313.434
+                                      },
+                                      {
+                                          "priceBin":  50900,
+                                          "buyVol":  353.165,
+                                          "sellVol":  296.182
+                                      },
+                                      {
+                                          "priceBin":  50950,
+                                          "buyVol":  295.431,
+                                          "sellVol":  254.464
+                                      },
+                                      {
+                                          "priceBin":  51000,
+                                          "buyVol":  142.811,
+                                          "sellVol":  116.748
+                                      },
+                                      {
+                                          "priceBin":  51050,
+                                          "buyVol":  124.119,
+                                          "sellVol":  57.922
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796377500000,
+                        "o":  50772.6,
+                        "h":  50797.7,
+                        "l":  50381.3,
+                        "c":  50474.9,
+                        "v":  5951.596,
+                        "d":  -169.40199999999913,
+                        "n":  151626,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50350,
+                                          "buyVol":  5.522,
+                                          "sellVol":  51.043
+                                      },
+                                      {
+                                          "priceBin":  50400,
+                                          "buyVol":  118.942,
+                                          "sellVol":  257.94
+                                      },
+                                      {
+                                          "priceBin":  50450,
+                                          "buyVol":  357.257,
+                                          "sellVol":  468.987
+                                      },
+                                      {
+                                          "priceBin":  50500,
+                                          "buyVol":  171.928,
+                                          "sellVol":  301.503
+                                      },
+                                      {
+                                          "priceBin":  50550,
+                                          "buyVol":  1121.335,
+                                          "sellVol":  483.618
+                                      },
+                                      {
+                                          "priceBin":  50600,
+                                          "buyVol":  336.945,
+                                          "sellVol":  511.046
+                                      },
+                                      {
+                                          "priceBin":  50650,
+                                          "buyVol":  383.166,
+                                          "sellVol":  477.265
+                                      },
+                                      {
+                                          "priceBin":  50700,
+                                          "buyVol":  189.685,
+                                          "sellVol":  277.753
+                                      },
+                                      {
+                                          "priceBin":  50750,
+                                          "buyVol":  206.317,
+                                          "sellVol":  231.344
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796378400000,
+                        "o":  50474.9,
+                        "h":  50621,
+                        "l":  50358,
+                        "c":  50399.1,
+                        "v":  4384.356,
+                        "d":  369.90599999999989,
+                        "n":  127260,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50350,
+                                          "buyVol":  315.429,
+                                          "sellVol":  402.206
+                                      },
+                                      {
+                                          "priceBin":  50400,
+                                          "buyVol":  811.225,
+                                          "sellVol":  609.36
+                                      },
+                                      {
+                                          "priceBin":  50450,
+                                          "buyVol":  694.792,
+                                          "sellVol":  611.275
+                                      },
+                                      {
+                                          "priceBin":  50500,
+                                          "buyVol":  377.172,
+                                          "sellVol":  238.01
+                                      },
+                                      {
+                                          "priceBin":  50550,
+                                          "buyVol":  118.092,
+                                          "sellVol":  82.105
+                                      },
+                                      {
+                                          "priceBin":  50600,
+                                          "buyVol":  60.421,
+                                          "sellVol":  64.269
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796379300000,
+                        "o":  50399,
+                        "h":  51881.6,
+                        "l":  50380.7,
+                        "c":  51685.8,
+                        "v":  18392.431,
+                        "d":  3297.6529999999984,
+                        "n":  417814,
+                        "cells":  [
+                                      {
+                                          "priceBin":  50350,
+                                          "buyVol":  14.24,
+                                          "sellVol":  15.832
+                                      },
+                                      {
+                                          "priceBin":  50400,
+                                          "buyVol":  136.672,
+                                          "sellVol":  51.189
+                                      },
+                                      {
+                                          "priceBin":  50450,
+                                          "buyVol":  57.484,
+                                          "sellVol":  36.741
+                                      },
+                                      {
+                                          "priceBin":  50500,
+                                          "buyVol":  153.621,
+                                          "sellVol":  197.078
+                                      },
+                                      {
+                                          "priceBin":  50550,
+                                          "buyVol":  206.721,
+                                          "sellVol":  192.589
+                                      },
+                                      {
+                                          "priceBin":  50600,
+                                          "buyVol":  244.042,
+                                          "sellVol":  189.352
+                                      },
+                                      {
+                                          "priceBin":  50650,
+                                          "buyVol":  1430.379,
+                                          "sellVol":  187.881
+                                      },
+                                      {
+                                          "priceBin":  50700,
+                                          "buyVol":  262.093,
+                                          "sellVol":  31.483
+                                      },
+                                      {
+                                          "priceBin":  50750,
+                                          "buyVol":  61.393,
+                                          "sellVol":  20.673
+                                      },
+                                      {
+                                          "priceBin":  50800,
+                                          "buyVol":  318.448,
+                                          "sellVol":  163.125
+                                      },
+                                      {
+                                          "priceBin":  50850,
+                                          "buyVol":  379.253,
+                                          "sellVol":  179.304
+                                      },
+                                      {
+                                          "priceBin":  50900,
+                                          "buyVol":  518.034,
+                                          "sellVol":  300.756
+                                      },
+                                      {
+                                          "priceBin":  50950,
+                                          "buyVol":  379.094,
+                                          "sellVol":  189.136
+                                      },
+                                      {
+                                          "priceBin":  51000,
+                                          "buyVol":  323.646,
+                                          "sellVol":  156.864
+                                      },
+                                      {
+                                          "priceBin":  51050,
+                                          "buyVol":  122.142,
+                                          "sellVol":  57.271
+                                      },
+                                      {
+                                          "priceBin":  51100,
+                                          "buyVol":  194.613,
+                                          "sellVol":  114.556
+                                      },
+                                      {
+                                          "priceBin":  51150,
+                                          "buyVol":  404.341,
+                                          "sellVol":  440.685
+                                      },
+                                      {
+                                          "priceBin":  51200,
+                                          "buyVol":  449.51,
+                                          "sellVol":  695.735
+                                      },
+                                      {
+                                          "priceBin":  51250,
+                                          "buyVol":  343.046,
+                                          "sellVol":  548.428
+                                      },
+                                      {
+                                          "priceBin":  51300,
+                                          "buyVol":  334.132,
+                                          "sellVol":  357.332
+                                      },
+                                      {
+                                          "priceBin":  51350,
+                                          "buyVol":  739.859,
+                                          "sellVol":  440.588
+                                      },
+                                      {
+                                          "priceBin":  51400,
+                                          "buyVol":  741.271,
+                                          "sellVol":  578.422
+                                      },
+                                      {
+                                          "priceBin":  51450,
+                                          "buyVol":  621.565,
+                                          "sellVol":  640.9
+                                      },
+                                      {
+                                          "priceBin":  51500,
+                                          "buyVol":  469.32,
+                                          "sellVol":  305.97
+                                      },
+                                      {
+                                          "priceBin":  51550,
+                                          "buyVol":  396.866,
+                                          "sellVol":  343.608
+                                      },
+                                      {
+                                          "priceBin":  51600,
+                                          "buyVol":  390.194,
+                                          "sellVol":  331.668
+                                      },
+                                      {
+                                          "priceBin":  51650,
+                                          "buyVol":  362.173,
+                                          "sellVol":  277.609
+                                      },
+                                      {
+                                          "priceBin":  51700,
+                                          "buyVol":  230.8,
+                                          "sellVol":  150.515
+                                      },
+                                      {
+                                          "priceBin":  51750,
+                                          "buyVol":  229.936,
+                                          "sellVol":  176.543
+                                      },
+                                      {
+                                          "priceBin":  51800,
+                                          "buyVol":  222.671,
+                                          "sellVol":  119.798
+                                      },
+                                      {
+                                          "priceBin":  51850,
+                                          "buyVol":  107.483,
+                                          "sellVol":  55.758
+                                      }
+                                  ]
+                    },
+                    {
+                        "t":  1796380200000,
+                        "o":  51685.7,
+                        "h":  51783.1,
+                        "l":  51331.2,
+                        "c":  51631.2,
+                        "v":  6998.861,
+                        "d":  -22.716999999999643,
+                        "n":  201038,
+                        "cells":  [
+                                      {
+                                          "priceBin":  51300,
+                                          "buyVol":  18.202,
+                                          "sellVol":  43.998
+                                      },
+                                      {
+                                          "priceBin":  51350,
+                                          "buyVol":  121.323,
+                                          "sellVol":  247.304
+                                      },
+                                      {
+                                          "priceBin":  51400,
+                                          "buyVol":  539.229,
+                                          "sellVol":  561.804
+                                      },
+                                      {
+                                          "priceBin":  51450,
+                                          "buyVol":  809.047,
+                                          "sellVol":  1029.175
+                                      },
+                                      {
+                                          "priceBin":  51500,
+                                          "buyVol":  623.749,
+                                          "sellVol":  609.05
+                                      },
+                                      {
+                                          "priceBin":  51550,
+                                          "buyVol":  319.259,
+                                          "sellVol":  375.59
+                                      },
+                                      {
+                                          "priceBin":  51600,
+                                          "buyVol":  480.503,
+                                          "sellVol":  246.727
+                                      },
+                                      {
+                                          "priceBin":  51650,
+                                          "buyVol":  236.681,
+                                          "sellVol":  231.048
+                                      },
+                                      {
+                                          "priceBin":  51700,
+                                          "buyVol":  267.288,
+                                          "sellVol":  160.087
+                                      },
+                                      {
+                                          "priceBin":  51750,
+                                          "buyVol":  72.791,
+                                          "sellVol":  6.006
+                                      }
+                                  ]
+                    }
+                ],
+    "bars1h":  [
+                   {
+                       "t":  1796158800000,
+                       "o":  60458.8,
+                       "h":  60497.1,
+                       "l":  60171,
+                       "c":  60372.9,
+                       "v":  5095.918,
+                       "d":  322.92600000000039,
+                       "n":  129520,
+                       "cells":  [
+                                     {
+                                         "priceBin":  60150,
+                                         "buyVol":  128.175,
+                                         "sellVol":  73.24
+                                     },
+                                     {
+                                         "priceBin":  60200,
+                                         "buyVol":  410.78,
+                                         "sellVol":  330.521
+                                     },
+                                     {
+                                         "priceBin":  60250,
+                                         "buyVol":  800.175,
+                                         "sellVol":  699.528
+                                     },
+                                     {
+                                         "priceBin":  60300,
+                                         "buyVol":  593.631,
+                                         "sellVol":  593
+                                     },
+                                     {
+                                         "priceBin":  60350,
+                                         "buyVol":  388.108,
+                                         "sellVol":  382.005
+                                     },
+                                     {
+                                         "priceBin":  60400,
+                                         "buyVol":  280.489,
+                                         "sellVol":  191.535
+                                     },
+                                     {
+                                         "priceBin":  60450,
+                                         "buyVol":  108.063,
+                                         "sellVol":  116.667
+                                     }
+                                 ]
+                   },
+                   {
+                       "t":  1796162400000,
+                       "o":  60372.9,
+                       "h":  60373,
+                       "l":  59614.2,
+                       "c":  59841.7,
+                       "v":  8909.829,
+                       "d":  -1366.4129999999996,
+                       "n":  195397,
+                       "cells":  [
+                                     {
+                                         "priceBin":  59600,
+                                         "buyVol":  90.499,
+                                         "sellVol":  108.081
+                                     },
+                                     {
+                                         "priceBin":  59650,
+                                         "buyVol":  412.569,
+                                         "sellVol":  447.914
+                                     },
+                                     {
+                                         "priceBin":  59700,
+                                         "buyVol":  534.654,
+                                         "sellVol":  554.115
+                                     },
+                                     {
+                                         "priceBin":  59750,
+                                         "buyVol":  512.651,
+                                         "sellVol":  414.963
+                                     },
+                                     {
+                                         "priceBin":  59800,
+                                         "buyVol":  536.174,
+                                         "sellVol":  903.755
+                                     },
+                                     {
+                                         "priceBin":  59850,
+                                         "buyVol":  356.483,
+                                         "sellVol":  458.045
+                                     },
+                                     {
+                                         "priceBin":  59900,
+                                         "buyVol":  212.325,
+                                         "sellVol":  391.99
+                                     },
+                                     {
+                                         "priceBin":  59950,
+                                         "buyVol":  156.124,
+                                         "sellVol":  487.934
+                                     },
+                                     {
+                                         "priceBin":  60000,
+                                         "buyVol":  43.284,
+                                         "sellVol":  131.671
+                                     },
+                                     {
+                                         "priceBin":  60050,
+                                         "buyVol":  10.053,
+                                         "sellVol":  159.398
+                                     },
+                                     {
+                                         "priceBin":  60100,
+                                         "buyVol":  35.646,
+                                         "sellVol":  101.323
+                                     },
+                                     {
+                                         "priceBin":  60150,
+                                         "buyVol":  68.995,
+                                         "sellVol":  132.839
+                                     },
+                                     {
+                                         "priceBin":  60200,
+                                         "buyVol":  370.151,
+                                         "sellVol":  382.107
+                                     },
+                                     {
+                                         "priceBin":  60250,
+                                         "buyVol":  340.833,
+                                         "sellVol":  369.188
+                                     },
+                                     {
+                                         "priceBin":  60300,
+                                         "buyVol":  89.552,
+                                         "sellVol":  83.877
+                                     },
+                                     {
+                                         "priceBin":  60350,
+                                         "buyVol":  1.715,
+                                         "sellVol":  17.124
+                                     }
+                                 ]
+                   },
+                   {
+                       "t":  1796166000000,
+                       "o":  59841.7,
+                       "h":  59953.5,
+                       "l":  59513.8,
+                       "c":  59668,
+                       "v":  6706.833,
+                       "d":  -330.29500000000007,
+                       "n":  171731,
+                       "cells":  [
+                                     {
+                                         "priceBin":  59500,
+                                         "buyVol":  203.386,
+                                         "sellVol":  152.657
+                                     },
+                                     {
+                                         "priceBin":  59550,
+                                         "buyVol":  597.08,
+                                         "sellVol":  701.994
+                                     },
+                                     {
+                                         "priceBin":  59600,
+                                         "buyVol":  503.564,
+                                         "sellVol":  771.345
+                                     },
+                                     {
+                                         "priceBin":  59650,
+                                         "buyVol":  564.121,
+                                         "sellVol":  626.074
+                                     },
+                                     {
+                                         "priceBin":  59700,
+                                         "buyVol":  482.152,
+                                         "sellVol":  510.163
+                                     },
+                                     {
+                                         "priceBin":  59750,
+                                         "buyVol":  134.131,
+                                         "sellVol":  140.486
+                                     },
+                                     {
+                                         "priceBin":  59800,
+                                         "buyVol":  82.496,
+                                         "sellVol":  136.678
+                                     },
+                                     {
+                                         "priceBin":  59850,
+                                         "buyVol":  157.027,
+                                         "sellVol":  121.397
+                                     },
+                                     {
+                                         "priceBin":  59900,
+                                         "buyVol":  451.576,
+                                         "sellVol":  335.353
+                                     },
+                                     {
+                                         "priceBin":  59950,
+                                         "buyVol":  12.736,
+                                         "sellVol":  16.214
+                                     }
+                                 ]
+                   },
+                   {
+                       "t":  1796169600000,
+                       "o":  59668.1,
+                       "h":  59863.9,
+                       "l":  59556.9,
+                       "c":  59833.5,
+                       "v":  5816.166,
+                       "d":  352.21000000000004,
+                       "n":  168030,
+                       "cells":  [
+                                     {
+                                         "priceBin":  59550,
+                                         "buyVol":  123.715,
+                                         "sellVol":  235.82
+                                     },
+                                     {
+                                         "priceBin":  59600,
+                                         "buyVol":  222.641,
+                                         "sellVol":  241.094
+                                     },
+                                     {
+                                         "priceBin":  59650,
+                                         "buyVol":  562.641,
+                                         "sellVol":  506.547
+                                     },
+                                     {
+                                         "priceBin":  59700,
+                                         "buyVol":  1213.664,
+                                         "sellVol":  994.35
+                                     },
+                                     {
+                                         "priceBin":  59750,
+                                         "buyVol":  559.349,
+                                         "sellVol":  537.901
+                                     },
+                                     {
+                                         "priceBin":  59800,
+                                         "buyVol":  369.833,
+                                         "sellVol":  184.381
+                                     },
+                                     {
+                                         "priceBin":  59850,
+                                         "buyVol":  32.345,
+                                         "sellVol":  31.885
+                                     }
+                                 ]
+                   },
+                   {
+                       "t":  1796173200000,
+                       "o":  59833.4,
+                       "h":  59845.3,
+                       "l":  59595,
+                       "c":  59679.9,
+                       "v":  3847.885,
+                       "d":  -205.8390000000004,
+                       "n":  148404,
+                       "cells":  [
+                                     {
+                                         "priceBin":  59550,
+                                         "buyVol":  9.127,
+                                         "sellVol":  5.276
+                                     },
+                                     {
+                                         "priceBin":  59600,
+                                         "buyVol":  166.577,
+                                         "sellVol":  233.328
+                                     },
+                                     {
+                                         "priceBin":  59650,
+                                         "buyVol":  319.916,
+                                         "sellVol":  343.273
+                                     },
+                                     {
+                                         "priceBin":  59700,
+                                         "buyVol":  730.17,
+                                         "sellVol":  643.137
+                                     },
+                                     {
+                                         "priceBin":  59750,
+                                         "buyVol":  497.121,
+                                         "sellVol":  689.172
+                                     },
+                                     {
+                                         "priceBin":  59800,
+                                         "buyVol":  98.112,
+                                         "sellVol":  112.676
+                                     }
+                                 ]
+                   },
+                   {
+                       "t":  1796176800000,
+                       "o":  59679.9,
+                       "h":  60091.1,
+                       "l":  59568,
+                       "c":  59766,
+                       "v":  6560.932,
+                       "d":  242.74600000000009,
+                       "n":  185092,
+                       "cells":  [
+                                     {
+                                         "priceBin":  59550,
+                                         "buyVol":  88.736,
+                                         "sellVol":  114.944
+                                     },
+                                     {
+                                         "priceBin":  59600,
+                                         "buyVol":  168.104,
+                                         "sellVol":  157.38
+                                     },
+                                     {
+                                         "priceBin":  59650,
+                                         "buyVol":  488.143,
+                                         "sellVol":  475.834
+                                     },
+                                     {
+                                         "priceBin":  59700,
+                                         "buyVol":  514.844,
+                                         "sellVol":  741.873
+                                     },
+                                     {
+                                         "priceBin":  59750,
+                                         "buyVol":  409.68,
+                                         "sellVol":  389.265
+                                     },
+                                     {
+                                         "priceBin":  59800,
+                                         "buyVol":  307.815,
+                                         "sellVol":  245.7
+                                     },
+                                     {
+                                         "priceBin":  59850,
+                                         "buyVol":  304.874,
+                                         "sellVol":  151.908
+                                     },
+                                     {
+                                         "priceBin":  59900,
+                                         "buyVol":  213.584,
+                                         "sellVol":  110.572
+                                     },
+                                     {
+                                         "priceBin":  59950,
+                                         "buyVol":  249.951,
+                                         "sellVol":  223.049
+                                     },
+                                     {
+                                         "priceBin":  60000,
+                                         "buyVol":  511.088,
+                                         "sellVol":  443.544
+                                     },
+                                     {
+                                         "priceBin":  60050,
+                                         "buyVol":  145.02,
+                                         "sellVol":  105.024
+                                     }
+                                 ]
+                   }
+               ]
+}
