@@ -196,6 +196,11 @@ test("CE #459: formatFundingRegimeZMetaSummary handles warm-up, full window, ven
       zFallbackToVenues: true,
     });
     assert.equal(fallback, "n = 35 eff. settlements · 12d · venue fallback");
+
+    assert.equal(
+      formatFundingRegimeZMetaSummary({ mode: "zScore" }),
+      "n = 0 eff. settlements · 0d (warming up)",
+    );
   });
 });
 

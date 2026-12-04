@@ -1035,7 +1035,7 @@ function formatFundingRegimeReadout(
   if (data.meta.excludedVenues?.length) {
     items.push({ label: trText("indicator.fundingRegime.excluded", "hariç"), value: data.meta.excludedVenues.join(",") });
   }
-  if (data.meta.mode === "zScore") {
+  if (data.meta.mode === "zScore" && (data.meta.zEffectiveSamples !== undefined || data.meta.zSpanMs !== undefined)) {
     const zMetaSummary = formatFundingRegimeZMetaSummary(data.meta);
     if (zMetaSummary) {
       items.push({ label: trText("indicator.fundingRegime.samplesLabel", "örnek"), value: zMetaSummary });
@@ -1266,7 +1266,7 @@ function fundingRegimeHeaderLabel(ctx: {
     parts.push(`${trText("indicator.fundingRegime.excluded", "hariç")}:${meta.excludedVenues.join(",")}`);
   }
   if (meta?.source) parts.push(meta.source);
-  if (meta?.mode === "zScore") {
+  if (meta?.mode === "zScore" && (meta.zEffectiveSamples !== undefined || meta.zSpanMs !== undefined)) {
     const zMetaSummary = formatFundingRegimeZMetaSummary(meta);
     if (zMetaSummary) parts.push(zMetaSummary);
   }
