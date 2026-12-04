@@ -15,6 +15,7 @@ import {
   type IndicatorPrepareRunner,
 } from "./prepareScheduler.js";
 import { purgeIndicatorBuiltinState, runIndicatorCleanup } from "./builtins/stateRegistry.js";
+import { indicatorPaneScaleMode } from "./scale/indicatorScale.js";
 import { buildIndicatorAnalysisSnapshot } from "./analysisSnapshot.js";
 import {
   createIndicatorPaneHeadersModel,
@@ -34,6 +35,7 @@ import type {
   IndicatorDrawContext,
   IndicatorInstance,
   IndicatorPaneRect,
+  IndicatorPaneScaleMode,
   IndicatorPaneRender,
   IndicatorSettings,
   IndicatorCrosshair,
@@ -589,8 +591,17 @@ export class IndicatorManager {
     const settings = { ...instance.settings };
     delete settings.paneScaleAuto;
     delete settings.paneScaleFactor;
+    delete settings.autoCapFullScaleOverride;
     this.updateSettings(id, settings);
     return true;
+  }
+
+  togglePaneAutoCapFullScale(id: string): boolean {
+    const instance = this.instances.find((item) => item.id === id && isSeparatePane(item));
+    if (!instance || indicatorPaneScaleMode(instance.settings) !== "autoCap") return false;
+    const next = instance.settings.autoCapFullScaleOverride !== true;
+    this.updateSettings(id, { ...instance.settings, autoCapFullScaleOverride: next });
+    return next;
   }
 
   private separateInstances(): IndicatorInstance[] {
@@ -625,6 +636,8 @@ export class IndicatorManager {
         ? Math.max(1, this.latestView?.subPanesH ?? paneHeightForInstance(instance))
         : paneHeightForInstance(instance);
       const placement = instancePlacement(instance);
+      const scaleMode = indicatorPaneScaleMode(instance.settings);
+      const autoCapFullScale = scaleMode === "autoCap" && instance.settings.autoCapFullScaleOverride === true;
       return {
         id: instance.id,
         title: instance.title,
@@ -632,12 +645,16 @@ export class IndicatorManager {
         visible: instance.visible,
         collapsed: instance.collapsed === true,
         placement,
-        scaleMode: instance.settings.paneScaleMode === "log" ? "log" : "linear",
+        scaleMode,
         toggleScaleMode: () => {
-          const next = instance.settings.paneScaleMode === "log" ? "linear" : "log";
-          this.updateSettings(instance.id, { ...instance.settings, paneScaleMode: next });
+          const next: IndicatorPaneScaleMode = scaleMode === "log" ? "linear" : "log";
+          const nextSettings: IndicatorSettings = { ...instance.settings, paneScaleMode: next };
+          delete nextSettings.autoCapFullScaleOverride;
+          this.updateSettings(instance.id, nextSettings);
           return next;
         },
+        autoCapFullScale,
+        toggleAutoCapFullScale: () => this.togglePaneAutoCapFullScale(instance.id),
         draw: (ctx, view, series, rect, range, crosshair?: IndicatorCrosshair) => {
           if (instance.collapsed || definition?.inputSource === "view" || !definition?.drawSubPane) return;
           const drawSubPane = definition.drawSubPane;
@@ -1138,12 +1155,19 @@ export class IndicatorManager {
 
   private updateSettings(id: string, settings: IndicatorSettings): void {
     const current = this.instances.find((item) => item.id === id);
+    const nextSettings = indicatorPaneScaleMode(settings) === "autoCap" || !("autoCapFullScaleOverride" in settings)
+      ? settings
+      : (() => {
+          const copy = { ...settings };
+          delete copy.autoCapFullScaleOverride;
+          return copy;
+        })();
     const visibilityChanged = JSON.stringify(current?.settings.timeframeVisibility ?? null)
-      !== JSON.stringify(settings.timeframeVisibility ?? null);
+      !== JSON.stringify(nextSettings.timeframeVisibility ?? null);
     this.dismissRemoveUndo();
     this.bumpSettingsRevision(id);
     this.prepareScheduler.cancel(id);
-    this.instances = this.instances.map((item) => item.id === id ? { ...item, settings } : item);
+    this.instances = this.instances.map((item) => item.id === id ? { ...item, settings: nextSettings } : item);
     this.emit(visibilityChanged, visibilityChanged ? ChartChange.Style | ChartChange.Visibility : ChartChange.Style);
   }
 

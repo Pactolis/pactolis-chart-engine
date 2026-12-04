@@ -245,6 +245,26 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Birim",
     en: "Unit",
   },
+  "indicator.common.scaleLinear": {
+    tr: "Doğrusal",
+    en: "Linear",
+  },
+  "indicator.common.scaleLog": {
+    tr: "Logaritmik",
+    en: "Log",
+  },
+  "indicator.common.scaleAutoCap": {
+    tr: "Otomatik Kırp",
+    en: "Auto-Cap",
+  },
+  "indicator.liquidations.scaleMode": {
+    tr: "Ölçek Modu",
+    en: "Scale Mode",
+  },
+  "indicator.axisControl.fullScale": {
+    tr: "Tam Ölçeği Aç/Kapat (F)",
+    en: "Toggle Full Scale (F)",
+  },
   "indicator.crossExchangeOpenInterest.unit.usd": {
     tr: "USD",
     en: "USD",

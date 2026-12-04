@@ -1,5 +1,7 @@
 import { compactNumber, compactUsd } from "../render/indicatorPaneUi.js";
+import type { IndicatorPaneScaleMode, IndicatorSettings } from "../types.js";
 
+export type { IndicatorPaneScaleMode };
 export type IndicatorScaleMode = "linear" | "signed-zero" | "volume" | "usd" | "percent";
 export type IndicatorDisplayScaleMode = "linear" | "log";
 
@@ -76,6 +78,12 @@ export function createIndicatorScale(input: IndicatorScaleInput, bounds: Indicat
   };
 
   return scale;
+}
+
+export function indicatorPaneScaleMode(settings?: Pick<IndicatorSettings, "paneScaleMode">): IndicatorPaneScaleMode {
+  if (settings?.paneScaleMode === "log") return "log";
+  if (settings?.paneScaleMode === "autoCap") return "autoCap";
+  return "linear";
 }
 
 export function indicatorDisplayScaleMode(settings: Record<string, unknown>): IndicatorDisplayScaleMode {

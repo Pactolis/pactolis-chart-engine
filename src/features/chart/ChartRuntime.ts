@@ -43,7 +43,7 @@ import {
   recordTelemetryMark,
 } from "../../core/performanceTelemetry.js";
 import { isLoadTraceEnabled } from "../../core/loadTrace.js";
-import type { IndicatorInstance } from "../indicators/types.js";
+import type { IndicatorInstance, IndicatorPaneScaleMode } from "../indicators/types.js";
 import { footprintVisiblePriceRange } from "../../core/model/footprintAutoscale.js";
 import { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
 import { settings, type ChartViewConfig, type FootprintCellData, type TpoProfilePeriod, type TpoBracketSize } from "../../core/settings.js";
@@ -153,7 +153,8 @@ export interface ChartRuntime {
   refreshAutoScale(): void;
   resetIndicatorPaneScale(paneId: string): boolean;
   toggleIndicatorPaneAutoScale(paneId: string): boolean;
-  toggleIndicatorScaleModeFromControl(paneId: string): "linear" | "log" | null;
+  toggleIndicatorScaleModeFromControl(paneId: string): IndicatorPaneScaleMode | null;
+  toggleIndicatorAutoCapFullScaleFromControl(paneId: string): boolean | null;
   toggleIndicatorPanes(): void;
   togglePanelMaximize(): void;
 
@@ -1414,10 +1415,15 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
   setPriceAutoScaleFromControl(autoScale: boolean): void { this._setPriceAutoScaleFromControl(autoScale); }
   togglePriceScaleModeFromControl(): ChartPanelState["scaleMode"] { return this._togglePriceScaleModeFromControl(); }
-  toggleIndicatorScaleModeFromControl(paneId: string): "linear" | "log" | null {
+  toggleIndicatorScaleModeFromControl(paneId: string): IndicatorPaneScaleMode | null {
     const mode = this.overlay.toggleIndicatorScaleMode(paneId);
     this.session.invalidate(ChartChange.Viewport);
     return mode;
+  }
+  toggleIndicatorAutoCapFullScaleFromControl(paneId: string): boolean | null {
+    const fullScale = this.overlay.toggleIndicatorAutoCapFullScale(paneId);
+    if (fullScale !== null) this.session.invalidate(ChartChange.Viewport);
+    return fullScale;
   }
   scaleIndicatorPane(paneId: string, factorMultiplier: number, persist?: boolean): boolean {
     return this.indicatorController.scalePane(paneId, factorMultiplier, persist);

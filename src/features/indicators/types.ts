@@ -17,6 +17,7 @@ export type {
   IndicatorCrosshair,
   IndicatorHeaderContext,
   IndicatorDrawContext,
+  IndicatorPaneScaleMode,
   IndicatorPaneRender,
   SettingField,
   SettingSection,

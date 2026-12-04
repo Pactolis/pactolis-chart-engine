@@ -191,6 +191,7 @@ export class ChartIndicatorController {
   }
   resetPaneScale(paneId: string): boolean { return this.manager.resetPaneScale(paneId); }
   togglePaneAutoScale(paneId: string): boolean { return this.manager.togglePaneAutoScale(paneId); }
+  togglePaneAutoCapFullScale(paneId: string): boolean { return this.manager.togglePaneAutoCapFullScale(paneId); }
   totalPaneHeight(availableHeight: number): number { return this.manager.totalPaneHeight(availableHeight); }
   layout(view: View): void {
     this.latestView = view;

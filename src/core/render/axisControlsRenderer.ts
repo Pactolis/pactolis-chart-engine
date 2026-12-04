@@ -1,11 +1,13 @@
 import type { View } from "../engine/view.js";
+import type { IndicatorPaneScaleMode } from "../indicatorTypes.js";
 import { axisLayoutForChartView } from "../model/axisLayout.js";
 import type { Crosshair } from "./overlay.js";
 import { uiColor } from "../ui/seriesPalette.js";
 
 export type PriceScaleControlId = "autoScale" | "logarithmic";
+export type IndicatorScaleControlId = PriceScaleControlId | "fullScale";
 export interface PriceScaleControlRect { id: PriceScaleControlId; x: number; y: number; w: number; h: number; }
-export interface IndicatorScaleControlRect extends PriceScaleControlRect { paneId: string; }
+export interface IndicatorScaleControlRect { paneId: string; id: IndicatorScaleControlId; x: number; y: number; w: number; h: number; }
 
 /** Finger-sized price-scale buttons: a fingertip cannot hover, so they are always shown and stacked. */
 const TOUCH_CONTROL_SIZE = 32;
@@ -90,7 +92,7 @@ export function drawIndicatorScaleControls(
   ctx: CanvasRenderingContext2D,
   axisX: number,
   axisW: number,
-  pane: { id: string; top: number; height: number; scaleMode: "linear" | "log" },
+  pane: { id: string; top: number; height: number; scaleMode: IndicatorPaneScaleMode; autoCapFullScale?: boolean },
   crosshair?: Crosshair,
 ): IndicatorScaleControlRect[] {
   const hovering = crosshair?.visible
@@ -98,20 +100,40 @@ export function drawIndicatorScaleControls(
     && crosshair.y >= pane.top && crosshair.y <= pane.top + pane.height;
   if (!hovering || axisW <= 0) return [];
   const size = 18;
-  const gap = 4;
-  const totalW = size * 2 + gap;
-  const x = axisX + Math.max(3, Math.floor((axisW - totalW) / 2));
+  const showFullScale = pane.scaleMode === "autoCap";
+  const gap = showFullScale ? 2 : 4;
+  const count = showFullScale ? 3 : 2;
+  const totalW = size * count + gap * (count - 1);
+  const x = axisX + Math.max(showFullScale ? 2 : 3, Math.floor((axisW - totalW) / 2));
   const y = pane.top + pane.height - size - 3;
-  const controls: IndicatorScaleControlRect[] = [
-    { paneId: pane.id, id: "autoScale", x, y, w: size, h: size },
-    { paneId: pane.id, id: "logarithmic", x: x + size + gap, y, w: size, h: size },
-  ];
-  drawPriceScaleControlButton(ctx, controls[0], "O", true, isPointInControl(crosshair, controls[0]));
-  drawPriceScaleControlButton(ctx, controls[1], "L", pane.scaleMode === "log", isPointInControl(crosshair, controls[1]));
+  const controls: IndicatorScaleControlRect[] = showFullScale
+    ? [
+        { paneId: pane.id, id: "fullScale", x, y, w: size, h: size },
+        { paneId: pane.id, id: "autoScale", x: x + size + gap, y, w: size, h: size },
+        { paneId: pane.id, id: "logarithmic", x: x + (size + gap) * 2, y, w: size, h: size },
+      ]
+    : [
+        { paneId: pane.id, id: "autoScale", x, y, w: size, h: size },
+        { paneId: pane.id, id: "logarithmic", x: x + size + gap, y, w: size, h: size },
+      ];
+  if (showFullScale) {
+    drawPriceScaleControlButton(
+      ctx,
+      controls[0],
+      "F",
+      pane.autoCapFullScale === true,
+      isPointInControl(crosshair, controls[0]),
+    );
+    drawPriceScaleControlButton(ctx, controls[1], "O", true, isPointInControl(crosshair, controls[1]));
+    drawPriceScaleControlButton(ctx, controls[2], "L", false, isPointInControl(crosshair, controls[2]));
+  } else {
+    drawPriceScaleControlButton(ctx, controls[0], "O", true, isPointInControl(crosshair, controls[0]));
+    drawPriceScaleControlButton(ctx, controls[1], "L", pane.scaleMode === "log", isPointInControl(crosshair, controls[1]));
+  }
   return controls;
 }
 
-function isPointInControl(crosshair: Crosshair | undefined, rect: PriceScaleControlRect): boolean {
+function isPointInControl(crosshair: Crosshair | undefined, rect: { x: number; y: number; w: number; h: number }): boolean {
   return Boolean(
     crosshair?.visible
       && crosshair.x >= rect.x
@@ -123,7 +145,7 @@ function isPointInControl(crosshair: Crosshair | undefined, rect: PriceScaleCont
 
 function drawPriceScaleControlButton(
   ctx: CanvasRenderingContext2D,
-  rect: PriceScaleControlRect,
+  rect: { x: number; y: number; w: number; h: number },
   label: string,
   active: boolean,
   hovered = false,

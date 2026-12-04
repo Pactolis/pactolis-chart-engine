@@ -26,6 +26,7 @@ export type ChartContextMenuAction =
   | { kind: "indicator-reset-scale"; paneId: string }
   | { kind: "indicator-toggle-auto-scale"; paneId: string }
   | { kind: "indicator-toggle-log-scale"; paneId: string }
+  | { kind: "indicator-toggle-autocap-full-scale"; paneId: string }
   | { kind: "toggle-indicator-panes" }
   | { kind: "toggle-panel-maximize" }
   /** Grup rengi atama veya kaldırma.

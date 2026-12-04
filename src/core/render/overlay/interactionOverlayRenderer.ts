@@ -121,7 +121,7 @@ function drawIndicatorInteractionControls(
   for (const pane of panes) {
     host.pushIndicatorScaleControlRects(drawIndicatorScaleControls(
       ctx, axisX, view.priceAxisW,
-      { id: pane.id, top, height: pane.height, scaleMode: pane.scaleMode },
+      { id: pane.id, top, height: pane.height, scaleMode: pane.scaleMode, autoCapFullScale: pane.autoCapFullScale },
       crosshair,
     ));
     top += pane.height;
