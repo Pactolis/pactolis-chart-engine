@@ -80,7 +80,9 @@ export function createIndicatorScale(input: IndicatorScaleInput, bounds: Indicat
   return scale;
 }
 
-export function indicatorPaneScaleMode(settings?: Pick<IndicatorSettings, "paneScaleMode">): IndicatorPaneScaleMode {
+export function indicatorPaneScaleMode(
+  settings?: Partial<Pick<IndicatorSettings, "paneScaleMode">>,
+): IndicatorPaneScaleMode {
   if (settings?.paneScaleMode === "log") return "log";
   if (settings?.paneScaleMode === "autoCap") return "autoCap";
   return "linear";
