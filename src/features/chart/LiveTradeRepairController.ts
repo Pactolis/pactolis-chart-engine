@@ -611,7 +611,7 @@ export class LiveTradeRepairController {
     this.pendingSession = { ...session, boundaryAt };
     this.pendingRepairFrom = from;
     this.repairRetryCount = 0;
-    this.repairFailingSince = null;
+    this.repairFailingSince ??= Date.now();
     this.repairDeferred = false;
     this.repairActive = true;
     this.host.integrityReporter?.report(

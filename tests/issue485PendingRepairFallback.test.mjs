@@ -111,7 +111,7 @@ function captureTraces(t) {
   return traces;
 }
 
-function fixture(fetchHistory) {
+function fixture(fetchHistory, intervalMs = INTERVAL) {
   let trade;
   let session;
   let scheduled = null;
@@ -121,7 +121,7 @@ function fixture(fetchHistory) {
   const retry = [];
   const pipeline = new ChartDataPipeline({
     market: MARKET,
-    intervalMs: INTERVAL,
+    intervalMs,
     priceStep: 1,
     services: {
       subscribeToTrades(_market, cb) {
@@ -397,6 +397,70 @@ test("negative guard: waitForLiveEvidence pending does not enter pending_unresol
     assert.equal(f.pipeline.series.get(START), undefined);
     assert.equal(traces.some((e) => e.stage === "repair.snapshot.fallback"), false);
     assert.equal(f.reports.at(-1).state, "error");
+  } finally {
+    f.dispose();
+  }
+});
+
+test("issue485: overflow resync preserves repairFailingSince so pending_unresolved fallback triggers within LIVE_REPAIR_UNRESOLVED_AFTER_MS", async (t) => {
+  useFakeChartDataSource(t);
+  const traces = captureTraces(t);
+  mock.timers.enable({ apis: ["Date"], now: START + 10_000 });
+  t.after(() => mock.timers.reset());
+
+  let returnSnapshot = false;
+  // Use 1D intervalMs so +90s overflow ticks remain within the START open bar.
+  const f = fixture(async (q) => {
+    if (!returnSnapshot) {
+      q.onMeta?.(coverageMeta(q, { projectionThroughId: "100" }));
+      return [repairBar(START, 100, 100)];
+    }
+    q.onMeta?.(validSnapshotMeta(q, "20105"));
+    return [repairBar(START, 20105, 100)];
+  }, 86_400_000);
+
+  try {
+    f.session(START + 1_000);
+    await settle();
+
+    // Two overflow cycles at +90s and +180s (elapsed 90s + 90s = 180s < LIVE_REPAIR_UNRESOLVED_AFTER_MS).
+    let nextId = 101;
+    let timeMs = START + 1_000;
+    for (let cycle = 0; cycle < 2; cycle++) {
+      for (let i = 0; i < 10_000; i++) {
+        f.emit(nextId++, timeMs, 101);
+      }
+      mock.timers.tick(90_000);
+      timeMs += 90_000;
+      f.emit(nextId++, timeMs, 101); // triggers restartAfterOverflow
+      f.drain();
+      await settle();
+      assert.equal(traces.some((e) => e.stage === "repair.snapshot.fallback"), false);
+    }
+
+    // Advance past LIVE_REPAIR_UNRESOLVED_AFTER_MS (remaining 60s of the 240s budget) and run retry.
+    mock.timers.tick(LIVE_REPAIR_UNRESOLVED_AFTER_MS - 180_000);
+    assert.equal(f.retry.at(-1).run(), true);
+    await settle();
+    f.drain();
+
+    const partial = f.pipeline.series.get(START);
+    assert.ok(partial, "open bar must fall back within LIVE_REPAIR_UNRESOLVED_AFTER_MS despite overflow resyncs");
+    assert.equal(partial.completeness, "partial");
+    const fallbackTrace = traces.find((e) => e.stage === "repair.snapshot.fallback");
+    assert.ok(fallbackTrace, "must emit repair.snapshot.fallback trace");
+    assert.equal(fallbackTrace.fields.reason, "pending_unresolved");
+
+    // Subsequent valid repairSnapshot reconciles cleanly to complete.
+    returnSnapshot = true;
+    mock.timers.tick(60_000);
+    assert.equal(f.retry.at(-1).run(), true);
+    await settle();
+    f.drain();
+
+    const complete = f.pipeline.series.get(START);
+    assert.equal(complete?.completeness, "complete");
+    assert.equal(traces.some((e) => e.stage === "repair.reconciled"), true);
   } finally {
     f.dispose();
   }
