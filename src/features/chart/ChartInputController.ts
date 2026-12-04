@@ -815,6 +815,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
           const control = host.overlay.getIndicatorScaleControlAt(e.clientX - rect.left, e.clientY - rect.top);
           if (control?.id === "autoScale") host.resetIndicatorPaneScale(control.paneId);
           if (control?.id === "logarithmic") host.toggleIndicatorScaleModeFromControl(control.paneId);
+          if (control?.id === "fullScale") host.toggleIndicatorAutoCapFullScaleFromControl?.(control.paneId);
         }
         return;
       }
@@ -838,6 +839,8 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
         if (indicatorControl) {
           if (indicatorControl.id === "autoScale") {
             host.resetIndicatorPaneScale(indicatorControl.paneId);
+          } else if (indicatorControl.id === "fullScale") {
+            host.toggleIndicatorAutoCapFullScaleFromControl?.(indicatorControl.paneId);
           } else {
             host.toggleIndicatorScaleModeFromControl(indicatorControl.paneId);
           }

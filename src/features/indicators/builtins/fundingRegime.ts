@@ -108,7 +108,7 @@ type ChartFundingPoint = {
   insufficientData: boolean;
 };
 
-type FundingRegimeMeta = Record<string, unknown> & {
+export type FundingRegimeMeta = Record<string, unknown> & {
   interval: string;
   mode: FundingRegimeMode;
   truncated: boolean;
@@ -234,6 +234,34 @@ function formatModeValue(mode: FundingRegimeMode, value: number): string {
   if (mode === "zScore") return formatZScore(value);
   if (mode === "percentile") return formatPercentile(value);
   return formatFundingRate(value);
+}
+
+/** Formats Z-score sample count, elapsed day span, warm-up status, and venue fallback metadata. */
+export function formatFundingRegimeZMetaSummary(
+  meta: Pick<FundingRegimeMeta, "mode" | "zEffectiveSamples" | "zSpanMs" | "zFallbackToVenues">,
+): string | null {
+  if (meta.mode !== "zScore") return null;
+  const spanMs = typeof meta.zSpanMs === "number" && Number.isFinite(meta.zSpanMs)
+    ? Math.max(0, meta.zSpanMs)
+    : 0;
+  const rawEff = typeof meta.zEffectiveSamples === "number" && Number.isFinite(meta.zEffectiveSamples)
+    ? Math.max(0, meta.zEffectiveSamples)
+    : 0;
+  const eff = Math.round(rawEff * 10) / 10;
+  const effStr = Math.abs(eff - Math.round(eff)) < 0.05 ? String(Math.round(eff)) : eff.toFixed(1);
+  const days = Math.floor(spanMs / DAY_MS);
+  let summary = trText(
+    "indicator.fundingRegime.zSamples",
+    "n = {count} etkin settlement · {days} gün",
+    { count: effStr, days },
+  );
+  if (spanMs < DEFAULT_ZSCORE_MIN_SPAN_MS || eff < MIN_EFFECTIVE_Z_SAMPLES) {
+    summary += ` (${trText("indicator.fundingRegime.warmingUp", "ısınıyor")})`;
+  }
+  if (meta.zFallbackToVenues === true) {
+    summary += ` · ${trText("indicator.fundingRegime.venueFallback", "borsa bazlı yedek")}`;
+  }
+  return summary;
 }
 
 function colorForMode(settings: FundingRegimeSettings, mode: FundingRegimeMode): string {
@@ -1007,6 +1035,12 @@ function formatFundingRegimeReadout(
   if (data.meta.excludedVenues?.length) {
     items.push({ label: trText("indicator.fundingRegime.excluded", "hariç"), value: data.meta.excludedVenues.join(",") });
   }
+  if (data.meta.mode === "zScore" && (data.meta.zEffectiveSamples !== undefined || data.meta.zSpanMs !== undefined)) {
+    const zMetaSummary = formatFundingRegimeZMetaSummary(data.meta);
+    if (zMetaSummary) {
+      items.push({ label: trText("indicator.fundingRegime.samplesLabel", "örnek"), value: zMetaSummary });
+    }
+  }
   if (data.meta.source) {
     items.push({ label: "src", value: data.meta.source });
   }
@@ -1232,6 +1266,10 @@ function fundingRegimeHeaderLabel(ctx: {
     parts.push(`${trText("indicator.fundingRegime.excluded", "hariç")}:${meta.excludedVenues.join(",")}`);
   }
   if (meta?.source) parts.push(meta.source);
+  if (meta?.mode === "zScore" && (meta.zEffectiveSamples !== undefined || meta.zSpanMs !== undefined)) {
+    const zMetaSummary = formatFundingRegimeZMetaSummary(meta);
+    if (zMetaSummary) parts.push(zMetaSummary);
+  }
   if (meta?.insufficientData) parts.push(trText("indicator.fundingRegime.insufficientData", "yetersiz veri"));
   if (meta?.truncated) parts.push(trText("indicator.fundingRegime.truncated", "kırpıldı"));
   return parts.join(" | ");

@@ -13,8 +13,9 @@ import type { View } from "../engine/view.js";
 import type { FootprintBar } from "../types.js";
 import type { FootprintSeries } from "../model/footprint.js";
 import { settings, type ChartViewConfig } from "../settings.js";
-import type { IndicatorPaneRender } from "../indicatorTypes.js";
+import type { IndicatorPaneRender, IndicatorPaneScaleMode } from "../indicatorTypes.js";
 import {
+  type IndicatorScaleControlId,
   type IndicatorScaleControlRect,
   type PriceScaleControlId,
   type PriceScaleControlRect,
@@ -125,7 +126,7 @@ export class Overlay {
     return this.touchMenuButton;
   }
 
-  getIndicatorScaleControlAt(x: number, y: number): { paneId: string; id: PriceScaleControlId } | null {
+  getIndicatorScaleControlAt(x: number, y: number): { paneId: string; id: IndicatorScaleControlId } | null {
     const hit = this.indicatorScaleControlRects.find((rect) =>
       x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h
     );
@@ -153,9 +154,14 @@ export class Overlay {
     return hit?.paneId ?? null;
   }
 
-  toggleIndicatorScaleMode(paneId: string): "linear" | "log" | null {
+  toggleIndicatorScaleMode(paneId: string): IndicatorPaneScaleMode | null {
     const pane = (this.getIndicatorPanes?.() ?? []).find((item) => item.id === paneId);
     return pane?.toggleScaleMode() ?? null;
+  }
+
+  toggleIndicatorAutoCapFullScale(paneId: string): boolean | null {
+    const pane = (this.getIndicatorPanes?.() ?? []).find((item) => item.id === paneId);
+    return pane?.toggleAutoCapFullScale?.() ?? null;
   }
 
   setTpoMergeLeftSessionStarts(starts: ReadonlySet<number>): void {

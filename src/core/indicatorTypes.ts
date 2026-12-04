@@ -121,6 +121,8 @@ export interface IndicatorDrawContext<S extends IndicatorSettings = IndicatorSet
   queuePriceLabel?: (price: number, text: string, color: string, priority?: number) => void;
 }
 
+export type IndicatorPaneScaleMode = "linear" | "log" | "autoCap";
+
 export interface IndicatorPaneRender {
   id: string;
   title: string;
@@ -128,8 +130,10 @@ export interface IndicatorPaneRender {
   visible: boolean;
   collapsed: boolean;
   placement: IndicatorPlacement;
-  scaleMode: "linear" | "log";
-  toggleScaleMode(): "linear" | "log";
+  scaleMode: IndicatorPaneScaleMode;
+  toggleScaleMode(): IndicatorPaneScaleMode;
+  autoCapFullScale?: boolean;
+  toggleAutoCapFullScale?: () => boolean;
   draw(ctx: CanvasRenderingContext2D, view: View, series: FootprintSeries, rect: IndicatorPaneRect, range: [number, number], crosshair?: IndicatorCrosshair): void;
   /** High-frequency cursor/readout pass. Static plot geometry must stay in draw(). */
   drawInteraction?(ctx: CanvasRenderingContext2D, view: View, series: FootprintSeries, rect: IndicatorPaneRect, range: [number, number], crosshair: IndicatorCrosshair): void;

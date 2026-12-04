@@ -23,6 +23,10 @@
   "type": "module",
   "sideEffects": false,
   "exports": {
+    "./core/abortSignal": {
+      "types": "./dist/core/abortSignal.d.ts",
+      "default": "./dist/core/abortSignal.js"
+    },
     "./core/analysis/anchoredVwap": {
       "types": "./dist/core/analysis/anchoredVwap.d.ts",
       "default": "./dist/core/analysis/anchoredVwap.js"
@@ -441,9 +445,9 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.4.0"
   },
   "engines": {
     "node": ">=22"
