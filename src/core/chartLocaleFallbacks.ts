@@ -349,6 +349,22 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Yüzdelik",
     en: "Percentile",
   },
+  "indicator.fundingRegime.samplesLabel": {
+    tr: "örnek",
+    en: "samples",
+  },
+  "indicator.fundingRegime.zSamples": {
+    tr: "n = {count} etkin settlement · {days} gün",
+    en: "n = {count} eff. settlements · {days}d",
+  },
+  "indicator.fundingRegime.warmingUp": {
+    tr: "ısınıyor",
+    en: "warming up",
+  },
+  "indicator.fundingRegime.venueFallback": {
+    tr: "borsa bazlı yedek",
+    en: "venue fallback",
+  },
   "indicator.newMoney.perpOnly": {
     tr: "New Money yalnız perp marketlerde kullanılabilir",
     en: "New Money is only available on perp markets",
