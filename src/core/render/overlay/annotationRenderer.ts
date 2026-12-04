@@ -487,7 +487,7 @@ export function drawSubPanes(
           ctx,
           axisX,
           view.priceAxisW,
-          { ...rect, id: pane.id, scaleMode: pane.scaleMode },
+          { ...rect, id: pane.id, scaleMode: pane.scaleMode, autoCapFullScale: pane.autoCapFullScale },
           crosshair,
         ));
       }

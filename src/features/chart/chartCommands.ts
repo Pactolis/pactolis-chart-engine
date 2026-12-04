@@ -2,6 +2,7 @@ import type { ChartMessageKey } from "../../core/chartLocale.js";
 import { t } from "../../core/chartLocale.js";
 import type { AnalysisContext } from "../../core/analysisContext.js";
 import type { ChartPanelState, LinkGroupColor } from "../../core/chartPanelState.js";
+import type { IndicatorPaneScaleMode } from "../../core/indicatorTypes.js";
 import type { ChartContextMenuAction } from "./contextMenuModel.js";
 
 export type ChartCommandId =
@@ -69,7 +70,8 @@ export interface ChartCommandTarget {
   invalidate(): void;
   resetIndicatorPaneScale(paneId: string): boolean;
   toggleIndicatorPaneAutoScale(paneId: string): boolean;
-  toggleIndicatorScaleModeFromControl(paneId: string): "linear" | "log" | null;
+  toggleIndicatorScaleModeFromControl(paneId: string): IndicatorPaneScaleMode | null;
+  toggleIndicatorAutoCapFullScaleFromControl?(paneId: string): boolean | null;
   toggleIndicatorPanes(): void;
   togglePanelMaximize(): void;
 }
@@ -118,6 +120,10 @@ export function executeChartAction(
     }
     if (action.kind === "indicator-toggle-log-scale") {
       target.toggleIndicatorScaleModeFromControl?.(action.paneId);
+      return true;
+    }
+    if (action.kind === "indicator-toggle-autocap-full-scale") {
+      target.toggleIndicatorAutoCapFullScaleFromControl?.(action.paneId);
       return true;
     }
     if (action.kind === "toggle-indicator-panes") {
