@@ -100,8 +100,10 @@ interface BarImbalanceCache {
 
 /**
  * Pure per-bar diagonal imbalance computation.
- * Requires each flagged side's volume to be at least `minShare * barTotalVol`
- * and `>= ratio` times the opposite diagonal neighbor's volume.
+ * When the opposite diagonal neighbor has non-zero volume, compares strictly via
+ * `sideVol >= ratio * oppositeVol` (scale-invariant across dense multi-level bars).
+ * When the opposite diagonal neighbor is missing or zero, guards against thin-edge
+ * noise by requiring `sideVol >= minShare * barTotalVol`.
  */
 export function computeBarImbalances(
   bar: FootprintBar,
@@ -138,8 +140,10 @@ export function computeBarImbalances(
     // producing spurious/mispositioned imbalance highlighting. See its doc comment.
     const below = bar.cells.get(neighbourBin(c.priceBin, step, -1));
     const above = bar.cells.get(neighbourBin(c.priceBin, step, 1));
-    buyImbOut[i] = c.buyVol > 0 && c.buyVol >= minVol && c.buyVol >= ratio * (below ? below.sellVol : 0);
-    sellImbOut[i] = c.sellVol > 0 && c.sellVol >= minVol && c.sellVol >= ratio * (above ? above.buyVol : 0);
+    const belowSell = below ? below.sellVol : 0;
+    const aboveBuy = above ? above.buyVol : 0;
+    buyImbOut[i] = c.buyVol > 0 && (belowSell > 0 ? c.buyVol >= ratio * belowSell : c.buyVol >= minVol);
+    sellImbOut[i] = c.sellVol > 0 && (aboveBuy > 0 ? c.sellVol >= ratio * aboveBuy : c.sellVol >= minVol);
   }
 
   return { cells, buyImb: buyImbOut, sellImb: sellImbOut, ratio, minShare };
