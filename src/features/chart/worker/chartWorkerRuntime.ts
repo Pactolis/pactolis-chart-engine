@@ -30,7 +30,13 @@ import {
 } from "../../../core/performanceTelemetry.js";
 import { FootprintRenderer } from "../../../core/render/footprintRenderer.js";
 import { Overlay, type Crosshair } from "../../../core/render/overlay.js";
-import { settings, type ChartViewConfig } from "../../../core/settings.js";
+import {
+  resolveImbalanceMinShare,
+  resolveImbalanceRatio,
+  settings,
+  type ChartViewConfig,
+  type ImbalanceRatio,
+} from "../../../core/settings.js";
 import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.js";
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
@@ -325,6 +331,8 @@ export class ChartWorkerPanelRuntime {
   private cellNumbersVisible: boolean = settings.cellNumbers;
   private pocVisible: boolean = settings.poc;
   private stackedImbalanceVisible: boolean = settings.stackedImbalance;
+  private imbalanceRatio: ImbalanceRatio = resolveImbalanceRatio(settings.imbalanceRatio);
+  private imbalanceMinShare: number = resolveImbalanceMinShare(settings.imbalanceMinShare);
 
   private width = 640;
   private height = 360;
@@ -666,6 +674,8 @@ export class ChartWorkerPanelRuntime {
       cellNumbers: this.cellNumbersVisible,
       poc: this.pocVisible,
       stackedImbalance: this.stackedImbalanceVisible,
+      imbalanceRatio: this.imbalanceRatio,
+      imbalanceMinShare: this.imbalanceMinShare,
     };
   }
 
@@ -861,6 +871,12 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.stackedImbalance !== undefined) {
       this.stackedImbalanceVisible = patch.stackedImbalance;
+    }
+    if (patch.imbalanceRatio !== undefined) {
+      this.imbalanceRatio = resolveImbalanceRatio(patch.imbalanceRatio);
+    }
+    if (patch.imbalanceMinShare !== undefined) {
+      this.imbalanceMinShare = resolveImbalanceMinShare(patch.imbalanceMinShare);
     }
     if (patch.orderbookHeatmapSettings !== undefined) {
       const heatmapKey = `${this.panelId}:${this.marketId}`;

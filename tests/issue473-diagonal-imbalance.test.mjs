@@ -3,10 +3,16 @@ import assert from "node:assert/strict";
 
 globalThis.$state = (value) => value;
 
-const { FootprintRenderer } = await import("../dist/core/render/footprintRenderer.js");
+const { FootprintRenderer, computeBarImbalances } = await import("../dist/core/render/footprintRenderer.js");
 const { FootprintSeries } = await import("../dist/core/model/footprint.js");
 const { View } = await import("../dist/core/engine/view.js");
-const { settings } = await import("../dist/core/settings.js");
+const {
+  DEFAULT_IMBALANCE_MIN_SHARE,
+  DEFAULT_IMBALANCE_RATIO,
+  resolveImbalanceMinShare,
+  resolveImbalanceRatio,
+  settings,
+} = await import("../dist/core/settings.js");
 const { ChartWorkerPanelRuntime } = await import("../dist/features/chart/worker/chartWorkerRuntime.js");
 const { WorkerChartHostBridge } = await import("../dist/features/chart/worker/workerRuntimeAdapter.js");
 
@@ -190,8 +196,78 @@ function makeRecordedCanvas(width, height, fillRects) {
 }
 
 test("#473: default imbalanceRatio is 3 and default imbalanceMinShare is 0.05", () => {
+  assert.equal(DEFAULT_IMBALANCE_RATIO, 3);
+  assert.equal(DEFAULT_IMBALANCE_MIN_SHARE, 0.05);
   assert.equal(settings.imbalanceRatio, 3);
   assert.equal(settings.imbalanceMinShare, 0.05);
+
+  assert.equal(resolveImbalanceRatio(2), 2);
+  assert.equal(resolveImbalanceRatio(3), 3);
+  assert.equal(resolveImbalanceRatio(4), 4);
+  assert.equal(resolveImbalanceRatio(5), 3);
+  assert.equal(resolveImbalanceRatio("2"), 3);
+  assert.equal(resolveImbalanceRatio(undefined), 3);
+
+  assert.equal(resolveImbalanceMinShare(0), 0);
+  assert.equal(resolveImbalanceMinShare(1), 1);
+  assert.equal(resolveImbalanceMinShare(0.05), 0.05);
+  assert.equal(resolveImbalanceMinShare(-0.2), 0);
+  assert.equal(resolveImbalanceMinShare(1.5), 1);
+  assert.equal(resolveImbalanceMinShare(Number.NaN), 0.05);
+  assert.equal(resolveImbalanceMinShare(Number.POSITIVE_INFINITY), 0.05);
+  assert.equal(resolveImbalanceMinShare("0.1"), 0.05);
+  assert.equal(resolveImbalanceMinShare(undefined), 0.05);
+});
+
+test("#473: computeBarImbalances enforces minShare on empty neighbors and exact 2/3/4 ratio boundaries", () => {
+  // Single-lot thin-edge cells with missing/zero diagonal neighbor (< 5% of bar volume):
+  // total = 98 + 1 + 1 = 100 -> 5% = 5.
+  const thinSeries = makeSeriesFromCells([
+    { priceBin: 100, buyVol: 0, sellVol: 1 },
+    { priceBin: 110, buyVol: 49, sellVol: 49 },
+    { priceBin: 120, buyVol: 1, sellVol: 0 },
+  ]);
+  const thinRes = computeBarImbalances(thinSeries.at(0), 10);
+  assert.equal(thinRes.sellImb[0], false, "1-lot bottom sell cell (< 5%) must not trigger against missing/below-threshold neighbor");
+  assert.equal(thinRes.buyImb[2], false, "1-lot top buy cell (< 5%) must not trigger against missing neighbor");
+
+  // Empty neighbor with >= 5% of bar volume:
+  // total = 90 + 5 + 5 = 100 -> 5% = 5.
+  const validEdgeSeries = makeSeriesFromCells([
+    { priceBin: 100, buyVol: 0, sellVol: 5 },
+    { priceBin: 110, buyVol: 45, sellVol: 45 },
+    { priceBin: 120, buyVol: 5, sellVol: 0 },
+  ]);
+  const validEdgeRes = computeBarImbalances(validEdgeSeries.at(0), 10);
+  assert.equal(validEdgeRes.sellImb[0], false, "cell 100 has above=110 with buyVol=45, 5 < 3*45");
+  assert.equal(validEdgeRes.buyImb[2], false, "cell 120 has below=110 with sellVol=45, 5 < 3*45");
+
+  const emptyNeighborSeries = makeSeriesFromCells([
+    { priceBin: 100, buyVol: 0, sellVol: 10 },
+    { priceBin: 120, buyVol: 90, sellVol: 0 },
+  ]);
+  const emptyNeighborRes = computeBarImbalances(emptyNeighborSeries.at(0), 10);
+  assert.equal(emptyNeighborRes.sellImb[0], true, "sell cell >= 5% with empty upper neighbor must trigger");
+  assert.equal(emptyNeighborRes.buyImb[1], true, "buy cell >= 5% with empty lower neighbor must trigger");
+
+  // Exact ratio boundary checks for both buy and sell sides (at 3x):
+  // total = 10 + 30 + 30 + 10 = 80 -> 5% = 4.
+  const exactBoundarySeries = makeSeriesFromCells([
+    { priceBin: 100, buyVol: 0, sellVol: 10 },
+    { priceBin: 110, buyVol: 30, sellVol: 30 },
+    { priceBin: 120, buyVol: 10, sellVol: 0 },
+  ]);
+  const r2 = computeBarImbalances(exactBoundarySeries.at(0), 10, 2, 0.05);
+  assert.equal(r2.buyImb[1], true);
+  assert.equal(r2.sellImb[1], true);
+
+  const r3 = computeBarImbalances(exactBoundarySeries.at(0), 10, 3, 0.05);
+  assert.equal(r3.buyImb[1], true, "30 >= 3 * 10");
+  assert.equal(r3.sellImb[1], true, "30 >= 3 * 10");
+
+  const r4 = computeBarImbalances(exactBoundarySeries.at(0), 10, 4, 0.05);
+  assert.equal(r4.buyImb[1], false, "30 < 4 * 10");
+  assert.equal(r4.sellImb[1], false, "30 < 4 * 10");
 });
 
 test("#473: thin-edge 3-cell stack (< 5% of bar volume) is suppressed while genuine 3-cell stack (>= 5%) is drawn", () => {

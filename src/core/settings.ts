@@ -15,11 +15,25 @@ export type TpoProfilePeriod = "daily" | "weekly" | "monthly" | "visible";
 export type TpoBracketSize = "auto" | "5m" | "15m" | "30m" | "1h";
 export type MagnetMode = "weak" | "strong";
 export type FootprintWheelZoomMode = "horizontal" | "dual";
+export type ImbalanceRatio = 2 | 3 | 4;
 
 export const DEFAULT_FOOTPRINT_WHEEL_ZOOM_MODE: FootprintWheelZoomMode = "dual";
+export const DEFAULT_IMBALANCE_RATIO: ImbalanceRatio = 3;
+export const DEFAULT_IMBALANCE_MIN_SHARE = 0.05;
 
 export function resolveFootprintWheelZoomMode(value: unknown): FootprintWheelZoomMode {
   return value === "horizontal" ? "horizontal" : DEFAULT_FOOTPRINT_WHEEL_ZOOM_MODE;
+}
+
+export function resolveImbalanceRatio(value: unknown): ImbalanceRatio {
+  return value === 2 || value === 3 || value === 4 ? value : DEFAULT_IMBALANCE_RATIO;
+}
+
+export function resolveImbalanceMinShare(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_IMBALANCE_MIN_SHARE;
+  }
+  return Math.min(1, Math.max(0, value));
 }
 
 /**
@@ -44,6 +58,8 @@ export interface ChartViewConfig {
   cellNumbers: boolean;
   poc: boolean;
   stackedImbalance: boolean;
+  imbalanceRatio?: ImbalanceRatio;
+  imbalanceMinShare?: number;
 }
 
 export interface DisplaySettings {
@@ -80,6 +96,10 @@ export interface DisplaySettings {
   grid: boolean;
   /** Highlight stacked diagonal buy/sell imbalances in the footprint. */
   stackedImbalance: boolean;
+  /** Diagonal imbalance ratio threshold (2, 3, or 4). */
+  imbalanceRatio: ImbalanceRatio;
+  /** Minimum share of total bar volume required for a cell to trigger an imbalance (0..1). */
+  imbalanceMinShare: number;
   volumeProfile: boolean;
   profilePoc: boolean;
   profileVah: boolean;
@@ -117,6 +137,8 @@ export const settings: DisplaySettings = {
   lastPrice: true,
   grid: true,
   stackedImbalance: false,
+  imbalanceRatio: DEFAULT_IMBALANCE_RATIO,
+  imbalanceMinShare: DEFAULT_IMBALANCE_MIN_SHARE,
   volumeProfile: false,
   profilePoc: true,
   profileVah: true,
