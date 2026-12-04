@@ -11,7 +11,16 @@ import { neighbourBin } from "../priceStep.js";
 import { TimeScaleModel } from "../model/timeScale.js";
 import { drawTimeGrid } from "./gridRenderer.js";
 import type { FootprintBar, FootprintCell } from "../types.js";
-import { settings, type FootprintCellData, type ChartViewConfig } from "../settings.js";
+import {
+  DEFAULT_IMBALANCE_MIN_SHARE,
+  DEFAULT_IMBALANCE_RATIO,
+  resolveImbalanceMinShare,
+  resolveImbalanceRatio,
+  settings,
+  type ChartViewConfig,
+  type FootprintCellData,
+  type ImbalanceRatio,
+} from "../settings.js";
 import {
   buildPixelCandleBuckets,
   buildPixelCellBuckets,
@@ -51,7 +60,6 @@ const CANDLE_UP: RGBA = { r: 0.27, g: 0.86, b: 0.62, a: 1 };
 const CANDLE_DOWN: RGBA = { r: 1.0, g: 0.42, b: 0.45, a: 1 };
 const IMB_BUY: RGBA = { r: 0.25, g: 0.95, b: 0.6, a: 0.95 }; // stacked buy imbalance
 const IMB_SELL: RGBA = { r: 1.0, g: 0.3, b: 0.35, a: 0.95 }; // stacked sell imbalance
-const IMB_RATIO = 3; // diagonal buy/sell ratio to count as an imbalance
 const IMB_STACK = 3; // consecutive imbalances to highlight as "stacked"
 const DEBUG_RENDER = false;
 
@@ -83,9 +91,62 @@ interface BarHeatCache {
 interface BarImbalanceCache {
   cellRevision: number;
   step: number;
+  ratio: ImbalanceRatio;
+  minShare: number;
   cells: FootprintCell[];
   buyImb: boolean[];
   sellImb: boolean[];
+}
+
+/**
+ * Pure per-bar diagonal imbalance computation.
+ * When the opposite diagonal neighbor has non-zero volume, compares strictly via
+ * `sideVol >= ratio * oppositeVol` (scale-invariant across dense multi-level bars).
+ * When the opposite diagonal neighbor is missing or zero, guards against thin-edge
+ * noise by requiring `sideVol >= minShare * barTotalVol`.
+ */
+export function computeBarImbalances(
+  bar: FootprintBar,
+  step: number,
+  ratioInput: unknown = DEFAULT_IMBALANCE_RATIO,
+  minShareInput: unknown = DEFAULT_IMBALANCE_MIN_SHARE,
+  cellsInput?: readonly FootprintCell[],
+  buyImbOut: boolean[] = [],
+  sellImbOut: boolean[] = [],
+): {
+  cells: FootprintCell[];
+  buyImb: boolean[];
+  sellImb: boolean[];
+  ratio: ImbalanceRatio;
+  minShare: number;
+} {
+  const ratio = resolveImbalanceRatio(ratioInput);
+  const minShare = resolveImbalanceMinShare(minShareInput);
+  const cells = (cellsInput ?? getSortedFootprintBarCells(bar)) as FootprintCell[];
+
+  let barTotalVol = 0;
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    barTotalVol += c.buyVol + c.sellVol;
+  }
+  const minVol = barTotalVol * minShare;
+
+  buyImbOut.length = cells.length;
+  sellImbOut.length = cells.length;
+  for (let i = 0; i < cells.length; i++) {
+    const c = cells[i];
+    // neighbourBin (not raw +/- step) -- fractional steps miss the quantized Map key on
+    // ~20-30% of lookups with plain arithmetic, wrongly zeroing the neighbour and
+    // producing spurious/mispositioned imbalance highlighting. See its doc comment.
+    const below = bar.cells.get(neighbourBin(c.priceBin, step, -1));
+    const above = bar.cells.get(neighbourBin(c.priceBin, step, 1));
+    const belowSell = below ? below.sellVol : 0;
+    const aboveBuy = above ? above.buyVol : 0;
+    buyImbOut[i] = c.buyVol > 0 && (belowSell > 0 ? c.buyVol >= ratio * belowSell : c.buyVol >= minVol);
+    sellImbOut[i] = c.sellVol > 0 && (aboveBuy > 0 ? c.sellVol >= ratio * aboveBuy : c.sellVol >= minVol);
+  }
+
+  return { cells, buyImb: buyImbOut, sellImb: sellImbOut, ratio, minShare };
 }
 
 /** Same cellRevision invalidation contract as BarHeatCache, but for the profile
@@ -972,9 +1033,18 @@ export class FootprintRenderer {
 
   /** Compute (and cache) sorted cells + stacked imbalance flag arrays for a bar. */
   private imbalanceStats(bar: FootprintBar, step: number): BarImbalanceCache | null {
+    const cfg = this.cfg();
+    const ratio = resolveImbalanceRatio(cfg.imbalanceRatio);
+    const minShare = resolveImbalanceMinShare(cfg.imbalanceMinShare);
     const revision = bar.cellRevision ?? 0;
     const cached = this.imbalanceCache.get(bar);
-    if (cached && cached.cellRevision === revision && cached.step === step) {
+    if (
+      cached
+      && cached.cellRevision === revision
+      && cached.step === step
+      && cached.ratio === ratio
+      && cached.minShare === minShare
+    ) {
       return cached.cells.length < IMB_STACK ? null : cached;
     }
     const cells = getSortedFootprintBarCells(bar) as FootprintCell[];
@@ -983,11 +1053,15 @@ export class FootprintRenderer {
       entry = cached;
       entry.cellRevision = revision;
       entry.step = step;
+      entry.ratio = ratio;
+      entry.minShare = minShare;
       entry.cells = cells;
     } else {
       entry = {
         cellRevision: revision,
         step,
+        ratio,
+        minShare,
         cells,
         buyImb: [],
         sellImb: [],
@@ -1000,18 +1074,7 @@ export class FootprintRenderer {
       return null;
     }
 
-    entry.buyImb.length = cells.length;
-    entry.sellImb.length = cells.length;
-    for (let i = 0; i < cells.length; i++) {
-      const c = cells[i];
-      // neighbourBin (not raw +/- step) -- fractional steps miss the quantized Map key on
-      // ~20-30% of lookups with plain arithmetic, wrongly zeroing the neighbour and
-      // producing spurious/mispositioned imbalance highlighting. See its doc comment.
-      const below = bar.cells.get(neighbourBin(c.priceBin, step, -1));
-      const above = bar.cells.get(neighbourBin(c.priceBin, step, 1));
-      entry.buyImb[i] = c.buyVol >= IMB_RATIO * (below ? below.sellVol : 0) && c.buyVol > 0;
-      entry.sellImb[i] = c.sellVol >= IMB_RATIO * (above ? above.buyVol : 0) && c.sellVol > 0;
-    }
+    computeBarImbalances(bar, step, ratio, minShare, cells, entry.buyImb, entry.sellImb);
     return entry;
   }
 

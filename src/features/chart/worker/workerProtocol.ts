@@ -6,6 +6,7 @@
  */
 
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
+import type { ImbalanceRatio } from "../../../core/settings.js";
 import type { IndicatorInstance } from "../../indicators/types.js";
 
 export type WorkerPortChannel = "ingress" | "history" | "main";
@@ -92,6 +93,8 @@ export interface WorkerChartStatePatch {
   cellNumbers?: boolean;
   poc?: boolean;
   stackedImbalance?: boolean;
+  imbalanceRatio?: ImbalanceRatio;
+  imbalanceMinShare?: number;
 }
 
 export interface WorkerSurfaceDescriptor {

@@ -46,7 +46,15 @@ import { isLoadTraceEnabled } from "../../core/loadTrace.js";
 import type { IndicatorInstance, IndicatorPaneScaleMode } from "../indicators/types.js";
 import { footprintVisiblePriceRange } from "../../core/model/footprintAutoscale.js";
 import { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
-import { settings, type ChartViewConfig, type FootprintCellData, type TpoProfilePeriod, type TpoBracketSize } from "../../core/settings.js";
+import {
+  resolveImbalanceMinShare,
+  resolveImbalanceRatio,
+  settings,
+  type ChartViewConfig,
+  type FootprintCellData,
+  type TpoProfilePeriod,
+  type TpoBracketSize,
+} from "../../core/settings.js";
 import { TimeScaleModel } from "../../core/model/timeScale.js";
 import type { ChartCaptureReadiness } from "./captureReadiness.js";
 import { evaluateChartDataState, type ChartDataState } from "./chartDataState.js";
@@ -1327,6 +1335,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       cellNumbers: s.cellNumbers ?? settings.cellNumbers,
       poc: s.poc ?? settings.poc,
       stackedImbalance: s.stackedImbalance ?? settings.stackedImbalance,
+      imbalanceRatio: resolveImbalanceRatio(s.imbalanceRatio ?? settings.imbalanceRatio),
+      imbalanceMinShare: resolveImbalanceMinShare(s.imbalanceMinShare ?? settings.imbalanceMinShare),
     };
   }
 
