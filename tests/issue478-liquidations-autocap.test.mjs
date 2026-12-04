@@ -314,9 +314,13 @@ test("#478: autoCap renders legible small bars, clamps $50M spike with cut mark 
   const fullBarRects = fullScale.recorder.fillRects.filter((r) => Math.abs(r.w - 3.4) < 0.01);
   assert.ok(Math.max(...fullBarRects.filter((_, idx) => idx !== 25).map((r) => r.h)) <= 2.5, "small bars collapse when full scale override is active");
   const fullScaleAxisLabel = fullScale.recorder.fillTexts.find(
-    (entry) => entry.text === expectedSpikeText && entry.x >= view.area.left + view.area.width,
+    (entry) => entry.text === compactUsd(54_000_000) && entry.x >= view.area.left + view.area.width,
   );
-  assert.ok(fullScaleAxisLabel, "uncapped $50M label must appear on the axis gutter");
+  assert.ok(fullScaleAxisLabel, "uncapped $50M+ axis scale tick ($54.00M with 8% pad) must appear on the axis gutter");
+  const fullScaleCutLabel = fullScale.recorder.fillTexts.find(
+    (entry) => entry.text === expectedSpikeText && entry.x < view.area.left + view.area.width,
+  );
+  assert.equal(fullScaleCutLabel, undefined, "uncapped full-scale view must not draw a capped-bar label on the plot");
 
   // 3. Long liquidation spike (negative side) also clamps and draws cut mark + label
   const longPoints = makeSpikeDataset({ spikeIndex: 10, spikeShort: 0, spikeLong: 50_000_000 });
