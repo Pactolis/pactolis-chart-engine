@@ -26,6 +26,7 @@ import {
 } from "../historyWindowPolicy.js";
 import { chartDataSource } from "../chartDataSource.js";
 import { abortableDelay } from "../abortableDelay.js";
+import { anySignal, cleanupAbortSignal, timeoutSignal } from "../../../core/abortSignal.js";
 import { decimalTradeId } from "./recentCoverageRepair.js";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -446,7 +447,22 @@ export class HistoryLoadCoordinator {
     const bootstrapFrom = this.explicitHistoryReconcile?.generation === generation
       ? this.explicitHistoryReconcile.bootstrapFrom
       : bucketStart(Date.now(), intervalMs);
-    const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
+    const signal = opts.signal ? anySignal([opts.signal, controller.signal]) : controller.signal;
+    try {
+      await this._loadHistoryWithSignal(opts, generation, market, intervalMs, bootstrapFrom, signal);
+    } finally {
+      cleanupAbortSignal(signal);
+    }
+  }
+
+  private async _loadHistoryWithSignal(
+    opts: LoadHistoryOpts,
+    generation: number,
+    market: string,
+    intervalMs: number,
+    bootstrapFrom: number,
+    signal: AbortSignal,
+  ): Promise<void> {
     const rebuild = opts.rebuildKlines ?? false;
     const traceId = createLoadTrace(market, intervalMs);
     this.activeHistoryTraceId = traceId;
@@ -770,12 +786,14 @@ export class HistoryLoadCoordinator {
     const run = async (): Promise<void> => {
       const to = Date.now();
       const from = to - intervalMs * 2;
+      const timeoutSig = timeoutSignal(LIVE_OHLC_REQUEST_TIMEOUT_MS);
+      const requestSignal = anySignal([controller.signal, timeoutSig]);
       try {
         const bars = await chartDataSource().fetchSharedLiveOhlc({
           markets: [market], from, to, interval: intervalMs,
           priceStep: this.series.config.priceStep, reference: market,
           rebuild: true, includeFootprint: false, purpose: "maintenance",
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(LIVE_OHLC_REQUEST_TIMEOUT_MS)]),
+          signal: requestSignal,
         });
         if (this.host.isDisposed() || controller.signal.aborted || generation !== this.host.getGeneration()) return;
         const previous = snapshotFromSeries(this.series);
@@ -790,6 +808,9 @@ export class HistoryLoadCoordinator {
         this.host.emitUpdate("history-patched", "history", previous);
       } catch {
         // Best effort.
+      } finally {
+        cleanupAbortSignal(requestSignal);
+        cleanupAbortSignal(timeoutSig);
       }
     };
     const promise = run().finally(() => {
