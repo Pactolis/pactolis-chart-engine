@@ -175,6 +175,10 @@
       "types": "./dist/core/loadTrace.d.ts",
       "default": "./dist/core/loadTrace.js"
     },
+    "./core/model/aggregateFootprintBars": {
+      "types": "./dist/core/model/aggregateFootprintBars.d.ts",
+      "default": "./dist/core/model/aggregateFootprintBars.js"
+    },
     "./core/model/footprint": {
       "types": "./dist/core/model/footprint.d.ts",
       "default": "./dist/core/model/footprint.js"

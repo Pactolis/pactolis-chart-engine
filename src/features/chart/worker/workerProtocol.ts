@@ -67,6 +67,8 @@ export interface WorkerHistoryBar {
 }
 
 export interface WorkerChartStatePatch {
+  timeframe?: string;
+  intervalMs?: number;
   chartType?: "footprint" | "footprintProfile" | "candlestick" | "tpo";
   cellData?:
     | "bidask"

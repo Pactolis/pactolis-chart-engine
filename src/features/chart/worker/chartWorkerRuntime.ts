@@ -15,6 +15,9 @@ import { getGpuDiagnostics, type GpuDiagnosticsSnapshot } from "../../../core/gp
 import { readGpuSettings, type GpuBackendPreference } from "../../../core/gpu/gpuSettings.js";
 import { createGpuSurfaceAsync } from "../../../core/gpu/selectBackend.js";
 import { FootprintSeries } from "../../../core/model/footprint.js";
+import { dedupeAndAggregateFootprintBars } from "../../../core/model/aggregateFootprintBars.js";
+import { bucketStart } from "../../../core/time.js";
+import { resolveTimeframeSpec, timeframeLabelForInterval } from "../../../core/timeframes.js";
 import {
   DEFAULT_ORDERBOOK_HEATMAP_SETTINGS,
   isOrderbookHeatmapMarket,
@@ -174,7 +177,7 @@ function toFootprintBar(bar: WorkerHistoryBar, intervalMs: number): FootprintBar
     }
   }
   return {
-    startTime: Math.floor(bar.time / safeInterval) * safeInterval,
+    startTime: bucketStart(bar.time, safeInterval),
     open: bar.open,
     high: bar.high,
     low: bar.low,
@@ -197,7 +200,7 @@ function packedBufferToFootprintBars(buffer: ArrayBuffer, intervalMs: number): F
   for (let i = 0; i < count; i++) {
     const base = i * PACKED_BAR_STRIDE;
     bars[i] = {
-      startTime: Math.floor(view[base]! / safeInterval) * safeInterval,
+      startTime: bucketStart(view[base]!, safeInterval),
       open: view[base + 1]!,
       high: view[base + 2]!,
       low: view[base + 3]!,
@@ -226,7 +229,7 @@ function packedSchema2ToFootprintBars(
   for (let i = 0; i < barCount; i++) {
     const base = i * HISTORY_PACKED_V2_BAR_STRIDE;
     bars[i] = {
-      startTime: Math.floor(barsView[base]! / safeInterval) * safeInterval,
+      startTime: bucketStart(barsView[base]!, safeInterval),
       open: barsView[base + 1]!,
       high: barsView[base + 2]!,
       low: barsView[base + 3]!,
@@ -369,7 +372,9 @@ export class ChartWorkerPanelRuntime {
   constructor(options: ChartWorkerPanelOptions) {
     this.panelId = options.panelId;
     this.marketId = options.marketId;
-    this.timeframe = options.timeframe ?? "1m";
+    const resolvedSpec = options.timeframe !== undefined ? resolveTimeframeSpec(options.timeframe) : null;
+    const resolvedIntervalMs = options.intervalMs ?? resolvedSpec?.ms ?? 60_000;
+    this.timeframe = options.timeframe ?? timeframeLabelForInterval(resolvedIntervalMs);
     this.requestedBackend = options.backendPreference ?? "auto";
     this.createScratchCanvas = options.createScratchCanvas;
     this.getWebGl2Context = options.getWebGl2Context;
@@ -378,7 +383,7 @@ export class ChartWorkerPanelRuntime {
 
     this.view = new View();
     this.series = new FootprintSeries({
-      intervalMs: options.intervalMs ?? 60_000,
+      intervalMs: resolvedIntervalMs,
       priceStep: options.priceStep ?? 1,
       pricePrecision: options.pricePrecision ?? 2,
       referenceMarket: options.marketId,
@@ -844,6 +849,23 @@ export class ChartWorkerPanelRuntime {
 
   private async handleStateUpdate(patch: WorkerChartStatePatch): Promise<void> {
     if (this.disposed) return;
+    if (patch.timeframe !== undefined || patch.intervalMs !== undefined) {
+      const nextSpec = patch.timeframe !== undefined
+        ? resolveTimeframeSpec(patch.timeframe)
+        : patch.intervalMs !== undefined
+          ? resolveTimeframeSpec(patch.intervalMs)
+          : null;
+      const nextIntervalMs = patch.intervalMs ?? nextSpec?.ms;
+      if (patch.timeframe !== undefined) {
+        this.timeframe = nextSpec?.label ?? patch.timeframe;
+      } else if (nextIntervalMs !== undefined) {
+        this.timeframe = timeframeLabelForInterval(nextIntervalMs);
+      }
+      if (nextIntervalMs !== undefined && nextIntervalMs > 0 && nextIntervalMs !== this.series.config.intervalMs) {
+        this.series.setInterval(nextIntervalMs);
+        this.hasInitialFit = false;
+      }
+    }
     if (patch.chartType !== undefined) {
       this.chartType = patch.chartType;
     }
@@ -1253,15 +1275,22 @@ export class ChartWorkerPanelRuntime {
       }
 
       const intervalMs = this.series.config.intervalMs;
+      const payloadSpec = payload.timeframe ? resolveTimeframeSpec(payload.timeframe) : null;
+      const sourceIntervalMs = payloadSpec?.ms ?? intervalMs;
+      const needsAggregation = sourceIntervalMs > 0 && sourceIntervalMs < intervalMs;
+      const parseIntervalMs = needsAggregation ? sourceIntervalMs : intervalMs;
       let batch: FootprintBar[];
       if (payload.packed && payload.packed.schema === 2) {
-        batch = packedSchema2ToFootprintBars(payload.packed.bars, payload.packed.cells, intervalMs);
+        batch = packedSchema2ToFootprintBars(payload.packed.bars, payload.packed.cells, parseIntervalMs);
       } else if (payload.bars instanceof ArrayBuffer) {
-        batch = packedBufferToFootprintBars(payload.bars, intervalMs);
+        batch = packedBufferToFootprintBars(payload.bars, parseIntervalMs);
       } else if (Array.isArray(payload.bars)) {
-        batch = payload.bars.map((bar) => toFootprintBar(bar, intervalMs));
+        batch = payload.bars.map((bar) => toFootprintBar(bar, parseIntervalMs));
       } else {
         batch = [];
+      }
+      if (needsAggregation && batch.length > 0) {
+        batch = dedupeAndAggregateFootprintBars(batch, intervalMs);
       }
 
       if (batch.length > 0) {
