@@ -764,7 +764,9 @@ export class LiveTradeRepairController {
     const intervalMs = this.host.getIntervalMs();
     const baseSpec = selectBaseTimeframe(intervalMs);
     const fetchIntervalMs = baseSpec?.baseMs ?? intervalMs;
-    const isAggregated = (baseSpec?.factor ?? 1) > 1;
+    const useServiceHistory = typeof this.host.services.fetchHistory === "function";
+    const repairQueryIntervalMs = useServiceHistory ? intervalMs : fetchIntervalMs;
+    const isAggregated = !useServiceHistory && (baseSpec?.factor ?? 1) > 1;
     const market = this.host.getMarket();
     const from = this.pendingRepairFrom ?? bucketStart(Math.min(cursor, cutoff) - 1, intervalMs);
     const toExclusive = bucketEnd(cutoff, intervalMs);
@@ -797,7 +799,7 @@ export class LiveTradeRepairController {
         stickyDegraded = true;
         sourceUnavailable ||= meta.footprint?.available === false;
         degradedSnapshotUnusable ||= !sourceUnavailable && repairSnapshotReason(
-          meta, market, from, repairTo, fetchIntervalMs, this.host.series.config.priceStep, this.lastAcceptedWatermark,
+          meta, market, from, repairTo, repairQueryIntervalMs, this.host.series.config.priceStep, this.lastAcceptedWatermark,
         )?.state === "pending";
       }
     };
@@ -809,12 +811,12 @@ export class LiveTradeRepairController {
       ? Promise.resolve<FootprintBar[]>([])
       : this.host.services.fetchHistory
       ? this.host.services.fetchHistory({
-          markets: [market], from, to: repairTo, interval: fetchIntervalMs,
+          markets: [market], from, to: repairTo, interval: repairQueryIntervalMs,
           priceStep: this.host.series.config.priceStep, reference: market,
           signal: controller.signal, consumeBatchRecords: 8, onMeta,
         } satisfies HistoryQuery)
       : chartDataSource().fetchRepairHistory({
-          market, from, to: repairTo, interval: fetchIntervalMs,
+          market, from, to: repairTo, interval: repairQueryIntervalMs,
           priceStep: this.host.series.config.priceStep, signal: controller.signal, onMeta,
         });
 
@@ -855,7 +857,7 @@ export class LiveTradeRepairController {
         throw { state: "error", detail: "Trade-id repair snapshot degraded" } satisfies RepairRejection;
       }
       const reason = repairSnapshotReason(
-        latestMeta, market, from, repairTo, fetchIntervalMs, this.host.series.config.priceStep, this.lastAcceptedWatermark,
+        latestMeta, market, from, repairTo, repairQueryIntervalMs, this.host.series.config.priceStep, this.lastAcceptedWatermark,
       );
       if (reason) {
         const coverageInstrument = latestMeta?.footprintCoverage?.instrument;

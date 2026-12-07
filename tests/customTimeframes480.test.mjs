@@ -507,7 +507,7 @@ test("CE#480 live trades bucket directly at custom intervalMs (45m and 2d)", () 
     });
     svc._emit("BINANCE_FUTURES:btcusdt", {
       time: baseBucket + intervalMs - 1_000,
-      price: 105,
+      price: 100.2,
       qty: 3,
       isBuy: false,
       market: "BINANCE_FUTURES:btcusdt",
@@ -518,7 +518,7 @@ test("CE#480 live trades bucket directly at custom intervalMs (45m and 2d)", () 
     assert.ok(bar);
     assert.equal(bar.startTime, baseBucket);
     assert.equal(bar.open, 100);
-    assert.equal(bar.close, 105);
+    assert.equal(bar.close, 100.2);
     assert.equal(bar.volume, 5);
     assert.equal(bar.delta, -1);
     pipeline.dispose();

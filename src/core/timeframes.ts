@@ -202,28 +202,28 @@ export function parseTimeframeInputResult(raw: string): TimeframeParseResult {
 
   if (unit === "w") {
     const ms = value * WEEK;
-    const spec = selectBaseTimeframe(ms);
-    if (!spec) {
+    const listed = TIMEFRAMES.find((tf) => tf.ms === ms && tf.label.endsWith("w"));
+    if (!listed) {
       return {
         ok: false,
         code: "UNSUPPORTED_WEEK_MULTIPLE",
         message: `Unsupported week timeframe "${trimmed}". Only 1w and 2w are supported.`,
       };
     }
-    return { ok: true, label: spec.label, ms: spec.ms, spec };
+    return { ok: true, label: listed.label, ms: listed.ms, spec: selectBaseTimeframe(listed.ms)! };
   }
 
   if (unit === "M") {
     const ms = value * MONTH;
-    const spec = selectBaseTimeframe(ms);
-    if (!spec) {
+    const listed = TIMEFRAMES.find((tf) => tf.ms === ms && tf.label.endsWith("M"));
+    if (!listed) {
       return {
         ok: false,
         code: "UNSUPPORTED_MONTH_MULTIPLE",
         message: `Unsupported month timeframe "${trimmed}". Supported month timeframes are 1M, 2M, 3M, 6M, and 12M.`,
       };
     }
-    return { ok: true, label: spec.label, ms: spec.ms, spec };
+    return { ok: true, label: listed.label, ms: listed.ms, spec: selectBaseTimeframe(listed.ms)! };
   }
 
   if (unit === "d") {
