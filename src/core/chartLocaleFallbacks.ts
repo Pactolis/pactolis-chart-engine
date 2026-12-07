@@ -117,6 +117,10 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Aralık Sonu (Sağ)",
     en: "Range End (Right)",
   },
+  "draw.position.ladderInvalid": {
+    tr: "Merdiven geçersiz",
+    en: "Invalid ladder",
+  },
   "indicator.liquidationProfile.badge": {
     tr: "Hyperliquid · snapshot {minutes} dk önce · tahmini",
     en: "Hyperliquid · snapshot {minutes} min ago · estimated",

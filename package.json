@@ -55,6 +55,10 @@
       "types": "./dist/core/analysis/periods.d.ts",
       "default": "./dist/core/analysis/periods.js"
     },
+    "./core/analysis/positionLadder": {
+      "types": "./dist/core/analysis/positionLadder.d.ts",
+      "default": "./dist/core/analysis/positionLadder.js"
+    },
     "./core/analysis/previousWeekStrategy": {
       "types": "./dist/core/analysis/previousWeekStrategy.d.ts",
       "default": "./dist/core/analysis/previousWeekStrategy.js"
