@@ -6,7 +6,7 @@ import {
   positionRiskMetrics,
 } from "../dist/features/drawings/drawingManager.js";
 import {
-  constrainDrawingPoint,
+  constrainPointEdit,
   normalizeDrawing,
 } from "../dist/features/drawings/drawingPrimitives.js";
 import { drawingHitTest } from "../dist/features/drawings/drawingHitTest.js";
@@ -472,7 +472,7 @@ test("legacy position drawings without ladder remain 100% identical in normaliza
     { view, time: timeCtx, positionRisk: DEFAULT_POSITION_RISK_SETTINGS, touch: false },
   );
   assert.equal(insideHit, true);
-  const constrained = constrainDrawingPoint(stored, 1, { time: 999_999, price: 60_000 });
+  const constrained = constrainPointEdit(stored, 1, { time: 999_999, price: 60_000 });
   assert.equal(constrained.price, 50_000);
   assert.equal(constrained.time, stored.points[1].time);
 });
