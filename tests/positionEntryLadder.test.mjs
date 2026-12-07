@@ -536,8 +536,8 @@ test("renderPositionTool draws ladder rungs, USD/qty labels by zoom, avg entry l
 test("analysisSnapshot and ChartWorkerPanelRuntime maintain parity for position entry ladder", async () => {
   const series = new FootprintSeries({ intervalMs: 10_000, priceStep: 1 });
   series.loadBars([
-    { time: 100_000, open: 49_000, high: 51_000, low: 48_000, close: 50_000, volume: 10, delta: 2, count: 5, cells: new Map() },
-    { time: 200_000, open: 50_000, high: 52_000, low: 47_000, close: 48_000, volume: 12, delta: -1, count: 6, cells: new Map() },
+    { startTime: 100_000, open: 49_000, high: 51_000, low: 48_000, close: 50_000, volume: 10, delta: 2, count: 5, cells: new Map(), hasRef: true },
+    { startTime: 200_000, open: 50_000, high: 52_000, low: 47_000, close: 48_000, volume: 12, delta: -1, count: 6, cells: new Map(), hasRef: true },
   ]);
 
   const ladderDrawing = makeLongDrawing({
@@ -642,7 +642,7 @@ test("analysisSnapshot and ChartWorkerPanelRuntime maintain parity for position 
   const bars = Array.from({ length: 12 }, (_, idx) => ({
     time: 100_000 + idx * 10_000,
     open: 49_000,
-    high: 52_000,
+    high: 72_000,
     low: 37_000,
     close: 48_000,
     volume: 10,
@@ -661,17 +661,8 @@ test("analysisSnapshot and ChartWorkerPanelRuntime maintain parity for position 
     drawings: [ladderDrawing],
     positionRiskSettings: DEFAULT_POSITION_RISK_SETTINGS,
   });
-  mainPorts.portA.postMessage({
-    channel: "main",
-    kind: "main:viewport",
-    panelId: "worker-ladder-1",
-    marketId: MARKET,
-    generation: 0,
-    seq: 99,
-    revision: 99,
-    payload: { priceTop: 72_000, pricePerPx: 60 },
-  });
   await new Promise((r) => setTimeout(r, 40));
+  annotationRec.texts.length = 0;
   runtime.renderNow();
 
   const workerUsdLabels = annotationRec.texts.filter((item) => item.text.includes("100 USD"));

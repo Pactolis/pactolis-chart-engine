@@ -11,6 +11,7 @@ import {
   drawingLabelPillBorder,
 } from "../../core/ui/seriesPalette.js";
 import { isSeriesDependentDrawingType } from "../../core/drawingTypes.js";
+import { calculatePositionEntryLadder, normalizePositionEntryLadder } from "../../core/analysis/positionLadder.js";
 import type {
   Drawing,
   DrawingContext,
@@ -64,7 +65,7 @@ export const DRAWING_STYLE_PRESET_KEYS = [
   "vahDevelopingColor", "vahDevelopingWidth", "vahDevelopingStyle",
   "valStaticColor", "valStaticWidth", "valStaticStyle",
   "valDevelopingColor", "valDevelopingWidth", "valDevelopingStyle",
-  "riskPercent", "entryOrderType", "stopOrderType", "targetOrderType", "fibLevels",
+  "riskPercent", "entryOrderType", "stopOrderType", "targetOrderType", "ladder", "fibLevels",
   "fibLabelFormat", "fibLabelSide", "fibReverse", "fibFillBands",
 ] as const satisfies readonly (keyof DrawingStylePreset)[];
 
@@ -127,6 +128,9 @@ function normalizeDrawingStylePreset(type: DrawingType, preset: DrawingStylePres
   if (preset.entryOrderType === "market" || preset.entryOrderType === "limit") next.entryOrderType = preset.entryOrderType;
   if (preset.stopOrderType === "market" || preset.stopOrderType === "limit") next.stopOrderType = preset.stopOrderType;
   if (preset.targetOrderType === "market" || preset.targetOrderType === "limit") next.targetOrderType = preset.targetOrderType;
+  if (isPositionTool(type) && preset.ladder !== undefined) {
+    next.ladder = normalizePositionEntryLadder(preset.ladder);
+  }
   if (isFibonacciTool(type)) {
     if (preset.fibLevels !== undefined) next.fibLevels = normalizeFibonacciLevels(preset.fibLevels);
     if (preset.fibLabelFormat !== undefined) next.fibLabelFormat = normalizeFibonacciLabelFormat(preset.fibLabelFormat);
@@ -229,6 +233,9 @@ export function duplicateDrawing(drawing: Drawing, drawings: readonly Drawing[],
     const label = safeDrawingTypeLabel(copy.type);
     const sameCount = drawings.filter((item) => item.type === copy.type).length;
     copy.text = `${label} ${sameCount + 1}`;
+  }
+  if (copy.ladder) {
+    copy.ladder = { ...copy.ladder, rangeEnd: copy.ladder.rangeEnd + priceOffset };
   }
   return copy;
 }
@@ -1431,6 +1438,75 @@ function renderPositionTool(
   drawLine(ctx, left, targetY, right, targetY);
   ctx.strokeRect(left, Math.min(stopY, targetY), width, Math.abs(targetY - stopY));
   ctx.restore();
+
+  if (levels.ladder) {
+    if (!levels.ladder.valid) {
+      drawCenteredLabel(ctx, levels.ladder.errorMessage, riskColor, left + width / 2, Math.min(stopY, targetY) - 8);
+      if (drawing.showPriceLabel !== false) {
+        onLineObject?.(levels.entry, `${displayName} Entry`, drawing.color);
+        onLineObject?.(levels.stop, `${displayName} Stop`, riskColor);
+        onLineObject?.(levels.target, `${displayName} Target`, profitColor);
+      }
+      return;
+    }
+
+    const orders = levels.ladder.orders;
+    const rungGapPx = orders.length >= 2
+      ? Math.abs(view.yOfPrice(orders[1].price) - view.yOfPrice(orders[0].price))
+      : 0;
+    const includeQty = rungGapPx >= 20;
+    let lastLabelY = Number.NEGATIVE_INFINITY;
+
+    ctx.save();
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.textAlign = "left";
+    for (const order of orders) {
+      const y = view.yOfPrice(order.price);
+      ctx.strokeStyle = drawing.color;
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = 0.65;
+      ctx.setLineDash([3, 3]);
+      drawLine(ctx, left, y, right, y);
+
+      if (rungGapPx >= 10 || Math.abs(y - lastLabelY) >= 12) {
+        const usdText = formatLadderUsd(order.usd);
+        const rungText = includeQty ? `${usdText} (${formatQuantity(order.qty)})` : usdText;
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = drawingLabelTextColor;
+        ctx.fillText(rungText, left + 6, y - 3);
+        lastLabelY = y;
+      }
+    }
+
+    const avgY = view.yOfPrice(levels.ladder.avgEntry);
+    ctx.strokeStyle = uiColor.warn;
+    ctx.lineWidth = Math.max(2, drawing.lineWidth);
+    ctx.globalAlpha = 0.95;
+    ctx.setLineDash([6, 4]);
+    drawLine(ctx, left, avgY, right, avgY);
+    ctx.fillStyle = uiColor.warn;
+    ctx.textAlign = "right";
+    ctx.fillText(`Avg ${formatLadderPrice(levels.ladder.avgEntry)}`, right - 6, avgY - 4);
+    ctx.restore();
+
+    if (drawing.showLabel !== false) {
+      drawCenteredLabel(
+        ctx,
+        `${displayName} · ${levels.netRiskReward.toFixed(2)}R · Avg ${formatLadderPrice(levels.ladder.avgEntry)} · Total ${formatLadderUsd(levels.notional)} · Qty ${formatQuantity(levels.positionSize)} · Risk ${formatMoney(levels.netRisk)} · Reward ${formatMoney(levels.netReward)}`,
+        drawing.color,
+        left + width / 2,
+        Math.min(stopY, targetY) - 8,
+      );
+    }
+    if (drawing.showPriceLabel !== false) {
+      onLineObject?.(levels.entry, `${displayName} Entry`, drawing.color);
+      onLineObject?.(levels.ladder.avgEntry, `${displayName} Avg`, uiColor.warn);
+      onLineObject?.(levels.stop, `${displayName} Stop`, riskColor);
+      onLineObject?.(levels.target, `${displayName} Target`, profitColor);
+    }
+    return;
+  }
+
   if (drawing.showLabel !== false) {
     drawCenteredLabel(ctx, `${displayName} · ${levels.netRiskReward.toFixed(2)}R · Size ${formatQuantity(levels.positionSize)} · Risk ${formatMoney(levels.netRisk)} · Reward ${formatMoney(levels.netReward)}`, drawing.color, left + width / 2, Math.min(stopY, targetY) - 8);
   }
@@ -1530,6 +1606,19 @@ function formatQuantity(value: number): string {
   return value.toFixed(6);
 }
 
+function formatLadderUsd(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0 USD";
+  return Math.abs(value - Math.round(value)) < 1e-6 ? `${Math.round(value)} USD` : `${value.toFixed(2)} USD`;
+}
+
+function formatLadderPrice(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  const abs = Math.abs(value);
+  if (abs >= 100) return value.toFixed(2);
+  if (abs >= 1) return value.toFixed(4);
+  return value.toFixed(6);
+}
+
 function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "0s";
   const day = 86_400_000;
@@ -1572,6 +1661,39 @@ export function positionRiskMetrics(drawing: Drawing, settings: PositionRiskSett
   const stopFeeRate = feeRateFor(stopOrderType, makerFeeRate, takerFeeRate);
   const targetFeeRate = feeRateFor(targetOrderType, makerFeeRate, takerFeeRate);
   const riskBudget = accountBalance * riskPercent / 100;
+  if (drawing.ladder !== undefined) {
+    const ladder = calculatePositionEntryLadder(drawing, normalizedSettings);
+    if (!ladder.valid) {
+      return {
+        entry, stop, target, risk: 0, reward: 0, riskReward: 0, accountBalance, riskPercent, riskBudget,
+        makerFeeRate, takerFeeRate, entryOrderType, stopOrderType, targetOrderType,
+        entryFeeRate, stopFeeRate, targetFeeRate, riskPerUnitGross: 0, riskPerUnitWithFees: 0,
+        rewardPerUnitGross: 0, rewardPerUnitNet: 0, positionSize: 0, notional: 0, entryFee: 0, stopFee: 0, targetFee: 0,
+        netRisk: 0, netReward: 0, netRiskReward: 0, ladder,
+      };
+    }
+    const ladderRisk = Math.abs(ladder.avgEntry - stop);
+    const ladderReward = Math.abs(target - ladder.avgEntry);
+    const totalQty = ladder.totalQty;
+    return {
+      entry, stop, target, risk: ladderRisk, reward: ladderReward, riskReward: ladder.riskReward, accountBalance, riskPercent, riskBudget,
+      makerFeeRate, takerFeeRate, entryOrderType, stopOrderType, targetOrderType,
+      entryFeeRate, stopFeeRate, targetFeeRate,
+      riskPerUnitGross: ladderRisk,
+      riskPerUnitWithFees: totalQty > 0 ? ladder.totalStopLoss / totalQty : 0,
+      rewardPerUnitGross: ladderReward,
+      rewardPerUnitNet: totalQty > 0 ? ladder.netReward / totalQty : 0,
+      positionSize: totalQty,
+      notional: ladder.totalUsd,
+      entryFee: ladder.totalEntryFee,
+      stopFee: ladder.totalStopFee,
+      targetFee: ladder.totalTargetFee,
+      netRisk: ladder.totalStopLoss,
+      netReward: ladder.netReward,
+      netRiskReward: ladder.netRiskReward,
+      ladder,
+    };
+  }
   const riskPerUnitGross = risk;
   const riskPerUnitWithFees = riskPerUnitGross + entry * entryFeeRate + stop * stopFeeRate;
   const positionSize = riskPerUnitWithFees > 0 ? riskBudget / riskPerUnitWithFees : 0;
@@ -1602,6 +1724,11 @@ function normalizePositionRiskConfigInPlace(drawing: Drawing): void {
   drawing.entryOrderType = normalizeOrderKind(drawing.entryOrderType, "limit");
   drawing.stopOrderType = normalizeOrderKind(drawing.stopOrderType, "market");
   drawing.targetOrderType = normalizeOrderKind(drawing.targetOrderType, "limit");
+  if (drawing.ladder !== undefined) {
+    drawing.ladder = normalizePositionEntryLadder(drawing.ladder);
+  } else if ("ladder" in drawing) {
+    delete drawing.ladder;
+  }
 }
 
 export function normalizePositionRiskSettings(settings: Partial<PositionRiskSettings> | undefined): PositionRiskSettings {

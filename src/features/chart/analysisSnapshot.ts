@@ -1,4 +1,5 @@
 import { calculateAnchoredVwap } from "../../core/analysis/anchoredVwap.js";
+import { calculatePositionEntryLadder } from "../../core/analysis/positionLadder.js";
 import { calculateOrderFlowRangeProfile } from "../../core/analysis/rangeProfile.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { AnalysisContext } from "../../core/analysisContext.js";
@@ -170,13 +171,45 @@ function drawingSnapshot(drawing: Drawing, series: FootprintSeries): AnalysisDra
   }
   if (TREND_TYPES.has(drawing.type) && points.length >= 2) return { ...base, numericallySupported: true };
   if ((drawing.type === "long-position" || drawing.type === "short-position") && points.length >= 2) {
-    return {
+    const positionBase: AnalysisDrawingSnapshot = {
       ...base,
       numericallySupported: true,
       entry: points[0].price,
       stop: points[1].price,
       ...(points[2] ? { target: points[2].price } : {}),
     };
+    if (drawing.ladder !== undefined) {
+      const ladderResult = calculatePositionEntryLadder(drawing);
+      if (ladderResult.valid) {
+        return {
+          ...positionBase,
+          summary: {
+            ladderValid: true,
+            ladderCount: ladderResult.count,
+            ladderSizeMode: ladderResult.sizeMode,
+            ladderSizeBasis: ladderResult.sizeBasis,
+            ladderRangeEnd: ladderResult.rangeEnd,
+            ladderAvgEntry: ladderResult.avgEntry,
+            ladderTotalUsd: ladderResult.totalUsd,
+            ladderTotalQty: ladderResult.totalQty,
+            ladderTotalStopLoss: ladderResult.totalStopLoss,
+            ladderNetReward: ladderResult.netReward,
+            ladderRiskReward: ladderResult.riskReward,
+            ladderNetRiskReward: ladderResult.netRiskReward,
+          },
+        };
+      }
+      return {
+        ...positionBase,
+        status: "error",
+        warnings: [ladderResult.errorMessage],
+        summary: {
+          ladderValid: false,
+          ladderErrorCode: ladderResult.errorCode,
+        },
+      };
+    }
+    return positionBase;
   }
   if ((drawing.type === "fibonacci-retracement" && points.length >= 2)
     || (drawing.type === "fibonacci-extension" && points.length >= 3)) {

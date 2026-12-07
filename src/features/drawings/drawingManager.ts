@@ -19,9 +19,28 @@ export type {
   FibonacciLabelFormat,
   FibonacciLabelSide,
   FibonacciLevel,
+  PositionEntryLadder,
+  PositionLadderSizeBasis,
+  PositionLadderSizeMode,
   PositionOrderKind,
   PositionRiskSettings,
 } from "../../core/drawingTypes.js";
+
+export type {
+  FormatLadderOrdersOptions,
+  PositionLadderCumulativeFill,
+  PositionLadderErrorCode,
+  PositionLadderInvalidResult,
+  PositionLadderOrder,
+  PositionLadderResult,
+  PositionLadderValidResult,
+} from "../../core/analysis/positionLadder.js";
+
+export {
+  calculatePositionEntryLadder,
+  formatLadderOrders,
+  normalizePositionEntryLadder,
+} from "../../core/analysis/positionLadder.js";
 
 export {
   DEFAULT_DRAWING_TEMPLATE_STATE,

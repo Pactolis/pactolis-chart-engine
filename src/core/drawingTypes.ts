@@ -1,4 +1,5 @@
 import type { ProfileMetric, ProfileSide } from "./analysis/orderFlowProfile.js";
+import type { PositionLadderResult } from "./analysis/positionLadder.js";
 import type { OiDeltaDisplay, OiProfileVenue, OrderFlowProfilePlacement, ProfileLevelDisplay, ProfileLineStyle } from "./orderFlowProfileSettings.js";
 
 export type DrawingType =
@@ -18,6 +19,19 @@ export interface DrawingPoint {
 }
 
 export type PositionOrderKind = "market" | "limit";
+
+export type PositionLadderSizeMode = "fixed" | "step" | "multiplier";
+export type PositionLadderSizeBasis = "amount" | "risk";
+
+export interface PositionEntryLadder {
+  count: number;
+  rangeEnd: number;
+  sizeMode: PositionLadderSizeMode;
+  firstOrderUsd: number;
+  stepUsd: number;
+  multiplier: number;
+  sizeBasis: PositionLadderSizeBasis;
+}
 
 export interface PositionRiskSettings {
   accountBalance: number;
@@ -88,6 +102,7 @@ export type DrawingStylePreset = Partial<Pick<
   | "entryOrderType"
   | "stopOrderType"
   | "targetOrderType"
+  | "ladder"
   | "fibLevels"
   | "fibLabelFormat"
   | "fibLabelSide"
@@ -138,6 +153,7 @@ export interface PositionRiskMetrics {
   netRisk: number;
   netReward: number;
   netRiskReward: number;
+  ladder?: PositionLadderResult;
 }
 
 export interface Drawing {
@@ -198,6 +214,7 @@ export interface Drawing {
   entryOrderType?: PositionOrderKind;
   stopOrderType?: PositionOrderKind;
   targetOrderType?: PositionOrderKind;
+  ladder?: PositionEntryLadder;
   fibLevels?: FibonacciLevel[];
   fibLabelFormat?: FibonacciLabelFormat;
   fibLabelSide?: FibonacciLabelSide;
