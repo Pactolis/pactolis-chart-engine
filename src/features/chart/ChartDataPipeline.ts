@@ -2,7 +2,7 @@
 import { FootprintSeries } from "../../core/model/footprint.js";
 import type { AggTrade, FootprintBar } from "../../core/types.js";
 import { bucketStart } from "../../core/time.js";
-import { TIMEFRAMES } from "../../core/timeframes.js";
+import { timeframeLabelForInterval } from "../../core/timeframes.js";
 import type { EnvelopeMeta } from "../../core/envelope.js";
 import type { ChartDataStateInputs } from "./chartDataState.js";
 import { incrementPerformanceCounter, measurePerformance } from "../../core/performanceTelemetry.js";
@@ -62,10 +62,6 @@ export interface OpenBucketReadiness {
   readonly generation: number;
   readonly status: "verified" | "partial" | "live-only";
   readonly source: "repair" | "history" | "live-rollover" | "live-only";
-}
-
-function timeframeLabelForInterval(intervalMs: number): string {
-  return TIMEFRAMES.find((tf) => tf.ms === intervalMs)?.label ?? String(intervalMs);
 }
 
 function openBucketScopeKey(market: string, intervalMs: number, bucket: number, generation: number): string {

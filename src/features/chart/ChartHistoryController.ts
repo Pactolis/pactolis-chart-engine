@@ -2,7 +2,8 @@ import { ChartChange, chartChangeForDataUpdate } from "../../core/render/scene/c
 import type { ChartPanelState } from "../../core/chartPanelState.js";
 import type { FootprintBar } from "../../core/types.js";
 import type { ChartHistoryServices } from "./ChartServicePorts.js";
-import { TIMEFRAMES } from "../../core/timeframes.js";
+import { resolveTimeframeSpec, selectBaseTimeframe } from "../../core/timeframes.js";
+import { dedupeAndAggregateFootprintBars } from "../../core/model/aggregateFootprintBars.js";
 import { bucketStart } from "../../core/time.js";
 import { isFootprintSyncAllowed } from "../../core/syncAllowlist.js";
 import { retainPendingTimeframeAnchor } from "../../core/historySelection.js";
@@ -175,7 +176,7 @@ export class ChartHistoryController {
       this.host.session.invalidate();
     }
 
-    const timeframe = TIMEFRAMES.find((item) => item.label === next.timeframe);
+    const timeframe = resolveTimeframeSpec(next.timeframe);
     const config = {
       market: marketChanged ? next.market : undefined,
       intervalMs: timeframe && timeframe.ms !== this.host.pipeline.intervalMs ? timeframe.ms : undefined,
@@ -235,7 +236,7 @@ export class ChartHistoryController {
     try {
       const to = Date.now();
       const resolvedIntervalMs = intervalMs
-        ?? TIMEFRAMES.find((item) => item.label === this.host.getState().timeframe)?.ms
+        ?? resolveTimeframeSpec(this.host.getState().timeframe)?.ms
         ?? this.host.pipeline.intervalMs;
       const from = Math.max(
         0,
@@ -836,11 +837,13 @@ export class ChartHistoryController {
     let seeded = false;
     try {
       const requestedAt = Date.now();
-      const bars = await chartDataSource().fetchLiveOhlc({
+      const baseSpec = selectBaseTimeframe(job.intervalMs);
+      const fetchIntervalMs = baseSpec?.baseMs ?? job.intervalMs;
+      const rawBars = await chartDataSource().fetchLiveOhlc({
         markets: [job.market],
         from: job.target,
         to: requestedAt,
-        interval: job.intervalMs,
+        interval: fetchIntervalMs,
         priceStep: this.host.pipeline.series.config.priceStep,
         reference: job.market,
         rebuild: true,
@@ -849,6 +852,9 @@ export class ChartHistoryController {
       });
       if (!this.isLiveBarOHLCSeedCurrent(job)) return;
 
+      const bars = baseSpec && baseSpec.factor > 1
+        ? dedupeAndAggregateFootprintBars(rawBars, job.intervalMs)
+        : rawBars;
       const applied = this.host.pipeline.applyLiveBarSeed(bars, {
         market: job.market,
         intervalMs: job.intervalMs,

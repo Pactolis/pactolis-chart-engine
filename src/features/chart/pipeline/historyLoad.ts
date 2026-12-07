@@ -1,6 +1,8 @@
 /** History window loading, explicit reconcile barrier, day patching, cell refill, and live OHLC seed coordinator. */
 import type { FootprintSeries } from "../../../core/model/footprint.js";
+import { dedupeAndAggregateFootprintBars } from "../../../core/model/aggregateFootprintBars.js";
 import { WEEK_MS, bucketEnd, bucketStart } from "../../../core/time.js";
+import { selectBaseTimeframe } from "../../../core/timeframes.js";
 import { FOOTPRINT_START_TIME, footprintEnabledAt } from "../../../core/footprintPolicy.js";
 import { isFootprintSyncAllowed, recordFootprintSupport } from "../../../core/syncAllowlist.js";
 import type { AggTrade, FootprintBar } from "../../../core/types.js";
@@ -16,6 +18,8 @@ import type { PipelineIntegrityReporter } from "../ChartDataPipelinePorts.js";
 import type { RepairSnapshotInput } from "../LiveTradeRepairController.js";
 import type { HistoryBatch, HistoryQuery } from "../historyContracts.js";
 import {
+  CELL_CHUNK_BARS,
+  FIRST_CELL_CHUNK_BARS,
   HISTORY_MAX_WINDOW_BARS,
   HISTORY_MAX_WINDOW_CELLS,
   historyCellBudgetError,
@@ -515,6 +519,20 @@ export class HistoryLoadCoordinator {
     // Direct-candle markets have no footprint to fetch: Phase 1's candles are the whole load.
     const candlesOnly = chartDataSource().isDirectCandleMarket(market);
     this.activeHistoryCandlesOnly = candlesOnly;
+    const baseSpec = selectBaseTimeframe(intervalMs);
+    const fetchIntervalMs = baseSpec?.baseMs ?? intervalMs;
+    const aggregationFactor = baseSpec?.factor ?? 1;
+    const isAggregated = aggregationFactor > 1;
+    const effectiveFrom = isAggregated && opts.to >= opts.from
+      ? bucketStart(opts.from, intervalMs)
+      : opts.from;
+    const effectiveTo = isAggregated && opts.to >= opts.from
+      ? bucketEnd(bucketStart(opts.to, intervalMs), intervalMs) - 1
+      : opts.to;
+    const maxTargetBars = isAggregated
+      ? Math.max(1, Math.floor(HISTORY_MAX_WINDOW_BARS / aggregationFactor))
+      : HISTORY_MAX_WINDOW_BARS;
+    const requestedToMax = isAggregated ? effectiveTo : opts.to;
     let fastPhaseComplete = false;
     let fastPhaseCoverageComplete = true;
     let fastPhaseOldestBarStart: number | null = null;
@@ -523,25 +541,27 @@ export class HistoryLoadCoordinator {
       try {
         let emittedFast = false;
         const fastWindows = planHistoryWindows({
-          markets: [market], from: opts.from, to: opts.to, interval: intervalMs,
+          markets: [market], from: effectiveFrom, to: effectiveTo, interval: intervalMs,
           priceStep: this.series.config.priceStep, reference: market, rebuild,
           includeFootprint: false, preferCache: opts.preferCache ?? intervalMs < WEEK_MS,
           candleCoverage: "required", onMeta: (meta) => onHistoryMeta(meta, false), signal, traceId,
-        });
+        }, maxTargetBars);
         for (const fastWindow of fastWindows) {
           this._resetExplicitHistoryWatermark(generation);
           let fastWindowMeta: EnvelopeMeta | undefined;
-          this.trackRange(market, intervalMs, fastWindow.from, fastWindow.to, false);
-          const fastBars = await chartDataSource().fetchHistory({
+          this.trackRange(market, fetchIntervalMs, fastWindow.from, fastWindow.to, false);
+          const rawFastBars = await chartDataSource().fetchHistory({
             ...fastWindow,
+            interval: fetchIntervalMs,
             onMeta: (meta) => {
               fastWindowMeta = meta;
               fastWindow.onMeta?.(meta);
             },
           });
           if (this.abortIfStale(generation, signal)) return;
-          opts.onHistoryBars?.(fastBars.filter((bar) => bar.startTime <= opts.to));
-          this._seedOpenBucketFromHistory(fastBars, bootstrapFrom, opts.to, opts.maxVisibleBarEnd);
+          const fastBars = isAggregated ? dedupeAndAggregateFootprintBars(rawFastBars, intervalMs) : rawFastBars;
+          opts.onHistoryBars?.(fastBars.filter((bar) => bar.startTime <= requestedToMax));
+          this._seedOpenBucketFromHistory(fastBars, bootstrapFrom, requestedToMax, opts.maxVisibleBarEnd);
           const replaceTo = Math.min(fastWindow.to, bootstrapFrom);
           if (replaceTo <= fastWindow.from) continue;
           if (!candleSnapshotOwnsRange(fastWindowMeta?.candleCoverage, market, fastWindow.from, replaceTo, intervalMs)) {
@@ -585,18 +605,25 @@ export class HistoryLoadCoordinator {
       }
     }
     if (opts.twoPhase) {
-      const phase2Floor = opts.to >= FOOTPRINT_START_TIME ? Math.max(opts.from, FOOTPRINT_START_TIME) : opts.from;
+      const phase2FloorRaw = effectiveTo >= FOOTPRINT_START_TIME ? Math.max(effectiveFrom, FOOTPRINT_START_TIME) : effectiveFrom;
+      const phase2Floor = isAggregated ? bucketStart(phase2FloorRaw, intervalMs) : phase2FloorRaw;
       const phase2Base: HistoryQuery = {
         markets: [market],
         from: fastPhaseComplete && fastPhaseCoverageComplete && this.activeHistoryCandleSourceGap === null && fastPhaseOldestBarStart !== null
           ? Math.max(phase2Floor, fastPhaseOldestBarStart)
           : phase2Floor,
-        to: opts.to,
+        to: effectiveTo,
         interval: intervalMs,
         priceStep: this.series.config.priceStep, reference: market,
         rebuild: false, preferCache: opts.preferCache ?? true, candleCoverage: "required", signal, traceId, consumeBatchRecords: 8,
       };
-      const chunkWindows = planTwoPhaseCellWindows(phase2Base);
+      const firstChunkTargetBars = isAggregated
+        ? Math.max(1, Math.floor(FIRST_CELL_CHUNK_BARS / aggregationFactor))
+        : FIRST_CELL_CHUNK_BARS;
+      const cellChunkTargetBars = isAggregated
+        ? Math.max(1, Math.floor(Math.min(CELL_CHUNK_BARS, HISTORY_MAX_WINDOW_BARS) / aggregationFactor))
+        : CELL_CHUNK_BARS;
+      const chunkWindows = planTwoPhaseCellWindows(phase2Base, firstChunkTargetBars, cellChunkTargetBars);
       let chunkIndex = 0;
       while (chunkWindows.length) {
         const chunk = chunkWindows.shift()!;
@@ -607,8 +634,12 @@ export class HistoryLoadCoordinator {
         let windowMeta: EnvelopeMeta | undefined;
         try {
           this._resetExplicitHistoryWatermark(generation);
-          this.trackRange(market, intervalMs, chunk.from, chunk.to, true);
-          await chartDataSource().streamHistory({ ...chunk, onMeta: (meta) => { windowMeta = meta; } }, async ({ bars, cellCount, barCellCounts }: HistoryBatch) => {
+          this.trackRange(market, fetchIntervalMs, chunk.from, chunk.to, true);
+          await chartDataSource().streamHistory({
+            ...chunk,
+            interval: fetchIntervalMs,
+            onMeta: (meta) => { windowMeta = meta; },
+          }, async ({ bars, cellCount, barCellCounts }: HistoryBatch) => {
             if (this.host.isDisposed() || generation !== this.host.getGeneration() || signal.aborted) return;
             receivedBars.push(...bars);
             receivedBarCellCounts.push(...(barCellCounts ?? bars.map((bar) => bar.cells.size)));
@@ -633,13 +664,14 @@ export class HistoryLoadCoordinator {
           chunkWindows.unshift(split.newest);
           continue;
         }
-        opts.onHistoryBars?.(receivedBars.filter((bar) => bar.startTime <= opts.to));
+        const aggregatedBars = isAggregated ? dedupeAndAggregateFootprintBars(receivedBars, intervalMs) : receivedBars;
+        opts.onHistoryBars?.(aggregatedBars.filter((bar) => bar.startTime <= requestedToMax));
         onHistoryMeta(windowMeta);
         // The meta callback may re-enter (server step correction -> setPriceStep)
         // and restart this load; a superseded stack must not mutate the new epoch.
         if (this.abortIfStale(generation, signal)) return;
-        if (receivedBars.length) {
-          const replaceableBars = receivedBars.filter((bar) => bar.startTime < bootstrapFrom
+        if (aggregatedBars.length) {
+          const replaceableBars = aggregatedBars.filter((bar) => bar.startTime < bootstrapFrom
             && this._barWithinVisibleHistoryEnd(bar, intervalMs, opts.maxVisibleBarEnd));
           if (replaceableBars.length) {
             const batchFrom = replaceableBars[0].startTime;
@@ -669,10 +701,10 @@ export class HistoryLoadCoordinator {
     }
     let emitted = false;
     const queue = planHistoryWindows({
-      markets: [market], from: opts.from, to: opts.to, interval: intervalMs,
+      markets: [market], from: effectiveFrom, to: effectiveTo, interval: intervalMs,
       priceStep: this.series.config.priceStep, reference: market,
       rebuild, preferCache: opts.preferCache, candleCoverage: "required", signal, onMeta: onHistoryMeta, traceId, consumeBatchRecords: 8,
-    });
+    }, maxTargetBars);
     try {
       while (queue.length) {
         if (this.abortIfStale(generation, signal)) return;
@@ -682,8 +714,12 @@ export class HistoryLoadCoordinator {
         let receivedCells = 0;
         let windowMeta: EnvelopeMeta | undefined;
         this._resetExplicitHistoryWatermark(generation);
-        this.trackRange(market, intervalMs, window.from, window.to, true);
-        await chartDataSource().streamHistory({ ...window, onMeta: (meta) => { windowMeta = meta; } }, async ({ bars, cellCount, barCellCounts }: HistoryBatch) => {
+        this.trackRange(market, fetchIntervalMs, window.from, window.to, true);
+        await chartDataSource().streamHistory({
+          ...window,
+          interval: fetchIntervalMs,
+          onMeta: (meta) => { windowMeta = meta; },
+        }, async ({ bars, cellCount, barCellCounts }: HistoryBatch) => {
           if (this.host.isDisposed() || generation !== this.host.getGeneration() || signal.aborted) return;
           receivedBars.push(...bars);
           receivedBarCellCounts.push(...(barCellCounts ?? bars.map((bar) => bar.cells.size)));
@@ -704,12 +740,13 @@ export class HistoryLoadCoordinator {
           queue.unshift(split.newest);
           continue;
         }
-        opts.onHistoryBars?.(receivedBars.filter((bar) => bar.startTime <= opts.to));
+        const aggregatedBars = isAggregated ? dedupeAndAggregateFootprintBars(receivedBars, intervalMs) : receivedBars;
+        opts.onHistoryBars?.(aggregatedBars.filter((bar) => bar.startTime <= requestedToMax));
         onHistoryMeta(windowMeta);
         if (this.abortIfStale(generation, signal)) return;
-        this._seedOpenBucketFromHistory(receivedBars, bootstrapFrom, opts.to, opts.maxVisibleBarEnd);
-        if (!receivedBars.length) continue;
-        const replaceableBars = receivedBars.filter((bar) => bar.startTime < bootstrapFrom
+        this._seedOpenBucketFromHistory(aggregatedBars, bootstrapFrom, requestedToMax, opts.maxVisibleBarEnd);
+        if (!aggregatedBars.length) continue;
+        const replaceableBars = aggregatedBars.filter((bar) => bar.startTime < bootstrapFrom
           && this._barWithinVisibleHistoryEnd(bar, intervalMs, opts.maxVisibleBarEnd));
         if (!replaceableBars.length) continue;
         const batchFrom = replaceableBars[0].startTime;
@@ -733,9 +770,9 @@ export class HistoryLoadCoordinator {
     }
     if (this.host.isDisposed() || generation !== this.host.getGeneration() || signal.aborted) return;
     if (!emitted) {
-      const wipeTo = Math.min(opts.to, bootstrapFrom);
-      if (wipeTo > opts.from) {
-        if (!this._applyExplicitHistorySnapshot(opts.from, wipeTo, [], generation, "history-loaded", false, false)) return;
+      const wipeTo = Math.min(effectiveTo, bootstrapFrom);
+      if (wipeTo > effectiveFrom) {
+        if (!this._applyExplicitHistorySnapshot(effectiveFrom, wipeTo, [], generation, "history-loaded", false, false)) return;
       }
     }
     this.activeHistoryFootprintCoverageComplete = this.activeHistoryCoverageSeen
@@ -784,18 +821,22 @@ export class HistoryLoadCoordinator {
     const market = this.host.getMarket();
     const intervalMs = this.host.getIntervalMs();
     const run = async (): Promise<void> => {
+      const baseSpec = selectBaseTimeframe(intervalMs);
+      const fetchIntervalMs = baseSpec?.baseMs ?? intervalMs;
+      const isAggregated = (baseSpec?.factor ?? 1) > 1;
       const to = Date.now();
-      const from = to - intervalMs * 2;
+      const from = isAggregated ? bucketStart(to - intervalMs * 2, intervalMs) : to - intervalMs * 2;
       const timeoutSig = timeoutSignal(LIVE_OHLC_REQUEST_TIMEOUT_MS);
       const requestSignal = anySignal([controller.signal, timeoutSig]);
       try {
-        const bars = await chartDataSource().fetchSharedLiveOhlc({
-          markets: [market], from, to, interval: intervalMs,
+        const rawBars = await chartDataSource().fetchSharedLiveOhlc({
+          markets: [market], from, to, interval: fetchIntervalMs,
           priceStep: this.series.config.priceStep, reference: market,
           rebuild: true, includeFootprint: false, purpose: "maintenance",
           signal: requestSignal,
         });
         if (this.host.isDisposed() || controller.signal.aborted || generation !== this.host.getGeneration()) return;
+        const bars = isAggregated ? dedupeAndAggregateFootprintBars(rawBars, intervalMs) : rawBars;
         const previous = snapshotFromSeries(this.series);
         const liveStart = bucketStart(Date.now(), intervalMs);
         for (const bar of bars) {
@@ -905,14 +946,17 @@ export class HistoryLoadCoordinator {
     if (this.host.isDisposed() || generation !== this.host.getGeneration()) return;
     const iv = this.host.getIntervalMs();
     const market = this.host.getMarket();
+    const baseSpec = selectBaseTimeframe(iv);
+    const fetchIntervalMs = baseSpec?.baseMs ?? iv;
+    const isAggregated = (baseSpec?.factor ?? 1) > 1;
     const controller = new AbortController();
     this.patchDayController = controller;
     let bars: FootprintBar[];
     let degraded = false;
     let coverage: CandleCoverage | null = null;
     try {
-      bars = await chartDataSource().collectHistory({
-        markets: [market], from, to: Math.max(from, toExclusive - 1), interval: iv,
+      const rawBars = await chartDataSource().collectHistory({
+        markets: [market], from, to: Math.max(from, toExclusive - 1), interval: fetchIntervalMs,
         priceStep: this.series.config.priceStep, reference: market,
         rebuild: iv >= DAY_MS, signal: controller.signal,
         onMeta: (meta) => {
@@ -921,6 +965,7 @@ export class HistoryLoadCoordinator {
           this.handleMeta(meta);
         },
       });
+      bars = isAggregated ? dedupeAndAggregateFootprintBars(rawBars, iv) : rawBars;
     } catch {
       if (this.patchDayController === controller) this.patchDayController = null;
       return;
@@ -983,6 +1028,8 @@ export class HistoryLoadCoordinator {
       return;
     }
     const intervalMs = this.host.getIntervalMs();
+    const baseSpec = selectBaseTimeframe(intervalMs);
+    const fetchIntervalMs = baseSpec?.baseMs ?? intervalMs;
     const market = this.host.getMarket();
     const dayFrom = bucketStart(from, DAY_MS);
     const todayStart = bucketStart(Date.now(), DAY_MS);
@@ -990,7 +1037,7 @@ export class HistoryLoadCoordinator {
     const dayToExclusive = Math.min(bucketEnd(Math.max(from, to - 1), DAY_MS), publishedThrough + DAY_MS);
     if (dayToExclusive <= dayFrom) return;
     let effectiveFrom = dayFrom;
-    if (intervalMs < HOUR_MS) {
+    if (fetchIntervalMs < HOUR_MS) {
       const m1RetentionStart = todayStart - M1_BASE_RETENTION_DAYS * DAY_MS;
       effectiveFrom = Math.max(effectiveFrom, m1RetentionStart);
       if (dayToExclusive <= effectiveFrom) return;
@@ -1007,7 +1054,7 @@ export class HistoryLoadCoordinator {
     this.fillCellsController = controller;
     const generation = this.host.getGeneration();
     void (async () => {
-      await chartDataSource().startRefresh([market], intervalMs, this.series.config.priceStep, market, reqFrom, reqTo, controller.signal);
+      await chartDataSource().startRefresh([market], fetchIntervalMs, this.series.config.priceStep, market, reqFrom, reqTo, controller.signal);
       await this._awaitRefreshIdle(controller.signal);
       for (let day = reqFrom; day < reqTo; day += DAY_MS) {
         if (this.host.isDisposed() || generation !== this.host.getGeneration() || controller.signal.aborted) return;

@@ -38,6 +38,7 @@ import {
   type OiDeltaComputationResult,
 } from "./oiDeltaProfile.js";
 import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
+import { resolveIndicatorRequestTimeframe } from "./timeframeSupport.js";
 
 export const MIN_NEW_MONEY_INTERVAL_MS = 5 * 60_000;
 export const OPEN_BAR_MIN_PROGRESS = 1 / 3;
@@ -376,10 +377,21 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
     };
   }
 
+  const requestTf = resolveIndicatorRequestTimeframe(chart.timeframe, intervalMs);
+  if (!requestTf) {
+    return {
+      status: "unsupported",
+      points: [],
+      range: { min: -10, max: 10, baseline: 0 },
+      meta: emptyMeta(chart.timeframe, chartVenue),
+      message: `Unsupported timeframe for New Money: ${chart.timeframe}`,
+    };
+  }
+
   const state = requestFn({
     market: chart.market,
-    timeframe: chart.timeframe,
-    intervalMs,
+    timeframe: requestTf.timeframe,
+    intervalMs: requestTf.intervalMs,
     venues,
     onUpdate: ctx.requestRefresh,
   });

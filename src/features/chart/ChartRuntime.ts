@@ -32,7 +32,7 @@ import { FootprintRenderer } from "../../core/render/footprintRenderer.js";
 import { Overlay } from "../../core/render/overlay.js";
 import type { Crosshair } from "../../core/render/overlay.js";
 import { ChartChange, ChartSurfaceDirty } from "../../core/render/scene/chartScene.js";
-import { TIMEFRAMES } from "../../core/timeframes.js";
+import { TIMEFRAMES, resolveTimeframeSpec } from "../../core/timeframes.js";
 import type { NakedPocLevel } from "../../core/analysis/nakedPoc.js";
 import type { ReplaySnapshot } from "../replay/replayController.js";
 import { chartHost } from "./chartHost.js";
@@ -2397,7 +2397,7 @@ async function buildChartRuntime(
   onStateChange?: (next: ChartPanelState) => void,
 ): Promise<ChartRuntimeImpl> {
   const doc = panelRoot.ownerDocument;
-  const tf = TIMEFRAMES.find((item) => item.label === initialState.timeframe);
+  const tf = resolveTimeframeSpec(initialState.timeframe);
   if (!tf) {
     // An unknown saved timeframe opens on the fallback, and the state says so too; otherwise
     // the panel would show and persist a timeframe its data does not use.
@@ -2406,6 +2406,8 @@ async function buildChartRuntime(
       fallback: FALLBACK_TIMEFRAME.label,
     });
     initialState = { ...initialState, timeframe: FALLBACK_TIMEFRAME.label };
+  } else if (tf.label !== initialState.timeframe) {
+    initialState = { ...initialState, timeframe: tf.label };
   }
   const timeframe = tf ?? FALLBACK_TIMEFRAME;
 
