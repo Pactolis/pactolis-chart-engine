@@ -23,9 +23,15 @@ test("parseTimeframeInput mapping", () => {
   assert.equal(parseTimeframeInput("15m"), "15m");
   assert.equal(parseTimeframeInput("60m"), "1h");
   assert.equal(parseTimeframeInput("2M"), "2M");
-  assert.equal(parseTimeframeInput("2m"), null);
+  assert.equal(parseTimeframeInput("2m"), "2m");
   assert.equal(parseTimeframeInput("6M"), "6M");
-  assert.equal(parseTimeframeInput("10"), null);
+  assert.equal(parseTimeframeInput("10"), "10m");
+  assert.equal(parseTimeframeInput("45m"), "45m");
+  assert.equal(parseTimeframeInput("90m"), "90m");
+  assert.equal(parseTimeframeInput("3h"), "3h");
+  assert.equal(parseTimeframeInput("2d"), "2d");
+  assert.equal(parseTimeframeInput("34m"), null);
+  assert.equal(parseTimeframeInput("16h"), null);
   assert.equal(parseTimeframeInput("125"), null);
   assert.equal(parseTimeframeInput("1aaaaa"), null);
   assert.equal(parseTimeframeInput("30s"), null);
@@ -59,7 +65,10 @@ test("timeframe keyboard input keeps m for minutes and M for months, like chart 
 
 test("timeframe keyboard input rejects invalid buffered text instead of applying the prefix", () => {
   const result = runKeys(["1", "a", "a", "a", "a", "a", "Enter"]);
-  assert.deepEqual(result.submission, { raw: "1", label: null });
+  assert.equal(result.submission?.raw, "1");
+  assert.equal(result.submission?.label, null);
+  assert.equal(typeof result.submission?.message, "string");
+  assert.ok((result.submission?.message?.length ?? 0) > 0);
   assert.deepEqual(result.state, { buffer: "", invalid: false });
 });
 
@@ -69,7 +78,10 @@ test("timeframe keyboard input allows at most one unit letter after the number",
   assert.deepEqual(first.state, { buffer: "1h", invalid: true });
 
   const result = runKeys(["1", "h", "h", "x", "Enter"]);
-  assert.deepEqual(result.submission, { raw: "1h", label: null });
+  assert.equal(result.submission?.raw, "1h");
+  assert.equal(result.submission?.label, null);
+  assert.equal(typeof result.submission?.error, "string");
+  assert.ok((result.submission?.error?.length ?? 0) > 0);
   assert.deepEqual(result.state, { buffer: "", invalid: false });
 });
 
