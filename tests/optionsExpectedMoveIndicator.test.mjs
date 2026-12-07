@@ -12,6 +12,8 @@ import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRunti
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+const WEEK_MS = 7 * DAY_MS;
+const MONTH_TOKEN_MS = 30 * DAY_MS;
 
 async function loadOptionsExpectedMoveModule() {
   try {
@@ -525,14 +527,274 @@ test("#476: current period only and period boundary transition (UTC day & Monday
         assert.equal(prepared1m.meta.bands.length, 1);
         assert.equal(prepared1m.meta.bands[0].periodStart, dec1Start);
         assert.equal(prepared1m.meta.bands[0].referencePrice, 98_000);
+      },
+    );
+  } finally {
+    Date.now = realNow;
+  }
+});
 
-        // Replay asOfTime before Monday midnight rolls back to Sunday's current period!
-        const replayPrepared = def.prepareData({
-          ...ctx,
+test("#476: replay (asOfTime set) is blocked immediately with live-only status, no fetch, and no drawing", async () => {
+  const mod = await loadOptionsExpectedMoveModule();
+  assert.ok(mod?.optionsExpectedMoveIndicatorDefinition, "optionsExpectedMoveIndicatorDefinition must exist");
+  const def = mod.optionsExpectedMoveIndicatorDefinition;
+
+  const sunStart = Date.UTC(2026, 11, 6, 0, 0, 0);
+  const monStart = Date.UTC(2026, 11, 7, 0, 0, 0);
+  const nowMs = monStart + 4 * HOUR_MS;
+  const realNow = Date.now;
+  Date.now = () => nowMs;
+
+  const series = new FootprintSeries({ intervalMs: HOUR_MS, priceStep: 1 });
+  series.loadBars([
+    makeBar(sunStart, 95_000, 95_500),
+    makeBar(sunStart + 12 * HOUR_MS, 96_000, 96_200),
+    makeBar(monStart, 102_000, 102_500),
+  ]);
+
+  let fetchCount = 0;
+  try {
+    await withDataSource(
+      {
+        fetchOptionsVolTerm: async () => {
+          fetchCount++;
+          return makeTermSnapshot(nowMs, nowMs - 30_000);
+        },
+      },
+      () => {
+        const recorder = makeCanvasRecorder();
+        const replayCtx = {
+          ctx: recorder.canvas,
+          view: makeView(3, 85_000, 120_000),
+          series,
+          rect: { top: 20, height: 320 },
+          range: [0, 3],
+          instance: { id: "em-replay", type: "options-expected-move", title: "Options Expected Move", visible: true, paneId: "main", order: 0, settings: def.defaultSettings() },
+          settings: def.defaultSettings(),
           chart: { market: "BINANCE_FUTURES:btcusdt", timeframe: "1h", intervalMs: HOUR_MS, asOfTime: sunStart + 12 * HOUR_MS },
+          requestRefresh: () => {},
+        };
+
+        const prepared = def.prepareData(replayCtx);
+        assert.equal(prepared.status, "unsupported");
+        assert.equal(prepared.meta.bands.length, 0);
+        assert.match(prepared.message ?? "", /yalnız canlı grafikte|live chart only/i);
+        assert.equal(fetchCount, 0, "replay must NOT fetch options vol term");
+
+        def.drawPriceOverlay(replayCtx, prepared);
+        assert.equal(recorder.fills.length, 0, "replay must draw 0 fills");
+        assert.equal(recorder.strokes.length, 0, "replay must draw 0 strokes");
+        assert.equal(def.getReadout(replayCtx, prepared, 0), null);
+
+        const header = def.getHeaderLabel({ settings: replayCtx.settings, chart: replayCtx.chart, prepared });
+        assert.match(header, /yalnız canlı grafikte|live chart only/i);
+      },
+    );
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("#476: timeframe skip omits horizons smaller than chart interval (1W skips 1D; 1M skips 1D+1W)", async () => {
+  const mod = await loadOptionsExpectedMoveModule();
+  assert.ok(mod?.optionsExpectedMoveIndicatorDefinition, "optionsExpectedMoveIndicatorDefinition must exist");
+  const def = mod.optionsExpectedMoveIndicatorDefinition;
+
+  const prevWeekStart = Date.UTC(2026, 10, 30, 0, 0, 0);
+  const monStart = Date.UTC(2026, 11, 7, 0, 0, 0);
+  const nowMs = Date.UTC(2026, 11, 9, 12, 0, 0); // Wednesday in same week
+  const realNow = Date.now;
+  Date.now = () => nowMs;
+
+  const weeklySeries = new FootprintSeries({ intervalMs: WEEK_MS, priceStep: 1 });
+  weeklySeries.loadBars([
+    makeBar(prevWeekStart, 94_000, 96_000),
+    makeBar(monStart, 101_000, 102_000),
+  ]);
+
+  let fetchCount = 0;
+  try {
+    await withDataSource(
+      {
+        fetchOptionsVolTerm: async () => {
+          fetchCount++;
+          return makeTermSnapshot(nowMs, nowMs - 30_000);
+        },
+      },
+      async () => {
+        const weeklyRec = makeCanvasRecorder();
+        const weeklyCtx = {
+          ctx: weeklyRec.canvas,
+          view: makeView(2, 85_000, 125_000),
+          series: weeklySeries,
+          rect: { top: 20, height: 320 },
+          range: [0, 2],
+          instance: { id: "em-1w", type: "options-expected-move", title: "Options Expected Move", visible: true, paneId: "main", order: 0, settings: def.defaultSettings() },
+          settings: { ...def.defaultSettings(), show1d: true, show1w: true, show1m: false },
+          chart: { market: "BINANCE_FUTURES:btcusdt", timeframe: "1W", intervalMs: WEEK_MS },
+          requestRefresh: () => {},
+        };
+
+        def.prepareData(weeklyCtx);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        const weeklyPrepared = def.prepareData(weeklyCtx);
+        assert.equal(weeklyPrepared.status, "ok");
+        assert.equal(weeklyPrepared.meta.bands.length, 1, "1W chart must skip 1D and keep only 1W");
+        assert.equal(weeklyPrepared.meta.bands[0].horizon, "1w");
+        assert.equal(weeklyPrepared.meta.bands[0].periodStart, monStart);
+        assert.equal(weeklyPrepared.meta.bands[0].referencePrice, 101_000);
+
+        def.drawPriceOverlay(weeklyCtx, weeklyPrepared);
+        assert.ok(weeklyRec.strokes.length >= 2);
+        assert.equal(weeklyRec.texts.some((t) => t.text.includes("1D") || t.text.includes("1G")), false, "1D must not be drawn on 1W chart");
+        assert.ok(weeklyRec.texts.some((t) => t.text.includes("1W") || t.text.includes("1H")), "1W must be drawn on 1W chart");
+
+        // 3d chart skips 1D and keeps 1W
+        const threeDaySeries = new FootprintSeries({ intervalMs: 3 * DAY_MS, priceStep: 1 });
+        threeDaySeries.loadBars([makeBar(monStart, 101_500, 102_200)]);
+        const threeDayPrepared = def.prepareData({
+          ...weeklyCtx,
+          series: threeDaySeries,
+          chart: { market: "BINANCE_FUTURES:btcusdt", timeframe: "3d", intervalMs: 3 * DAY_MS },
         });
-        assert.equal(replayPrepared.status, "ok");
-        assert.equal(replayPrepared.meta.bands[0].referencePrice, 95_000, "replay asOfTime on Sunday uses Sunday open");
+        assert.equal(threeDayPrepared.status, "ok");
+        assert.equal(threeDayPrepared.meta.bands.length, 1, "3d chart must skip 1D and keep only 1W");
+        assert.equal(threeDayPrepared.meta.bands[0].horizon, "1w");
+        assert.equal(threeDayPrepared.meta.bands[0].referencePrice, 101_500);
+
+        // 1M chart with only 1D and 1W enabled skips all horizons without fetching
+        const monthlySeries = new FootprintSeries({ intervalMs: MONTH_TOKEN_MS, priceStep: 1 });
+        monthlySeries.loadBars([makeBar(Date.UTC(2026, 11, 1, 0, 0, 0), 98_000, 101_000)]);
+        const prevFetchCount = fetchCount;
+        const monthlyRec = makeCanvasRecorder();
+        const monthlyCtx = {
+          ctx: monthlyRec.canvas,
+          view: makeView(1, 80_000, 130_000),
+          series: monthlySeries,
+          rect: { top: 20, height: 320 },
+          range: [0, 1],
+          instance: { id: "em-1m-skip", type: "options-expected-move", title: "Options Expected Move", visible: true, paneId: "main", order: 0, settings: def.defaultSettings() },
+          settings: { ...def.defaultSettings(), show1d: true, show1w: true, show1m: false },
+          chart: { market: "BINANCE_FUTURES:btcusdt", timeframe: "1M", intervalMs: MONTH_TOKEN_MS },
+          requestRefresh: () => {},
+        };
+
+        const monthlyPrepared = def.prepareData(monthlyCtx);
+        assert.equal(monthlyPrepared.status, "unsupported");
+        assert.equal(monthlyPrepared.meta.bands.length, 0);
+        assert.match(monthlyPrepared.message ?? "", /zaman dilimi|timeframe/i);
+        assert.equal(fetchCount, prevFetchCount, "all-skipped horizons must not trigger fetchOptionsVolTerm");
+        const monthlyHeader = def.getHeaderLabel({ settings: monthlyCtx.settings, chart: monthlyCtx.chart, prepared: monthlyPrepared });
+        assert.match(monthlyHeader, /zaman dilimi|timeframe/i);
+        def.drawPriceOverlay(monthlyCtx, monthlyPrepared);
+        assert.equal(monthlyRec.strokes.length, 0);
+        assert.equal(monthlyRec.fills.length, 0);
+      },
+    );
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("#476: 1h chart today anchors 1D to Date.now() 00:00 UTC open and data lag skips stale 1D period", async () => {
+  const mod = await loadOptionsExpectedMoveModule();
+  assert.ok(mod?.optionsExpectedMoveIndicatorDefinition, "optionsExpectedMoveIndicatorDefinition must exist");
+  const def = mod.optionsExpectedMoveIndicatorDefinition;
+
+  const sunStart = Date.UTC(2026, 11, 6, 0, 0, 0);
+  const monStart = Date.UTC(2026, 11, 7, 0, 0, 0);
+  const tueStart = Date.UTC(2026, 11, 8, 0, 0, 0);
+  const realNow = Date.now;
+  let fakeNow = monStart + 12 * HOUR_MS;
+  Date.now = () => fakeNow;
+
+  const todaySeries = new FootprintSeries({ intervalMs: HOUR_MS, priceStep: 1 });
+  todaySeries.loadBars([
+    makeBar(sunStart + 23 * HOUR_MS, 99_000, 99_500), // yesterday
+    makeBar(monStart, 102_000, 102_400),               // today 00:00 UTC open = 102_000
+    makeBar(monStart + 6 * HOUR_MS, 103_500, 103_800), // today 06:00 UTC
+  ]);
+
+  try {
+    await withDataSource(
+      {
+        fetchOptionsVolTerm: async () => makeTermSnapshot(fakeNow, fakeNow - 30_000),
+      },
+      async () => {
+        const recToday = makeCanvasRecorder();
+        const viewToday = makeView(3, 85_000, 120_000);
+        const ctxToday = {
+          ctx: recToday.canvas,
+          view: viewToday,
+          series: todaySeries,
+          rect: { top: 20, height: 320 },
+          range: [0, 3],
+          instance: { id: "em-today", type: "options-expected-move", title: "Options Expected Move", visible: true, paneId: "main", order: 0, settings: def.defaultSettings() },
+          settings: { ...def.defaultSettings(), show1d: true, show1w: false, show1m: false },
+          chart: { market: "BINANCE_FUTURES:btcusdt", timeframe: "1h", intervalMs: HOUR_MS },
+          requestRefresh: () => {},
+        };
+
+        def.prepareData(ctxToday);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        const preparedToday = def.prepareData(ctxToday);
+        assert.equal(preparedToday.status, "ok");
+        assert.equal(preparedToday.meta.bands.length, 1);
+        assert.equal(preparedToday.meta.bands[0].referencePrice, 102_000);
+        assert.equal(preparedToday.meta.bands[0].startBarIndex, 1);
+
+        def.drawPriceOverlay(ctxToday, preparedToday);
+        const todayStartX = viewToday.xOfIndex(1);
+        assert.ok(recToday.fills.length >= 1);
+        assert.ok(recToday.fills.every((f) => f.x >= todayStartX - 1e-6), "1D must start at today 00:00 UTC bar");
+
+        // Data lag: series ends on Sunday 23:00 UTC while Date.now() is Monday 12:00 UTC -> 1D NOT drawn!
+        const laggingSeries = new FootprintSeries({ intervalMs: HOUR_MS, priceStep: 1 });
+        laggingSeries.loadBars([
+          makeBar(sunStart, 95_000, 95_500),
+          makeBar(sunStart + 23 * HOUR_MS, 96_000, 96_200),
+        ]);
+        const recLag = makeCanvasRecorder();
+        const ctxLag = {
+          ...ctxToday,
+          ctx: recLag.canvas,
+          view: makeView(2, 85_000, 120_000),
+          series: laggingSeries,
+          range: [0, 2],
+          settings: { ...def.defaultSettings(), show1d: true, show1w: false, show1m: false },
+        };
+        const preparedLag = def.prepareData(ctxLag);
+        assert.equal(preparedLag.status, "no-data");
+        assert.equal(preparedLag.meta.bands.length, 0);
+        def.drawPriceOverlay(ctxLag, preparedLag);
+        assert.equal(recLag.fills.length, 0);
+        assert.equal(recLag.strokes.length, 0);
+
+        // Data lag on Tuesday when last bar is Monday 23:00 UTC: 1D is absent, 1W still uses Monday open!
+        fakeNow = tueStart + 12 * HOUR_MS;
+        const monLagSeries = new FootprintSeries({ intervalMs: HOUR_MS, priceStep: 1 });
+        monLagSeries.loadBars([
+          makeBar(monStart, 102_000, 102_400),
+          makeBar(monStart + 23 * HOUR_MS, 103_000, 103_200),
+        ]);
+        const recMonLag = makeCanvasRecorder();
+        const ctxMonLag = {
+          ...ctxToday,
+          ctx: recMonLag.canvas,
+          view: makeView(2, 85_000, 120_000),
+          series: monLagSeries,
+          range: [0, 2],
+          settings: { ...def.defaultSettings(), show1d: true, show1w: true, show1m: false },
+        };
+        const preparedMonLag = def.prepareData(ctxMonLag);
+        assert.equal(preparedMonLag.status, "ok");
+        assert.equal(preparedMonLag.meta.bands.length, 1, "only 1W must survive when data lags from Monday to Tuesday");
+        assert.equal(preparedMonLag.meta.bands[0].horizon, "1w");
+        assert.equal(preparedMonLag.meta.bands[0].referencePrice, 102_000);
       },
     );
   } finally {
