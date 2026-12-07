@@ -1,7 +1,9 @@
 /** Recent footprint-coverage repair window coordinator (buffering, snapshot reconcile, retry). */
 import type { FootprintSeries } from "../../../core/model/footprint.js";
+import { dedupeAndAggregateFootprintBars } from "../../../core/model/aggregateFootprintBars.js";
 import { validateBar } from "../../../core/dataContracts.js";
 import { bucketEnd, bucketStart } from "../../../core/time.js";
+import { selectBaseTimeframe } from "../../../core/timeframes.js";
 import type { AggTrade, FootprintBar } from "../../../core/types.js";
 import type { EnvelopeMeta } from "../../../core/envelope.js";
 import { incrementPerformanceCounter } from "../../../core/performanceTelemetry.js";
@@ -157,6 +159,10 @@ export class RecentCoverageRepairCoordinator {
     const generation = this.host.getGeneration();
     const market = this.host.getMarket();
     const intervalMs = this.host.getIntervalMs();
+    const baseSpec = selectBaseTimeframe(intervalMs);
+    const fetchIntervalMs = baseSpec?.baseMs ?? intervalMs;
+    const isAggregated = (baseSpec?.factor ?? 1) > 1;
+    const fetchFrom = isAggregated ? bucketStart(from, intervalMs) : from;
     const state: RecentCoverageRepairState = {
       controller,
       generation,
@@ -170,8 +176,8 @@ export class RecentCoverageRepairCoordinator {
     let bars: FootprintBar[];
     try {
       const fetcher = this.host.services.fetchHistory ?? ((query: HistoryQuery) => chartDataSource().collectHistory(query));
-      bars = await fetcher({
-        markets: [market], from, to, interval: intervalMs,
+      const rawBars = await fetcher({
+        markets: [market], from: fetchFrom, to, interval: fetchIntervalMs,
         priceStep: this.host.series.config.priceStep, reference: market,
         signal: controller.signal, consumeBatchRecords: 8,
         onMeta: (meta) => {
@@ -180,6 +186,7 @@ export class RecentCoverageRepairCoordinator {
           this.host.handleMeta(meta, !soft);
         },
       });
+      bars = isAggregated ? dedupeAndAggregateFootprintBars(rawBars, intervalMs) : rawBars;
     } catch {
       if (this.state !== state) return "stop";
       const retry = state.overflow || (!this.host.isDisposed() && generation === this.host.getGeneration() && !controller.signal.aborted);
@@ -202,7 +209,7 @@ export class RecentCoverageRepairCoordinator {
       && coverage.instrument === market
       && (coverage.authority === "provisional" || coverage.authority === "mixed")
       && (coverage.status === "pending" || coverage.status === "complete" || coverage.status === "verified")
-      && coverage.requestedFrom === from
+      && coverage.requestedFrom === fetchFrom
       && coverage.requestedTo === to
       && coverage.reasonCode === null
       && typeof coverage.authorityToken === "string"

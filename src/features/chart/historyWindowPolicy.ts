@@ -1,6 +1,6 @@
 import type { FootprintBar } from "../../core/types.js";
 import type { EnvelopeMeta } from "../../core/envelope.js";
-import { bucketStart } from "../../core/time.js";
+import { bucketEnd, bucketStart } from "../../core/time.js";
 import type { HistoryQuery } from "./historyContracts.js";
 
 /** Client-side upper bounds for one history request/application window. */
@@ -97,7 +97,12 @@ export function splitOversizedHistoryWindow(
   if (suffixStart >= bars.length) {
     throw new Error(`history window exceeds ${HISTORY_MAX_WINDOW_CELLS} cells`);
   }
-  const suffixFrom = bars[suffixStart].startTime;
+  let suffixFrom = bars[suffixStart].startTime;
+  const alignedBucket = bucketStart(suffixFrom, query.interval);
+  if (alignedBucket !== suffixFrom) {
+    const nextTarget = bucketEnd(alignedBucket, query.interval);
+    suffixFrom = nextTarget <= query.to ? nextTarget : alignedBucket;
+  }
   if (!(suffixFrom > query.from && suffixFrom <= query.to)) {
     throw new Error(`history window cannot be shrunk (attempted ${totalCells} cells)`);
   }
@@ -108,11 +113,15 @@ export function splitOversizedHistoryWindow(
 }
 
 /** Build newest-first phase-2 footprint windows without inclusive boundary overlap. */
-export function planTwoPhaseCellWindows(base: HistoryQuery): HistoryQuery[] {
-  const newest = planHistoryWindows(base, FIRST_CELL_CHUNK_BARS)[0];
+export function planTwoPhaseCellWindows(
+  base: HistoryQuery,
+  firstChunkBars = FIRST_CELL_CHUNK_BARS,
+  cellChunkBars = CELL_CHUNK_BARS,
+): HistoryQuery[] {
+  const newest = planHistoryWindows(base, firstChunkBars)[0];
   const windows: HistoryQuery[] = [newest];
   if (newest.from > base.from) {
-    windows.push(...planHistoryWindows({ ...base, to: newest.from - 1 }, CELL_CHUNK_BARS));
+    windows.push(...planHistoryWindows({ ...base, to: newest.from - 1 }, cellChunkBars));
   }
   return windows;
 }

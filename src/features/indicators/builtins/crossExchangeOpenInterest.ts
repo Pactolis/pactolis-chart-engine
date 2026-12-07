@@ -36,6 +36,7 @@ import { createIndicatorScale, indicatorDisplayRange, indicatorDisplayScaleMode 
 import { uiColor, indicatorWarningMessageColor, openInterestLineColorDefault } from "../../../core/ui/seriesPalette.js";
 import { buildOiSeriesRevisionKey, parseOiResolutionMs } from "./oiDeltaProfile.js";
 import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
+import { resolveIndicatorRequestTimeframe } from "./timeframeSupport.js";
 
 export type CrossExchangeOpenInterestMode = "openInterestUsd" | "openInterestDeltaUsd";
 
@@ -663,10 +664,21 @@ function prepareCrossExchangeOpenInterestData(
     };
   }
 
+  const requestTf = resolveIndicatorRequestTimeframe(chart.timeframe, chart.intervalMs);
+  if (!requestTf) {
+    return {
+      status: "unsupported",
+      points: [],
+      range: { min: 0, max: 1 },
+      meta: emptyMeta(chart.timeframe),
+      message: `Unsupported timeframe for Open Interest: ${chart.timeframe}`,
+    };
+  }
+
   const state = requestFn({
     market: chart.market,
-    timeframe: chart.timeframe,
-    intervalMs: chart.intervalMs,
+    timeframe: requestTf.timeframe,
+    intervalMs: requestTf.intervalMs,
     venues,
     onUpdate: ctx.requestRefresh,
   });
@@ -900,7 +912,7 @@ function drawStatus(ctx: IndicatorDrawContext<CrossExchangeOpenInterestSettings>
     drawIndicatorMessage(ctx, data.message ?? data.error ?? "OI verisi yuklenemedi", uiColor.sell);
     return true;
   }
-  if (data.status === "no-data") {
+  if (data.status === "unsupported" || data.status === "no-data") {
     drawIndicatorMessage(
       ctx,
       data.message ?? trText("indicator.crossExchangeOpenInterest.noDataInRange", "Bu aralıkta OI verisi yok"),

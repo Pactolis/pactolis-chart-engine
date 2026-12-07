@@ -1,45 +1,23 @@
-import { TIMEFRAMES } from "../../core/timeframes.js";
+import {
+  parseTimeframeInputResult,
+  type TimeframeParseErrorCode,
+  type TimeframeParseResult,
+} from "../../core/timeframes.js";
 
-const MIN = 60_000;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
-const WEEK = 7 * DAY;
-const MONTH = 30 * DAY;
+export {
+  parseTimeframeInputResult,
+  type TimeframeParseErrorCode,
+  type TimeframeParseResult,
+};
 
 /**
- * Convert keyboard timeframe input into a supported TIMEFRAMES label.
+ * Convert keyboard timeframe input into a canonical listed or custom timeframe label.
  * Bare numbers are minutes. Suffixes follow the chart's timeframe labels:
  * m = minutes, M = months (case matters); h, d and w are case-insensitive.
  */
 export function parseTimeframeInput(raw: string): string | null {
-  const match = /^(\d+)([hHdDwWmM]?)$/.exec(raw.trim());
-  if (!match) return null;
-  const value = parseInt(match[1], 10);
-  if (!Number.isFinite(value) || value <= 0) return null;
-
-  let ms: number;
-  const unit = match[2] === "M" ? "M" : match[2].toLowerCase();
-  switch (unit) {
-    case "":
-    case "m":
-      ms = value * MIN;
-      break;
-    case "h":
-      ms = value * HOUR;
-      break;
-    case "d":
-      ms = value * DAY;
-      break;
-    case "w":
-      ms = value * WEEK;
-      break;
-    case "M":
-      ms = value * MONTH;
-      break;
-    default:
-      return null;
-  }
-  return TIMEFRAMES.find((timeframe) => timeframe.ms === ms)?.label ?? null;
+  const result = parseTimeframeInputResult(raw);
+  return result.ok ? result.label : null;
 }
 
 export interface TimeframeKeyboardEventLike {
@@ -57,6 +35,8 @@ export interface TimeframeInputState {
 export interface TimeframeInputSubmission {
   raw: string;
   label: string | null;
+  error?: string;
+  message?: string;
 }
 
 export interface TimeframeInputTransition {
@@ -102,8 +82,23 @@ export function nextTimeframeInputState(
   if (event.key === "Enter") {
     if (!state.buffer) return { handled: false, state };
     const raw = state.buffer;
-    const label = state.invalid ? null : parseTimeframeInput(raw);
-    return { handled: true, state: { ...EMPTY_INPUT }, submission: { raw, label } };
+    if (state.invalid) {
+      const message = `Invalid timeframe input "${raw}".`;
+      return {
+        handled: true,
+        state: { ...EMPTY_INPUT },
+        submission: { raw, label: null, error: message, message },
+      };
+    }
+    const parsed = parseTimeframeInputResult(raw);
+    if (!parsed.ok) {
+      return {
+        handled: true,
+        state: { ...EMPTY_INPUT },
+        submission: { raw, label: null, error: parsed.message, message: parsed.message },
+      };
+    }
+    return { handled: true, state: { ...EMPTY_INPUT }, submission: { raw, label: parsed.label } };
   }
 
   if (/^[0-9hHdDwWmM]$/.test(event.key)) {
