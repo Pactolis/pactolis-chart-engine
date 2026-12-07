@@ -651,9 +651,12 @@ test("#476: timeframe skip omits horizons smaller than chart interval (1W skips 
         assert.equal(weeklyRec.texts.some((t) => t.text.includes("1D") || t.text.includes("1G")), false, "1D must not be drawn on 1W chart");
         assert.ok(weeklyRec.texts.some((t) => t.text.includes("1W") || t.text.includes("1H")), "1W must be drawn on 1W chart");
 
-        // 3d chart skips 1D and keeps 1W
+        // 3d chart skips 1D and keeps 1W (Dec 6 & Dec 9 align to 3 * DAY_MS)
         const threeDaySeries = new FootprintSeries({ intervalMs: 3 * DAY_MS, priceStep: 1 });
-        threeDaySeries.loadBars([makeBar(monStart, 101_500, 102_200)]);
+        threeDaySeries.loadBars([
+          makeBar(monStart - DAY_MS, 99_000, 100_000),
+          makeBar(monStart + 2 * DAY_MS, 101_500, 102_200),
+        ]);
         const threeDayPrepared = def.prepareData({
           ...weeklyCtx,
           series: threeDaySeries,
