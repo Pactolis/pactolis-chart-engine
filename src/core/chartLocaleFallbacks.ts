@@ -401,6 +401,18 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Bu aralıkta New Money verisi yok",
     en: "No New Money data in this range",
   },
+  "indicator.optionsExpectedMove.liveOnly": {
+    tr: "Yalnız canlı grafikte",
+    en: "Live chart only",
+  },
+  "indicator.optionsExpectedMove.timeframeTooLarge": {
+    tr: "Grafik zaman dilimi seçili ufuklardan büyük",
+    en: "Chart timeframe is larger than selected horizons",
+  },
+  "indicator.optionsExpectedMove.noBarInPeriod": {
+    tr: "Aktif periyotta bar yok",
+    en: "No bars in current period",
+  },
 };
 
 function formatParams(template: string, params?: Record<string, string | number>): string {

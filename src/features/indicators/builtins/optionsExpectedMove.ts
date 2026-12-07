@@ -1,5 +1,6 @@
 import { DAY_MS, MONTH_TOKEN_MS, WEEK_MS, bucketEnd, bucketStart } from "../../../core/time.js";
 import { chartLocale } from "../../../core/chartLocale.js";
+import { trText } from "../../../core/chartLocaleFallbacks.js";
 import { seriesPalette } from "../../../core/ui/seriesPalette.js";
 import {
   EXPECTED_MOVE_STALE_MS,
@@ -223,15 +224,14 @@ function isUsableBar(bar: FootprintBar | undefined): bar is FootprintBar {
   );
 }
 
-function findAnchorBar(
+function findLatestUsableBar(
   series: FootprintSeries,
-  asOfTime: number | undefined,
 ): { index: number; bar: FootprintBar } | null {
   for (let i = series.length - 1; i >= 0; i--) {
     const bar = series.at(i);
-    if (!isUsableBar(bar)) continue;
-    if (asOfTime !== undefined && bar.startTime > asOfTime) continue;
-    return { index: i, bar };
+    if (isUsableBar(bar)) {
+      return { index: i, bar };
+    }
   }
   return null;
 }
@@ -321,6 +321,39 @@ function prepareOptionsExpectedMove(
     };
   }
 
+  if (ctx.chart?.asOfTime !== undefined) {
+    return {
+      status: "unsupported",
+      points: [],
+      meta: { base, stale: false, bands: [] },
+      message: trText("indicator.optionsExpectedMove.liveOnly", "Yalnız canlı grafikte"),
+    };
+  }
+
+  const horizons = enabledHorizons(ctx.settings);
+  if (!horizons.length) {
+    return {
+      status: "no-data",
+      points: [],
+      meta: { base, stale: false, bands: [] },
+      message: "No expected move horizons enabled",
+    };
+  }
+
+  const chartIntervalMs = ctx.chart?.intervalMs ?? ctx.series.config.intervalMs ?? 60_000;
+  const eligibleHorizons = horizons.filter((item) => chartIntervalMs <= item.intervalMs);
+  if (!eligibleHorizons.length) {
+    return {
+      status: "unsupported",
+      points: [],
+      meta: { base, stale: false, bands: [] },
+      message: trText(
+        "indicator.optionsExpectedMove.timeframeTooLarge",
+        "Grafik zaman dilimi seçili ufuklardan büyük",
+      ),
+    };
+  }
+
   let source: IndicatorDataSource;
   try {
     source = indicatorDataSource();
@@ -343,8 +376,8 @@ function prepareOptionsExpectedMove(
   }
 
   const entry = requestVolTermSnapshot(source, base, DEFAULT_MAX_EXPIRY_DAYS, ctx.requestRefresh);
-  const anchor = findAnchorBar(ctx.series, ctx.chart?.asOfTime);
-  if (!anchor) {
+  const lastBar = findLatestUsableBar(ctx.series);
+  if (!lastBar) {
     return {
       status: "no-data",
       points: [],
@@ -367,14 +400,18 @@ function prepareOptionsExpectedMove(
   const nowMs = Date.now();
   const localeTag = activeLocale();
   const sigmas = enabledSigmas(ctx.settings);
-  const horizons = enabledHorizons(ctx.settings);
   const bands: ExpectedMovePreparedBand[] = [];
+  let hadPeriodBar = false;
 
-  for (const item of horizons) {
-    const periodStart = bucketStart(anchor.bar.startTime, item.intervalMs);
+  for (const item of eligibleHorizons) {
+    const periodStart = bucketStart(nowMs, item.intervalMs);
     const periodEnd = bucketEnd(periodStart, item.intervalMs);
-    const first = findFirstBarInPeriod(ctx.series, periodStart, periodEnd, anchor.index);
+    if (lastBar.bar.startTime < periodStart || lastBar.bar.startTime >= periodEnd) {
+      continue;
+    }
+    const first = findFirstBarInPeriod(ctx.series, periodStart, periodEnd, lastBar.index);
     if (!first) continue;
+    hadPeriodBar = true;
     const referencePrice = first.bar.open;
     const em = computeExpectedMovePct(snapshot.points, nowMs, item.horizon, snapshot.updatedAtMs);
     if (em.unavailable || em.movePct === null) continue;
@@ -426,11 +463,14 @@ function prepareOptionsExpectedMove(
   }
 
   if (!bands.length) {
+    const noDataMessage = !hadPeriodBar
+      ? trText("indicator.optionsExpectedMove.noBarInPeriod", "Aktif periyotta bar yok")
+      : "No expected move bands available";
     return {
       status: entry.status === "loading" ? "loading" : "no-data",
       points: [],
       meta: { base, stale, updatedAtMs: snapshot.updatedAtMs, bands },
-      message: entry.status === "loading" ? "loading" : "No expected move bands available",
+      message: entry.status === "loading" ? "loading" : noDataMessage,
     };
   }
 
@@ -579,10 +619,18 @@ function headerLabel(ctx: IndicatorHeaderContext<OptionsExpectedMoveSettings>): 
   const base = data?.meta.base ?? resolveStrictExpectedMoveBaseAsset(ctx.chart?.market);
   const localeTag = activeLocale();
   const activeTags = enabledHorizons(ctx.settings).map((item) => formatHorizonTag(item.horizon, localeTag));
-  const horizonPart = activeTags.length ? activeTags.join("/") : formatHorizonTag("1d", localeTag);
+  const displayTags = data?.meta.bands.length
+    ? data.meta.bands.map((band) => band.horizonLabel)
+    : activeTags;
+  const horizonPart = displayTags.length ? displayTags.join("/") : formatHorizonTag("1d", localeTag);
 
   if (!base) {
-    return "Options Expected Move · unsupported";
+    return `Options Expected Move · ${ctx.prepared?.message || "unsupported"}`;
+  }
+
+  if (ctx.prepared?.status === "unsupported" || ctx.prepared?.status === "no-data") {
+    const detail = ctx.prepared.message || ctx.prepared.status;
+    return `Options Expected Move · ${base} · ${detail}`;
   }
 
   const stalePart = data?.meta.stale ? " · eski veri" : "";
