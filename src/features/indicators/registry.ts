@@ -61,6 +61,7 @@ type HeavyIndicatorType =
   | "liquidation-profile"
   | "live-trade-bubbles"
   | "new-money"
+  | "options-expected-move"
   | "options-gex-wall"
   | "whale-vs-crowd";
 
@@ -72,6 +73,7 @@ const heavyCatalog: Record<HeavyIndicatorType, IndicatorCatalogEntry> = {
   "liquidation-profile": { type: "liquidation-profile", name: "Liquidation Profile", category: "derivatives", defaultPane: "overlay" },
   "live-trade-bubbles": { type: "live-trade-bubbles", name: "Live Trade Bubbles", category: "flow", defaultPane: "overlay" },
   "new-money": { type: "new-money", name: "New Money", category: "derivatives", defaultPane: "separate" },
+  "options-expected-move": { type: "options-expected-move", name: "Options Expected Move", category: "derivatives", defaultPane: "overlay" },
   "options-gex-wall": { type: "options-gex-wall", name: "Options GEX Wall", category: "derivatives", defaultPane: "overlay" },
   "whale-vs-crowd": { type: "whale-vs-crowd", name: "Whale vs Crowd", category: "derivatives", defaultPane: "separate" },
 };
@@ -84,6 +86,7 @@ const heavyLoaders: Record<HeavyIndicatorType, () => Promise<IndicatorDefinition
   "liquidation-profile": () => import("./builtins/liquidationProfile.js").then((module) => module.liquidationProfileIndicatorDefinition as IndicatorDefinition),
   "live-trade-bubbles": () => import("./builtins/liveTradeBubbles.js").then((module) => module.liveTradeBubblesIndicatorDefinition as IndicatorDefinition),
   "new-money": () => import("./builtins/newMoney.js").then((module) => module.newMoneyIndicatorDefinition as IndicatorDefinition),
+  "options-expected-move": () => import("./builtins/optionsExpectedMove.js").then((module) => module.optionsExpectedMoveIndicatorDefinition as IndicatorDefinition),
   "options-gex-wall": () => import("./builtins/optionsGexWall.js").then((module) => module.optionsGexWallIndicatorDefinition as IndicatorDefinition),
   "whale-vs-crowd": () => import("./builtins/whaleVsCrowd.js").then((module) => module.whaleVsCrowdIndicatorDefinition as IndicatorDefinition),
 };

@@ -189,6 +189,9 @@ function makeWorkerMockCanvas(recorder, width = 800, height = 400) {
           ...recorder.canvas,
           canvas: undefined,
           strokeRect() {},
+          roundRect() {},
+          fill() {},
+          arc() {},
           strokeText() {},
           drawImage() {},
           createImageData(w, h) {
@@ -252,18 +255,16 @@ test("#476: ChartWorkerPanelRuntime preloads heavy options-expected-move and ren
         bridge.sendInit(
           [
             { role: "gpu-scene", zIndex: 0, width: 800, height: 400, dpr: 1 },
-            {
-              role: "annotation",
-              zIndex: 1,
-              width: 800,
-              height: 400,
-              dpr: 1,
-              canvas: makeWorkerMockCanvas(annotationRecorder, 800, 400),
-            },
+            { role: "annotation", zIndex: 1, width: 800, height: 400, dpr: 1 },
             { role: "interaction", zIndex: 2, width: 800, height: 400, dpr: 1 },
           ],
           { width: 800, height: 400, dpr: 1 },
-          { backendPreference: "canvas2d" },
+          {
+            backendPreference: "canvas2d",
+            offscreenCanvases: {
+              annotation: makeWorkerMockCanvas(annotationRecorder, 800, 400),
+            },
+          },
         );
         await runtime.waitUntilReady();
 
