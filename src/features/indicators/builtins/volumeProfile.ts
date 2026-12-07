@@ -36,6 +36,7 @@ import { uiColor, volumeProfileReadoutTextColor } from "../../../core/ui/seriesP
 import type { IndicatorDefinition, IndicatorDrawContext, IndicatorPreparedData, IndicatorSettings } from "../types.js";
 import { indicatorDataSource } from "../indicatorDataSource.js";
 import type { OpenInterestSeriesResponse, OpenInterestVenue } from "../metricContracts.js";
+import { resolveIndicatorRequestTimeframe } from "./timeframeSupport.js";
 import { compactNumber, drawIndicatorBadge, drawIndicatorMessage } from "../render/indicatorPaneUi.js";
 import {
   buildOiRevisionKey,
@@ -295,10 +296,12 @@ function prepareOiDeltaVolumeProfile(
   const firstBar = bars[0];
   const lastBar = bars[bars.length - 1];
   const intervalMs = ctx.chart.intervalMs || ctx.series.config.intervalMs;
+  const requestTf = resolveIndicatorRequestTimeframe(ctx.chart.timeframe, intervalMs);
+  if (!requestTf) return emptyOi();
   const state = requestFn({
     market: ctx.chart.market,
-    timeframe: ctx.chart.timeframe,
-    intervalMs,
+    timeframe: requestTf.timeframe,
+    intervalMs: requestTf.intervalMs,
     venues,
     from: firstBar.startTime,
     to: bucketEnd(lastBar.startTime, intervalMs),

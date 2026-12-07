@@ -1,8 +1,10 @@
 import type { AggTrade, FootprintBar, FootprintCell } from "../../core/types.js";
 import { snapshotFromSeries, type ChartDataSnapshot } from "../../core/dataUpdateEvent.js";
 import { identifiedPayload, type FootprintSeries } from "../../core/model/footprint.js";
+import { dedupeAndAggregateFootprintBars } from "../../core/model/aggregateFootprintBars.js";
 import type { EnvelopeMeta, TradeIdRepairSnapshot } from "../../core/envelope.js";
 import { bucketEnd, bucketStart } from "../../core/time.js";
+import { selectBaseTimeframe } from "../../core/timeframes.js";
 import { validateBar, validateTrade } from "../../core/dataContracts.js";
 import type { HistoryQuery } from "./historyContracts.js";
 import type { TradeStreamSession } from "./historyContracts.js";
@@ -760,6 +762,11 @@ export class LiveTradeRepairController {
     const cutoff = session.boundaryAt;
     const cursor = Number.isFinite(this.host.getLastAppliedTradeTime()) ? this.host.getLastAppliedTradeTime() : cutoff;
     const intervalMs = this.host.getIntervalMs();
+    const baseSpec = selectBaseTimeframe(intervalMs);
+    const fetchIntervalMs = baseSpec?.baseMs ?? intervalMs;
+    const useServiceHistory = typeof this.host.services.fetchHistory === "function";
+    const repairQueryIntervalMs = useServiceHistory ? intervalMs : fetchIntervalMs;
+    const isAggregated = !useServiceHistory && (baseSpec?.factor ?? 1) > 1;
     const market = this.host.getMarket();
     const from = this.pendingRepairFrom ?? bucketStart(Math.min(cursor, cutoff) - 1, intervalMs);
     const toExclusive = bucketEnd(cutoff, intervalMs);
@@ -792,7 +799,7 @@ export class LiveTradeRepairController {
         stickyDegraded = true;
         sourceUnavailable ||= meta.footprint?.available === false;
         degradedSnapshotUnusable ||= !sourceUnavailable && repairSnapshotReason(
-          meta, market, from, repairTo, intervalMs, this.host.series.config.priceStep, this.lastAcceptedWatermark,
+          meta, market, from, repairTo, repairQueryIntervalMs, this.host.series.config.priceStep, this.lastAcceptedWatermark,
         )?.state === "pending";
       }
     };
@@ -804,20 +811,21 @@ export class LiveTradeRepairController {
       ? Promise.resolve<FootprintBar[]>([])
       : this.host.services.fetchHistory
       ? this.host.services.fetchHistory({
-          markets: [market], from, to: repairTo, interval: intervalMs,
+          markets: [market], from, to: repairTo, interval: repairQueryIntervalMs,
           priceStep: this.host.series.config.priceStep, reference: market,
           signal: controller.signal, consumeBatchRecords: 8, onMeta,
         } satisfies HistoryQuery)
       : chartDataSource().fetchRepairHistory({
-          market, from, to: repairTo, interval: intervalMs,
+          market, from, to: repairTo, interval: repairQueryIntervalMs,
           priceStep: this.host.series.config.priceStep, signal: controller.signal, onMeta,
         });
 
     let retryScheduled = false;
-    void Promise.resolve(fetchPromise).then(async (bars) => {
+    void Promise.resolve(fetchPromise).then(async (rawBars) => {
       if (ownership !== this.repairOwnership || this.repairController !== controller) return;
       if (this.reconcileOverflow) throw { state: "error", detail: "Trade stream repair buffer overflow" } satisfies RepairRejection;
       if (this.host.isDisposed() || generation !== this.host.getGeneration() || controller.signal.aborted) return;
+      const bars = isAggregated ? dedupeAndAggregateFootprintBars(rawBars, intervalMs) : rawBars;
       if (unsupportedFootprint) {
         if (this.localDataLossPending) {
           throw { state: "error", detail: "Trade stream local data loss cannot be repaired for this market" } satisfies RepairRejection;
@@ -849,7 +857,7 @@ export class LiveTradeRepairController {
         throw { state: "error", detail: "Trade-id repair snapshot degraded" } satisfies RepairRejection;
       }
       const reason = repairSnapshotReason(
-        latestMeta, market, from, repairTo, intervalMs, this.host.series.config.priceStep, this.lastAcceptedWatermark,
+        latestMeta, market, from, repairTo, repairQueryIntervalMs, this.host.series.config.priceStep, this.lastAcceptedWatermark,
       );
       if (reason) {
         const coverageInstrument = latestMeta?.footprintCoverage?.instrument;

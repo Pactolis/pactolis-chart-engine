@@ -37,6 +37,7 @@ import {
   lineLabelPillBg,
 } from "../../../core/ui/seriesPalette.js";
 import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
+import { COINALYZE_BASE_TIMEFRAME_LABELS, resolveIndicatorRequestTimeframe } from "./timeframeSupport.js";
 
 export interface LiquidationsIndicatorSettings extends IndicatorSettings {
   paneScaleMode?: IndicatorPaneScaleMode;
@@ -273,10 +274,25 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
     } satisfies LiquidationsPreparedData;
   }
 
+  const requestTf = resolveIndicatorRequestTimeframe(
+    chart.timeframe,
+    chart.intervalMs,
+    COINALYZE_BASE_TIMEFRAME_LABELS,
+  );
+  if (!requestTf) {
+    return {
+      status: "unsupported",
+      points: [],
+      range: { min: -1, max: 1, baseline: 0 },
+      meta: { interval: chart.timeframe, truncated: false, symbolCount: 0, maxAbs: 0, autoCapLimit: null },
+      message: `Unsupported timeframe for liquidations: ${chart.timeframe}`,
+    } satisfies LiquidationsPreparedData;
+  }
+
   const state = indicatorDataSource().requestLiquidationSeries({
     market: chart.market,
-    timeframe: chart.timeframe,
-    intervalMs: chart.intervalMs,
+    timeframe: requestTf.timeframe,
+    intervalMs: requestTf.intervalMs,
     exchanges: ctx.settings.exchanges,
     marketTypes: ctx.settings.marketTypes,
     onUpdate: ctx.requestRefresh,
@@ -460,7 +476,7 @@ function drawStatus(ctx: IndicatorDrawContext<LiquidationsIndicatorSettings>, da
     drawIndicatorMessage(ctx, data.message ?? data.error ?? t("indicator.liquidations.loadFailed"), uiColor.sell);
     return true;
   }
-  if (data.status === "no-data") {
+  if (data.status === "unsupported" || data.status === "no-data") {
     drawIndicatorMessage(ctx, data.message ?? "bu görünümde veri yok", indicatorWarningMessageColor);
     return true;
   }
