@@ -12,6 +12,8 @@ import type {
   LiveTradeEvent,
   LiveTradeEventKind,
   LiveTradeEventScope,
+  LiveTradeThresholdEvaluation,
+  LiveTradeThresholdMode,
 } from "../metricContracts.js";
 import { compactNumber, compactUsd } from "../render/indicatorPaneUi.js";
 import type {
@@ -37,6 +39,7 @@ export type LiveTradeBubblesScaleMode = "relative" | "fixed";
 export interface LiveTradeBubblesSettings extends IndicatorSettings {
   kinds: LiveTradeBubblesKindsSetting;
   scope: LiveTradeEventScope;
+  thresholdMode?: LiveTradeThresholdMode;
   minTradeNotionalUsd: number;
   minLiquidationNotionalUsd: number;
   sizeScale: number;
@@ -64,6 +67,9 @@ export interface ClusteredBubble {
   notionalUsd: number;
   count: number;
   sampled: boolean;
+  thresholdMode?: LiveTradeThresholdMode;
+  appliedThresholdUsd?: number;
+  appliedMultiplier?: number;
 }
 
 export interface RenderedBubble extends ClusteredBubble {
@@ -214,6 +220,10 @@ function normalizeScaleMode(mode: unknown): LiveTradeBubblesScaleMode {
   return mode === "fixed" ? "fixed" : "relative";
 }
 
+function normalizeThresholdMode(mode: unknown): LiveTradeThresholdMode {
+  return mode === "auto" ? "auto" : "fixed";
+}
+
 function finiteNonNegative(value: unknown, fallback: number): number {
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
@@ -225,17 +235,38 @@ function clamp(value: number, min: number, max: number): number {
 
 export function filterLiveTradeEvents(
   events: readonly LiveTradeEvent[],
-  settings: Pick<LiveTradeBubblesSettings, "kinds" | "minTradeNotionalUsd" | "minLiquidationNotionalUsd">,
+  settings: Pick<LiveTradeBubblesSettings, "kinds" | "minTradeNotionalUsd" | "minLiquidationNotionalUsd"> & {
+    thresholdMode?: LiveTradeThresholdMode;
+  },
+  evaluations?: readonly LiveTradeThresholdEvaluation[] | null,
 ): LiveTradeEvent[] {
   const allowTrade = settings.kinds !== "liquidations";
   const allowLiq = settings.kinds !== "trades";
   const minTrade = finiteNonNegative(settings.minTradeNotionalUsd, 0);
   const minLiq = finiteNonNegative(settings.minLiquidationNotionalUsd, 0);
+  const mode = normalizeThresholdMode(settings.thresholdMode);
+  const hasEvaluations = mode === "auto" && Array.isArray(evaluations) && evaluations.length === events.length;
 
   const out: LiveTradeEvent[] = [];
-  for (const event of events) {
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i];
     if (event.kind === "trade") {
-      if (allowTrade && event.notionalUsd >= minTrade) out.push(event);
+      if (!allowTrade) continue;
+      if (hasEvaluations) {
+        const evaluation = evaluations[i];
+        if (evaluation) {
+          if (evaluation.pass) {
+            out.push({
+              ...event,
+              thresholdMode: evaluation.mode,
+              appliedThresholdUsd: evaluation.thresholdUsd,
+              appliedMultiplier: evaluation.multiplier,
+            });
+          }
+          continue;
+        }
+      }
+      if (event.notionalUsd >= minTrade) out.push(event);
     } else if (event.kind === "liquidation") {
       if (allowLiq && event.notionalUsd >= minLiq) out.push(event);
     }
@@ -310,7 +341,7 @@ export function clusterProjectedBubbles(
     const weight = Math.max(0, event.notionalUsd);
     const existing = buckets.get(key);
     if (!existing) {
-      buckets.set(key, {
+      const created: ClusteredBubble = {
         kind: event.kind,
         side: event.side,
         venue: event.venue,
@@ -322,7 +353,11 @@ export function clusterProjectedBubbles(
         notionalUsd: event.notionalUsd,
         count: 1,
         sampled: event.sampled === true,
-      });
+      };
+      if (event.thresholdMode !== undefined) created.thresholdMode = event.thresholdMode;
+      if (event.appliedThresholdUsd !== undefined) created.appliedThresholdUsd = event.appliedThresholdUsd;
+      if (event.appliedMultiplier !== undefined) created.appliedMultiplier = event.appliedMultiplier;
+      buckets.set(key, created);
       continue;
     }
     const prevWeight = Math.max(0, existing.notionalUsd);
@@ -335,7 +370,20 @@ export function clusterProjectedBubbles(
     existing.qty += event.qty;
     existing.notionalUsd += event.notionalUsd;
     existing.count += 1;
+    const isNewer = event.time >= existing.time;
     if (event.time > existing.time) existing.time = event.time;
+    if (event.appliedThresholdUsd !== undefined && (isNewer || existing.appliedThresholdUsd === undefined)) {
+      existing.appliedThresholdUsd = event.appliedThresholdUsd;
+      if (event.appliedMultiplier !== undefined) existing.appliedMultiplier = event.appliedMultiplier;
+      if (event.thresholdMode !== undefined) existing.thresholdMode = event.thresholdMode;
+    } else {
+      if (event.appliedMultiplier !== undefined && existing.appliedMultiplier === undefined) {
+        existing.appliedMultiplier = event.appliedMultiplier;
+      }
+      if (event.thresholdMode !== undefined && existing.thresholdMode === undefined) {
+        existing.thresholdMode = event.thresholdMode;
+      }
+    }
     if (event.sampled === true) existing.sampled = true;
     if (existing.venue !== event.venue && !existing.venue.includes(event.venue)) {
       existing.venue = `${existing.venue}+`;
@@ -389,6 +437,10 @@ function safeTranslate(key: string, fallback: string): string {
   }
 }
 
+function formatMultiplier(multiplier: number): string {
+  return `${multiplier.toFixed(2).replace(/\.?0+$/, "")}×`;
+}
+
 export function buildBubbleReadout(bubble: RenderedBubble): IndicatorReadout {
   const kindLabel = bubble.kind === "liquidation"
     ? safeTranslate("indicator.liveTradeBubbles.liquidation", "Liquidation")
@@ -398,15 +450,42 @@ export function buildBubbleReadout(bubble: RenderedBubble): IndicatorReadout {
     : "";
   const countNote = bubble.count > 1 ? ` ×${bubble.count}` : "";
 
+  const items: IndicatorReadout["items"] = [
+    { label: "Side", value: bubble.side.toUpperCase(), color: bubble.color },
+    { label: "Notional", value: compactUsd(bubble.notionalUsd), color: bubble.color },
+    { label: "Qty", value: compactNumber(bubble.qty) },
+    { label: "Price", value: bubble.price.toFixed(2) },
+  ];
+
+  if (
+    bubble.appliedThresholdUsd !== undefined
+    && Number.isFinite(bubble.appliedThresholdUsd)
+    && bubble.appliedThresholdUsd > 0
+  ) {
+    const hasMultiplier = bubble.appliedMultiplier !== undefined
+      && Number.isFinite(bubble.appliedMultiplier)
+      && bubble.appliedMultiplier > 0;
+    const modeLabel = bubble.thresholdMode === "auto"
+      ? safeTranslate("indicator.liveTradeBubbles.thresholdMode.auto", "Auto").toLowerCase()
+      : "";
+    const detailParts: string[] = [];
+    if (hasMultiplier) {
+      detailParts.push(formatMultiplier(bubble.appliedMultiplier!));
+    }
+    if (modeLabel) {
+      detailParts.push(modeLabel);
+    }
+    const detailSuffix = detailParts.length > 0 ? ` (${detailParts.join(" ")})` : "";
+    items.push({
+      label: safeTranslate("indicator.liveTradeBubbles.threshold", "Threshold"),
+      value: `${compactUsd(bubble.appliedThresholdUsd)}${detailSuffix}`,
+    });
+  }
+
   return {
     title: `${bubble.venue} · ${kindLabel}${sampledNote}${countNote}`,
     time: formatEventTime(bubble.time),
-    items: [
-      { label: "Side", value: bubble.side.toUpperCase(), color: bubble.color },
-      { label: "Notional", value: compactUsd(bubble.notionalUsd), color: bubble.color },
-      { label: "Qty", value: compactNumber(bubble.qty) },
-      { label: "Price", value: bubble.price.toFixed(2) },
-    ],
+    items,
   };
 }
 
@@ -523,11 +602,36 @@ function prepareLiveTradeBubbles(ctx: IndicatorDrawContext<LiveTradeBubblesSetti
   }
 
   const rawEvents = getLiveTradeEvents(market, scope);
-  const filtered = filterLiveTradeEvents(rawEvents, {
-    kinds: (ctx.settings.kinds as LiveTradeBubblesKindsSetting) ?? "both",
-    minTradeNotionalUsd: finiteNonNegative(ctx.settings.minTradeNotionalUsd, 50_000),
-    minLiquidationNotionalUsd: finiteNonNegative(ctx.settings.minLiquidationNotionalUsd, 25_000),
-  });
+  const thresholdMode = normalizeThresholdMode(ctx.settings.thresholdMode);
+  const minTradeNotionalUsd = finiteNonNegative(ctx.settings.minTradeNotionalUsd, 50_000);
+  const minLiquidationNotionalUsd = finiteNonNegative(ctx.settings.minLiquidationNotionalUsd, 25_000);
+  let evaluations: readonly LiveTradeThresholdEvaluation[] | null = null;
+  if (thresholdMode === "auto" && rawEvents.length > 0 && kinds.includes("trade")) {
+    try {
+      const source = indicatorDataSource();
+      if (typeof source.evaluateLiveTradeThresholds === "function") {
+        evaluations = source.evaluateLiveTradeThresholds({
+          market,
+          scope,
+          mode: thresholdMode,
+          fixedMinNotionalUsd: minTradeNotionalUsd,
+          events: rawEvents,
+        });
+      }
+    } catch {
+      evaluations = null;
+    }
+  }
+  const filtered = filterLiveTradeEvents(
+    rawEvents,
+    {
+      kinds: (ctx.settings.kinds as LiveTradeBubblesKindsSetting) ?? "both",
+      thresholdMode,
+      minTradeNotionalUsd,
+      minLiquidationNotionalUsd,
+    },
+    evaluations,
+  );
 
   const bars = ctx.series.listReadonly();
   const intervalMs = ctx.chart?.intervalMs ?? ctx.series.config.intervalMs;
@@ -709,6 +813,7 @@ export const liveTradeBubblesIndicatorDefinition: IndicatorDefinition<LiveTradeB
   defaultSettings: () => ({
     kinds: "both",
     scope: "base",
+    thresholdMode: "fixed",
     minTradeNotionalUsd: 50_000,
     minLiquidationNotionalUsd: 25_000,
     sizeScale: 1,
@@ -744,6 +849,17 @@ export const liveTradeBubblesIndicatorDefinition: IndicatorDefinition<LiveTradeB
           options: [
             { label: "Base (All Venues)", value: "base", labelKey: "indicator.liveTradeBubbles.scope.base" },
             { label: "Chart Market", value: "market", labelKey: "indicator.liveTradeBubbles.scope.market" },
+          ],
+          requiresRecalc: true,
+        },
+        {
+          kind: "select",
+          key: "thresholdMode",
+          label: "Threshold Mode",
+          labelKey: "indicator.liveTradeBubbles.thresholdMode",
+          options: [
+            { label: "Fixed", value: "fixed", labelKey: "indicator.liveTradeBubbles.thresholdMode.fixed" },
+            { label: "Auto", value: "auto", labelKey: "indicator.liveTradeBubbles.thresholdMode.auto" },
           ],
           requiresRecalc: true,
         },
