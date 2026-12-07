@@ -282,8 +282,8 @@ test("#476: ChartWorkerPanelRuntime preloads heavy options-expected-move and ren
             hasMore: false,
             chunkIndex: 0,
             bars: [
-              { time: dayStart, open: 100_000, high: 100_500, low: 99_500, close: 100_200, volume: 10 },
-              { time: dayStart + 6 * HOUR_MS, open: 100_200, high: 101_000, low: 99_800, close: 100_800, volume: 12 },
+              { time: dayStart, open: 100_000, high: 104_000, low: 96_000, close: 100_200, volume: 10 },
+              { time: dayStart + 6 * HOUR_MS, open: 100_200, high: 103_800, low: 96_500, close: 100_800, volume: 12 },
             ],
           },
         });
