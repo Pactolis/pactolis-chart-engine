@@ -93,6 +93,22 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Canlı işlem/likidasyon akışı yapılandırılmadı",
     en: "Live trade/liquidation stream is not configured",
   },
+  "indicator.liveTradeBubbles.thresholdMode": {
+    tr: "Eşik Kipi",
+    en: "Threshold Mode",
+  },
+  "indicator.liveTradeBubbles.thresholdMode.fixed": {
+    tr: "Sabit",
+    en: "Fixed",
+  },
+  "indicator.liveTradeBubbles.thresholdMode.auto": {
+    tr: "Otomatik",
+    en: "Auto",
+  },
+  "indicator.liveTradeBubbles.threshold": {
+    tr: "Eşik",
+    en: "Threshold",
+  },
   "indicator.volumeProfile.placement": {
     tr: "Yerleşim",
     en: "Placement",

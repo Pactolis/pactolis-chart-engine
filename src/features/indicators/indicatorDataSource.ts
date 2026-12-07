@@ -8,6 +8,8 @@ import type {
   LiquidationRequestInput,
   LiquidationSeriesState,
   LiveTradeEventsRequest,
+  LiveTradeThresholdEvaluation,
+  LiveTradeThresholdRequest,
   OpenInterestRequestInput,
   OpenInterestSeriesState,
   VenueFundingRequestInput,
@@ -48,6 +50,7 @@ export interface IndicatorDataSource {
   requestLiquidationClusters?(input: LiquidationClustersRequestInput): LiquidationClustersState;
   requestLiquidationModel?(input: LiquidationModelRequestInput): LiquidationModelSeriesState;
   subscribeLiveTradeEvents?(input: LiveTradeEventsRequest): () => void;
+  evaluateLiveTradeThresholds?(request: LiveTradeThresholdRequest): readonly LiveTradeThresholdEvaluation[] | null;
 }
 
 let configured: IndicatorDataSource | null = null;

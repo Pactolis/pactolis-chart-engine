@@ -290,6 +290,7 @@ export interface LiquidationModelRequestInput {
 
 export type LiveTradeEventKind = "trade" | "liquidation";
 export type LiveTradeEventScope = "base" | "market";
+export type LiveTradeThresholdMode = "fixed" | "auto";
 
 export interface LiveTradeEvent {
   id: string;
@@ -301,6 +302,24 @@ export interface LiveTradeEvent {
   side: "buy" | "sell" | "long" | "short";
   venue: string;
   sampled?: boolean;
+  thresholdMode?: LiveTradeThresholdMode;
+  appliedThresholdUsd?: number;
+  appliedMultiplier?: number;
+}
+
+export interface LiveTradeThresholdEvaluation {
+  readonly pass: boolean;
+  readonly thresholdUsd: number;
+  readonly multiplier: number;
+  readonly mode: LiveTradeThresholdMode;
+}
+
+export interface LiveTradeThresholdRequest {
+  readonly market: string;
+  readonly scope: LiveTradeEventScope;
+  readonly mode: LiveTradeThresholdMode;
+  readonly fixedMinNotionalUsd: number;
+  readonly events: readonly LiveTradeEvent[];
 }
 
 export interface LiveTradeEventsRequest {
