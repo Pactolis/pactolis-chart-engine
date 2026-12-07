@@ -175,7 +175,7 @@ test("long-position entry ladder renders rungs, avg entry, and invalid rangeEnd 
 
       return { validTexts, invalidTexts };
     } finally {
-      handle.unmount();
+      handle.dispose();
       root.remove();
     }
   });
