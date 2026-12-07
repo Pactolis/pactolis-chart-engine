@@ -31,6 +31,10 @@
       "types": "./dist/core/analysis/anchoredVwap.d.ts",
       "default": "./dist/core/analysis/anchoredVwap.js"
     },
+    "./core/analysis/expectedMove": {
+      "types": "./dist/core/analysis/expectedMove.d.ts",
+      "default": "./dist/core/analysis/expectedMove.js"
+    },
     "./core/analysis/liquidationModel": {
       "types": "./dist/core/analysis/liquidationModel.d.ts",
       "default": "./dist/core/analysis/liquidationModel.js"

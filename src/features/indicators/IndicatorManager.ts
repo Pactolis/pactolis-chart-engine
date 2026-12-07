@@ -724,6 +724,7 @@ export class IndicatorManager {
             chart: this.getChartContext?.(),
             crosshair,
             requestRefresh: () => this.onInvalidate(),
+            queuePriceLabel: this.queuePriceLabel,
           };
           const prepared = this.prepareData(instance, definition, drawContext);
           incrementPerformanceCounter(`indicator.draw.${instance.type}`);

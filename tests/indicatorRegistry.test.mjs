@@ -14,6 +14,7 @@ const heavyTypes = [
   "liquidation-profile",
   "live-trade-bubbles",
   "new-money",
+  "options-expected-move",
   "options-gex-wall",
   "whale-vs-crowd",
 ];
@@ -30,11 +31,11 @@ test("indicator catalog exposes heavyweight entries without requiring definition
   for (const type of heavyTypes) assert.ok(catalog.some((entry) => entry.type === type));
 });
 
-test("indicator catalog keeps all 30 addable types with settings and serializable defaults", async () => {
+test("indicator catalog keeps all 31 addable types with settings and serializable defaults", async () => {
   const module = await registry();
   const catalog = module.listIndicatorDefinitions();
-  assert.equal(catalog.length, 30);
-  assert.equal(new Set(catalog.map((entry) => entry.type)).size, 30);
+  assert.equal(catalog.length, 31);
+  assert.equal(new Set(catalog.map((entry) => entry.type)).size, 31);
 
   for (const [order, entry] of catalog.entries()) {
     const definition = module.getIndicatorDefinition(entry.type);

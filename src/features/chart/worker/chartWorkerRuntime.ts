@@ -44,6 +44,7 @@ import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
+import { getIndicatorDefinition, preloadIndicatorDefinitions } from "../../indicators/registry.js";
 import type {
   OrderbookHeatmapRequest,
   OrderbookHeatmapResponse,
@@ -301,6 +302,7 @@ export class ChartWorkerPanelRuntime {
   private renderer: FootprintRenderer | null = null;
   private overlay: Overlay | null = null;
   private indicatorManager: IndicatorManager | null = null;
+  private indicatorRestoreGeneration = 0;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   private readonly pendingHeatmapChunks: Array<{
@@ -956,8 +958,16 @@ export class ChartWorkerPanelRuntime {
       this.series.setPricePrecision(patch.pricePrecision);
     }
     if (patch.indicators !== undefined && this.indicatorManager) {
-      this.indicatorManager.restore([...patch.indicators]);
-      this.updateViewLayout();
+      const restoreGen = ++this.indicatorRestoreGeneration;
+      const nextIndicators = [...patch.indicators];
+      if (nextIndicators.some((item) => getIndicatorDefinition(item.type) === undefined)) {
+        await preloadIndicatorDefinitions(nextIndicators.map((item) => item.type));
+        if (this.disposed) return;
+      }
+      if (restoreGen === this.indicatorRestoreGeneration) {
+        this.indicatorManager.restore(nextIndicators);
+        this.updateViewLayout();
+      }
     }
     if (patch.telemetryEnabled !== undefined) {
       configurePerformanceTelemetry({ enabled: patch.telemetryEnabled });

@@ -16,10 +16,18 @@ import type {
   WhaleCrowdSeriesState,
 } from "./metricContracts.js";
 import type { GexWallSurface } from "./gexWall.js";
+import type { OptionsVolTermPoint, OptionsVolTermSnapshot } from "../../core/analysis/expectedMove.js";
+
+export type { OptionsVolTermPoint, OptionsVolTermSnapshot };
 
 export interface OptionsGexSurfaceRequest {
   base: "BTC" | "ETH" | "SOL" | "HYPE" | "XRP";
   maxExpiryDays: number;
+}
+
+export interface OptionsVolTermRequest {
+  base: "BTC" | "ETH";
+  maxExpiryDays?: number;
 }
 
 /**
@@ -36,6 +44,7 @@ export interface IndicatorDataSource {
   requestVenueFundingSeries?(input: VenueFundingRequestInput): VenueFundingSeriesState;
   requestWhaleCrowdSeries?(input: WhaleCrowdRequestInput): WhaleCrowdSeriesState;
   fetchOptionsGexSurface(request: OptionsGexSurfaceRequest, signal?: AbortSignal): Promise<GexWallSurface>;
+  fetchOptionsVolTerm?(request: OptionsVolTermRequest, signal?: AbortSignal): Promise<OptionsVolTermSnapshot>;
   requestLiquidationClusters?(input: LiquidationClustersRequestInput): LiquidationClustersState;
   requestLiquidationModel?(input: LiquidationModelRequestInput): LiquidationModelSeriesState;
   subscribeLiveTradeEvents?(input: LiveTradeEventsRequest): () => void;
