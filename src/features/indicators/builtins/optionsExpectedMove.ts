@@ -12,9 +12,9 @@ import {
 } from "../../../core/analysis/expectedMove.js";
 import type { FootprintSeries } from "../../../core/model/footprint.js";
 import type { FootprintBar } from "../../../core/types.js";
+import type { IndicatorAnalysisExport } from "../../../core/indicatorTypes.js";
 import { indicatorDataSource, type IndicatorDataSource } from "../indicatorDataSource.js";
 import type {
-  IndicatorAnalysisExport,
   IndicatorDefinition,
   IndicatorDrawContext,
   IndicatorHeaderContext,
