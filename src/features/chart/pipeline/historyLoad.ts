@@ -18,6 +18,8 @@ import type { PipelineIntegrityReporter } from "../ChartDataPipelinePorts.js";
 import type { RepairSnapshotInput } from "../LiveTradeRepairController.js";
 import type { HistoryBatch, HistoryQuery } from "../historyContracts.js";
 import {
+  CELL_CHUNK_BARS,
+  FIRST_CELL_CHUNK_BARS,
   HISTORY_MAX_WINDOW_BARS,
   HISTORY_MAX_WINDOW_CELLS,
   historyCellBudgetError,
