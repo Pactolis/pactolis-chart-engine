@@ -180,14 +180,14 @@ function makePortPair() {
 }
 
 function makeWorkerMockCanvas(recorder, width = 800, height = 400) {
-  return {
+  const mockCanvas = {
     width,
     height,
     getContext(kind) {
       if (kind === "2d") {
         return {
           ...recorder.canvas,
-          canvas: undefined,
+          canvas: mockCanvas,
           strokeRect() {},
           roundRect() {},
           fill() {},
@@ -206,6 +206,7 @@ function makeWorkerMockCanvas(recorder, width = 800, height = 400) {
       return null;
     },
   };
+  return mockCanvas;
 }
 
 test("#476: ChartWorkerPanelRuntime preloads heavy options-expected-move and renders overlay parity with main thread", async () => {
