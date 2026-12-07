@@ -580,20 +580,21 @@ test("analysisSnapshot and ChartWorkerPanelRuntime maintain parity for position 
   assert.equal(snapshot.drawings[0].summary?.ladderTotalUsd, 500);
 
   // Worker parity: ChartWorkerPanelRuntime receives ladder drawing via state patch and renders identical labels
+  assert.deepEqual(structuredClone(ladderDrawing), ladderDrawing);
   resetGpuDiagnosticsForTest();
   const makePair = () => {
     const la = new Set();
     const lb = new Set();
     return {
       portA: {
-        postMessage(data) { for (const fn of [...lb]) fn({ data: structuredClone(data) }); },
+        postMessage(data) { for (const fn of [...lb]) fn({ data }); },
         addEventListener(_t, fn) { la.add(fn); },
         removeEventListener(_t, fn) { la.delete(fn); },
         start() {},
         close() {},
       },
       portB: {
-        postMessage(data) { for (const fn of [...la]) fn({ data: structuredClone(data) }); },
+        postMessage(data) { for (const fn of [...la]) fn({ data }); },
         addEventListener(_t, fn) { lb.add(fn); },
         removeEventListener(_t, fn) { lb.delete(fn); },
         start() {},
