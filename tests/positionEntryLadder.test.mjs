@@ -6,15 +6,16 @@ import {
   positionRiskMetrics,
 } from "../dist/features/drawings/drawingManager.js";
 import {
+  applyStylePreset,
   constrainPointEdit,
+  drawingStylePresetFromDrawing,
   normalizeDrawing,
+  normalizeDrawingTemplateState,
 } from "../dist/features/drawings/drawingPrimitives.js";
 import { drawingHitTest } from "../dist/features/drawings/drawingHitTest.js";
 import { buildChartAnalysisSnapshot } from "../dist/features/chart/analysisSnapshot.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
-import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
-import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
-import { resetGpuDiagnosticsForTest } from "../dist/core/gpu/gpuDiagnostics.js";
+import { chartLocale, configureChartLocale } from "../dist/core/chartLocale.js";
 
 const ladderMod = await import("../dist/core/analysis/positionLadder.js").catch(() => null);
 
@@ -323,7 +324,7 @@ test("positionLadder: validation catches invalid stepUsd, rangeEnd, count, and s
     stepUsd: -12,
     multiplier: 1,
     sizeBasis: "amount",
-  }));
+  }), DEFAULT_POSITION_RISK_SETTINGS);
   assert.equal(badNegStep.valid, false);
 
   // Negative stepUsd with all u_i > 0 -> valid
@@ -335,7 +336,7 @@ test("positionLadder: validation catches invalid stepUsd, rangeEnd, count, and s
     stepUsd: -5,
     multiplier: 1,
     sizeBasis: "amount",
-  }));
+  }), DEFAULT_POSITION_RISK_SETTINGS);
   assert.equal(okNegStep.valid, true);
   assert.ok(Math.abs(okNegStep.totalUsd - 775) < 1e-9);
 
@@ -349,7 +350,7 @@ test("positionLadder: validation catches invalid stepUsd, rangeEnd, count, and s
       stepUsd: 0,
       multiplier: 1,
       sizeBasis: "amount",
-    }));
+    }), DEFAULT_POSITION_RISK_SETTINGS);
     assert.equal(res.valid, false, `long rangeEnd=${badRangeEnd} must be invalid`);
   }
 
@@ -363,7 +364,7 @@ test("positionLadder: validation catches invalid stepUsd, rangeEnd, count, and s
       stepUsd: 0,
       multiplier: 1,
       sizeBasis: "amount",
-    }));
+    }), DEFAULT_POSITION_RISK_SETTINGS);
     assert.equal(res.valid, false, `short rangeEnd=${badRangeEnd} must be invalid`);
   }
 
@@ -377,7 +378,7 @@ test("positionLadder: validation catches invalid stepUsd, rangeEnd, count, and s
       stepUsd: 0,
       multiplier: 1,
       sizeBasis: "amount",
-    }));
+    }), DEFAULT_POSITION_RISK_SETTINGS);
     assert.equal(res.valid, false, `count=${badCount} must be invalid`);
   }
 });
@@ -423,7 +424,10 @@ test("positionLadder: cumulativeFills k=1..N and formatLadderOrders clipboard fo
   assert.match(lines[9], /190\.00 USD/);
 
   const invalidFormatted = ladderMod.formatLadderOrders(
-    ladderMod.calculatePositionEntryLadder(makeLongDrawing({ count: 1, rangeEnd: 40_000, sizeMode: "fixed", firstOrderUsd: 100, stepUsd: 0, multiplier: 1, sizeBasis: "amount" })),
+    ladderMod.calculatePositionEntryLadder(
+      makeLongDrawing({ count: 1, rangeEnd: 40_000, sizeMode: "fixed", firstOrderUsd: 100, stepUsd: 0, multiplier: 1, sizeBasis: "amount" }),
+      DEFAULT_POSITION_RISK_SETTINGS,
+    ),
   );
   assert.equal(invalidFormatted, "");
 });
@@ -513,7 +517,7 @@ test("renderPositionTool draws ladder rungs, USD/qty labels by zoom, avg entry l
   const zoomedQtyLabels = recZoomed.texts.filter((item) => item.text.includes("100 USD") && /0\.002\d+/.test(item.text));
   assert.ok(zoomedQtyLabels.length >= 1, "zoomed-in rung labels must include order qty");
 
-  // Invalid rangeEnd -> red warning label, no rung labels or ladder metrics
+  // Invalid rangeEnd -> red localized short warning label on canvas, detailed reason preserved in ladder.errorMessage
   const invalidDrawing = makeLongDrawing({
     count: 10,
     rangeEnd: 38_000, // equal to stop -> invalid
@@ -523,32 +527,216 @@ test("renderPositionTool draws ladder rungs, USD/qty labels by zoom, avg entry l
     multiplier: 1,
     sizeBasis: "amount",
   });
+  const invalidMetrics = positionRiskMetrics(invalidDrawing, DEFAULT_POSITION_RISK_SETTINGS);
+  assert.equal(invalidMetrics.ladder?.valid, false);
+  assert.match(invalidMetrics.ladder?.errorMessage ?? "", /stop < rangeEnd < entry/i);
+
   manager.replace([invalidDrawing]);
   const recInvalid = makeRecording2dContext(800, 600);
   manager.render(recInvalid.ctx, makeView(72_000, 36_000, 800, 600), timeCtx);
   assert.equal(recInvalid.texts.filter((item) => item.text.includes("100 USD")).length, 0);
   assert.equal(recInvalid.texts.filter((item) => item.text.includes("Size ")).length, 0);
-  const warningLabel = recInvalid.texts.find((item) => /invalid|stop|range/i.test(item.text));
-  assert.ok(warningLabel, "invalid ladder must draw a warning label");
+  const warningLabel = recInvalid.texts.find((item) => item.text === "Invalid ladder");
+  assert.ok(warningLabel, "invalid ladder must draw short 'Invalid ladder' warning label");
   assert.notEqual(warningLabel.fillStyle, "#3fe0a0", "warning label must be rendered in red warning color");
+
+  let prevLocale = null;
+  try { prevLocale = chartLocale(); } catch {}
+  try {
+    configureChartLocale({
+      locale: () => "tr-TR",
+      timeZone: () => "UTC",
+      translate: (key) => key,
+      onLocaleChange: () => () => {},
+    });
+    const recTr = makeRecording2dContext(800, 600);
+    manager.render(recTr.ctx, makeView(72_000, 36_000, 800, 600), timeCtx);
+    assert.ok(
+      recTr.texts.some((item) => item.text === "Merdiven geçersiz"),
+      "TR locale must render localized 'Merdiven geçersiz' canvas label",
+    );
+  } finally {
+    if (prevLocale) configureChartLocale(prevLocale);
+    else {
+      configureChartLocale({
+        locale: () => "en-US",
+        timeZone: () => "UTC",
+        translate: (key) => key,
+        onLocaleChange: () => () => {},
+      });
+    }
+  }
 });
 
-test("analysisSnapshot and ChartWorkerPanelRuntime maintain parity for position entry ladder", async () => {
+test("ladder style presets strip absolute rangeEnd and compute midpoint rangeEnd for target positions", () => {
+  assert.ok(ladderMod, "positionLadder module must exist");
+  const source = makeLongDrawing(
+    {
+      count: 6,
+      rangeEnd: 42_000,
+      sizeMode: "step",
+      firstOrderUsd: 150,
+      stepUsd: 25,
+      multiplier: 1,
+      sizeBasis: "risk",
+    },
+    {
+      points: [
+        { time: 100_000, price: 50_000 },
+        { time: 200_000, price: 40_000 },
+        { time: 200_000, price: 70_000 },
+      ],
+    },
+  );
+
+  const preset = drawingStylePresetFromDrawing(source);
+  assert.ok(preset.ladder, "preset.ladder must be defined");
+  assert.equal("rangeEnd" in preset.ladder, false);
+  assert.equal(Object.hasOwn(preset.ladder, "rangeEnd"), false);
+  assert.deepEqual(preset.ladder, {
+    count: 6,
+    sizeMode: "step",
+    firstOrderUsd: 150,
+    stepUsd: 25,
+    multiplier: 1,
+    sizeBasis: "risk",
+  });
+
+  // Legacy template JSON with rangeEnd must be stripped on normalization
+  const normalizedTemplates = normalizeDrawingTemplateState({
+    defaults: {
+      "long-position": {
+        ladder: {
+          count: 4,
+          rangeEnd: 42_000,
+          sizeMode: "multiplier",
+          firstOrderUsd: 100,
+          stepUsd: 0,
+          multiplier: 1.5,
+          sizeBasis: "amount",
+        },
+      },
+    },
+    presets: [
+      {
+        id: "p-legacy",
+        name: "Legacy Ladder",
+        type: "short-position",
+        createdAt: 1,
+        style: {
+          ladder: {
+            count: 3,
+            rangeEnd: 99_999,
+            sizeMode: "fixed",
+            firstOrderUsd: 200,
+            stepUsd: 0,
+            multiplier: 1,
+            sizeBasis: "amount",
+          },
+        },
+      },
+    ],
+  });
+  const defaultLadder = normalizedTemplates.defaults["long-position"]?.ladder;
+  assert.ok(defaultLadder);
+  assert.equal(Object.hasOwn(defaultLadder, "rangeEnd"), false);
+  const namedLadder = normalizedTemplates.presets[0]?.style.ladder;
+  assert.ok(namedLadder);
+  assert.equal(Object.hasOwn(namedLadder, "rangeEnd"), false);
+
+  // Target long-position without ladder gets midpoint rangeEnd = (3000 + 2900) / 2 = 2950
+  const targetLong = makeLongDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 3_000 },
+      { time: 200_000, price: 2_900 },
+      { time: 200_000, price: 3_300 },
+    ],
+  });
+  applyStylePreset(targetLong, preset);
+  assert.equal(targetLong.ladder?.rangeEnd, 2_950);
+  assert.equal(ladderMod.calculatePositionEntryLadder(targetLong, DEFAULT_POSITION_RISK_SETTINGS).valid, true);
+
+  // Target long-position with valid existing rangeEnd preserves it
+  const targetWithValidRange = makeLongDrawing(
+    {
+      count: 2,
+      rangeEnd: 2_925,
+      sizeMode: "fixed",
+      firstOrderUsd: 50,
+      stepUsd: 0,
+      multiplier: 1,
+      sizeBasis: "amount",
+    },
+    {
+      points: [
+        { time: 100_000, price: 3_000 },
+        { time: 200_000, price: 2_900 },
+        { time: 200_000, price: 3_300 },
+      ],
+    },
+  );
+  applyStylePreset(targetWithValidRange, preset);
+  assert.equal(targetWithValidRange.ladder?.rangeEnd, 2_925);
+  assert.equal(targetWithValidRange.ladder?.count, 6);
+
+  // Target short-position without ladder gets midpoint rangeEnd = (2900 + 3000) / 2 = 2950
+  const targetShort = makeShortDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 2_900 },
+      { time: 200_000, price: 3_000 },
+      { time: 200_000, price: 2_700 },
+    ],
+  });
+  applyStylePreset(targetShort, preset);
+  assert.equal(targetShort.ladder?.rangeEnd, 2_950);
+  assert.equal(ladderMod.calculatePositionEntryLadder(targetShort, DEFAULT_POSITION_RISK_SETTINGS).valid, true);
+
+  // Degenerate zero-span points (entry === stop) do not throw
+  const zeroSpanDraft = makeLongDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 3_000 },
+      { time: 100_000, price: 3_000 },
+    ],
+  });
+  assert.doesNotThrow(() => applyStylePreset(zeroSpanDraft, preset));
+  assert.equal(zeroSpanDraft.ladder?.rangeEnd, 3_000);
+});
+
+test("analysisSnapshot and positionRiskMetrics maintain parity under custom PositionRiskSettings", () => {
   const series = new FootprintSeries({ intervalMs: 10_000, priceStep: 1 });
   series.loadBars([
     { startTime: 100_000, open: 49_000, high: 51_000, low: 48_000, close: 50_000, volume: 10, delta: 2, count: 5, cells: new Map(), hasRef: true },
     { startTime: 200_000, open: 50_000, high: 52_000, low: 47_000, close: 48_000, volume: 12, delta: -1, count: 6, cells: new Map(), hasRef: true },
   ]);
 
-  const ladderDrawing = makeLongDrawing({
+  const drawings = new DrawingManager(() => {});
+  drawings.setMarket(MARKET);
+  drawings.setPositionRiskSettings({
+    accountBalance: 5_000,
+    riskPercent: 2,
+    makerFeeRate: 0.0001,
+    takerFeeRate: 0.0005,
+  });
+
+  const riskLadderDrawing = makeLongDrawing({
     count: 5,
     rangeEnd: 42_000,
-    sizeMode: "fixed",
+    sizeMode: "step",
     firstOrderUsd: 100,
-    stepUsd: 0,
+    stepUsd: 25,
     multiplier: 1,
+    sizeBasis: "risk",
+  });
+  const amountLadderDrawing = makeShortDrawing({
+    count: 4,
+    rangeEnd: 48_000,
+    sizeMode: "multiplier",
+    firstOrderUsd: 120,
+    stepUsd: 0,
+    multiplier: 1.25,
     sizeBasis: "amount",
   });
+  drawings.replace([riskLadderDrawing, amountLadderDrawing]);
 
   const snapshot = buildChartAnalysisSnapshot({
     panelId: "p1",
@@ -559,7 +747,7 @@ test("analysisSnapshot and ChartWorkerPanelRuntime maintain parity for position 
     series,
     analysis: {
       market: MARKET,
-      drawings: { listForMarket: () => structuredClone([ladderDrawing]) },
+      drawings,
       profileSettings: { enabled: false },
       previousWeekStrategySettings: { enabled: false },
       previousWeekStrategyLevels: [],
@@ -576,99 +764,30 @@ test("analysisSnapshot and ChartWorkerPanelRuntime maintain parity for position 
     indicators: [],
     options: { now: 210_000 },
   });
-  assert.equal(snapshot.drawings[0].summary?.ladderValid, true);
-  assert.equal(snapshot.drawings[0].summary?.ladderTotalUsd, 500);
 
-  // Worker parity: ChartWorkerPanelRuntime receives ladder drawing via state patch and renders identical labels
-  assert.deepEqual(structuredClone(ladderDrawing), ladderDrawing);
-  resetGpuDiagnosticsForTest();
-  const makePair = () => {
-    const la = new Set();
-    const lb = new Set();
-    return {
-      portA: {
-        postMessage(data) { for (const fn of [...lb]) fn({ data }); },
-        addEventListener(_t, fn) { la.add(fn); },
-        removeEventListener(_t, fn) { la.delete(fn); },
-        start() {},
-        close() {},
-      },
-      portB: {
-        postMessage(data) { for (const fn of [...la]) fn({ data }); },
-        addEventListener(_t, fn) { lb.add(fn); },
-        removeEventListener(_t, fn) { lb.delete(fn); },
-        start() {},
-        close() {},
-      },
-    };
-  };
-  const mainPorts = makePair();
-  const historyPorts = makePair();
+  const userSettings = drawings.getPositionRiskSettings();
+  const riskSnap = snapshot.drawings.find((d) => d.id === riskLadderDrawing.id);
+  const riskMetrics = positionRiskMetrics(riskLadderDrawing, userSettings);
+  assert.ok(riskSnap?.summary);
+  assert.equal(riskSnap.summary.ladderValid, true);
+  assert.ok(Math.abs(riskSnap.summary.ladderTotalStopLoss - 100) < 1e-9, "5000 * 2% = 100 risk budget");
+  assert.ok(Math.abs(riskSnap.summary.ladderTotalStopLoss - riskMetrics.netRisk) < 1e-12);
+  assert.ok(Math.abs(riskSnap.summary.ladderTotalUsd - riskMetrics.notional) < 1e-12);
+  assert.ok(Math.abs(riskSnap.summary.ladderTotalQty - riskMetrics.positionSize) < 1e-12);
+  assert.ok(Math.abs(riskSnap.summary.ladderAvgEntry - riskMetrics.ladder.avgEntry) < 1e-12);
+  assert.ok(Math.abs(riskSnap.summary.ladderNetReward - riskMetrics.netReward) < 1e-12);
+  assert.ok(Math.abs(riskSnap.summary.ladderRiskReward - riskMetrics.riskReward) < 1e-12);
+  assert.ok(Math.abs(riskSnap.summary.ladderNetRiskReward - riskMetrics.netRiskReward) < 1e-12);
 
-  const annotationRec = makeRecording2dContext(800, 600);
-  const interactionRec = makeRecording2dContext(800, 600);
-  const gpuRec = makeRecording2dContext(800, 600);
-
-  const mkCanvas = (ctx2d) => ({ width: 800, height: 600, getContext: (kind) => (kind === "2d" ? ctx2d : null) });
-  const runtime = new ChartWorkerPanelRuntime({
-    panelId: "worker-ladder-1",
-    marketId: MARKET,
-    intervalMs: 10_000,
-    priceStep: 1,
-    backendPreference: "canvas2d",
-    createScratchCanvas: () => mkCanvas(makeRecording2dContext(800, 600).ctx),
-  });
-  runtime.attachPorts({ mainPort: mainPorts.portB, historyPort: historyPorts.portB });
-
-  const bridge = new WorkerChartHostBridge({ panelId: "worker-ladder-1", marketId: MARKET });
-  bridge.attachPorts({ mainPort: mainPorts.portA });
-  bridge.sendInit(
-    [
-      { role: "gpu-scene", zIndex: 0, width: 800, height: 600, dpr: 1 },
-      { role: "annotation", zIndex: 1, width: 800, height: 600, dpr: 1 },
-      { role: "interaction", zIndex: 2, width: 800, height: 600, dpr: 1 },
-    ],
-    { width: 800, height: 600, dpr: 1 },
-    {
-      backendPreference: "canvas2d",
-      offscreenCanvases: {
-        "gpu-scene": mkCanvas(gpuRec.ctx),
-        annotation: mkCanvas(annotationRec.ctx),
-        interaction: mkCanvas(interactionRec.ctx),
-      },
-    },
-  );
-  await runtime.waitUntilReady();
-
-  const bars = Array.from({ length: 12 }, (_, idx) => ({
-    time: 100_000 + idx * 10_000,
-    open: 49_000,
-    high: 72_000,
-    low: 37_000,
-    close: 48_000,
-    volume: 10,
-  }));
-  historyPorts.portA.postMessage({
-    channel: "history",
-    kind: "history:chunk",
-    panelId: "worker-ladder-1",
-    marketId: MARKET,
-    generation: 0,
-    seq: 1,
-    revision: 1,
-    payload: { timeframe: "1m", bars, hasMore: false, chunkIndex: 0 },
-  });
-  bridge.sendStateUpdate({
-    drawings: [ladderDrawing],
-    positionRiskSettings: DEFAULT_POSITION_RISK_SETTINGS,
-  });
-  await new Promise((r) => setTimeout(r, 40));
-  annotationRec.texts.length = 0;
-  runtime.renderNow();
-
-  const workerUsdLabels = annotationRec.texts.filter((item) => item.text.includes("100 USD"));
-  assert.equal(workerUsdLabels.length, 5, "worker runtime must render the exact 5 ladder USD rung labels");
-  assert.ok(annotationRec.texts.some((item) => item.text.includes("Avg")), "worker runtime must render avg entry label");
-  runtime.dispose();
-  bridge.dispose();
+  const amountSnap = snapshot.drawings.find((d) => d.id === amountLadderDrawing.id);
+  const amountMetrics = positionRiskMetrics(amountLadderDrawing, userSettings);
+  assert.ok(amountSnap?.summary);
+  assert.equal(amountSnap.summary.ladderValid, true);
+  assert.ok(Math.abs(amountSnap.summary.ladderTotalUsd - amountMetrics.notional) < 1e-12);
+  assert.ok(Math.abs(amountSnap.summary.ladderTotalQty - amountMetrics.positionSize) < 1e-12);
+  assert.ok(Math.abs(amountSnap.summary.ladderAvgEntry - amountMetrics.ladder.avgEntry) < 1e-12);
+  assert.ok(Math.abs(amountSnap.summary.ladderTotalStopLoss - amountMetrics.netRisk) < 1e-12);
+  assert.ok(Math.abs(amountSnap.summary.ladderNetReward - amountMetrics.netReward) < 1e-12);
+  assert.ok(Math.abs(amountSnap.summary.ladderRiskReward - amountMetrics.riskReward) < 1e-12);
+  assert.ok(Math.abs(amountSnap.summary.ladderNetRiskReward - amountMetrics.netRiskReward) < 1e-12);
 });

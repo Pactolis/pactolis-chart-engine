@@ -15,7 +15,13 @@ import type {
   ChartAnalysisSnapshot,
 } from "../../core/analysisSnapshot.js";
 import { AI_ANALYSIS_POLICY } from "../../core/analysisSnapshotPolicy.js";
-import type { Drawing, FibonacciLevel } from "../../core/drawingTypes.js";
+import {
+  DEFAULT_POSITION_RISK_SETTINGS,
+  normalizePositionRiskSettings,
+  type Drawing,
+  type FibonacciLevel,
+  type PositionRiskSettings,
+} from "../../core/drawingTypes.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import { normalizeFixedRangeOrderFlowProfileSettings } from "../../core/orderFlowProfileSettings.js";
 import { bucketEnd } from "../../core/time.js";
@@ -155,7 +161,11 @@ function profileBins(levels: ReturnType<typeof calculateOrderFlowRangeProfile>["
   return bins.slice(0, AI_ANALYSIS_POLICY.profileMaxBins);
 }
 
-function drawingSnapshot(drawing: Drawing, series: FootprintSeries): AnalysisDrawingSnapshot {
+function drawingSnapshot(
+  drawing: Drawing,
+  series: FootprintSeries,
+  positionRiskSettings: PositionRiskSettings,
+): AnalysisDrawingSnapshot {
   const points = drawing.points.filter((point) => Number.isFinite(point.time) && Number.isFinite(point.price)).map((point) => ({ time: point.time, price: point.price }));
   const base: AnalysisDrawingSnapshot = {
     id: drawing.id,
@@ -179,7 +189,7 @@ function drawingSnapshot(drawing: Drawing, series: FootprintSeries): AnalysisDra
       ...(points[2] ? { target: points[2].price } : {}),
     };
     if (drawing.ladder !== undefined) {
-      const ladderResult = calculatePositionEntryLadder(drawing);
+      const ladderResult = calculatePositionEntryLadder(drawing, positionRiskSettings);
       if (ladderResult.valid) {
         return {
           ...positionBase,
@@ -494,6 +504,7 @@ export function buildChartAnalysisSnapshot(args: {
   analysisRevision: AnalysisRevisionSnapshot;
   indicators: AnalysisIndicatorSnapshot[];
   tpoProfiles?: AnalysisTpoProfileSnapshot[];
+  positionRiskSettings?: PositionRiskSettings;
   options?: AnalysisSnapshotOptions;
 }): ChartAnalysisSnapshot {
   const now = args.options?.now ?? Date.now();
@@ -576,9 +587,14 @@ export function buildChartAnalysisSnapshot(args: {
   let levels = automaticLevels(args.analysis)
     .filter((item) => (includeHidden || item.status !== "hidden") && !excluded.has(`level:${item.id}`))
     .filter((item) => !priceRange || levelIntersectsPriceRange(item, priceRange));
+  const riskSettings = normalizePositionRiskSettings(
+    args.positionRiskSettings
+    ?? args.analysis.drawings?.getPositionRiskSettings?.()
+    ?? DEFAULT_POSITION_RISK_SETTINGS,
+  );
   let drawings = args.analysis.drawings.listForMarket(args.market)
     .filter((drawing) => (includeHidden || drawing.visible !== false) && !excluded.has(`drawing:${drawing.id}`))
-    .map((drawing) => drawingSnapshot(drawing, args.series));
+    .map((drawing) => drawingSnapshot(drawing, args.series, riskSettings));
   const totalObjects = levels.length + drawings.length;
   if (totalObjects > maxObjects) {
     warnings.push(`Level/drawing scope was reduced from ${totalObjects} to ${maxObjects}`);

@@ -1,5 +1,6 @@
 import type { View } from "../../core/engine/view.js";
 import { t } from "../../core/chartLocale.js";
+import { trText } from "../../core/chartLocaleFallbacks.js";
 import { placeVerticalLabels } from "../../core/axisLabelUtils.js";
 import { normalizeFixedRangeOrderFlowProfileSettings } from "../../core/orderFlowProfileSettings.js";
 import { getDrawingTool, getDrawingToolLabelKey } from "./toolRegistry.js";
@@ -10,8 +11,19 @@ import {
   drawingLabelPillBg,
   drawingLabelPillBorder,
 } from "../../core/ui/seriesPalette.js";
-import { isSeriesDependentDrawingType } from "../../core/drawingTypes.js";
-import { calculatePositionEntryLadder, normalizePositionEntryLadder } from "../../core/analysis/positionLadder.js";
+import {
+  DEFAULT_POSITION_RISK_SETTINGS,
+  isSeriesDependentDrawingType,
+  normalizePositionOrderKind,
+  normalizePositionRiskPercent,
+  normalizePositionRiskSettings as normalizeCanonicalPositionRiskSettings,
+  positionOrderFeeRate,
+} from "../../core/drawingTypes.js";
+import {
+  calculatePositionEntryLadder,
+  normalizePositionEntryLadder,
+  normalizePositionEntryLadderPreset,
+} from "../../core/analysis/positionLadder.js";
 import type {
   Drawing,
   DrawingContext,
@@ -23,17 +35,11 @@ import type {
   FibonacciLabelFormat,
   FibonacciLabelSide,
   FibonacciLevel,
-  PositionOrderKind,
   PositionRiskMetrics,
   PositionRiskSettings,
 } from "../../core/drawingTypes.js";
 
-export const DEFAULT_POSITION_RISK_SETTINGS: PositionRiskSettings = {
-  accountBalance: 1_000,
-  riskPercent: 1,
-  makerFeeRate: 0.0002,
-  takerFeeRate: 0.0004,
-};
+export { DEFAULT_POSITION_RISK_SETTINGS };
 
 export const DEFAULT_DRAWING_TEMPLATE_STATE: DrawingTemplateState = {
   defaults: {},
@@ -95,9 +101,50 @@ export function drawingStylePresetFromDrawing(drawing: Drawing): DrawingStylePre
 export function applyStylePreset(drawing: Drawing, preset: DrawingStylePreset): void {
   const normalized = normalizeDrawingStylePreset(drawing.type, preset);
   for (const key of DRAWING_STYLE_PRESET_KEYS) {
-    if (key in normalized) {
-      (drawing as unknown as Record<string, unknown>)[key] = structuredClone(normalized[key]);
+    if (!(key in normalized)) continue;
+    if (key === "ladder") {
+      if (isPositionTool(drawing.type) && normalized.ladder !== undefined) {
+        const entry = drawing.points[0]?.price;
+        const stop = drawing.points[1]?.price;
+        const existingRangeEnd = drawing.ladder?.rangeEnd;
+        const hasValidExistingRangeEnd =
+          drawing.points.length >= 2 &&
+          typeof entry === "number" &&
+          Number.isFinite(entry) &&
+          typeof stop === "number" &&
+          Number.isFinite(stop) &&
+          typeof existingRangeEnd === "number" &&
+          Number.isFinite(existingRangeEnd) &&
+          existingRangeEnd > 0 &&
+          (drawing.type === "long-position"
+            ? stop < existingRangeEnd && existingRangeEnd < entry
+            : entry < existingRangeEnd && existingRangeEnd < stop);
+        let rangeEnd: number;
+        if (hasValidExistingRangeEnd) {
+          rangeEnd = existingRangeEnd;
+        } else if (
+          drawing.points.length >= 2 &&
+          typeof entry === "number" &&
+          Number.isFinite(entry) &&
+          typeof stop === "number" &&
+          Number.isFinite(stop)
+        ) {
+          rangeEnd = (entry + stop) / 2;
+        } else if (typeof existingRangeEnd === "number" && Number.isFinite(existingRangeEnd)) {
+          rangeEnd = existingRangeEnd;
+        } else if (typeof entry === "number" && Number.isFinite(entry)) {
+          rangeEnd = entry;
+        } else {
+          rangeEnd = 0;
+        }
+        drawing.ladder = {
+          ...structuredClone(normalized.ladder),
+          rangeEnd,
+        };
+      }
+      continue;
     }
+    (drawing as unknown as Record<string, unknown>)[key] = structuredClone(normalized[key]);
   }
 }
 
@@ -124,12 +171,12 @@ function normalizeDrawingStylePreset(type: DrawingType, preset: DrawingStylePres
   if (preset.showVah !== undefined) next.showVah = preset.showVah === true;
   if (preset.showVal !== undefined) next.showVal = preset.showVal === true;
   if (preset.profileWidth !== undefined) next.profileWidth = Number.isFinite(preset.profileWidth) ? Math.max(0.05, Math.min(0.9, preset.profileWidth)) : undefined;
-  if (preset.riskPercent !== undefined) next.riskPercent = normalizePercentValue(preset.riskPercent, 1, 100);
+  if (preset.riskPercent !== undefined) next.riskPercent = normalizePositionRiskPercent(preset.riskPercent, 1, 100);
   if (preset.entryOrderType === "market" || preset.entryOrderType === "limit") next.entryOrderType = preset.entryOrderType;
   if (preset.stopOrderType === "market" || preset.stopOrderType === "limit") next.stopOrderType = preset.stopOrderType;
   if (preset.targetOrderType === "market" || preset.targetOrderType === "limit") next.targetOrderType = preset.targetOrderType;
   if (isPositionTool(type) && preset.ladder !== undefined) {
-    next.ladder = normalizePositionEntryLadder(preset.ladder);
+    next.ladder = normalizePositionEntryLadderPreset(preset.ladder);
   }
   if (isFibonacciTool(type)) {
     if (preset.fibLevels !== undefined) next.fibLevels = normalizeFibonacciLevels(preset.fibLevels);
@@ -1441,7 +1488,13 @@ function renderPositionTool(
 
   if (levels.ladder) {
     if (!levels.ladder.valid) {
-      drawCenteredLabel(ctx, levels.ladder.errorMessage, riskColor, left + width / 2, Math.min(stopY, targetY) - 8);
+      drawCenteredLabel(
+        ctx,
+        trText("draw.position.ladderInvalid", "Invalid ladder"),
+        riskColor,
+        left + width / 2,
+        Math.min(stopY, targetY) - 8,
+      );
       if (drawing.showPriceLabel !== false) {
         onLineObject?.(levels.entry, `${displayName} Entry`, drawing.color);
         onLineObject?.(levels.stop, `${displayName} Stop`, riskColor);
@@ -1651,15 +1704,15 @@ export function positionRiskMetrics(drawing: Drawing, settings: PositionRiskSett
   const riskReward = risk > 0 ? reward / risk : 0;
   const normalizedSettings = normalizePositionRiskSettings(settings);
   const accountBalance = normalizedSettings.accountBalance;
-  const riskPercent = normalizePercentValue(drawing.riskPercent, normalizedSettings.riskPercent, 100);
+  const riskPercent = normalizePositionRiskPercent(drawing.riskPercent, normalizedSettings.riskPercent, 100);
   const makerFeeRate = normalizedSettings.makerFeeRate;
   const takerFeeRate = normalizedSettings.takerFeeRate;
-  const entryOrderType = normalizeOrderKind(drawing.entryOrderType, "limit");
-  const stopOrderType = normalizeOrderKind(drawing.stopOrderType, "market");
-  const targetOrderType = normalizeOrderKind(drawing.targetOrderType, "limit");
-  const entryFeeRate = feeRateFor(entryOrderType, makerFeeRate, takerFeeRate);
-  const stopFeeRate = feeRateFor(stopOrderType, makerFeeRate, takerFeeRate);
-  const targetFeeRate = feeRateFor(targetOrderType, makerFeeRate, takerFeeRate);
+  const entryOrderType = normalizePositionOrderKind(drawing.entryOrderType, "limit");
+  const stopOrderType = normalizePositionOrderKind(drawing.stopOrderType, "market");
+  const targetOrderType = normalizePositionOrderKind(drawing.targetOrderType, "limit");
+  const entryFeeRate = positionOrderFeeRate(entryOrderType, makerFeeRate, takerFeeRate);
+  const stopFeeRate = positionOrderFeeRate(stopOrderType, makerFeeRate, takerFeeRate);
+  const targetFeeRate = positionOrderFeeRate(targetOrderType, makerFeeRate, takerFeeRate);
   const riskBudget = accountBalance * riskPercent / 100;
   if (drawing.ladder !== undefined) {
     const ladder = calculatePositionEntryLadder(drawing, normalizedSettings);
@@ -1717,13 +1770,13 @@ export function positionRiskMetrics(drawing: Drawing, settings: PositionRiskSett
 
 function normalizePositionRiskConfigInPlace(drawing: Drawing): void {
   if (!isPositionTool(drawing.type)) return;
-  if (drawing.riskPercent != null) drawing.riskPercent = normalizePercentValue(drawing.riskPercent, 1, 100);
+  if (drawing.riskPercent != null) drawing.riskPercent = normalizePositionRiskPercent(drawing.riskPercent, 1, 100);
   delete drawing.accountBalance;
   delete drawing.makerFeeRate;
   delete drawing.takerFeeRate;
-  drawing.entryOrderType = normalizeOrderKind(drawing.entryOrderType, "limit");
-  drawing.stopOrderType = normalizeOrderKind(drawing.stopOrderType, "market");
-  drawing.targetOrderType = normalizeOrderKind(drawing.targetOrderType, "limit");
+  drawing.entryOrderType = normalizePositionOrderKind(drawing.entryOrderType, "limit");
+  drawing.stopOrderType = normalizePositionOrderKind(drawing.stopOrderType, "market");
+  drawing.targetOrderType = normalizePositionOrderKind(drawing.targetOrderType, "limit");
   if (drawing.ladder !== undefined) {
     drawing.ladder = normalizePositionEntryLadder(drawing.ladder);
   } else if ("ladder" in drawing) {
@@ -1732,34 +1785,7 @@ function normalizePositionRiskConfigInPlace(drawing: Drawing): void {
 }
 
 export function normalizePositionRiskSettings(settings: Partial<PositionRiskSettings> | undefined): PositionRiskSettings {
-  return {
-    accountBalance: normalizePositiveNumber(settings?.accountBalance, DEFAULT_POSITION_RISK_SETTINGS.accountBalance),
-    riskPercent: normalizePercentValue(settings?.riskPercent, DEFAULT_POSITION_RISK_SETTINGS.riskPercent, 100),
-    makerFeeRate: normalizeFeeRate(settings?.makerFeeRate, DEFAULT_POSITION_RISK_SETTINGS.makerFeeRate),
-    takerFeeRate: normalizeFeeRate(settings?.takerFeeRate, DEFAULT_POSITION_RISK_SETTINGS.takerFeeRate),
-  };
-}
-
-function feeRateFor(kind: PositionOrderKind, makerFeeRate: number, takerFeeRate: number): number {
-  return kind === "market" ? takerFeeRate : makerFeeRate;
-}
-
-function normalizeOrderKind(value: unknown, fallback: PositionOrderKind): PositionOrderKind {
-  return value === "market" || value === "limit" ? value : fallback;
-}
-
-function normalizePositiveNumber(value: number | undefined, fallback: number): number {
-  return Number.isFinite(value) && value != null && value > 0 ? value : fallback;
-}
-
-function normalizePercentValue(value: number | undefined, fallback: number, max: number): number {
-  if (!Number.isFinite(value) || value == null) return fallback;
-  return Math.max(0.01, Math.min(max, value));
-}
-
-function normalizeFeeRate(value: number | undefined, fallback: number): number {
-  if (!Number.isFinite(value) || value == null) return fallback;
-  return Math.max(0, Math.min(0.02, value));
+  return normalizeCanonicalPositionRiskSettings(settings);
 }
 
 function defaultPositionTarget(entry: DrawingPoint, stop: DrawingPoint, type: DrawingType): DrawingPoint {

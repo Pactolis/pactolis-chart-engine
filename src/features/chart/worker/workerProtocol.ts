@@ -5,7 +5,6 @@
  * Strictly DOM-free: must never reference browser global DOM or window objects.
  */
 
-import type { Drawing, PositionRiskSettings } from "../../../core/drawingTypes.js";
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
 import type { ImbalanceRatio } from "../../../core/settings.js";
 import type { IndicatorInstance } from "../../indicators/types.js";
@@ -87,8 +86,6 @@ export interface WorkerChartStatePatch {
   residentHeatmap?: boolean;
   residentHeatmapExplicit?: boolean;
   indicators?: ReadonlyArray<IndicatorInstance>;
-  drawings?: ReadonlyArray<Drawing>;
-  positionRiskSettings?: Partial<PositionRiskSettings>;
   telemetryEnabled?: boolean;
   priceStep?: number;
   pricePrecision?: number;

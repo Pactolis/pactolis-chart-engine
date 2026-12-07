@@ -20,6 +20,7 @@ export type {
   FibonacciLabelSide,
   FibonacciLevel,
   PositionEntryLadder,
+  PositionEntryLadderPreset,
   PositionLadderSizeBasis,
   PositionLadderSizeMode,
   PositionOrderKind,
@@ -40,6 +41,7 @@ export {
   calculatePositionEntryLadder,
   formatLadderOrders,
   normalizePositionEntryLadder,
+  normalizePositionEntryLadderPreset,
 } from "../../core/analysis/positionLadder.js";
 
 export {

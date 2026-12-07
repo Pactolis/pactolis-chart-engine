@@ -1,10 +1,14 @@
-import type {
-  Drawing,
-  PositionEntryLadder,
-  PositionLadderSizeBasis,
-  PositionLadderSizeMode,
-  PositionOrderKind,
-  PositionRiskSettings,
+import {
+  normalizePositionOrderKind,
+  normalizePositionRiskPercent,
+  normalizePositionRiskSettings,
+  positionOrderFeeRate,
+  type Drawing,
+  type PositionEntryLadder,
+  type PositionEntryLadderPreset,
+  type PositionLadderSizeBasis,
+  type PositionLadderSizeMode,
+  type PositionRiskSettings,
 } from "../drawingTypes.js";
 
 export type PositionLadderErrorCode =
@@ -94,35 +98,22 @@ export type PositionLadderInput = Pick<
   "type" | "points" | "ladder" | "riskPercent" | "entryOrderType" | "stopOrderType" | "targetOrderType"
 >;
 
-const DEFAULT_ACCOUNT_BALANCE = 1_000;
-const DEFAULT_RISK_PERCENT = 1;
-const DEFAULT_MAKER_FEE_RATE = 0.0002;
-const DEFAULT_TAKER_FEE_RATE = 0.0004;
-
 function fail(errorCode: PositionLadderErrorCode, errorMessage: string): PositionLadderInvalidResult {
   return { valid: false, errorCode, errorMessage };
 }
 
-function normalizeOrderKind(value: unknown, fallback: PositionOrderKind): PositionOrderKind {
-  return value === "market" || value === "limit" ? value : fallback;
-}
-
-function feeRateFor(kind: PositionOrderKind, makerFeeRate: number, takerFeeRate: number): number {
-  return kind === "market" ? takerFeeRate : makerFeeRate;
-}
-
-function normalizePositive(value: number | undefined, fallback: number): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
-}
-
-function normalizePercent(value: number | undefined, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(0.01, Math.min(100, value));
-}
-
-function normalizeFeeRate(value: number | undefined, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.max(0, Math.min(0.02, value));
+/** Clones ladder preset without absolute rangeEnd so templates remain price-agnostic. */
+export function normalizePositionEntryLadderPreset(
+  ladder: Partial<PositionEntryLadderPreset> | PositionEntryLadder,
+): PositionEntryLadderPreset {
+  return {
+    count: ladder.count ?? 2,
+    sizeMode: ladder.sizeMode ?? "fixed",
+    firstOrderUsd: ladder.firstOrderUsd ?? 100,
+    stepUsd: ladder.stepUsd ?? 0,
+    multiplier: ladder.multiplier ?? 1,
+    sizeBasis: ladder.sizeBasis ?? "amount",
+  };
 }
 
 /** Clones ladder configuration without clamping invalid numeric fields so validation flags them. */
@@ -140,7 +131,7 @@ export function normalizePositionEntryLadder(ladder: PositionEntryLadder): Posit
 
 export function calculatePositionEntryLadder(
   drawing: PositionLadderInput,
-  settings?: Partial<PositionRiskSettings>,
+  settings: PositionRiskSettings,
 ): PositionLadderResult {
   if (drawing.type !== "long-position" && drawing.type !== "short-position") {
     return fail("UNSUPPORTED_DRAWING_TYPE", "Entry ladder is only supported for long-position and short-position drawings.");
@@ -228,19 +219,19 @@ export function calculatePositionEntryLadder(
     rawSizes[i] = rawSize;
   }
 
-  const accountBalance = normalizePositive(settings?.accountBalance, DEFAULT_ACCOUNT_BALANCE);
-  const baseRiskPercent = normalizePercent(settings?.riskPercent, DEFAULT_RISK_PERCENT);
-  const riskPercent = normalizePercent(drawing.riskPercent, baseRiskPercent);
-  const makerFeeRate = normalizeFeeRate(settings?.makerFeeRate, DEFAULT_MAKER_FEE_RATE);
-  const takerFeeRate = normalizeFeeRate(settings?.takerFeeRate, DEFAULT_TAKER_FEE_RATE);
+  const normalizedSettings = normalizePositionRiskSettings(settings);
+  const accountBalance = normalizedSettings.accountBalance;
+  const riskPercent = normalizePositionRiskPercent(drawing.riskPercent, normalizedSettings.riskPercent, 100);
+  const makerFeeRate = normalizedSettings.makerFeeRate;
+  const takerFeeRate = normalizedSettings.takerFeeRate;
 
-  const entryOrderType = normalizeOrderKind(drawing.entryOrderType, "limit");
-  const stopOrderType = normalizeOrderKind(drawing.stopOrderType, "market");
-  const targetOrderType = normalizeOrderKind(drawing.targetOrderType, "limit");
+  const entryOrderType = normalizePositionOrderKind(drawing.entryOrderType, "limit");
+  const stopOrderType = normalizePositionOrderKind(drawing.stopOrderType, "market");
+  const targetOrderType = normalizePositionOrderKind(drawing.targetOrderType, "limit");
 
-  const entryFeeRate = feeRateFor(entryOrderType, makerFeeRate, takerFeeRate);
-  const stopFeeRate = feeRateFor(stopOrderType, makerFeeRate, takerFeeRate);
-  const targetFeeRate = feeRateFor(targetOrderType, makerFeeRate, takerFeeRate);
+  const entryFeeRate = positionOrderFeeRate(entryOrderType, makerFeeRate, takerFeeRate);
+  const stopFeeRate = positionOrderFeeRate(stopOrderType, makerFeeRate, takerFeeRate);
+  const targetFeeRate = positionOrderFeeRate(targetOrderType, makerFeeRate, takerFeeRate);
   const riskBudget = (accountBalance * riskPercent) / 100;
 
   let scaleFactor = 1;

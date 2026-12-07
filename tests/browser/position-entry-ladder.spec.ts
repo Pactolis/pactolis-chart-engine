@@ -30,7 +30,7 @@ test("long-position entry ladder renders rungs, avg entry, and invalid rangeEnd 
   await openHarness(page);
 
   const evidence = await page.evaluate(async () => {
-    const [{ mountChart, createChartSurfaceModel, getChartRuntime }, { DrawingManager }, { DEFAULT_VOLUME_PROFILE_SETTINGS }, { normalizePreviousWeekStrategySettings }, { normalizeMondayRangeSettings }] = await Promise.all([
+    const [{ mountChart, createChartSurfaceModel, getChartRuntime }, { DrawingManager, positionRiskMetrics, DEFAULT_POSITION_RISK_SETTINGS }, { DEFAULT_VOLUME_PROFILE_SETTINGS }, { normalizePreviousWeekStrategySettings }, { normalizeMondayRangeSettings }] = await Promise.all([
       import("/harness/chart.ts"),
       import("/src/features/drawings/drawingManager.ts"),
       import("/src/core/analysis/volumeProfile.ts"),
@@ -172,8 +172,15 @@ test("long-position entry ladder renders rungs, avg entry, and invalid rangeEnd 
       runtime.session.invalidate();
       await settleRender();
       const invalidTexts = [...probe.__ladderTexts];
+      const invalidDrawing = drawings.list()[0];
+      const invalidErrorMessage = invalidDrawing
+        ? (() => {
+            const m = positionRiskMetrics(invalidDrawing, DEFAULT_POSITION_RISK_SETTINGS);
+            return m.ladder && !m.ladder.valid ? m.ladder.errorMessage : "";
+          })()
+        : "";
 
-      return { validTexts, invalidTexts };
+      return { validTexts, invalidTexts, invalidErrorMessage };
     } finally {
       handle.dispose();
       root.remove();
@@ -182,6 +189,7 @@ test("long-position entry ladder renders rungs, avg entry, and invalid rangeEnd 
 
   expect(evidence.validTexts.filter((item) => item.text.includes("100 USD")).length).toBeGreaterThanOrEqual(1);
   expect(evidence.validTexts.some((item) => item.text.includes("Avg"))).toBe(true);
-  expect(evidence.invalidTexts.some((item) => /invalid|stop|range/i.test(item.text))).toBe(true);
+  expect(evidence.invalidTexts.some((item) => item.text === "Invalid ladder" || item.text === "Merdiven geçersiz")).toBe(true);
+  expect(evidence.invalidErrorMessage).toMatch(/stop < rangeEnd < entry/i);
   expect(evidence.invalidTexts.filter((item) => item.text.includes("100 USD")).length).toBe(0);
 });

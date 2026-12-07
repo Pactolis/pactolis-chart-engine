@@ -33,6 +33,8 @@ export interface PositionEntryLadder {
   sizeBasis: PositionLadderSizeBasis;
 }
 
+export type PositionEntryLadderPreset = Omit<PositionEntryLadder, "rangeEnd">;
+
 export interface PositionRiskSettings {
   accountBalance: number;
   riskPercent: number;
@@ -102,13 +104,14 @@ export type DrawingStylePreset = Partial<Pick<
   | "entryOrderType"
   | "stopOrderType"
   | "targetOrderType"
-  | "ladder"
   | "fibLevels"
   | "fibLabelFormat"
   | "fibLabelSide"
   | "fibReverse"
   | "fibFillBands"
->>;
+>> & {
+  ladder?: PositionEntryLadderPreset;
+};
 
 export interface DrawingNamedPreset {
   id: string;
@@ -237,4 +240,42 @@ export function drawingIsAvailableAsOf(drawing: Pick<Drawing, "points">, asOfTim
 /** True for drawing tools whose geometry/output is recomputed from footprint series bars (including live tail updates). */
 export function isSeriesDependentDrawingType(type: DrawingType): boolean {
   return type === "anchored-vwap" || type === "fixed-range-volume-profile";
+}
+
+export const DEFAULT_POSITION_RISK_SETTINGS: PositionRiskSettings = {
+  accountBalance: 1_000,
+  riskPercent: 1,
+  makerFeeRate: 0.0002,
+  takerFeeRate: 0.0004,
+};
+
+export function positionOrderFeeRate(kind: PositionOrderKind, makerFeeRate: number, takerFeeRate: number): number {
+  return kind === "market" ? takerFeeRate : makerFeeRate;
+}
+
+export function normalizePositionOrderKind(value: unknown, fallback: PositionOrderKind): PositionOrderKind {
+  return value === "market" || value === "limit" ? value : fallback;
+}
+
+function normalizePositiveNumber(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+export function normalizePositionRiskPercent(value: number | undefined, fallback: number, max = 100): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(0.01, Math.min(max, value));
+}
+
+function normalizePositionFeeRate(value: number | undefined, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(0.02, value));
+}
+
+export function normalizePositionRiskSettings(settings: Partial<PositionRiskSettings> | undefined): PositionRiskSettings {
+  return {
+    accountBalance: normalizePositiveNumber(settings?.accountBalance, DEFAULT_POSITION_RISK_SETTINGS.accountBalance),
+    riskPercent: normalizePositionRiskPercent(settings?.riskPercent, DEFAULT_POSITION_RISK_SETTINGS.riskPercent, 100),
+    makerFeeRate: normalizePositionFeeRate(settings?.makerFeeRate, DEFAULT_POSITION_RISK_SETTINGS.makerFeeRate),
+    takerFeeRate: normalizePositionFeeRate(settings?.takerFeeRate, DEFAULT_POSITION_RISK_SETTINGS.takerFeeRate),
+  };
 }

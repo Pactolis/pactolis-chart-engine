@@ -44,7 +44,6 @@ import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
-import { DrawingManager } from "../../drawings/drawingManager.js";
 import type {
   OrderbookHeatmapRequest,
   OrderbookHeatmapResponse,
@@ -302,7 +301,6 @@ export class ChartWorkerPanelRuntime {
   private renderer: FootprintRenderer | null = null;
   private overlay: Overlay | null = null;
   private indicatorManager: IndicatorManager | null = null;
-  private drawingManager: DrawingManager | null = null;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   private readonly pendingHeatmapChunks: Array<{
@@ -650,7 +648,6 @@ export class ChartWorkerPanelRuntime {
     workerHeatmapPanelSettings.delete(heatmapKey);
     this.indicatorManager?.dispose();
     this.indicatorManager = null;
-    this.drawingManager = null;
     this.heatmapGpuCoordinator?.dispose();
     this.heatmapGpuCoordinator = null;
     this.pendingHeatmapChunks.length = 0;
@@ -805,38 +802,7 @@ export class ChartWorkerPanelRuntime {
       if (!this.overlay) {
         this.overlay = new Overlay(
           annotationCtx,
-          (ctx, activeView, activeSeries) => {
-            if (!this.drawingManager) return;
-            const drawingTime = {
-              indexForTime: (time: number) => activeSeries.indexOfTime(time),
-              timeForIndex: (index: number) => activeSeries.timeOfIndex(Math.round(index)),
-            };
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(activeView.area.left, activeView.area.top, activeView.area.width, activeView.area.height);
-            ctx.clip();
-            try {
-              this.drawingManager.renderAnalysis(
-                ctx,
-                activeView,
-                activeSeries,
-                drawingTime,
-                (price, text, color) => this.overlay?.queueLineObject(price, text, color),
-                this.marketId,
-                { timeframe: this.timeframe },
-              );
-              this.drawingManager.render(
-                ctx,
-                activeView,
-                drawingTime,
-                (price, text, color) => this.overlay?.queueLineObject(price, text, color),
-                (time, text, color) => this.overlay?.queueTimeObject(time, text, color),
-                this.marketId,
-              );
-            } finally {
-              ctx.restore();
-            }
-          },
+          undefined,
           undefined,
           undefined,
           undefined,
@@ -993,12 +959,6 @@ export class ChartWorkerPanelRuntime {
       this.indicatorManager.restore([...patch.indicators]);
       this.updateViewLayout();
     }
-    if (patch.positionRiskSettings !== undefined) {
-      this.ensureDrawingManager().setPositionRiskSettings(patch.positionRiskSettings, false);
-    }
-    if (patch.drawings !== undefined) {
-      this.ensureDrawingManager().replace([...patch.drawings]);
-    }
     if (patch.telemetryEnabled !== undefined) {
       configurePerformanceTelemetry({ enabled: patch.telemetryEnabled });
     }
@@ -1017,14 +977,6 @@ export class ChartWorkerPanelRuntime {
     if (!this.disposed) {
       this.invalidate(ChartChange.Style | ChartChange.All);
     }
-  }
-
-  private ensureDrawingManager(): DrawingManager {
-    if (!this.drawingManager) {
-      this.drawingManager = new DrawingManager(() => {});
-      this.drawingManager.setMarket(this.marketId);
-    }
-    return this.drawingManager;
   }
 
   private async ensureOrderbookHeatmap(): Promise<OrderbookHeatmapOverlay | null> {
