@@ -15,6 +15,7 @@ referansıdır, yeni API garantisi veya semver davranışı icat etmez.
 | History/live/repair veri invariants | [CONTRACTS.md](CONTRACTS.md) |
 | Test kapılarını yorumlamak | [TESTING.md](TESTING.md) |
 | GPU performans baz çizgisi ve donanım modunu incelemek | [GPU_PERFORMANCE_BASELINE.md](GPU_PERFORMANCE_BASELINE.md) |
+| WebGPU GPU-native sahne, resident heatmap ve SDF metin mimarisi | [WEBGPU_GPU_NATIVE_ARCHITECTURE.md](WEBGPU_GPU_NATIVE_ARCHITECTURE.md) |
 | Sürümleme/paketleme/consumer etkisi | [RELEASE_DISTRIBUTION.md](RELEASE_DISTRIBUTION.md) |
 
 ## Ortak kurallar
