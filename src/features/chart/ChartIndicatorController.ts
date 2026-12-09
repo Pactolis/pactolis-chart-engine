@@ -92,7 +92,8 @@ export class ChartIndicatorController {
     return this.manager.requiresAnnotationInteractionRedraw();
   }
 
-  private prepareInteractionData(
+  /** @internal */
+  prepareInteractionData(
     instance: IndicatorInstance,
     definition: NonNullable<ReturnType<typeof getIndicatorDefinition>>,
     drawContext: IndicatorDrawContext<IndicatorSettings>,
