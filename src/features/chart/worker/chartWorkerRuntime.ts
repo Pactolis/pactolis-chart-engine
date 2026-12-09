@@ -53,7 +53,6 @@ import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
-import { getIndicatorDefinition, preloadIndicatorDefinitions } from "../../indicators/registry.js";
 import type {
   OrderbookHeatmapRequest,
   OrderbookHeatmapResponse,
@@ -320,7 +319,6 @@ export class ChartWorkerPanelRuntime {
   private renderer: FootprintRenderer | null = null;
   private overlay: Overlay | null = null;
   private indicatorManager: IndicatorManager | null = null;
-  private indicatorRestoreGeneration = 0;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   private readonly pendingHeatmapChunks: Array<{
@@ -1082,18 +1080,9 @@ export class ChartWorkerPanelRuntime {
     if (patch.pricePrecision !== undefined && Number.isFinite(patch.pricePrecision)) {
       this.series.setPricePrecision(patch.pricePrecision);
     }
-    if (patch.indicators !== undefined && this.indicatorManager) {
-      const restoreGen = ++this.indicatorRestoreGeneration;
-      const nextIndicators = [...patch.indicators];
-      if (nextIndicators.some((item) => getIndicatorDefinition(item.type) === undefined)) {
-        await preloadIndicatorDefinitions(nextIndicators.map((item) => item.type));
-        if (this.disposed) return;
-      }
-      if (restoreGen === this.indicatorRestoreGeneration) {
-        this.indicatorManager.restore(nextIndicators);
-        this.updateViewLayout();
-      }
-    }
+    const indicatorsReady = patch.indicators === undefined
+      ? undefined
+      : this.indicatorManager?.restore([...patch.indicators]);
     if (patch.telemetryEnabled !== undefined) {
       configurePerformanceTelemetry({ enabled: patch.telemetryEnabled });
     }
@@ -1118,6 +1107,7 @@ export class ChartWorkerPanelRuntime {
     if (!this.disposed) {
       this.invalidate(ChartChange.Style | ChartChange.All);
     }
+    if (indicatorsReady) await indicatorsReady;
   }
 
   private async ensureOrderbookHeatmap(): Promise<OrderbookHeatmapOverlay | null> {

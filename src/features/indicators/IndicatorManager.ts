@@ -5,7 +5,13 @@ import { ChartChange } from "../../core/render/scene/chartScene.js";
 import type { AnalysisIndicatorSnapshot } from "../../core/analysisSnapshot.js";
 import { normalizeOrderFlowProfileSettings } from "../../core/orderFlowProfileSettings.js";
 import { uiColor, indicatorPaneBackgroundColor } from "../../core/ui/seriesPalette.js";
-import { defaultIndicatorPlacement, getIndicatorDefinition, isIndicatorPlacementSupported } from "./registry.js";
+import {
+  defaultIndicatorPlacement,
+  getIndicatorDefinition,
+  isIndicatorPlacementSupported,
+  listIndicatorDefinitions,
+  preloadIndicatorDefinition,
+} from "./registry.js";
 import { chartLocale } from "../../core/chartLocale.js";
 import { incrementPerformanceCounter, measurePerformance } from "../../core/performanceTelemetry.js";
 import { IndicatorPrepareCache, type IndicatorPrepareCacheKey } from "./prepareCache.js";
@@ -50,6 +56,8 @@ const COLLAPSED_PANE_H = 28;
 const MIN_PANE_H = 60;
 const MIN_MAIN_CHART_H = 80;
 const LEGACY_CROSSHAIR_PANE_TYPES = new Set<string>();
+const builtinIndicatorTypes = new Set(listIndicatorDefinitions().map(({ type }) => type));
+const failedDefinitionLoads = new Set<string>();
 
 interface IndicatorManagerOptions {
   ownerDocument?: Document;
@@ -92,9 +100,7 @@ function normalizeInstance(item: IndicatorInstance): IndicatorInstance {
     return {
       ...item,
       visible: item.visible !== false,
-      paneHeight: normalizePaneHeight(item.paneHeight, 96),
       collapsed: item.collapsed === true,
-      placement: item.placement ?? "separate-pane",
       settings: structuredClone(item.settings ?? {}),
     };
   }
@@ -236,7 +242,7 @@ function migrateLegacyIndicatorSettings(settings: IndicatorSettings): void {
 
 function instancePlacement(instance: IndicatorInstance): IndicatorPlacement {
   const definition = getIndicatorDefinition(instance.type);
-  if (!definition) return "separate-pane";
+  if (!definition) return instance.placement ?? "separate-pane";
   return isIndicatorPlacementSupported(definition, instance.placement)
     ? instance.placement
     : defaultIndicatorPlacement(definition);
@@ -334,6 +340,8 @@ export class IndicatorManager {
   private readonly headers: IndicatorPaneHeadersModel;
   private readonly unsubscribeHeaderLocale: () => void;
   private instances: IndicatorInstance[];
+  private disposed = false;
+  private readonly pendingDefinitions = new Map<string, Promise<void>>();
   private latestView: View | null = null;
   private lastVisibilityTimeframe = "";
   private maximizedPane: "chart" | string | null = null;
@@ -411,9 +419,12 @@ export class IndicatorManager {
     };
     this.renderHeaders();
     this.unsubscribeHeaderLocale = chartLocale().onLocaleChange(() => this.renderHeaders());
+    void this.loadMissingDefinitions();
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.pendingDefinitions.clear();
     this.managerGeneration++;
     this.prepareScheduler.dispose();
     this.instanceSettingsRevisions.clear();
@@ -443,7 +454,7 @@ export class IndicatorManager {
     return this.renderRevision;
   }
 
-  restore(instances?: IndicatorInstance[]): void {
+  restore(instances?: IndicatorInstance[]): Promise<void> | undefined {
     if (this.lastRemovedSnapshot) this.dismissRemoveUndo();
     const prevIds = this.instances.map((item) => item.id);
     this.managerGeneration++;
@@ -459,6 +470,41 @@ export class IndicatorManager {
     for (const instance of this.instances) {
       if (!instance.visible) runIndicatorCleanup(instance.id);
     }
+    this.refreshRestoredLayout();
+    return this.loadMissingDefinitions();
+  }
+
+  private loadMissingDefinitions(): Promise<void> | undefined {
+    const pending = new Set<Promise<void>>();
+    for (const { type } of this.instances) {
+      const existing = this.pendingDefinitions.get(type);
+      if (existing) {
+        pending.add(existing);
+        continue;
+      }
+      if (!builtinIndicatorTypes.has(type) || failedDefinitionLoads.has(type) || getIndicatorDefinition(type)) continue;
+      const loading = preloadIndicatorDefinition(type).then(
+        (definition) => {
+          this.pendingDefinitions.delete(type);
+          if (this.disposed || !definition || !this.instances.some((item) => item.type === type)) return;
+          // Use current instances so an intervening restore, edit or removal wins.
+          this.instances = this.instances.map((item) => item.type === type ? normalizeInstance(item) : item);
+          this.refreshRestoredLayout();
+        },
+        (error: unknown) => {
+          this.pendingDefinitions.delete(type);
+          if (failedDefinitionLoads.has(type)) return;
+          failedDefinitionLoads.add(type);
+          console.warn(`Could not load indicator definition: ${type}`, error);
+        },
+      );
+      this.pendingDefinitions.set(type, loading);
+      pending.add(loading);
+    }
+    return pending.size > 0 ? Promise.all(pending).then(() => undefined) : undefined;
+  }
+
+  private refreshRestoredLayout(): void {
     this.renderRevision++;
     this.clearInteractionCache();
     this.renderHeaders();

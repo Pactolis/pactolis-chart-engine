@@ -22,3 +22,11 @@ configureChartLocale({
 // Markets the tests treat as footprint-capable before any server answer.
 const { configureFootprintBootstrapMarkets } = await import("../../dist/core/syncAllowlist.js");
 configureFootprintBootstrapMarkets(["BINANCE_FUTURES:btcusdt", "BINANCE_FUTURES:ethusdt", "BINANCE_FUTURES:solusdt"]);
+
+// Preserve the synchronous setup of unit tests that use the formerly static indicators.
+const { preloadIndicatorDefinitions } = await import("../../dist/features/indicators/registry.js");
+await preloadIndicatorDefinitions([
+  "moving-average", "bollinger-bands", "keltner-channels", "supertrend", "swing-map",
+  "vwap", "rsi", "stoch-rsi", "macd", "kdj", "cci", "dmi", "atr", "mfi",
+  "volume", "volume-profile", "bar-stats", "delta", "trade-count", "ichimoku", "cvd",
+]);

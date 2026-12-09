@@ -21,7 +21,7 @@ const heavyTypes = [
 
 async function registry() {
   const module = await import("../dist/features/indicators/registry.js");
-  await module.preloadIndicatorDefinitions(heavyTypes);
+  await module.preloadIndicatorDefinitions(module.listIndicatorDefinitions().map(({ type }) => type));
   return module;
 }
 
@@ -29,6 +29,35 @@ test("indicator catalog exposes heavyweight entries without requiring definition
   const module = await import("../dist/features/indicators/registry.js");
   const catalog = module.listIndicatorDefinitions();
   for (const type of heavyTypes) assert.ok(catalog.some((entry) => entry.type === type));
+});
+
+test("all 31 built-ins load on demand and match the existing catalog and order", async () => {
+  const url = new URL("../dist/features/indicators/registry.js", import.meta.url);
+  url.searchParams.set("test", "cold-catalog");
+  const module = await import(url.href);
+  const catalog = module.listIndicatorDefinitions();
+  assert.deepEqual(catalog.map(({ type }) => type), [
+    "moving-average", "bollinger-bands", "keltner-channels", "supertrend", "swing-map",
+    "vwap", "rsi", "stoch-rsi", "macd", "kdj", "cci", "dmi", "atr", "mfi",
+    "volume", "volume-profile", "bar-stats", "delta", "trade-count", "ichimoku", "cvd",
+    ...heavyTypes,
+  ]);
+  for (const { type } of catalog) assert.equal(module.getIndicatorDefinition(type), undefined);
+  assert.throws(() => module.createIndicatorInstance("rsi", 0), /unloaded indicator type/);
+  assert.equal(await module.preloadIndicatorDefinition("unknown"), undefined);
+  const [first, second] = await Promise.all([
+    module.preloadIndicatorDefinition("rsi"),
+    module.preloadIndicatorDefinition("rsi"),
+  ]);
+  assert.ok(first);
+  assert.equal(first, second);
+  assert.equal((await module.createIndicatorInstanceAsync("vwap", 1)).type, "vwap");
+  await module.preloadIndicatorDefinitions(catalog.map(({ type }) => type));
+  assert.deepEqual(module.listIndicatorDefinitions(), catalog);
+  for (const entry of catalog) {
+    const { type, name, category, group, defaultPane } = module.getIndicatorDefinition(entry.type);
+    assert.deepEqual(entry, { type, name, category, ...(group ? { group } : {}), defaultPane });
+  }
 });
 
 test("indicator catalog keeps all 31 addable types with settings and serializable defaults", async () => {

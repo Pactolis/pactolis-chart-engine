@@ -27,7 +27,33 @@ test("checkDefaultImportGraph passes on built dist/ with zero core -> features i
   assert.ok(result.entries.chartRuntime.rawBytes > 0);
   assert.ok(result.entries.chartWorkerRuntime.moduleCount > 0);
   assert.ok(result.entries.chartWorkerRuntime.rawBytes > 0);
-  assert.equal(result.staticIndicators.directBuiltins.moduleCount, 21);
+  assert.equal(result.staticIndicators.directBuiltins.moduleCount, 0);
+  assert.equal(result.staticIndicators.closure.moduleCount, 0);
+});
+
+test("checkDefaultImportGraph rejects static built-ins and permits dynamic built-ins in the registry", async () => {
+  const tempDist = mkdtempSync(join(tmpdir(), "ce505-indicator-registry-"));
+  const registry = "features/indicators/registry.js";
+  try {
+    writeFixtureFiles(tempDist, {
+      "features/chart/ChartRuntime.js": 'import "../indicators/registry.js";\n',
+      "features/chart/worker/chartWorkerRuntime.js": 'import "../../indicators/registry.js";\n',
+      "features/indicators/builtins/rsi.js": "export const definition = {};\n",
+      [registry]: 'export const load = () => import("./builtins/rsi.js");\n',
+    });
+    const allowed = await checkDefaultImportGraph({ distDir: tempDist, quiet: true });
+    assert.equal(allowed.ok, true);
+    assert.equal(allowed.staticIndicators.directBuiltins.moduleCount, 0);
+    assert.equal(allowed.staticIndicators.closure.rawBytes, 0);
+
+    writeFixtureFiles(tempDist, { [registry]: 'export { definition } from "./builtins/rsi.js";\n' });
+    const forbidden = await checkDefaultImportGraph({ distDir: tempDist, quiet: true });
+    assert.equal(forbidden.ok, false);
+    assert.equal(forbidden.staticIndicators.directBuiltins.moduleCount, 1);
+    assert.match(forbidden.errors[0], /registry\.js -> features\/indicators\/builtins\/rsi\.js/);
+  } finally {
+    rmSync(tempDist, { recursive: true, force: true });
+  }
 });
 
 test("checkDefaultImportGraph fails on synthetic dist/core -> dist/features static runtime import", async () => {

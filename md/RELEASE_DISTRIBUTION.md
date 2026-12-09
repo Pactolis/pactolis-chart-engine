@@ -32,3 +32,13 @@ local md dosyalarına link vermez (repo GitHub URL'si `repository` alanından do
   gerektirmez; tarball `dist/` + `src/` taşıdığı için standalone tüketim mümkündür.
 - Bu belge semver politikası veya yayın garantisi bildirmez; sürüm semantiği için source/manifest dışı
   karar gerekir.
+
+### 0.10.0 için gösterge geçiş notu
+
+- `listIndicatorDefinitions()` 31 yerleşik göstergenin kataloğunu aynı sırayla senkron döndürür.
+- `getIndicatorDefinition(type)` yüklenmemiş tiplerde `undefined` döndürür.
+  `createIndicatorInstance(type, order)` aynı durumda hata fırlatır.
+  Senkron tanım veya örnek gereken yerde önce `preloadIndicatorDefinition(type)` ya da
+  `preloadIndicatorDefinitions(types)` beklenir. Doğrudan örnek oluşturmak için
+  `createIndicatorInstanceAsync(type, order)` kullanılabilir.
+- Grafik, kayıtlı gösterge tiplerini panel durumunda tutar ve eksik tanımlar yüklendiğinde yeniden çizer.

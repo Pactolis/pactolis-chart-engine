@@ -1,49 +1,4 @@
 import type { IndicatorDefinition, IndicatorInstance, IndicatorPlacement, IndicatorSettings } from "./types.js";
-import { atrIndicatorDefinition } from "./builtins/atr.js";
-import { barStatsIndicatorDefinition } from "./builtins/barStats.js";
-import { bollingerIndicatorDefinition } from "./builtins/bollinger.js";
-import { cciIndicatorDefinition } from "./builtins/cci.js";
-import { cvdIndicatorDefinition } from "./builtins/cvd.js";
-import { deltaIndicatorDefinition } from "./builtins/delta.js";
-import { dmiIndicatorDefinition } from "./builtins/dmi.js";
-import { ichimokuIndicatorDefinition } from "./builtins/ichimoku.js";
-import { keltnerIndicatorDefinition } from "./builtins/keltner.js";
-import { kdjIndicatorDefinition } from "./builtins/kdj.js";
-import { macdIndicatorDefinition } from "./builtins/macd.js";
-import { mfiIndicatorDefinition } from "./builtins/mfi.js";
-import { movingAverageIndicatorDefinition } from "./builtins/movingAverage.js";
-import { rsiIndicatorDefinition } from "./builtins/rsi.js";
-import { stochRsiIndicatorDefinition } from "./builtins/stochRsi.js";
-import { swingMapIndicatorDefinition } from "./builtins/swingMap.js";
-import { superTrendIndicatorDefinition } from "./builtins/superTrend.js";
-import { tradeCountIndicatorDefinition } from "./builtins/tradeCount.js";
-import { volumeIndicatorDefinition } from "./builtins/volume.js";
-import { volumeProfileIndicatorDefinition } from "./builtins/volumeProfile.js";
-import { vwapIndicatorDefinition } from "./builtins/vwapIndicator.js";
-
-const staticDefinitions = [
-  movingAverageIndicatorDefinition,
-  bollingerIndicatorDefinition,
-  keltnerIndicatorDefinition,
-  superTrendIndicatorDefinition,
-  swingMapIndicatorDefinition,
-  vwapIndicatorDefinition,
-  rsiIndicatorDefinition,
-  stochRsiIndicatorDefinition,
-  macdIndicatorDefinition,
-  kdjIndicatorDefinition,
-  cciIndicatorDefinition,
-  dmiIndicatorDefinition,
-  atrIndicatorDefinition,
-  mfiIndicatorDefinition,
-  volumeIndicatorDefinition,
-  volumeProfileIndicatorDefinition,
-  barStatsIndicatorDefinition,
-  deltaIndicatorDefinition,
-  tradeCountIndicatorDefinition,
-  ichimokuIndicatorDefinition,
-  cvdIndicatorDefinition,
-] as const;
 
 export interface IndicatorCatalogEntry {
   type: string;
@@ -53,32 +8,65 @@ export interface IndicatorCatalogEntry {
   defaultPane: IndicatorDefinition["defaultPane"];
 }
 
-type HeavyIndicatorType =
-  | "cross-exchange-open-interest"
-  | "funding-regime"
-  | "futures-positioning"
-  | "liquidations"
-  | "liquidation-profile"
-  | "live-trade-bubbles"
-  | "new-money"
-  | "options-expected-move"
-  | "options-gex-wall"
-  | "whale-vs-crowd";
+const indicatorCatalog = [
+  { type: "moving-average", name: "MA / EMA", category: "custom", defaultPane: "overlay" },
+  { type: "bollinger-bands", name: "Bollinger Bands", category: "custom", defaultPane: "overlay" },
+  { type: "keltner-channels", name: "Keltner Channels", category: "custom", group: "Volatilite/Bant", defaultPane: "overlay" },
+  { type: "supertrend", name: "SuperTrend", category: "custom", defaultPane: "overlay" },
+  { type: "swing-map", name: "Swing Map", category: "custom", defaultPane: "overlay" },
+  { type: "vwap", name: "VWAP", category: "custom", defaultPane: "overlay" },
+  { type: "rsi", name: "RSI", category: "custom", defaultPane: "separate" },
+  { type: "stoch-rsi", name: "StochRSI", category: "custom", defaultPane: "separate" },
+  { type: "macd", name: "MACD", category: "custom", defaultPane: "separate" },
+  { type: "kdj", name: "KDJ", category: "custom", defaultPane: "separate" },
+  { type: "cci", name: "CCI", category: "custom", defaultPane: "separate" },
+  { type: "dmi", name: "DMI + ADX", category: "custom", defaultPane: "separate" },
+  { type: "atr", name: "ATR", category: "custom", defaultPane: "separate" },
+  { type: "mfi", name: "MFI", category: "custom", defaultPane: "separate" },
+  { type: "volume", name: "Volume", category: "volume", defaultPane: "separate" },
+  { type: "volume-profile", name: "Order Flow Profile", category: "flow", defaultPane: "overlay" },
+  { type: "bar-stats", name: "Bar Stats", category: "flow", defaultPane: "separate" },
+  { type: "delta", name: "Delta / Delta %", category: "flow", defaultPane: "separate" },
+  { type: "trade-count", name: "Trade Count / Avg Size", category: "volume", defaultPane: "separate" },
+  { type: "ichimoku", name: "Ichimoku Cloud", category: "custom", defaultPane: "overlay" },
+  { type: "cvd", name: "CVD", category: "flow", defaultPane: "separate" },
+  { type: "cross-exchange-open-interest", name: "Cross-Exchange OI", category: "derivatives", defaultPane: "separate" },
+  { type: "funding-regime", name: "Funding Regime", category: "derivatives", defaultPane: "separate" },
+  { type: "futures-positioning", name: "Futures Positioning", category: "derivatives", defaultPane: "separate" },
+  { type: "liquidations", name: "Liquidations", category: "derivatives", defaultPane: "separate" },
+  { type: "liquidation-profile", name: "Liquidation Profile", category: "derivatives", defaultPane: "overlay" },
+  { type: "live-trade-bubbles", name: "Live Trade Bubbles", category: "flow", defaultPane: "overlay" },
+  { type: "new-money", name: "New Money", category: "derivatives", defaultPane: "separate" },
+  { type: "options-expected-move", name: "Options Expected Move", category: "derivatives", defaultPane: "overlay" },
+  { type: "options-gex-wall", name: "Options GEX Wall", category: "derivatives", defaultPane: "overlay" },
+  { type: "whale-vs-crowd", name: "Whale vs Crowd", category: "derivatives", defaultPane: "separate" },
+] as const satisfies readonly IndicatorCatalogEntry[];
 
-const heavyCatalog: Record<HeavyIndicatorType, IndicatorCatalogEntry> = {
-  "cross-exchange-open-interest": { type: "cross-exchange-open-interest", name: "Cross-Exchange OI", category: "derivatives", defaultPane: "separate" },
-  "funding-regime": { type: "funding-regime", name: "Funding Regime", category: "derivatives", defaultPane: "separate" },
-  "futures-positioning": { type: "futures-positioning", name: "Futures Positioning", category: "derivatives", defaultPane: "separate" },
-  liquidations: { type: "liquidations", name: "Liquidations", category: "derivatives", defaultPane: "separate" },
-  "liquidation-profile": { type: "liquidation-profile", name: "Liquidation Profile", category: "derivatives", defaultPane: "overlay" },
-  "live-trade-bubbles": { type: "live-trade-bubbles", name: "Live Trade Bubbles", category: "flow", defaultPane: "overlay" },
-  "new-money": { type: "new-money", name: "New Money", category: "derivatives", defaultPane: "separate" },
-  "options-expected-move": { type: "options-expected-move", name: "Options Expected Move", category: "derivatives", defaultPane: "overlay" },
-  "options-gex-wall": { type: "options-gex-wall", name: "Options GEX Wall", category: "derivatives", defaultPane: "overlay" },
-  "whale-vs-crowd": { type: "whale-vs-crowd", name: "Whale vs Crowd", category: "derivatives", defaultPane: "separate" },
-};
+type BuiltinIndicatorType = (typeof indicatorCatalog)[number]["type"];
+type IndicatorLoader = () => Promise<IndicatorDefinition>;
 
-const heavyLoaders: Record<HeavyIndicatorType, () => Promise<IndicatorDefinition>> = {
+const indicatorLoaders: Record<BuiltinIndicatorType, IndicatorLoader> = {
+  "moving-average": () => import("./builtins/movingAverage.js").then((module) => module.movingAverageIndicatorDefinition as IndicatorDefinition),
+  "bollinger-bands": () => import("./builtins/bollinger.js").then((module) => module.bollingerIndicatorDefinition as IndicatorDefinition),
+  "keltner-channels": () => import("./builtins/keltner.js").then((module) => module.keltnerIndicatorDefinition as IndicatorDefinition),
+  supertrend: () => import("./builtins/superTrend.js").then((module) => module.superTrendIndicatorDefinition as IndicatorDefinition),
+  "swing-map": () => import("./builtins/swingMap.js").then((module) => module.swingMapIndicatorDefinition as IndicatorDefinition),
+  vwap: () => import("./builtins/vwapIndicator.js").then((module) => module.vwapIndicatorDefinition as IndicatorDefinition),
+  rsi: () => import("./builtins/rsi.js").then((module) => module.rsiIndicatorDefinition as IndicatorDefinition),
+  "stoch-rsi": () => import("./builtins/stochRsi.js").then((module) => module.stochRsiIndicatorDefinition as IndicatorDefinition),
+  macd: () => import("./builtins/macd.js").then((module) => module.macdIndicatorDefinition as IndicatorDefinition),
+  kdj: () => import("./builtins/kdj.js").then((module) => module.kdjIndicatorDefinition as IndicatorDefinition),
+  cci: () => import("./builtins/cci.js").then((module) => module.cciIndicatorDefinition as IndicatorDefinition),
+  dmi: () => import("./builtins/dmi.js").then((module) => module.dmiIndicatorDefinition as IndicatorDefinition),
+  atr: () => import("./builtins/atr.js").then((module) => module.atrIndicatorDefinition as IndicatorDefinition),
+  mfi: () => import("./builtins/mfi.js").then((module) => module.mfiIndicatorDefinition as IndicatorDefinition),
+  volume: () => import("./builtins/volume.js").then((module) => module.volumeIndicatorDefinition as IndicatorDefinition),
+  "volume-profile": () => import("./builtins/volumeProfile.js").then((module) => module.volumeProfileIndicatorDefinition as IndicatorDefinition),
+  "bar-stats": () => import("./builtins/barStats.js").then((module) => module.barStatsIndicatorDefinition as IndicatorDefinition),
+  delta: () => import("./builtins/delta.js").then((module) => module.deltaIndicatorDefinition as IndicatorDefinition),
+  "trade-count": () => import("./builtins/tradeCount.js").then((module) => module.tradeCountIndicatorDefinition as IndicatorDefinition),
+  ichimoku: () => import("./builtins/ichimoku.js").then((module) => module.ichimokuIndicatorDefinition as IndicatorDefinition),
+  cvd: () => import("./builtins/cvd.js").then((module) => module.cvdIndicatorDefinition as IndicatorDefinition),
   "cross-exchange-open-interest": () => import("./builtins/crossExchangeOpenInterest.js").then((module) => module.crossExchangeOpenInterestIndicatorDefinition as IndicatorDefinition),
   "funding-regime": () => import("./builtins/fundingRegime.js").then((module) => module.fundingRegimeIndicatorDefinition as IndicatorDefinition),
   "futures-positioning": () => import("./builtins/futuresPositioning.js").then((module) => module.futuresPositioningIndicatorDefinition as IndicatorDefinition),
@@ -91,39 +79,29 @@ const heavyLoaders: Record<HeavyIndicatorType, () => Promise<IndicatorDefinition
   "whale-vs-crowd": () => import("./builtins/whaleVsCrowd.js").then((module) => module.whaleVsCrowdIndicatorDefinition as IndicatorDefinition),
 };
 
-export const indicatorRegistry: Record<string, IndicatorDefinition> = Object.fromEntries(
-  staticDefinitions.map((definition) => [definition.type, definition as IndicatorDefinition]),
-);
+export const indicatorRegistry: Record<string, IndicatorDefinition> = {};
 const loadingDefinitions = new Map<string, Promise<IndicatorDefinition>>();
 
-function isHeavyType(type: string): type is HeavyIndicatorType {
-  return Object.prototype.hasOwnProperty.call(heavyLoaders, type);
+function isBuiltinIndicatorType(type: string): type is BuiltinIndicatorType {
+  return Object.hasOwn(indicatorLoaders, type);
 }
 
 export function listIndicatorDefinitions(): IndicatorCatalogEntry[] {
-  return [
-    ...staticDefinitions.map((definition) => ({
-      type: definition.type,
-      name: definition.name,
-      category: definition.category,
-      ...(definition.group ? { group: definition.group } : {}),
-      defaultPane: definition.defaultPane,
-    })),
-    ...Object.values(heavyCatalog),
-  ];
+  return indicatorCatalog.map((entry) => ({ ...entry }));
 }
 
+/** Returns the loaded definition, or undefined for an unknown or not-yet-loaded type. */
 export function getIndicatorDefinition(type: string): IndicatorDefinition | undefined {
-  return indicatorRegistry[type];
+  return Object.hasOwn(indicatorRegistry, type) ? indicatorRegistry[type] : undefined;
 }
 
 export async function preloadIndicatorDefinition(type: string): Promise<IndicatorDefinition | undefined> {
-  const current = indicatorRegistry[type];
+  const current = getIndicatorDefinition(type);
   if (current) return current;
-  if (!isHeavyType(type)) return undefined;
+  if (!isBuiltinIndicatorType(type)) return undefined;
   let pending = loadingDefinitions.get(type);
   if (!pending) {
-    pending = heavyLoaders[type]().then((definition) => {
+    pending = indicatorLoaders[type]().then((definition) => {
       indicatorRegistry[type] = definition;
       loadingDefinitions.delete(type);
       return definition;
@@ -160,6 +138,7 @@ function randomId(): string {
   return `ind_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** Creates an instance synchronously. Throws if the type is unknown or has not been loaded. */
 export function createIndicatorInstance(type: string, order: number): IndicatorInstance {
   const definition = getIndicatorDefinition(type);
   if (!definition) throw new Error(`Unknown or unloaded indicator type: ${type}`);
