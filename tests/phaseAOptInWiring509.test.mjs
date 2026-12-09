@@ -1036,6 +1036,54 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
   );
 });
 
+test("#509: 100 wheel events schedule no motion timers or notifications with interaction quality off", async (t) => {
+  const harness = makeRuntimeHarness(t, makeFootprintBars(8, 50_000));
+  const panelRoot = harness.env.makeContainer();
+  const surface = {
+    status: "loading",
+    historyOverlay: false,
+    historyBackground: false,
+    indicatorHeaders: createIndicatorPaneHeadersModel(),
+  };
+  harness.track(mountChartRuntime(
+    panelRoot,
+    { type: "chart", market: MARKET, timeframe: "1m", scaleMode: "linear", chartType: "footprint" },
+    harness.makeServices(),
+    "panel-wheel-quality",
+    surface,
+  ));
+  await waitUntilReady(surface);
+  const runtime = harness.runtimes.get("panel-wheel-quality");
+  await waitForMountedHistory(surface, panelRoot, runtime, harness.env.win);
+  const interactionCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "interaction");
+  const notify = t.mock.method(runtime.session, "notifyInteractionMotion");
+  const end = t.mock.method(runtime.session, "endInteractionMotion");
+  const schedule = t.mock.method(globalThis, "setTimeout");
+  const cancel = t.mock.method(globalThis, "clearTimeout");
+  let consumed = 0;
+  const wheel = {
+    type: "wheel", clientX: 200, clientY: 150, deltaX: 0, deltaY: -1, deltaMode: 0,
+    preventDefault() { consumed++; },
+  };
+
+  for (let i = 0; i < 100; i++) interactionCanvas.dispatchEvent(wheel);
+  assert.equal(consumed, 100);
+  assert.equal(schedule.mock.callCount(), 0);
+  assert.equal(cancel.mock.callCount(), 0);
+  assert.equal(notify.mock.callCount(), 0);
+  assert.equal(end.mock.callCount(), 0);
+  schedule.mock.restore();
+  cancel.mock.restore();
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  runtime.setInteractionQuality(true);
+  interactionCanvas.dispatchEvent(wheel);
+  assert.equal(notify.mock.callCount(), 1);
+  t.mock.timers.tick(48);
+  assert.equal(end.mock.callCount(), 1);
+  t.mock.timers.reset();
+});
+
 test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and settles back to full footprint text in main-thread and worker runtimes", async (t) => {
   // 1. Main-thread ChartRuntime
   const bars = makeFootprintBars(8, 50_000);

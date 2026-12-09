@@ -288,6 +288,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   let lastMotionAtMs: number | null = null;
   let lastWheelAtMs: number | null = null;
   let wheelIdleTimer: ReturnType<typeof setTimeout> | null = null;
+  const tracksInteractionMotion = (): boolean => session?.hasInteractionQualityController?.() === true;
 
   const clearWheelIdleTimer = (): void => {
     if (wheelIdleTimer !== null) {
@@ -302,14 +303,27 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     lastMotionAtMs = null;
   };
 
+  const startDragMotion = (e: PointerEvent): void => {
+    if (!tracksInteractionMotion()) return;
+    clearWheelIdleTimer();
+    lastMotionX = e.clientX;
+    lastMotionY = e.clientY;
+    lastMotionAtMs = nowMs();
+  };
+
+  const endInteractionMotion = (): void => {
+    if (tracksInteractionMotion()) session.endInteractionMotion();
+  };
+
   const reportMotion = (distPx: number, prevAtMs: number | null, now: number): number => {
     const dtMs = prevAtMs !== null && now > prevAtMs ? Math.max(1, now - prevAtMs) : 16;
     const velocityPxPerSec = (distPx / dtMs) * 1000;
-    session?.notifyInteractionMotion?.({ velocityPxPerSec, now });
+    session.notifyInteractionMotion({ velocityPxPerSec, now });
     return now;
   };
 
   const noteWheelMotion = (e: WheelEvent): void => {
+    if (!tracksInteractionMotion()) return;
     const modeScale = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 120 : 1;
     const pxMagnitude = Math.hypot(e.deltaX, e.deltaY) * modeScale;
     if (!Number.isFinite(pxMagnitude) || pxMagnitude <= 0) return;
@@ -320,7 +334,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     wheelIdleTimer = setTimeout(() => {
       wheelIdleTimer = null;
       lastWheelAtMs = null;
-      session?.endInteractionMotion?.();
+      endInteractionMotion();
     }, 48);
   };
 
@@ -521,7 +535,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     if (target === "plot") host.timeViewport.endPlotPan();
     gestures.pan = null;
     resetDragMotion();
-    if (!keepCapture) session?.endInteractionMotion?.();
+    if (!keepCapture) endInteractionMotion();
     host.setPointerDragging?.(false);
     if (!keepCapture) gestures.releasePointer(pointerId ?? capturedPointerId);
     setCanvasCursor("default");
@@ -532,7 +546,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     const drag = gestures.clearIndicatorScale(pointerId);
     if (!drag) return null;
     resetDragMotion();
-    session?.endInteractionMotion?.();
+    endInteractionMotion();
     setCanvasCursor("default");
     if (drag.scaled && !controllerDisposed && !host.isDisposed?.()) {
       host.scaleIndicatorPane(drag.paneId, 1, true);
@@ -631,9 +645,9 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     view.panX(step.dMidX);
     if (!view.isPriceAutoScale()) view.priceTop += step.dMidY * view.pricePerPx;
     host.timeViewport.applyWheelZoom(step.factor, next.midX, host.pipeline.series.length);
-    const pinchDist = Math.hypot(step.dMidX, step.dMidY) + Math.abs(Math.log(Math.max(0.01, step.factor)) * 200);
-    if (pinchDist > 0) {
-      lastMotionAtMs = reportMotion(pinchDist, lastMotionAtMs, nowMs());
+    if (tracksInteractionMotion()) {
+      const pinchDist = Math.hypot(step.dMidX, step.dMidY) + Math.abs(Math.log(Math.max(0.01, step.factor)) * 200);
+      if (pinchDist > 0) lastMotionAtMs = reportMotion(pinchDist, lastMotionAtMs, nowMs());
     }
     applyHorizontalViewportChange();
   };
@@ -694,7 +708,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       if (stillDown) resumePan(remaining);
       else {
         resetDragMotion();
-        session?.endInteractionMotion?.();
+        endInteractionMotion();
       }
       return true;
     }
@@ -802,10 +816,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     }
     const indicatorPaneId = host.overlay.getIndicatorAxisPaneAt(cx, cy);
     if (indicatorPaneId) {
-      clearWheelIdleTimer();
-      lastMotionX = e.clientX;
-      lastMotionY = e.clientY;
-      lastMotionAtMs = nowMs();
+      startDragMotion(e);
       gestures.indicatorScale = { paneId: indicatorPaneId, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, lastY: e.clientY };
       setCanvasCursor("ns-resize");
       canvas.setPointerCapture(e.pointerId);
@@ -842,10 +853,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       pointerId: e.pointerId,
       tap,
     };
-    clearWheelIdleTimer();
-    lastMotionX = e.clientX;
-    lastMotionY = e.clientY;
-    lastMotionAtMs = nowMs();
+    startDragMotion(e);
     host.setPointerDragging?.(true);
     canvas.setPointerCapture(e.pointerId);
     if (touch && target === "plot") armLongPress(e.pointerId);
@@ -860,7 +868,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
         if (host.scaleIndicatorPane(gestures.indicatorScale.paneId, Math.exp(dy * 0.01), false)) {
           gestures.indicatorScale.scaled = true;
         }
-        lastMotionAtMs = reportMotion(Math.abs(dy), lastMotionAtMs, nowMs());
+        if (tracksInteractionMotion()) lastMotionAtMs = reportMotion(Math.abs(dy), lastMotionAtMs, nowMs());
         session.invalidate(ChartChange.Viewport);
       }
       return;
@@ -874,23 +882,25 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     }
     const dx = e.clientX - gestures.pan.x;
     const dy = e.clientY - gestures.pan.y;
-    const now = nowMs();
-    const stepDist = lastMotionX !== null && lastMotionY !== null
-      ? Math.hypot(e.clientX - lastMotionX, e.clientY - lastMotionY)
-      : Math.hypot(dx, dy);
-    lastMotionX = e.clientX;
-    lastMotionY = e.clientY;
+    if (tracksInteractionMotion()) {
+      const stepDist = lastMotionX !== null && lastMotionY !== null
+        ? Math.hypot(e.clientX - lastMotionX, e.clientY - lastMotionY)
+        : Math.hypot(dx, dy);
+      lastMotionX = e.clientX;
+      lastMotionY = e.clientY;
+      if (stepDist > 0 && gestures.pan.target !== "corner-axis") {
+        lastMotionAtMs = reportMotion(stepDist, lastMotionAtMs, nowMs());
+      }
+    }
 
     if (gestures.pan.target === "price-axis") {
       view.scalePriceAxisTo(cy);
-      if (stepDist > 0) lastMotionAtMs = reportMotion(stepDist, lastMotionAtMs, now);
       session.invalidate(ChartChange.Viewport);
       return;
     }
 
     if (gestures.pan.target === "time-axis") {
       host.timeViewport.dragTimeAxisScaleTo(cx, host.pipeline.series.length);
-      if (stepDist > 0) lastMotionAtMs = reportMotion(stepDist, lastMotionAtMs, now);
       applyHorizontalViewportChange();
       return;
     }
@@ -901,7 +911,6 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     }
 
     host.timeViewport.dragPlotPanTo(dx, host.pipeline.series.length);
-    if (stepDist > 0) lastMotionAtMs = reportMotion(stepDist, lastMotionAtMs, now);
     applyHorizontalViewportChange();
     if (!view.isPriceAutoScale()) {
       view.priceTop = gestures.pan.priceTop + dy * gestures.pan.pricePerPx;
@@ -1124,7 +1133,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     clearWheelIdleTimer();
     lastWheelAtMs = null;
     resetDragMotion();
-    session?.endInteractionMotion?.();
+    endInteractionMotion();
     if (!hasActiveGesture()) invalidateRect();
   };
   const onVisibilityChange = (): void => {

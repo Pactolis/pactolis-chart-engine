@@ -360,6 +360,10 @@ export class ChartSession {
     }
   }
 
+  hasInteractionQualityController(): boolean {
+    return this.interactionQualityController !== null;
+  }
+
   /** Report pan/zoom motion to the optional interaction quality controller. */
   notifyInteractionMotion(sample?: InteractionQualityMotionSample): InteractionQualitySnapshot | null {
     if (!this.interactionQualityController) return null;
