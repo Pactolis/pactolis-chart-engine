@@ -72,13 +72,9 @@ export function renderInteractionPass(
           break;
         }
         const syncTime = host.getSyncCrosshairTime?.();
-        if (syncTime != null) {
-          const startTime = series.at(0)?.startTime;
-          if (startTime !== undefined) {
-            const idx = (syncTime - startTime) / series.config.intervalMs;
-            const x = view.xOfIndex(idx) + view.colWidth / 2;
-            drawSyncCrosshair(ctx, view, x);
-          }
+        if (syncTime != null && Number.isFinite(syncTime) && series.length > 0) {
+          const x = view.xOfIndex(series.indexOfTime(syncTime)) + view.colWidth / 2;
+          drawSyncCrosshair(ctx, view, x);
         }
         if (crosshair.visible) {
           drawCrosshair(ctx, view, crosshair);
