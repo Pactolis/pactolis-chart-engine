@@ -194,6 +194,7 @@ function makePixelCanvas(width = 640, height = 360, ownerDocument = null) {
     fillText(text, x, y) {
       const s = String(text);
       calls.push({ op: "fillText", text: s, x, y });
+      ownerDocument?.recordedTexts?.push({ canvas: ctx.canvas, text: s, x, y });
       const rgba = hashColor(`${this.fillStyle}:${s}`);
       paintRect(x, y - 4, Math.max(2, s.length * 4), 8, rgba);
     },
@@ -366,6 +367,7 @@ function makeFakeDomEnv(dpr = 1) {
     visibilityState: "visible",
     defaultView: null,
     head: null,
+    recordedTexts: [],
     createElement: (tag) => makeNode(tag),
     getElementById: (id) => doc.head.children.find((n) => n.id === id) ?? null,
     addEventListener() {},
@@ -606,16 +608,19 @@ function makeWorkerRuntimeEnv({
   partialTailRedrawEnabled,
   interactionQuality,
   bars = makeWorkerHistoryBars(10, 50_000),
+  width = 900,
+  height = 520,
 } = {}) {
   const mainPorts = makePortPair();
   const ingressPorts = makePortPair();
   const historyPorts = makePortPair();
   const docLike = {
-    createElement: () => makePixelCanvas(640, 360, docLike).canvas,
+    recordedTexts: [],
+    createElement: () => makePixelCanvas(width, height, docLike).canvas,
   };
   const canvases = [];
   const createScratchCanvas = () => {
-    const built = makePixelCanvas(640, 360, docLike);
+    const built = makePixelCanvas(width, height, docLike);
     canvases.push(built);
     return built.canvas;
   };
@@ -644,11 +649,11 @@ function makeWorkerRuntimeEnv({
   });
 
   const surfaces = [
-    { role: "gpu-scene", zIndex: 1, width: 640, height: 360, dpr: 1 },
-    { role: "annotation", zIndex: 2, width: 640, height: 360, dpr: 1 },
-    { role: "interaction", zIndex: 3, width: 640, height: 360, dpr: 1 },
+    { role: "gpu-scene", zIndex: 1, width, height, dpr: 1 },
+    { role: "annotation", zIndex: 2, width, height, dpr: 1 },
+    { role: "interaction", zIndex: 3, width, height, dpr: 1 },
   ];
-  bridge.sendInit(surfaces, { width: 640, height: 360, dpr: 1 }, {
+  bridge.sendInit(surfaces, { width, height, dpr: 1 }, {
     backendPreference: "canvas2d",
     ...(partialTailRedrawEnabled !== undefined ? { partialTailRedrawEnabled } : {}),
     ...(interactionQuality !== undefined ? { interactionQuality } : {}),
@@ -691,6 +696,14 @@ function makeWorkerRuntimeEnv({
     runtime,
     bridge,
     canvases,
+    width,
+    height,
+    countAnnotationTexts: (sinceIdx = 0) =>
+      docLike.recordedTexts
+        .slice(sinceIdx)
+        .filter((e) => e.canvas !== canvases[0]?.canvas && e.canvas !== canvases[2]?.canvas)
+        .length,
+    getTextCursor: () => docLike.recordedTexts.length,
     getAnnotationCtx: () => canvases[1]?.ctx,
     loadHistory,
     sendTick,
@@ -982,13 +995,13 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
   assert.equal(workerFull.hitDelta, 0);
   assert.equal(workerPartial.hitDelta, 1);
   const workerPartialClear = workerPartial.calls.find((c) => c.op === "clearRect");
-  assert.ok(workerPartialClear && workerPartialClear.w < 640, "worker partial clearRect must be narrower than full canvas");
+  assert.ok(workerPartialClear && workerPartialClear.w < 900, "worker partial clearRect must be narrower than full canvas");
 
   const workerClosedMaxX = Math.max(0, Math.floor(workerPartial.view.xOfIndex(11)) - 4);
   assertRegionPixelsEqual(
     workerPartial.pixels,
     workerFull.pixels,
-    640,
+    900,
     0,
     workerClosedMaxX,
     0,
@@ -999,9 +1012,9 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
   assertRegionPixelsEqual(
     workerPartial.pixels,
     workerFull.pixels,
-    640,
+    900,
     workerAxisStartX,
-    640,
+    900,
     0,
     workerPartial.view.area.height,
     "worker price axis region",
@@ -1058,12 +1071,18 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   const interactionCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "interaction");
   const ctx = annotationCanvas.recordedCtx;
 
+  const countMainAnnotationTexts = (sinceIdx) =>
+    harness.env.doc.recordedTexts
+      .slice(sinceIdx)
+      .filter((e) => e.canvas.dataset?.chartSurface !== "interaction" && e.canvas.dataset?.chartSurface !== "gpu-scene")
+      .length;
+
   interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
   harness.env.win.flushAllRafs();
-  const baseStart = ctx.calls.length;
+  const baseStart = harness.env.doc.recordedTexts.length;
   runtime.invalidate(ChartChange.Style);
   harness.env.win.flushAllRafs();
-  const baselineTextCount = ctx.calls.slice(baseStart).filter((c) => c.op === "fillText").length;
+  const baselineTextCount = countMainAnnotationTexts(baseStart);
   assert.ok(baselineTextCount > 1, `expected footprint + axis fillText calls > 1, got ${baselineTextCount}`);
 
   // Sustained fast pointer pan triggers reduced quality through ChartInputController -> ChartSession -> Overlay
@@ -1076,9 +1095,9 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   assert.equal(controller.getSnapshot().qualityLevel, "reduced");
   assert.equal(runtime.overlay.isAdaptiveReducedQualityActive(), true);
 
-  const reducedStart = ctx.calls.length;
+  const reducedStart = harness.env.doc.recordedTexts.length;
   harness.env.win.flushAllRafs();
-  const reducedTextCount = ctx.calls.slice(reducedStart).filter((c) => c.op === "fillText").length;
+  const reducedTextCount = countMainAnnotationTexts(reducedStart);
   assert.ok(reducedTextCount < baselineTextCount, `expected reduced text (${reducedTextCount}) < baseline (${baselineTextCount})`);
 
   interactionCanvas.dispatchEvent({ type: "pointerup", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
@@ -1086,9 +1105,9 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
 
   assert.equal(controller.getSnapshot().qualityLevel, "full");
   assert.equal(runtime.overlay.isAdaptiveReducedQualityActive(), false);
-  const settledStart = ctx.calls.length;
+  const settledStart = harness.env.doc.recordedTexts.length;
   harness.env.win.flushAllRafs();
-  const settledTextCount = ctx.calls.slice(settledStart).filter((c) => c.op === "fillText").length;
+  const settledTextCount = countMainAnnotationTexts(settledStart);
   assert.equal(settledTextCount, baselineTextCount, "full footprint text quality must restore after settleDelayMs");
 
   // 2. Worker ChartWorkerPanelRuntime
@@ -1112,13 +1131,12 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   workerEnv.runtime.view.offsetX =
     workerEnv.runtime.view.area.left + workerEnv.runtime.view.area.width - workerEnv.runtime.series.length * 100 - 100;
 
-  const wCtx = workerEnv.getAnnotationCtx();
   workerEnv.bridge.sendInput({ type: "pointermove", x: 200, y: 150, timestamp: 950 });
   workerEnv.runtime.renderNow();
-  const wBaseStart = wCtx.calls.length;
+  const wBaseStart = workerEnv.getTextCursor();
   workerEnv.bridge.sendStateUpdate({ chartType: "footprint" });
   workerEnv.runtime.renderNow();
-  const wBaselineTextCount = wCtx.calls.slice(wBaseStart).filter((c) => c.op === "fillText").length;
+  const wBaselineTextCount = workerEnv.countAnnotationTexts(wBaseStart);
   assert.ok(wBaselineTextCount > 1, `expected worker footprint + axis fillText calls > 1, got ${wBaselineTextCount}`);
 
   workerEnv.bridge.sendInput({ type: "pointerdown", x: 200, y: 150, button: 0, timestamp: 1000 });
@@ -1129,24 +1147,24 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
     workerEnv.runtime.renderNow();
   }
   assert.equal(wController.getSnapshot().qualityLevel, "reduced");
-  const wReducedStart = wCtx.calls.length;
+  const wReducedStart = workerEnv.getTextCursor();
   workerEnv.bridge.sendInput({ type: "pointermove", x: 240, y: 150, timestamp: 1080 });
   workerEnv.runtime.renderNow();
-  const wReducedTextCount = wCtx.calls.slice(wReducedStart).filter((c) => c.op === "fillText").length;
+  const wReducedTextCount = workerEnv.countAnnotationTexts(wReducedStart);
   assert.ok(wReducedTextCount < wBaselineTextCount, `worker reduced text (${wReducedTextCount}) < baseline (${wBaselineTextCount})`);
 
   workerEnv.bridge.sendInput({ type: "pointermove", x: 200, y: 150, timestamp: 1096 });
   workerEnv.runtime.renderNow();
   workerEnv.bridge.sendInput({ type: "pointerup", x: 200, y: 150, button: 0, timestamp: 1112 });
   workerEnv.runtime.renderNow();
-  const wSettledStart = wCtx.calls.length;
+  const wSettledStart = workerEnv.getTextCursor();
   await new Promise((resolve) => setTimeout(resolve, settleDelayMs + 60));
 
   assert.equal(wController.getSnapshot().qualityLevel, "full");
-  if (wCtx.calls.length === wSettledStart) {
+  if (workerEnv.getTextCursor() === wSettledStart) {
     workerEnv.runtime.renderNow();
   }
-  const wSettledTextCount = wCtx.calls.slice(wSettledStart).filter((c) => c.op === "fillText").length;
+  const wSettledTextCount = workerEnv.countAnnotationTexts(wSettledStart);
   assert.equal(wSettledTextCount, wBaselineTextCount, "worker full footprint text quality must restore after settleDelayMs");
 });
 
