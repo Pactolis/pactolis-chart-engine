@@ -1,6 +1,6 @@
 // @ts-check
 // Build first; verify default entry static graphs exclude optional GPU modules,
-// core/** has zero static runtime imports into features/**, and emit Phase 2 size metrics.
+// core/** has no static runtime imports into features/**, and registry.js loads built-ins on demand.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -209,7 +209,7 @@ export async function checkDefaultImportGraph(options = {}) {
     }
   }
 
-  // Measure default entry graphs and the 21 static indicators in registry.js.
+  // Track default entry sizes and any static built-in imports from the registry.
   const esbuild = await loadOptionalEsbuild();
   const metricCache = new Map();
 
@@ -224,6 +224,9 @@ export async function checkDefaultImportGraph(options = {}) {
       .map((spec) => resolve(dirname(registryPath), spec))
       .filter((abs) => toDistRelative(abs, distDir).startsWith("features/indicators/builtins/"))
       .sort();
+  }
+  for (const file of staticIndicatorDirectFiles) {
+    errors.push(`Forbidden indicator registry static import: features/indicators/registry.js -> ${toDistRelative(file, distDir)}`);
   }
 
   const staticIndicatorClosure = traceStaticGraph(staticIndicatorDirectFiles, distDir);

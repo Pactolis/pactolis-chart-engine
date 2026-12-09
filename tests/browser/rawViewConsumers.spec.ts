@@ -11,7 +11,8 @@ test('raw/view consumers, public header refresh, interaction reuse and recovery'
     const mod = (path: string): Promise<any> => import(path);
     const { IndicatorManager } = await mod('/src/features/indicators/IndicatorManager.ts');
     const { ChartIndicatorController } = await mod('/src/features/chart/ChartIndicatorController.ts');
-    const { getIndicatorDefinition, createIndicatorInstanceAsync } = await mod('/src/features/indicators/registry.ts');
+    const { getIndicatorDefinition, createIndicatorInstanceAsync, preloadIndicatorDefinitions } = await mod('/src/features/indicators/registry.ts');
+    await preloadIndicatorDefinitions(['moving-average', 'rsi']);
     const { mountIndicatorPaneHeaders } = await mod('/harness/indicatorPaneHeaders.ts');
     const { buildIndicatorAnalysisSnapshot } = await mod('/src/features/indicators/analysisSnapshot.ts');
     const { FootprintSeries } = await mod('/src/core/model/footprint.ts');
@@ -221,7 +222,8 @@ test('owned runtime cursor composition, actual pointer consumers and replay exit
     const { normalizeMondayRangeSettings } = await mod('/src/core/analysis/mondayRange.ts');
     const { captureRawSource, sameRawSource, resolveRawCursor } = await mod('/src/features/chart/rawViewContract.ts');
     const { FootprintSeries } = await mod('/src/core/model/footprint.ts');
-    const { getIndicatorDefinition } = await mod('/src/features/indicators/registry.ts');
+    const { getIndicatorDefinition, preloadIndicatorDefinition } = await mod('/src/features/indicators/registry.ts');
+    await preloadIndicatorDefinition('moving-average');
     const market = 'BINANCE_FUTURES:btcusdt', base = 1577836800000, intervalMs = 60000;
     const check = (ok: unknown, label: string) => { if (!ok) throw new Error(label); };
     const equal = (a: unknown, b: unknown, label: string) => check(JSON.stringify(a) === JSON.stringify(b), label);
