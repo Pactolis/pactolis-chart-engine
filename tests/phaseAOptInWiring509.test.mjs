@@ -473,7 +473,13 @@ function makeWorkerHistoryBars(count = 10, basePrice = 50_000) {
 function makeRuntimeHarness(t, bars) {
   let prevHost = null;
   try { prevHost = chartHost(); } catch { prevHost = null; }
-  t.after(() => configureChartHost(prevHost));
+  const disposables = [];
+  t.after(() => {
+    for (let i = disposables.length - 1; i >= 0; i--) {
+      disposables[i].dispose();
+    }
+    configureChartHost(prevHost);
+  });
   useFakeChartDataSource(t, { history: () => bars, liveOhlc: () => [] });
 
   const runtimes = new Map();
@@ -537,6 +543,10 @@ function makeRuntimeHarness(t, bars) {
     env,
     runtimes,
     makeServices,
+    track(disposable) {
+      disposables.push(disposable);
+      return disposable;
+    },
     emitTrade(trade) { tradeListener?.(trade); },
   };
 }
@@ -687,15 +697,22 @@ function makeWorkerRuntimeEnv({
   };
 }
 
-function sliceRegionPixels(pixels, width, xStart, xEnd, yStart, yEnd) {
-  const out = [];
+function assertRegionPixelsEqual(actualPixels, expectedPixels, width, xStart, xEnd, yStart, yEnd, label) {
   for (let y = yStart; y < yEnd; y++) {
     for (let x = xStart; x < xEnd; x++) {
       const idx = (y * width + x) * 4;
-      out.push(pixels[idx], pixels[idx + 1], pixels[idx + 2], pixels[idx + 3]);
+      if (
+        actualPixels[idx] !== expectedPixels[idx]
+        || actualPixels[idx + 1] !== expectedPixels[idx + 1]
+        || actualPixels[idx + 2] !== expectedPixels[idx + 2]
+        || actualPixels[idx + 3] !== expectedPixels[idx + 3]
+      ) {
+        assert.fail(
+          `${label}: pixel mismatch at (${x},${y}) got [${actualPixels[idx]},${actualPixels[idx + 1]},${actualPixels[idx + 2]},${actualPixels[idx + 3]}] expected [${expectedPixels[idx]},${expectedPixels[idx + 1]},${expectedPixels[idx + 2]},${expectedPixels[idx + 3]}]`,
+        );
+      }
     }
   }
-  return out;
 }
 
 test("#509 exports: package exposes globalRenderScheduler and interactionQuality subpath entries with default OFF", async () => {
@@ -733,7 +750,7 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
     indicatorHeaders: createIndicatorPaneHeadersModel(),
   };
 
-  const handle = mountChartRuntime(
+  const handle = harness.track(mountChartRuntime(
     panelRoot,
     {
       type: "chart",
@@ -746,8 +763,7 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
     harness.makeServices(),
     "panel-default-off",
     surface,
-  );
-  t.after(() => handle.dispose());
+  ));
   await waitUntilReady(surface);
 
   const runtime = harness.runtimes.get("panel-default-off");
@@ -851,7 +867,7 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
       historyBackground: false,
       indicatorHeaders: createIndicatorPaneHeadersModel(),
     };
-    const handle = mountChartRuntime(
+    const handle = harness.track(mountChartRuntime(
       panelRoot,
       {
         type: "chart",
@@ -866,8 +882,7 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
       surface,
       undefined,
       { partialTailRedrawEnabled: partialEnabled },
-    );
-    t.after(() => handle.dispose());
+    ));
     await waitUntilReady(surface);
 
     const runtime = harness.runtimes.get(`panel-partial-${partialEnabled}`);
@@ -900,16 +915,26 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
   assert.ok(mainPartialClear && mainPartialClear.w < 640, "main-thread partial clearRect must be narrower than full canvas");
 
   const mainClosedMaxX = Math.max(0, Math.floor(mainPartial.view.xOfIndex(11)) - 4);
-  assert.deepEqual(
-    sliceRegionPixels(mainPartial.pixels, 640, 0, mainClosedMaxX, 0, mainPartial.view.area.height),
-    sliceRegionPixels(mainFull.pixels, 640, 0, mainClosedMaxX, 0, mainFull.view.area.height),
-    "main-thread closed bars region must be pixel-equivalent to full render",
+  assertRegionPixelsEqual(
+    mainPartial.pixels,
+    mainFull.pixels,
+    640,
+    0,
+    mainClosedMaxX,
+    0,
+    mainPartial.view.area.height,
+    "main-thread closed bars region",
   );
   const mainAxisStartX = Math.floor(mainPartial.view.area.left + mainPartial.view.area.width);
-  assert.deepEqual(
-    sliceRegionPixels(mainPartial.pixels, 640, mainAxisStartX, 640, 0, mainPartial.view.area.height),
-    sliceRegionPixels(mainFull.pixels, 640, mainAxisStartX, 640, 0, mainFull.view.area.height),
-    "main-thread price axis region must be pixel-equivalent to full render",
+  assertRegionPixelsEqual(
+    mainPartial.pixels,
+    mainFull.pixels,
+    640,
+    mainAxisStartX,
+    640,
+    0,
+    mainPartial.view.area.height,
+    "main-thread price axis region",
   );
 
   // Worker comparison: full render vs partialTailRedrawEnabled: true
@@ -951,16 +976,26 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
   assert.ok(workerPartialClear && workerPartialClear.w < 640, "worker partial clearRect must be narrower than full canvas");
 
   const workerClosedMaxX = Math.max(0, Math.floor(workerPartial.view.xOfIndex(11)) - 4);
-  assert.deepEqual(
-    sliceRegionPixels(workerPartial.pixels, 640, 0, workerClosedMaxX, 0, workerPartial.view.area.height),
-    sliceRegionPixels(workerFull.pixels, 640, 0, workerClosedMaxX, 0, workerFull.view.area.height),
-    "worker closed bars region must be pixel-equivalent to full render",
+  assertRegionPixelsEqual(
+    workerPartial.pixels,
+    workerFull.pixels,
+    640,
+    0,
+    workerClosedMaxX,
+    0,
+    workerPartial.view.area.height,
+    "worker closed bars region",
   );
   const workerAxisStartX = Math.floor(workerPartial.view.area.left + workerPartial.view.area.width);
-  assert.deepEqual(
-    sliceRegionPixels(workerPartial.pixels, 640, workerAxisStartX, 640, 0, workerPartial.view.area.height),
-    sliceRegionPixels(workerFull.pixels, 640, workerAxisStartX, 640, 0, workerFull.view.area.height),
-    "worker price axis region must be pixel-equivalent to full render",
+  assertRegionPixelsEqual(
+    workerPartial.pixels,
+    workerFull.pixels,
+    640,
+    workerAxisStartX,
+    640,
+    0,
+    workerPartial.view.area.height,
+    "worker price axis region",
   );
 });
 
@@ -977,7 +1012,7 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   };
 
   const settleDelayMs = 40;
-  const handle = mountChartRuntime(
+  const handle = harness.track(mountChartRuntime(
     panelRoot,
     {
       type: "chart",
@@ -999,8 +1034,7 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
         settleDelayMs,
       },
     },
-  );
-  t.after(() => handle.dispose());
+  ));
   await waitUntilReady(surface);
 
   const runtime = harness.runtimes.get("panel-quality-on");
@@ -1161,14 +1195,9 @@ test("#509 GlobalRenderScheduler enabled: enforces priority order, 100ms starvat
   const surfaceB = { status: "loading", historyOverlay: false, historyBackground: false, indicatorHeaders: createIndicatorPaneHeadersModel() };
   const surfaceC = { status: "loading", historyOverlay: false, historyBackground: false, indicatorHeaders: createIndicatorPaneHeadersModel() };
 
-  const hA = mountChartRuntime(rootA, { type: "chart", market: MARKET, timeframe: "1m", scaleMode: "linear", chartType: "footprint", candles: true }, harness.makeServices(), "panel-A", surfaceA);
-  const hB = mountChartRuntime(rootB, { type: "chart", market: MARKET, timeframe: "1m", scaleMode: "linear", chartType: "footprint", candles: true }, harness.makeServices(), "panel-B", surfaceB);
-  const hC = mountChartRuntime(rootC, { type: "chart", market: MARKET, timeframe: "1m", scaleMode: "linear", chartType: "footprint", candles: true }, harness.makeServices(), "panel-C", surfaceC);
-  t.after(() => {
-    hA.dispose();
-    hB.dispose();
-    hC.dispose();
-  });
+  const hA = harness.track(mountChartRuntime(rootA, { type: "chart", market: MARKET, timeframe: "1m", scaleMode: "linear", chartType: "footprint", candles: true }, harness.makeServices(), "panel-A", surfaceA));
+  const hB = harness.track(mountChartRuntime(rootB, { type: "chart", market: MARKET, timeframe: "1m", scaleMode: "linear", chartType: "footprint", candles: true }, harness.makeServices(), "panel-B", surfaceB));
+  const hC = harness.track(mountChartRuntime(rootC, { type: "chart", market: MARKET, timeframe: "1m", scaleMode: "linear", chartType: "footprint", candles: true }, harness.makeServices(), "panel-C", surfaceC));
   await Promise.all([waitUntilReady(surfaceA), waitUntilReady(surfaceB), waitUntilReady(surfaceC)]);
 
   const rtA = harness.runtimes.get("panel-A");
