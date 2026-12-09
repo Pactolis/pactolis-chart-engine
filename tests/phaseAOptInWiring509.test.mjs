@@ -888,6 +888,11 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
     const runtime = harness.runtimes.get(`panel-partial-${partialEnabled}`);
     assert.equal(runtime.isPartialTailRedrawEnabled(), partialEnabled);
     await waitForMountedHistory(surface, panelRoot, runtime, harness.env.win);
+    const interactionCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "interaction");
+    interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 100, clientY: 100 });
+    harness.env.win.flushAllRafs();
+    runtime.invalidate(ChartChange.All);
+    harness.env.win.flushAllRafs();
 
     const annotationCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "annotation");
     const ctx = annotationCanvas.recordedCtx;
@@ -950,6 +955,10 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
     assert.equal(workerEnv.runtime.isPartialTailRedrawEnabled(), partialEnabled);
 
     workerEnv.loadHistory();
+    workerEnv.runtime.renderNow();
+    workerEnv.bridge.sendInput({ type: "pointermove", x: 100, y: 100, timestamp: 900 });
+    workerEnv.runtime.renderNow();
+    workerEnv.bridge.sendStateUpdate({ chartType: "footprint" });
     workerEnv.runtime.renderNow();
 
     const ctx = workerEnv.getAnnotationCtx();
@@ -1043,6 +1052,8 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   assert.equal(controller.getPolicy().enabled, true);
 
   await waitForMountedHistory(surface, panelRoot, runtime, harness.env.win);
+  runtime.view.colWidth = 100;
+  runtime.view.offsetX = runtime.view.area.left + runtime.view.area.width - bars.length * 100 - 100;
   const annotationCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "annotation");
   const interactionCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "interaction");
   const ctx = annotationCanvas.recordedCtx;
@@ -1053,7 +1064,7 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   runtime.invalidate(ChartChange.Style);
   harness.env.win.flushAllRafs();
   const baselineTextCount = ctx.calls.slice(baseStart).filter((c) => c.op === "fillText").length;
-  assert.ok(baselineTextCount > 0);
+  assert.ok(baselineTextCount > 1, `expected footprint + axis fillText calls > 1, got ${baselineTextCount}`);
 
   // Sustained fast pointer pan triggers reduced quality through ChartInputController -> ChartSession -> Overlay
   interactionCanvas.dispatchEvent({ type: "pointerdown", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
@@ -1097,6 +1108,9 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   assert.ok(wController instanceof InteractionQualityController);
   workerEnv.loadHistory();
   workerEnv.runtime.renderNow();
+  workerEnv.runtime.view.colWidth = 100;
+  workerEnv.runtime.view.offsetX =
+    workerEnv.runtime.view.area.left + workerEnv.runtime.view.area.width - workerEnv.runtime.series.length * 100 - 100;
 
   const wCtx = workerEnv.getAnnotationCtx();
   workerEnv.bridge.sendInput({ type: "pointermove", x: 200, y: 150, timestamp: 950 });
@@ -1105,7 +1119,7 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   workerEnv.bridge.sendStateUpdate({ chartType: "footprint" });
   workerEnv.runtime.renderNow();
   const wBaselineTextCount = wCtx.calls.slice(wBaseStart).filter((c) => c.op === "fillText").length;
-  assert.ok(wBaselineTextCount > 0);
+  assert.ok(wBaselineTextCount > 1, `expected worker footprint + axis fillText calls > 1, got ${wBaselineTextCount}`);
 
   workerEnv.bridge.sendInput({ type: "pointerdown", x: 200, y: 150, button: 0, timestamp: 1000 });
   workerEnv.runtime.renderNow();
