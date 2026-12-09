@@ -579,7 +579,7 @@ async function mountWorkerRuntimeForTest(bars, indicator, width = 640, height = 
 for (const indicatorSpec of [
   { type: "rsi", expectedTokens: ["◆", "RSI"] },
   { type: "macd", expectedTokens: ["◆", "MACD", "Signal", "Hist"] },
-  { type: "dmi", expectedTokens: ["◆", "+DI", "−DI", "ADX"] },
+  { type: "dmi", expectedTokens: ["◆", "+DI", "-DI", "ADX"] },
 ]) {
   test(`CE#513: ChartRuntime and ChartWorkerPanelRuntime emit identical sub-pane interaction calls for ${indicatorSpec.type.toUpperCase()}`, async (t) => {
     const bars = makeBars(40);
