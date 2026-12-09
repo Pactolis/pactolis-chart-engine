@@ -29,8 +29,7 @@ import {
   buildOiRevisionKey,
   formatOiDeltaBadge,
   parseOiResolutionMs,
-} from "../../features/indicators/builtins/oiDeltaProfile.js";
-import { indicatorDataSource } from "../../features/indicators/indicatorDataSource.js";
+} from "../analysis/oiDeltaProfile.js";
 import type {
   OpenInterestRequestInput,
   OpenInterestSeriesResponse,
@@ -494,17 +493,6 @@ function safeLocaleTag(): string {
   }
 }
 
-function resolveOpenInterestRequester(
-  analysisOptions: AnalysisDrawingsOptions | undefined,
-): ((input: OpenInterestRequestInput) => OpenInterestSeriesState) | undefined {
-  if (analysisOptions?.requestOpenInterestSeries) return analysisOptions.requestOpenInterestSeries;
-  try {
-    return indicatorDataSource().requestOpenInterestSeries;
-  } catch {
-    return undefined;
-  }
-}
-
 function requestSharedOpenInterestSeries(
   cache: Map<string, SharedOiRequestEntry>,
   requestFn: (input: OpenInterestRequestInput) => OpenInterestSeriesState,
@@ -577,7 +565,7 @@ function drawRangeProfile(
     if (!Number.isFinite(left) || !Number.isFinite(right) || right < areaLeft || left > areaRight) {
       return;
     }
-    const requestFn = resolveOpenInterestRequester(analysisOptions);
+    const requestFn = analysisOptions?.requestOpenInterestSeries;
     if (!requestFn) {
       drawStatusBadge(ctx, view, left, right, placement, tOr("indicator.volumeProfile.oiNoData"), uiColor.warn);
       return;

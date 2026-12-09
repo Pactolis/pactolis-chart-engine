@@ -37,6 +37,8 @@ import type { NakedPocLevel } from "../../core/analysis/nakedPoc.js";
 import type { ReplaySnapshot } from "../replay/replayController.js";
 import { chartHost } from "./chartHost.js";
 import { drawIndicatorPaneBackground } from "../indicators/IndicatorManager.js";
+import { indicatorDataSource } from "../indicators/indicatorDataSource.js";
+import type { OpenInterestRequestInput, OpenInterestSeriesState } from "../indicators/metricContracts.js";
 import {
   incrementPerformanceCounter,
   measurePerformance,
@@ -564,6 +566,17 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         ctx.clip();
         try {
           measurePerformance("chart.annotation.drawings.analysis.ms", () => {
+            let requestOpenInterestSeries:
+              | ((input: OpenInterestRequestInput) => OpenInterestSeriesState)
+              | undefined;
+            try {
+              const ds = indicatorDataSource();
+              if (ds.requestOpenInterestSeries) {
+                requestOpenInterestSeries = (input) => ds.requestOpenInterestSeries!(input);
+              }
+            } catch {
+              requestOpenInterestSeries = undefined;
+            }
             analysisCtx.drawings.renderAnalysis(
               ctx,
               activeView,
@@ -573,6 +586,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
               this.state.market,
               {
                 timeframe: this.state.timeframe,
+                requestOpenInterestSeries,
                 createOiUpdateCallback: (drawingId, requestKey) => this.createFrvpOiUpdateCallback(drawingId, requestKey),
               },
             );

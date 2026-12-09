@@ -12,7 +12,7 @@ import {
 import {
   buildHeatmapPaletteWgslBranch,
   heatmapPaletteIndex,
-} from "../../../features/orderbook/heatmapModel.js";
+} from "../../orderbookHeatmap/paletteWgsl.js";
 import {
   acquireSharedWebGpuResourceAsync,
   acquireSharedWebGpuResourceSync,
