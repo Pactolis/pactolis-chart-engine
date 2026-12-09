@@ -156,6 +156,8 @@ export interface GpuSurface {
   renderNativeResidentHeatmap?(frame: GpuNativeHeatmapResidentFrame, plot: GpuNativeHeatmapPlot): boolean;
   wasLastHeatmapFailureRecoverable?(): boolean;
   disposeNativeHeatmap?(): void;
+  prewarmAsync?(options?: { includeHeatmap?: boolean }): Promise<void>;
+  onHeatmapReady?(listener: () => void): () => void;
   requestCapture(): Promise<RgbaFrame>;
   onLost(listener: (reason: GpuLossReason) => void): () => void;
   dispose(): void;

@@ -48,6 +48,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 export const FLOATS_PER_INSTANCE = 5;
 export const BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
 
+export interface WebGpuQuadPipelinePrecompiled {
+  readonly bindGroupLayout: any;
+  readonly pipeline: any;
+}
+
 export class WebGpuQuadPipeline {
   readonly pipeline: any;
   readonly uniformBuffer: any;
@@ -59,22 +64,13 @@ export class WebGpuQuadPipeline {
   private lastResolutionHeight = Number.NaN;
   private disposed = false;
 
-  constructor(
-    private readonly device: any,
-    public readonly format: string,
-    initialCapacityQuads = 10000,
-  ) {
-    this.instanceCapacityQuads = Math.max(1024, initialCapacityQuads);
-
+  private static createDescriptors(
+    device: any,
+    format: string,
+  ): { bindGroupLayout: any; descriptor: any } {
     const shaderModule = device.createShaderModule({
       label: "QuadPipelineShader",
       code: QUAD_WGSL,
-    });
-
-    this.uniformBuffer = device.createBuffer({
-      label: "QuadResolutionUniform",
-      size: 16, // vec2<f32> aligned to 16 bytes
-      usage: 0x0040 | 0x0008, // GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
     });
 
     const bindGroupLayout = device.createBindGroupLayout({
@@ -88,23 +84,12 @@ export class WebGpuQuadPipeline {
       ],
     });
 
-    this.bindGroup = device.createBindGroup({
-      label: "QuadBindGroup",
-      layout: bindGroupLayout,
-      entries: [
-        {
-          binding: 0,
-          resource: { buffer: this.uniformBuffer },
-        },
-      ],
-    });
-
     const pipelineLayout = device.createPipelineLayout({
       label: "QuadPipelineLayout",
       bindGroupLayouts: [bindGroupLayout],
     });
 
-    this.pipeline = device.createRenderPipeline({
+    const descriptor = {
       label: "QuadRenderPipeline",
       layout: pipelineLayout,
       vertex: {
@@ -153,6 +138,59 @@ export class WebGpuQuadPipeline {
       primitive: {
         topology: "triangle-list",
       },
+    };
+
+    return { bindGroupLayout, descriptor };
+  }
+
+  static async createAsync(
+    device: any,
+    format: string,
+    initialCapacityQuads = 10000,
+  ): Promise<WebGpuQuadPipeline> {
+    const { bindGroupLayout, descriptor } = WebGpuQuadPipeline.createDescriptors(device, format);
+    const pipeline = typeof device.createRenderPipelineAsync === "function"
+      ? await device.createRenderPipelineAsync(descriptor)
+      : device.createRenderPipeline(descriptor);
+    return new WebGpuQuadPipeline(device, format, initialCapacityQuads, {
+      bindGroupLayout,
+      pipeline,
+    });
+  }
+
+  constructor(
+    private readonly device: any,
+    public readonly format: string,
+    initialCapacityQuads = 10000,
+    precompiled?: WebGpuQuadPipelinePrecompiled,
+  ) {
+    this.instanceCapacityQuads = Math.max(1024, initialCapacityQuads);
+
+    let bindGroupLayout: any;
+    if (precompiled?.bindGroupLayout && precompiled?.pipeline) {
+      bindGroupLayout = precompiled.bindGroupLayout;
+      this.pipeline = precompiled.pipeline;
+    } else {
+      const descriptors = WebGpuQuadPipeline.createDescriptors(device, format);
+      bindGroupLayout = descriptors.bindGroupLayout;
+      this.pipeline = device.createRenderPipeline(descriptors.descriptor);
+    }
+
+    this.uniformBuffer = device.createBuffer({
+      label: "QuadResolutionUniform",
+      size: 16, // vec2<f32> aligned to 16 bytes
+      usage: 0x0040 | 0x0008, // GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+    });
+
+    this.bindGroup = device.createBindGroup({
+      label: "QuadBindGroup",
+      layout: bindGroupLayout,
+      entries: [
+        {
+          binding: 0,
+          resource: { buffer: this.uniformBuffer },
+        },
+      ],
     });
 
     this.instanceBuffer = this.allocateInstanceBuffer(this.instanceCapacityQuads);

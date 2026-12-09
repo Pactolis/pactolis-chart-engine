@@ -157,6 +157,7 @@ export class ChartHeatmapGpuCoordinator {
   private cachedGlRendererName: string | null = null;
   private cachedGlIsSoftware = false;
   private surface: GpuSurface | null = null;
+  private unbindSurfaceHeatmapReady: (() => void) | null = null;
   private heatmapGpuFailureLatched = false;
   private heatmapGpuUnsupportedEpisode = false;
   private heatmapGpuSoftwareEpisode = false;
@@ -306,6 +307,8 @@ export class ChartHeatmapGpuCoordinator {
 
   setSurface(surface: GpuSurface | null): void {
     if (this.surface !== surface) {
+      this.unbindSurfaceHeatmapReady?.();
+      this.unbindSurfaceHeatmapReady = null;
       this.heatmapGpuFrame = null;
       this.pendingResidentFrame = null;
       this.releaseHeatmapGpuLease();
@@ -319,6 +322,13 @@ export class ChartHeatmapGpuCoordinator {
     }
     this.surface = surface;
     if (surface) {
+      if (this.surface === surface && !this.unbindSurfaceHeatmapReady && typeof surface.onHeatmapReady === "function") {
+        this.unbindSurfaceHeatmapReady = surface.onHeatmapReady(() => {
+          if (this.heatmapTexturePrototypeEnabled && !this.heatmapGpuFailureLatched) {
+            this.host.invalidateSession();
+          }
+        });
+      }
       this.ensureHeatmapGpuRendererLoaded();
     }
   }
@@ -389,17 +399,32 @@ export class ChartHeatmapGpuCoordinator {
 
   whenHeatmapGpuRendererReady(): Promise<void> {
     if ((this.host.backendKind ?? "webgl2") === "webgpu") {
+      if (typeof this.surface?.prewarmAsync === "function") {
+        return this.surface.prewarmAsync({ includeHeatmap: true }).then(() => undefined);
+      }
       return Promise.resolve();
     }
     return this.loadHeatmapGpuRenderer().then(() => undefined);
   }
 
   private ensureHeatmapGpuRendererLoaded(): void {
+    if (!this.heatmapTexturePrototypeEnabled || this.heatmapGpuFailureLatched) {
+      return;
+    }
+    if ((this.host.backendKind ?? "webgl2") === "webgpu") {
+      if (!this.supportsHeatmapGpu()) return;
+      const prewarm = this.surface?.prewarmAsync?.({ includeHeatmap: true });
+      if (prewarm) {
+        void prewarm.then(() => {
+          if (this.heatmapTexturePrototypeEnabled && !this.heatmapGpuFailureLatched) {
+            this.host.invalidateSession();
+          }
+        });
+      }
+      return;
+    }
     if (
-      this.heatmapTexturePrototypeEnabled
-      && !this.heatmapGpuRenderer
-      && !this.heatmapGpuFailureLatched
-      && (this.host.backendKind ?? "webgl2") !== "webgpu"
+      !this.heatmapGpuRenderer
       && this.supportsHeatmapGpu()
     ) {
       void this.loadHeatmapGpuRenderer();
@@ -958,6 +983,8 @@ export class ChartHeatmapGpuCoordinator {
   }
 
   dispose(): void {
+    this.unbindSurfaceHeatmapReady?.();
+    this.unbindSurfaceHeatmapReady = null;
     this.disposeHeatmapGpuRenderer();
     this.surface = null;
   }

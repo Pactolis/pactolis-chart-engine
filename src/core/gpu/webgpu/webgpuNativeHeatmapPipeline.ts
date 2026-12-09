@@ -305,6 +305,14 @@ export class WebGpuNativeHeatmapPipeline {
     return this.disposed;
   }
 
+  public isImmediatePipelineReady(): boolean {
+    return !this.disposed && Boolean(this.renderPipeline);
+  }
+
+  public isResidentPipelineReady(): boolean {
+    return !this.disposed && Boolean(this.residentRenderPipeline && this.residentUniformBuffer && this.residentCellBuffer);
+  }
+
   private residentRenderPipeline: any = null;
   private residentPrewarmPromise: Promise<boolean> | null = null;
   private residentBindGroupLayout: any = null;
