@@ -298,6 +298,8 @@ export class ChartWorkerPanelRuntime {
 
   private annotationCanvas: CanvasTarget | null = null;
   private interactionCanvas: CanvasTarget | null = null;
+  private annotationCtx: Canvas2dContext | null = null;
+  private interactionCtx: Canvas2dContext | null = null;
   private gpuSurface: GpuSurface | null = null;
   private renderer: FootprintRenderer | null = null;
   private overlay: Overlay | null = null;
@@ -521,7 +523,7 @@ export class ChartWorkerPanelRuntime {
     if (
       (changes & ChartChange.Interaction)
       && (
-        (this.indicatorManager?.getPaneRenders().some((pane) => !pane.collapsed && pane.requiresInteractionRedraw === true) ?? false)
+        (this.indicatorManager?.requiresAnnotationInteractionRedraw() ?? false)
         || (this.overlay?.hasInteractionDependentHudContent(this.crosshair) ?? false)
       )
     ) {
@@ -581,6 +583,15 @@ export class ChartWorkerPanelRuntime {
           range,
           preset.interaction,
         );
+        if (this.interactionCtx && this.indicatorManager) {
+          this.indicatorManager.renderPaneInteractions(
+            this.interactionCtx,
+            this.view,
+            this.series,
+            range,
+            this.crosshair,
+          );
+        }
         recordPerformanceDuration("chart.surface.interaction.draw.ms", performance.now() - interactionStartedAt);
       }
     }
@@ -664,6 +675,8 @@ export class ChartWorkerPanelRuntime {
     this.gpuSurface = null;
     this.annotationCanvas = null;
     this.interactionCanvas = null;
+    this.annotationCtx = null;
+    this.interactionCtx = null;
     this.offscreenCanvases = undefined;
     this.endpoint.dispose();
   }
@@ -797,6 +810,8 @@ export class ChartWorkerPanelRuntime {
 
     const annotationCtx = nextAnnotationCanvas.getContext?.("2d") as Canvas2dContext | null;
     const interactionCtx = nextInteractionCanvas.getContext?.("2d") as Canvas2dContext | null;
+    this.annotationCtx = annotationCtx;
+    this.interactionCtx = interactionCtx;
 
     if (annotationCtx) {
       annotationCtx.setTransform?.(safeDpr, 0, 0, safeDpr, 0, 0);
@@ -812,7 +827,7 @@ export class ChartWorkerPanelRuntime {
           undefined,
           undefined,
           undefined,
-          () => this.indicatorManager?.getPaneRenders() ?? [],
+          () => this.indicatorManager?.getPaneRendersWithInteraction() ?? [],
           () => this.indicatorManager?.getPriceOverlayRenders() ?? [],
           undefined,
           undefined,
@@ -1126,11 +1141,16 @@ export class ChartWorkerPanelRuntime {
     this.updateViewLayout();
 
     this.gpuSurface?.resize(bitmapW, bitmapH, safeDpr);
-    for (const c of [this.annotationCanvas, this.interactionCanvas]) {
-      if (!c) continue;
-      if (c.width !== bitmapW) c.width = bitmapW;
-      if (c.height !== bitmapH) c.height = bitmapH;
-      const ctx2d = c.getContext?.("2d") as Canvas2dContext | null;
+    if (this.annotationCanvas) {
+      if (this.annotationCanvas.width !== bitmapW) this.annotationCanvas.width = bitmapW;
+      if (this.annotationCanvas.height !== bitmapH) this.annotationCanvas.height = bitmapH;
+      const ctx2d = this.annotationCtx ?? (this.annotationCanvas.getContext?.("2d") as Canvas2dContext | null);
+      ctx2d?.setTransform?.(safeDpr, 0, 0, safeDpr, 0, 0);
+    }
+    if (this.interactionCanvas) {
+      if (this.interactionCanvas.width !== bitmapW) this.interactionCanvas.width = bitmapW;
+      if (this.interactionCanvas.height !== bitmapH) this.interactionCanvas.height = bitmapH;
+      const ctx2d = this.interactionCtx ?? (this.interactionCanvas.getContext?.("2d") as Canvas2dContext | null);
       ctx2d?.setTransform?.(safeDpr, 0, 0, safeDpr, 0, 0);
     }
 
