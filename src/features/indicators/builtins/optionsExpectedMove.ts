@@ -1,6 +1,7 @@
 import { DAY_MS, MONTH_TOKEN_MS, WEEK_MS, bucketEnd, bucketStart } from "../../../core/time.js";
 import { chartLocale } from "../../../core/chartLocale.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
+import { incrementPerformanceCounter } from "../../../core/performanceTelemetry.js";
 import { seriesPalette } from "../../../core/ui/seriesPalette.js";
 import {
   EXPECTED_MOVE_STALE_MS,
@@ -24,6 +25,7 @@ import type {
   IndicatorReadout,
   IndicatorSettings,
 } from "../types.js";
+import { createIndicatorSeriesStateStore } from "./stateRegistry.js";
 
 export interface OptionsExpectedMoveSettings extends IndicatorSettings {
   show1d: boolean;
@@ -210,8 +212,10 @@ function formatUsedExpiries(em: ExpectedMoveResult): string {
   return "--";
 }
 
+const PRICE_FORMATTER = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+
 function formatPrice(value: number): string {
-  return value.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return PRICE_FORMATTER.format(value);
 }
 
 function isUsableBar(bar: FootprintBar | undefined): bar is FootprintBar {
@@ -299,10 +303,140 @@ function enabledSigmas(settings: OptionsExpectedMoveSettings): Array<1 | 2> {
   return sigmas;
 }
 
+interface PreparedSigmaRenderCache {
+  readonly sigmaLevel: ExpectedMoveSigmaLevel;
+  readonly priority: number;
+  readonly upperPriceLabel: string;
+  readonly lowerPriceLabel: string;
+  readonly plotLabel: string;
+}
+
+interface PreparedBandRenderCache {
+  readonly drawSigmas: readonly PreparedSigmaRenderCache[];
+  readonly readoutLabel: string;
+  readonly readoutValue: string;
+}
+
+interface PreparedDataRenderCache {
+  readonly headerText: string | null;
+  readonly readoutTime: string | undefined;
+  readonly readoutTitle: string;
+  readonly bandCaches: readonly PreparedBandRenderCache[];
+}
+
+interface ExpectedMoveMemoEntry {
+  readonly base: "BTC" | "ETH";
+  readonly chartIntervalMs: number;
+  readonly entryStatus: CacheEntry["status"];
+  readonly entryError: string | undefined;
+  readonly snapshotRef: OptionsVolTermSnapshot;
+  readonly snapshotUpdatedAtMs: number;
+  readonly minuteBucket: number;
+  readonly staleByAge: boolean;
+  readonly nonTailRevision: number;
+  readonly resetEpoch: number;
+  readonly lastBarIndex: number;
+  readonly lastBarStartTime: number;
+  readonly locale: string;
+  readonly show1d: boolean;
+  readonly show1w: boolean;
+  readonly show1m: boolean;
+  readonly show1Sigma: boolean;
+  readonly show2Sigma: boolean;
+  readonly color1d: string;
+  readonly color1w: string;
+  readonly color1m: string;
+  readonly showPlotLabel: boolean;
+  readonly periodStart1d: number;
+  readonly startIdx1d: number;
+  readonly open1d: number;
+  readonly periodStart1w: number;
+  readonly startIdx1w: number;
+  readonly open1w: number;
+  readonly periodStart1m: number;
+  readonly startIdx1m: number;
+  readonly open1m: number;
+  readonly prepared: OptionsExpectedMovePreparedData;
+}
+
+const bandRenderCaches = new WeakMap<ExpectedMovePreparedBand, PreparedBandRenderCache>();
+const preparedRenderCaches = new WeakMap<OptionsExpectedMovePreparedData, PreparedDataRenderCache>();
+const optionsExpectedMoveCaches = createIndicatorSeriesStateStore<ExpectedMoveMemoEntry>();
+
+interface ResolvedHorizonAnchor {
+  readonly horizon: ExpectedMoveHorizon;
+  readonly intervalMs: number;
+  readonly color: string;
+  readonly periodStart: number;
+  readonly periodEnd: number;
+  readonly startBarIndex: number;
+  readonly referencePrice: number;
+  readonly hasPeriodBar: boolean;
+}
+
+function buildPreparedRenderCaches(
+  data: OptionsExpectedMovePreparedData,
+  base: "BTC" | "ETH",
+  stale: boolean,
+  updatedAtMs: number,
+  localeTag: string,
+): void {
+  const ivTimeText = formatUtcTimestamp(updatedAtMs);
+  const bandCaches: PreparedBandRenderCache[] = [];
+
+  for (const band of data.meta.bands) {
+    const expiryText = formatUsedExpiries(band.expectedMove);
+    const staleSuffix = band.stale ? " · eski veri" : "";
+    const bandStale = band.stale ? ", eski veri" : "";
+
+    // Pre-sort descending so drawOptionsExpectedMove paints outer 2σ before inner 1σ with zero per-frame sort.
+    const drawSigmas: PreparedSigmaRenderCache[] = [...band.sigmas]
+      .sort((a, b) => b.sigma - a.sigma)
+      .map((sigmaLevel) => ({
+        sigmaLevel,
+        priority: (band.horizon === "1d" ? 66 : band.horizon === "1w" ? 63 : 60) - (sigmaLevel.sigma - 1) * 4,
+        upperPriceLabel: `${band.horizonLabel} +${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.upper)} · Tahmini${staleSuffix}`,
+        lowerPriceLabel: `${band.horizonLabel} -${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.lower)} · Tahmini${staleSuffix}`,
+        plotLabel: `${band.horizonLabel} ±${sigmaLevel.sigma}σ (±${sigmaLevel.movePctScaled.toFixed(2)}%) · Tahmini · ${expiryText} · IV ${ivTimeText}${staleSuffix}`,
+      }));
+
+    const readoutValue = band.sigmas
+      .map((s) => `±${s.sigma}σ ${formatPrice(s.lower)}–${formatPrice(s.upper)} (±${s.movePctScaled.toFixed(2)}%)`)
+      .join(" | ");
+    const bandCache: PreparedBandRenderCache = {
+      drawSigmas,
+      readoutLabel: `${band.horizonLabel} Tahmini (${expiryText}${bandStale})`,
+      readoutValue,
+    };
+    bandRenderCaches.set(band, bandCache);
+    bandCaches.push(bandCache);
+  }
+
+  let headerText: string | null = null;
+  if (data.meta.bands.length > 0) {
+    const horizonPart = data.meta.bands.map((band) => band.horizonLabel).join("/") || formatHorizonTag("1d", localeTag);
+    const stalePart = stale ? " · eski veri" : "";
+    const ivPart = updatedAtMs ? ` · IV ${ivTimeText}` : "";
+    const statusPart = data.status && data.status !== "ok" ? ` · ${data.status}` : "";
+    headerText = `Options Expected Move · ${base} · ${horizonPart} · Tahmini${ivPart}${stalePart}${statusPart}`;
+  }
+
+  const staleTitle = stale ? " · eski veri" : "";
+  preparedRenderCaches.set(data, {
+    headerText,
+    readoutTime: updatedAtMs ? `IV: ${ivTimeText}` : undefined,
+    readoutTitle: `Options Expected Move · ${base} · Tahmini${staleTitle}`,
+    bandCaches,
+  });
+}
+
 function prepareOptionsExpectedMove(
   ctx: IndicatorDrawContext<OptionsExpectedMoveSettings>,
 ): OptionsExpectedMovePreparedData {
+  const instanceId = ctx.instance.id || "__default__";
+
   if (!ctx.instance.visible) {
+    optionsExpectedMoveCaches.delete(ctx.series, instanceId);
     return {
       status: "hidden",
       points: [],
@@ -313,6 +447,7 @@ function prepareOptionsExpectedMove(
 
   const base = resolveStrictExpectedMoveBaseAsset(ctx.chart?.market);
   if (!base) {
+    optionsExpectedMoveCaches.delete(ctx.series, instanceId);
     return {
       status: "unsupported",
       points: [],
@@ -322,6 +457,7 @@ function prepareOptionsExpectedMove(
   }
 
   if (ctx.chart?.asOfTime !== undefined) {
+    optionsExpectedMoveCaches.delete(ctx.series, instanceId);
     return {
       status: "unsupported",
       points: [],
@@ -330,8 +466,19 @@ function prepareOptionsExpectedMove(
     };
   }
 
+  const show1d = ctx.settings.show1d !== false;
+  const show1w = ctx.settings.show1w !== false;
+  const show1m = ctx.settings.show1m === true;
+  const show1Sigma = ctx.settings.show1Sigma !== false;
+  const show2Sigma = ctx.settings.show2Sigma === true;
+  const color1d = typeof ctx.settings.color1d === "string" && ctx.settings.color1d ? ctx.settings.color1d : seriesPalette[0];
+  const color1w = typeof ctx.settings.color1w === "string" && ctx.settings.color1w ? ctx.settings.color1w : seriesPalette[1];
+  const color1m = typeof ctx.settings.color1m === "string" && ctx.settings.color1m ? ctx.settings.color1m : seriesPalette[2];
+  const showPlotLabel = ctx.settings.showPlotLabel !== false;
+
   const horizons = enabledHorizons(ctx.settings);
   if (!horizons.length) {
+    optionsExpectedMoveCaches.delete(ctx.series, instanceId);
     return {
       status: "no-data",
       points: [],
@@ -343,6 +490,7 @@ function prepareOptionsExpectedMove(
   const chartIntervalMs = ctx.chart?.intervalMs ?? ctx.series.config.intervalMs ?? 60_000;
   const eligibleHorizons = horizons.filter((item) => chartIntervalMs <= item.intervalMs);
   if (!eligibleHorizons.length) {
+    optionsExpectedMoveCaches.delete(ctx.series, instanceId);
     return {
       status: "unsupported",
       points: [],
@@ -358,6 +506,7 @@ function prepareOptionsExpectedMove(
   try {
     source = indicatorDataSource();
   } catch {
+    optionsExpectedMoveCaches.delete(ctx.series, instanceId);
     return {
       status: "no-data",
       points: [],
@@ -367,6 +516,7 @@ function prepareOptionsExpectedMove(
   }
 
   if (typeof source.fetchOptionsVolTerm !== "function") {
+    optionsExpectedMoveCaches.delete(ctx.series, instanceId);
     return {
       status: "no-data",
       points: [],
@@ -378,6 +528,7 @@ function prepareOptionsExpectedMove(
   const entry = requestVolTermSnapshot(source, base, DEFAULT_MAX_EXPIRY_DAYS, ctx.requestRefresh);
   const lastBar = findLatestUsableBar(ctx.series);
   if (!lastBar) {
+    optionsExpectedMoveCaches.delete(ctx.series, instanceId);
     return {
       status: "no-data",
       points: [],
@@ -387,6 +538,7 @@ function prepareOptionsExpectedMove(
   }
 
   if (!entry.snapshot) {
+    optionsExpectedMoveCaches.delete(ctx.series, instanceId);
     return {
       status: entry.status === "error" ? "error" : "loading",
       points: [],
@@ -398,27 +550,110 @@ function prepareOptionsExpectedMove(
 
   const snapshot = entry.snapshot;
   const nowMs = Date.now();
+  const minuteBucket = Math.floor(nowMs / 60_000);
+  const staleByAge = nowMs - snapshot.updatedAtMs > EXPECTED_MOVE_STALE_MS;
   const localeTag = activeLocale();
-  const sigmas = enabledSigmas(ctx.settings);
-  const bands: ExpectedMovePreparedBand[] = [];
-  let hadPeriodBar = false;
+  const entryError = entry.status === "error" ? entry.error : undefined;
 
+  let periodStart1d = 0;
+  let startIdx1d = -1;
+  let open1d = NaN;
+  let periodStart1w = 0;
+  let startIdx1w = -1;
+  let open1w = NaN;
+  let periodStart1m = 0;
+  let startIdx1m = -1;
+  let open1m = NaN;
+
+  const anchors: ResolvedHorizonAnchor[] = [];
+  let hadPeriodBar = false;
   for (const item of eligibleHorizons) {
     const periodStart = bucketStart(nowMs, item.intervalMs);
     const periodEnd = bucketEnd(periodStart, item.intervalMs);
-    if (lastBar.bar.startTime < periodStart || lastBar.bar.startTime >= periodEnd) {
-      continue;
+    const inPeriod = lastBar.bar.startTime >= periodStart && lastBar.bar.startTime < periodEnd;
+    const first = inPeriod ? findFirstBarInPeriod(ctx.series, periodStart, periodEnd, lastBar.index) : null;
+    const startBarIndex = first ? first.index : -1;
+    const referencePrice = first ? first.bar.open : NaN;
+    if (first) {
+      hadPeriodBar = true;
+      anchors.push({
+        horizon: item.horizon,
+        intervalMs: item.intervalMs,
+        color: item.color,
+        periodStart,
+        periodEnd,
+        startBarIndex,
+        referencePrice,
+        hasPeriodBar: true,
+      });
     }
-    const first = findFirstBarInPeriod(ctx.series, periodStart, periodEnd, lastBar.index);
-    if (!first) continue;
-    hadPeriodBar = true;
-    const referencePrice = first.bar.open;
-    const em = computeExpectedMovePct(snapshot.points, nowMs, item.horizon, snapshot.updatedAtMs);
+    if (item.horizon === "1d") {
+      periodStart1d = periodStart;
+      startIdx1d = startBarIndex;
+      open1d = referencePrice;
+    } else if (item.horizon === "1w") {
+      periodStart1w = periodStart;
+      startIdx1w = startBarIndex;
+      open1w = referencePrice;
+    } else {
+      periodStart1m = periodStart;
+      startIdx1m = startBarIndex;
+      open1m = referencePrice;
+    }
+  }
+
+  const cached = optionsExpectedMoveCaches.get(ctx.series, instanceId);
+  if (
+    cached
+    && cached.base === base
+    && cached.chartIntervalMs === chartIntervalMs
+    && cached.entryStatus === entry.status
+    && cached.entryError === entryError
+    && cached.snapshotRef === snapshot
+    && cached.snapshotUpdatedAtMs === snapshot.updatedAtMs
+    && cached.minuteBucket === minuteBucket
+    && cached.staleByAge === staleByAge
+    && cached.nonTailRevision === ctx.series.nonTailRevision
+    && cached.resetEpoch === ctx.series.resetEpoch
+    && cached.lastBarIndex === lastBar.index
+    && cached.lastBarStartTime === lastBar.bar.startTime
+    && cached.locale === localeTag
+    && cached.show1d === show1d
+    && cached.show1w === show1w
+    && cached.show1m === show1m
+    && cached.show1Sigma === show1Sigma
+    && cached.show2Sigma === show2Sigma
+    && cached.color1d === color1d
+    && cached.color1w === color1w
+    && cached.color1m === color1m
+    && cached.showPlotLabel === showPlotLabel
+    && cached.periodStart1d === periodStart1d
+    && cached.startIdx1d === startIdx1d
+    && Object.is(cached.open1d, open1d)
+    && cached.periodStart1w === periodStart1w
+    && cached.startIdx1w === startIdx1w
+    && Object.is(cached.open1w, open1w)
+    && cached.periodStart1m === periodStart1m
+    && cached.startIdx1m === startIdx1m
+    && Object.is(cached.open1m, open1m)
+  ) {
+    incrementPerformanceCounter("optionsExpectedMove.prepare.hit");
+    return cached.prepared;
+  }
+
+  incrementPerformanceCounter("optionsExpectedMove.prepare.miss");
+
+  const sigmas = enabledSigmas(ctx.settings);
+  const bands: ExpectedMovePreparedBand[] = [];
+
+  for (const anchor of anchors) {
+    incrementPerformanceCounter("optionsExpectedMove.band.compute");
+    const em = computeExpectedMovePct(snapshot.points, nowMs, anchor.horizon, snapshot.updatedAtMs);
     if (em.unavailable || em.movePct === null) continue;
 
     const sigmaLevels: ExpectedMoveSigmaLevel[] = [];
     for (const sigma of sigmas) {
-      const band = computeExpectedMoveBand(referencePrice, em.movePct, sigma);
+      const band = computeExpectedMoveBand(anchor.referencePrice, em.movePct, sigma);
       if (band) {
         sigmaLevels.push({
           sigma,
@@ -432,14 +667,14 @@ function prepareOptionsExpectedMove(
 
     const bandStale = em.stale || entry.status === "error";
     bands.push({
-      horizon: item.horizon,
-      horizonLabel: formatHorizonTag(item.horizon, localeTag),
-      intervalMs: item.intervalMs,
-      periodStart,
-      periodEnd,
-      startBarIndex: first.index,
-      referencePrice,
-      color: item.color,
+      horizon: anchor.horizon,
+      horizonLabel: formatHorizonTag(anchor.horizon, localeTag),
+      intervalMs: anchor.intervalMs,
+      periodStart: anchor.periodStart,
+      periodEnd: anchor.periodEnd,
+      startBarIndex: anchor.startBarIndex,
+      referencePrice: anchor.referencePrice,
+      color: anchor.color,
       expectedMove: em,
       stale: bandStale,
       updatedAtMs: snapshot.updatedAtMs,
@@ -449,36 +684,73 @@ function prepareOptionsExpectedMove(
 
   const stale =
     entry.status === "error"
-    || nowMs - snapshot.updatedAtMs > EXPECTED_MOVE_STALE_MS
+    || staleByAge
     || bands.some((band) => band.stale);
 
+  let prepared: OptionsExpectedMovePreparedData;
   if (entry.status === "error") {
-    return {
+    prepared = {
       status: "error",
       points: [],
       meta: { base, stale: true, updatedAtMs: snapshot.updatedAtMs, bands },
       message: entry.error,
       error: entry.error,
     };
-  }
-
-  if (!bands.length) {
+  } else if (!bands.length) {
     const noDataMessage = !hadPeriodBar
       ? trText("indicator.optionsExpectedMove.noBarInPeriod", "Aktif periyotta bar yok")
       : "No expected move bands available";
-    return {
+    prepared = {
       status: entry.status === "loading" ? "loading" : "no-data",
       points: [],
       meta: { base, stale, updatedAtMs: snapshot.updatedAtMs, bands },
       message: entry.status === "loading" ? "loading" : noDataMessage,
     };
+  } else {
+    prepared = {
+      status: "ok",
+      points: [],
+      meta: { base, stale, updatedAtMs: snapshot.updatedAtMs, bands },
+    };
   }
 
-  return {
-    status: "ok",
-    points: [],
-    meta: { base, stale, updatedAtMs: snapshot.updatedAtMs, bands },
-  };
+  buildPreparedRenderCaches(prepared, base, stale, snapshot.updatedAtMs, localeTag);
+  optionsExpectedMoveCaches.set(ctx.series, instanceId, {
+    base,
+    chartIntervalMs,
+    entryStatus: entry.status,
+    entryError,
+    snapshotRef: snapshot,
+    snapshotUpdatedAtMs: snapshot.updatedAtMs,
+    minuteBucket,
+    staleByAge,
+    nonTailRevision: ctx.series.nonTailRevision,
+    resetEpoch: ctx.series.resetEpoch,
+    lastBarIndex: lastBar.index,
+    lastBarStartTime: lastBar.bar.startTime,
+    locale: localeTag,
+    show1d,
+    show1w,
+    show1m,
+    show1Sigma,
+    show2Sigma,
+    color1d,
+    color1w,
+    color1m,
+    showPlotLabel,
+    periodStart1d,
+    startIdx1d,
+    open1d,
+    periodStart1w,
+    startIdx1w,
+    open1w,
+    periodStart1m,
+    startIdx1m,
+    open1m,
+    prepared,
+  });
+
+  return prepared;
 }
 
 function asData(prepared: IndicatorPreparedData | undefined): OptionsExpectedMovePreparedData | undefined {
@@ -519,6 +791,71 @@ function resolveBandHorizontalSpan(
   return { x1, x2 };
 }
 
+function drawSigmaLevel(
+  ctx: IndicatorDrawContext<OptionsExpectedMoveSettings>,
+  band: ExpectedMovePreparedBand,
+  sigmaLevel: ExpectedMoveSigmaLevel,
+  x1: number,
+  x2: number,
+  areaBottom: number,
+  areaRight: number,
+  priority: number,
+  upperPriceLabel: string,
+  lowerPriceLabel: string,
+  plotLabel: string,
+): void {
+  const { ctx: canvas, view } = ctx;
+  const area = view.area;
+  const yUpper = view.yOfPrice(sigmaLevel.upper);
+  const yLower = view.yOfPrice(sigmaLevel.lower);
+  if (!Number.isFinite(yUpper) || !Number.isFinite(yLower)) return;
+
+  const fillAlpha = band.stale
+    ? (sigmaLevel.sigma === 1 ? 0.025 : 0.015)
+    : (sigmaLevel.sigma === 1 ? 0.06 : 0.03);
+  const strokeAlpha = band.stale
+    ? (sigmaLevel.sigma === 1 ? 0.38 : 0.25)
+    : (sigmaLevel.sigma === 1 ? 0.85 : 0.55);
+  const textAlpha = band.stale ? 0.62 : 0.95;
+
+  const fillTop = Math.max(area.top, Math.min(yUpper, yLower));
+  const fillBottom = Math.min(areaBottom, Math.max(yUpper, yLower));
+  if (fillBottom > fillTop) {
+    canvas.fillStyle = band.color;
+    canvas.globalAlpha = fillAlpha;
+    canvas.fillRect(x1, fillTop, x2 - x1, fillBottom - fillTop);
+  }
+
+  canvas.strokeStyle = band.color;
+  canvas.lineWidth = sigmaLevel.sigma === 1 ? 1.25 : 1;
+  canvas.globalAlpha = strokeAlpha;
+  canvas.setLineDash(sigmaLevel.sigma === 1 ? [6, 4] : [3, 3]);
+
+  for (const y of [yUpper, yLower]) {
+    if (y < area.top || y > areaBottom) continue;
+    canvas.beginPath();
+    canvas.moveTo(x1, y + 0.5);
+    canvas.lineTo(x2, y + 0.5);
+    canvas.stroke();
+  }
+  canvas.setLineDash([]);
+
+  ctx.queuePriceLabel?.(sigmaLevel.upper, upperPriceLabel, band.color, priority);
+  ctx.queuePriceLabel?.(sigmaLevel.lower, lowerPriceLabel, band.color, priority);
+
+  if (ctx.settings.showPlotLabel !== false && yUpper >= area.top && yUpper <= areaBottom) {
+    canvas.font = "10px ui-monospace, monospace";
+    canvas.fillStyle = band.color;
+    canvas.globalAlpha = textAlpha;
+    canvas.textAlign = "left";
+    canvas.textBaseline = "alphabetic";
+    const textW = canvas.measureText(plotLabel).width;
+    const labelX = clamp(x2 - textW - 6, x1 + 4, Math.max(x1 + 4, areaRight - textW - 4));
+    const labelY = clamp(yUpper - 4, area.top + 11, areaBottom - 4);
+    canvas.fillText(plotLabel, labelX, labelY);
+  }
+}
+
 function drawOptionsExpectedMove(
   ctx: IndicatorDrawContext<OptionsExpectedMoveSettings>,
   prepared?: IndicatorPreparedData,
@@ -540,73 +877,46 @@ function drawOptionsExpectedMove(
     const span = resolveBandHorizontalSpan(ctx, band);
     if (!span) continue;
     const { x1, x2 } = span;
+    const bandCache = bandRenderCaches.get(band);
+    if (bandCache) {
+      for (const entry of bandCache.drawSigmas) {
+        drawSigmaLevel(
+          ctx,
+          band,
+          entry.sigmaLevel,
+          x1,
+          x2,
+          areaBottom,
+          areaRight,
+          entry.priority,
+          entry.upperPriceLabel,
+          entry.lowerPriceLabel,
+          entry.plotLabel,
+        );
+      }
+      continue;
+    }
+
     const expiryText = formatUsedExpiries(band.expectedMove);
     const ivTimeText = formatUtcTimestamp(band.updatedAtMs);
     const staleSuffix = band.stale ? " · eski veri" : "";
-
     // Draw outer sigma first so inner 1σ shading remains visually crisp.
     const sortedSigmas = [...band.sigmas].sort((a, b) => b.sigma - a.sigma);
     for (const sigmaLevel of sortedSigmas) {
-      const yUpper = view.yOfPrice(sigmaLevel.upper);
-      const yLower = view.yOfPrice(sigmaLevel.lower);
-      if (!Number.isFinite(yUpper) || !Number.isFinite(yLower)) continue;
-
-      const fillAlpha = band.stale
-        ? (sigmaLevel.sigma === 1 ? 0.025 : 0.015)
-        : (sigmaLevel.sigma === 1 ? 0.06 : 0.03);
-      const strokeAlpha = band.stale
-        ? (sigmaLevel.sigma === 1 ? 0.38 : 0.25)
-        : (sigmaLevel.sigma === 1 ? 0.85 : 0.55);
-      const textAlpha = band.stale ? 0.62 : 0.95;
-
-      const fillTop = Math.max(area.top, Math.min(yUpper, yLower));
-      const fillBottom = Math.min(areaBottom, Math.max(yUpper, yLower));
-      if (fillBottom > fillTop) {
-        canvas.fillStyle = band.color;
-        canvas.globalAlpha = fillAlpha;
-        canvas.fillRect(x1, fillTop, x2 - x1, fillBottom - fillTop);
-      }
-
-      canvas.strokeStyle = band.color;
-      canvas.lineWidth = sigmaLevel.sigma === 1 ? 1.25 : 1;
-      canvas.globalAlpha = strokeAlpha;
-      canvas.setLineDash(sigmaLevel.sigma === 1 ? [6, 4] : [3, 3]);
-
-      for (const y of [yUpper, yLower]) {
-        if (y < area.top || y > areaBottom) continue;
-        canvas.beginPath();
-        canvas.moveTo(x1, y + 0.5);
-        canvas.lineTo(x2, y + 0.5);
-        canvas.stroke();
-      }
-      canvas.setLineDash([]);
-
       const priority = (band.horizon === "1d" ? 66 : band.horizon === "1w" ? 63 : 60) - (sigmaLevel.sigma - 1) * 4;
-      ctx.queuePriceLabel?.(
-        sigmaLevel.upper,
+      drawSigmaLevel(
+        ctx,
+        band,
+        sigmaLevel,
+        x1,
+        x2,
+        areaBottom,
+        areaRight,
+        priority,
         `${band.horizonLabel} +${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.upper)} · Tahmini${staleSuffix}`,
-        band.color,
-        priority,
-      );
-      ctx.queuePriceLabel?.(
-        sigmaLevel.lower,
         `${band.horizonLabel} -${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.lower)} · Tahmini${staleSuffix}`,
-        band.color,
-        priority,
+        `${band.horizonLabel} ±${sigmaLevel.sigma}σ (±${sigmaLevel.movePctScaled.toFixed(2)}%) · Tahmini · ${expiryText} · IV ${ivTimeText}${staleSuffix}`,
       );
-
-      if (ctx.settings.showPlotLabel !== false && yUpper >= area.top && yUpper <= areaBottom) {
-        const label = `${band.horizonLabel} ±${sigmaLevel.sigma}σ (±${sigmaLevel.movePctScaled.toFixed(2)}%) · Tahmini · ${expiryText} · IV ${ivTimeText}${staleSuffix}`;
-        canvas.font = "10px ui-monospace, monospace";
-        canvas.fillStyle = band.color;
-        canvas.globalAlpha = textAlpha;
-        canvas.textAlign = "left";
-        canvas.textBaseline = "alphabetic";
-        const textW = canvas.measureText(label).width;
-        const labelX = clamp(x2 - textW - 6, x1 + 4, Math.max(x1 + 4, areaRight - textW - 4));
-        const labelY = clamp(yUpper - 4, area.top + 11, areaBottom - 4);
-        canvas.fillText(label, labelX, labelY);
-      }
     }
   }
 
@@ -616,6 +926,11 @@ function drawOptionsExpectedMove(
 function headerLabel(ctx: IndicatorHeaderContext<OptionsExpectedMoveSettings>): string {
   if (ctx.settings.showPlotLabel === false) return "";
   const data = asData(ctx.prepared);
+  if (data) {
+    const cachedRender = preparedRenderCaches.get(data);
+    if (cachedRender?.headerText) return cachedRender.headerText;
+  }
+
   const base = data?.meta.base ?? resolveStrictExpectedMoveBaseAsset(ctx.chart?.market);
   const localeTag = activeLocale();
   const activeTags = enabledHorizons(ctx.settings).map((item) => formatHorizonTag(item.horizon, localeTag));
@@ -649,6 +964,21 @@ function buildExpectedMoveReadout(
 ): IndicatorReadout | null {
   const data = asData(prepared);
   if (!data || !data.meta.bands.length) return null;
+
+  const cachedRender = preparedRenderCaches.get(data);
+  if (cachedRender) {
+    const items: IndicatorLegendItem[] = data.meta.bands.map((band, index) => ({
+      label: cachedRender.bandCaches[index].readoutLabel,
+      value: cachedRender.bandCaches[index].readoutValue,
+      color: band.color,
+      muted: band.stale,
+    }));
+    return {
+      title: cachedRender.readoutTitle,
+      time: cachedRender.readoutTime,
+      items,
+    };
+  }
 
   const staleTitle = data.meta.stale ? " · eski veri" : "";
   const items: IndicatorLegendItem[] = [];

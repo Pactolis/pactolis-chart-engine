@@ -5,7 +5,7 @@ globalThis.$state ??= (value) => value;
 
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { View } from "../dist/core/engine/view.js";
-import { configureChartLocale } from "../dist/core/chartLocale.js";
+import { chartLocale, configureChartLocale } from "../dist/core/chartLocale.js";
 import {
   configurePerformanceTelemetry,
   isPerformanceTelemetryEnabled,
@@ -191,9 +191,9 @@ function withDataSource(sourceOverrides, fn) {
   });
 }
 
-function restoreDefaultLocale() {
+function setTestLocale(localeTag) {
   configureChartLocale({
-    locale: () => "en-US",
+    locale: () => localeTag,
     timeZone: () => "UTC",
     translate: (key, params) => (params ? `${key} ${JSON.stringify(params)}` : key),
     onLocaleChange: () => () => {},
@@ -214,6 +214,14 @@ test("CE#514 OptionsExpectedMove: caches band preparation across unchanged/tail-
   const realNow = Date.now;
   let fakeNow = monStart + 4 * HOUR_MS + 5_000;
   Date.now = () => fakeNow;
+
+  let prevLocale = null;
+  try {
+    prevLocale = chartLocale();
+  } catch {
+    prevLocale = null;
+  }
+  setTestLocale("en-US");
 
   const wasTelemetry = isPerformanceTelemetryEnabled();
   resetPerformanceTelemetry();
@@ -340,12 +348,7 @@ test("CE#514 OptionsExpectedMove: caches band preparation across unchanged/tail-
 
         // 7. Locale invalidation
         const missBeforeLocale = snapshotPerformanceTelemetry().counters["optionsExpectedMove.prepare.miss"];
-        configureChartLocale({
-          locale: () => "tr-TR",
-          timeZone: () => "UTC",
-          translate: (key) => key,
-          onLocaleChange: () => () => {},
-        });
+        setTestLocale("tr-TR");
         const pLocale = def.prepareData(makeCtx());
         assert.equal(pLocale.meta.bands[0].horizonLabel, "1G");
         assert.equal(
@@ -362,7 +365,7 @@ test("CE#514 OptionsExpectedMove: caches band preparation across unchanged/tail-
     );
   } finally {
     Date.now = realNow;
-    restoreDefaultLocale();
+    if (prevLocale !== null) configureChartLocale(prevLocale);
     configurePerformanceTelemetry({ enabled: wasTelemetry });
   }
 });
@@ -373,6 +376,14 @@ test("CE#514 OptionsExpectedMove: exact parity, outer-before-inner draw order, m
   const realNow = Date.now;
   const nowMs = monStart + 4 * HOUR_MS;
   Date.now = () => nowMs;
+
+  let prevLocale = null;
+  try {
+    prevLocale = chartLocale();
+  } catch {
+    prevLocale = null;
+  }
+  setTestLocale("en-US");
 
   const wasTelemetry = isPerformanceTelemetryEnabled();
   resetPerformanceTelemetry();
@@ -546,6 +557,7 @@ test("CE#514 OptionsExpectedMove: exact parity, outer-before-inner draw order, m
     );
   } finally {
     Date.now = realNow;
+    if (prevLocale !== null) configureChartLocale(prevLocale);
     configurePerformanceTelemetry({ enabled: wasTelemetry });
   }
 });
