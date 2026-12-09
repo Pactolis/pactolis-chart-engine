@@ -1,4 +1,7 @@
 import { tOr } from "../../../core/chartLocaleFallbacks.js";
+import type { View } from "../../../core/engine/view.js";
+import type { FootprintSeries } from "../../../core/model/footprint.js";
+import { incrementPerformanceCounter } from "../../../core/performanceTelemetry.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import type { FootprintBar } from "../../../core/types.js";
 import {
@@ -23,7 +26,7 @@ import type {
   IndicatorReadout,
   IndicatorSettings,
 } from "../types.js";
-import { registerIndicatorCleanup, runIndicatorCleanup } from "./stateRegistry.js";
+import { createIndicatorSeriesStateStore, registerIndicatorCleanup, runIndicatorCleanup } from "./stateRegistry.js";
 
 export const MAX_LIVE_TRADE_EVENTS_PER_MARKET = 5_000;
 export const MAX_LIVE_TRADE_MARKETS = 16;
@@ -93,6 +96,7 @@ interface LiveTradeBuffer {
   events: LiveTradeEvent[];
   seenKeys: Set<string>;
   ringKeys: string[];
+  revision: number;
 }
 
 type LiveTradeBubblesPreparedMeta = Record<string, unknown> & {
@@ -108,10 +112,61 @@ type LiveTradeBubblesPreparedData = IndicatorPreparedData<never, LiveTradeBubble
   meta: LiveTradeBubblesPreparedMeta;
 };
 
+interface LiveTradeStage1Cache {
+  readonly market: string;
+  readonly scope: LiveTradeEventScope;
+  readonly kindsSetting: LiveTradeBubblesKindsSetting;
+  readonly thresholdMode: LiveTradeThresholdMode;
+  readonly minTradeNotionalUsd: number;
+  readonly minLiquidationNotionalUsd: number;
+  readonly asOfTime: number | undefined;
+  readonly sourceRef: IndicatorDataSource;
+  readonly evaluateFnRef: IndicatorDataSource["evaluateLiveTradeThresholds"];
+  readonly bufferRef: LiveTradeBuffer | null;
+  readonly bufferRevision: number;
+  readonly clearEpoch: number;
+  readonly kinds: LiveTradeEventKind[];
+  readonly filteredEvents: LiveTradeEvent[];
+  readonly recentMaxNotionalUsd: number;
+  readonly totalEvents: number;
+}
+
+interface LiveTradeStage2Cache {
+  readonly stage1Ref: LiveTradeStage1Cache;
+  readonly seriesRef: FootprintSeries;
+  readonly seriesRevision: number;
+  readonly seriesResetEpoch: number;
+  readonly intervalMs: number;
+  readonly viewRef: View;
+  readonly xOfIndexRef: View["xOfIndex"];
+  readonly yOfPriceRef: View["yOfPrice"];
+  readonly offsetX: number;
+  readonly colWidth: number;
+  readonly priceTop: number;
+  readonly pricePerPx: number;
+  readonly viewScaleMode: unknown;
+  readonly areaLeft: number;
+  readonly areaTop: number;
+  readonly areaWidth: number;
+  readonly areaHeight: number;
+  readonly scaleMode: LiveTradeBubblesScaleMode;
+  readonly sizeScale: number;
+  readonly bubbles: RenderedBubble[];
+  readonly noHoverPrepared: LiveTradeBubblesPreparedData;
+}
+
+interface LiveTradeBubblesInstanceCache {
+  stage1: LiveTradeStage1Cache | null;
+  stage2: LiveTradeStage2Cache | null;
+}
+
 const marketBuffers = new Map<string, LiveTradeBuffer>();
 const sharedSubscriptions = new Map<string, SharedStreamSubscription>();
 const activeSubscriptions = new Map<string, ActiveSubscription>();
+const liveTradeBubblesCaches = createIndicatorSeriesStateStore<LiveTradeBubblesInstanceCache>();
 const EMPTY_LIVE_TRADE_EVENTS: readonly LiveTradeEvent[] = [];
+let liveTradeBufferRevisionSeq = 0;
+let liveTradeBufferClearEpoch = 0;
 
 function normalizeMarketKey(market: string | undefined): string {
   return (market ?? "").trim().toUpperCase();
@@ -146,7 +201,7 @@ export function pushLiveTradeEvents(
     marketBuffers.delete(key);
     marketBuffers.set(key, buffer);
   } else {
-    buffer = { events: [], seenKeys: new Set(), ringKeys: [] };
+    buffer = { events: [], seenKeys: new Set(), ringKeys: [], revision: 0 };
     marketBuffers.set(key, buffer);
     while (marketBuffers.size > MAX_LIVE_TRADE_MARKETS) {
       const oldestKey = marketBuffers.keys().next().value;
@@ -154,6 +209,7 @@ export function pushLiveTradeEvents(
       marketBuffers.delete(oldestKey);
     }
   }
+  let mutated = false;
   for (const event of events) {
     if (!event || !Number.isFinite(event.time) || !Number.isFinite(event.price) || !Number.isFinite(event.notionalUsd)) {
       continue;
@@ -165,6 +221,7 @@ export function pushLiveTradeEvents(
     buffer.seenKeys.add(dedupKey);
     buffer.events.push(event);
     buffer.ringKeys.push(dedupKey);
+    mutated = true;
   }
   if (buffer.events.length > MAX_LIVE_TRADE_EVENTS_PER_MARKET) {
     const overflow = buffer.events.length - MAX_LIVE_TRADE_EVENTS_PER_MARKET;
@@ -173,7 +230,21 @@ export function pushLiveTradeEvents(
     for (const oldKey of evictedKeys) {
       buffer.seenKeys.delete(oldKey);
     }
+    mutated = true;
   }
+  if (mutated) {
+    buffer.revision = ++liveTradeBufferRevisionSeq;
+  }
+}
+
+export function getLiveTradeBufferRevision(
+  market: string,
+  scope: LiveTradeEventScope = "base",
+): number {
+  const normalizedMarket = normalizeMarketKey(market);
+  if (!normalizedMarket) return 0;
+  const buffer = marketBuffers.get(bufferKeyFor(normalizedMarket, scope));
+  return buffer?.revision ?? 0;
 }
 
 export function getLiveTradeEvents(
@@ -184,7 +255,7 @@ export function getLiveTradeEvents(
   if (!normalizedMarket) return EMPTY_LIVE_TRADE_EVENTS;
   const key = bufferKeyFor(normalizedMarket, scope);
   const buffer = marketBuffers.get(key);
-  if (!buffer) return EMPTY_LIVE_TRADE_EVENTS;
+  if (!buffer || buffer.events.length === 0) return EMPTY_LIVE_TRADE_EVENTS;
   // Refresh LRU order on read so actively queried buffers stay cached.
   marketBuffers.delete(key);
   marketBuffers.set(key, buffer);
@@ -193,17 +264,27 @@ export function getLiveTradeEvents(
 
 export function clearLiveTradeEvents(market?: string, scope?: LiveTradeEventScope): void {
   if (market === undefined) {
+    for (const buffer of marketBuffers.values()) {
+      buffer.events.length = 0;
+      buffer.seenKeys.clear();
+      buffer.ringKeys.length = 0;
+      buffer.revision = ++liveTradeBufferRevisionSeq;
+    }
+    liveTradeBufferClearEpoch++;
     marketBuffers.clear();
     return;
   }
   const normalizedMarket = normalizeMarketKey(market);
   if (!normalizedMarket) return;
-  if (scope !== undefined) {
-    marketBuffers.delete(bufferKeyFor(normalizedMarket, scope));
-    return;
+  const scopes: readonly LiveTradeEventScope[] = scope !== undefined ? [scope] : ["base", "market"];
+  for (const targetScope of scopes) {
+    const buffer = marketBuffers.get(bufferKeyFor(normalizedMarket, targetScope));
+    if (!buffer) continue;
+    buffer.events.length = 0;
+    buffer.seenKeys.clear();
+    buffer.ringKeys.length = 0;
+    buffer.revision = ++liveTradeBufferRevisionSeq;
   }
-  marketBuffers.delete(bufferKeyFor(normalizedMarket, "base"));
-  marketBuffers.delete(bufferKeyFor(normalizedMarket, "market"));
 }
 
 export function resolveLiveTradeKinds(setting: LiveTradeBubblesKindsSetting | unknown): LiveTradeEventKind[] {
@@ -510,15 +591,15 @@ function ensureSubscription(
   market: string,
   kinds: LiveTradeEventKind[],
   scope: LiveTradeEventScope,
-): "ok" | "unsupported" {
+): IndicatorDataSource | null {
   let source: ReturnType<typeof indicatorDataSource>;
   try {
     source = indicatorDataSource();
   } catch {
-    return "unsupported";
+    return null;
   }
   if (typeof source.subscribeLiveTradeEvents !== "function") {
-    return "unsupported";
+    return null;
   }
 
   const normalizedScope = normalizeScope(scope);
@@ -529,7 +610,7 @@ function ensureSubscription(
     const existingShared = sharedSubscriptions.get(streamKey);
     if (existingShared && existingShared.source === source) {
       existingShared.consumers.set(ctx.instance.id, ctx.requestRefresh);
-      return "ok";
+      return source;
     }
   }
 
@@ -574,15 +655,17 @@ function ensureSubscription(
 
   activeSubscriptions.set(ctx.instance.id, { streamKey, source });
   registerIndicatorCleanup(ctx.instance.id, () => unsubscribeInstance(ctx.instance.id));
-  return "ok";
+  return source;
 }
 
 function prepareLiveTradeBubbles(ctx: IndicatorDrawContext<LiveTradeBubblesSettings>): LiveTradeBubblesPreparedData {
+  const instanceId = ctx.instance.id || "__default__";
   const market = ctx.chart?.market ?? "";
   const kinds = resolveLiveTradeKinds(ctx.settings.kinds);
   const scope = normalizeScope(ctx.settings.scope);
 
   if (!ctx.instance.visible || ctx.chart?.asOfTime !== undefined || !market) {
+    liveTradeBubblesCaches.delete(ctx.series, instanceId);
     runIndicatorCleanup(ctx.instance.id);
     return {
       status: ctx.instance.visible ? "no-data" : "hidden",
@@ -591,8 +674,9 @@ function prepareLiveTradeBubbles(ctx: IndicatorDrawContext<LiveTradeBubblesSetti
     };
   }
 
-  const subStatus = ensureSubscription(ctx, market, kinds, scope);
-  if (subStatus === "unsupported") {
+  const source = ensureSubscription(ctx, market, kinds, scope);
+  if (!source) {
+    liveTradeBubblesCaches.delete(ctx.series, instanceId);
     return {
       status: "unsupported",
       points: [],
@@ -601,78 +685,216 @@ function prepareLiveTradeBubbles(ctx: IndicatorDrawContext<LiveTradeBubblesSetti
     };
   }
 
-  const rawEvents = getLiveTradeEvents(market, scope);
+  const normalizedMarket = normalizeMarketKey(market);
+  const bufferKey = normalizedMarket ? bufferKeyFor(normalizedMarket, scope) : "";
+  const buffer = bufferKey ? (marketBuffers.get(bufferKey) ?? null) : null;
+  if (buffer && buffer.events.length > 0) {
+    // Refresh LRU order on read so actively queried buffers stay cached.
+    marketBuffers.delete(bufferKey);
+    marketBuffers.set(bufferKey, buffer);
+  }
+  const bufferRevision = buffer?.revision ?? 0;
+
+  const kindsSetting: LiveTradeBubblesKindsSetting = ctx.settings.kinds === "trades"
+    ? "trades"
+    : ctx.settings.kinds === "liquidations"
+      ? "liquidations"
+      : "both";
   const thresholdMode = normalizeThresholdMode(ctx.settings.thresholdMode);
   const minTradeNotionalUsd = finiteNonNegative(ctx.settings.minTradeNotionalUsd, 50_000);
   const minLiquidationNotionalUsd = finiteNonNegative(ctx.settings.minLiquidationNotionalUsd, 25_000);
-  let evaluations: readonly LiveTradeThresholdEvaluation[] | null = null;
-  if (thresholdMode === "auto" && rawEvents.length > 0 && kinds.includes("trade")) {
-    try {
-      const source = indicatorDataSource();
-      if (typeof source.evaluateLiveTradeThresholds === "function") {
-        evaluations = source.evaluateLiveTradeThresholds({
+  const asOfTime = ctx.chart?.asOfTime;
+  const evaluateFnRef = source.evaluateLiveTradeThresholds;
+
+  let instanceCache = liveTradeBubblesCaches.get(ctx.series, instanceId);
+  let stage1 = instanceCache?.stage1 ?? null;
+  if (
+    stage1
+    && stage1.market === market
+    && stage1.scope === scope
+    && stage1.kindsSetting === kindsSetting
+    && stage1.thresholdMode === thresholdMode
+    && stage1.minTradeNotionalUsd === minTradeNotionalUsd
+    && stage1.minLiquidationNotionalUsd === minLiquidationNotionalUsd
+    && stage1.asOfTime === asOfTime
+    && stage1.sourceRef === source
+    && stage1.evaluateFnRef === evaluateFnRef
+    && stage1.bufferRef === buffer
+    && stage1.bufferRevision === bufferRevision
+    && stage1.clearEpoch === liveTradeBufferClearEpoch
+  ) {
+    incrementPerformanceCounter("liveTradeBubbles.stage1.hit");
+  } else {
+    incrementPerformanceCounter("liveTradeBubbles.stage1.miss");
+    const rawEvents = buffer && buffer.events.length > 0 ? buffer.events : EMPTY_LIVE_TRADE_EVENTS;
+    let evaluations: readonly LiveTradeThresholdEvaluation[] | null = null;
+    if (thresholdMode === "auto" && rawEvents.length > 0 && kinds.includes("trade") && typeof evaluateFnRef === "function") {
+      try {
+        evaluations = evaluateFnRef.call(source, {
           market,
           scope,
           mode: thresholdMode,
           fixedMinNotionalUsd: minTradeNotionalUsd,
           events: rawEvents,
         });
+      } catch {
+        evaluations = null;
       }
-    } catch {
-      evaluations = null;
     }
-  }
-  const filtered = filterLiveTradeEvents(
-    rawEvents,
-    {
-      kinds: (ctx.settings.kinds as LiveTradeBubblesKindsSetting) ?? "both",
+    const filteredEvents = filterLiveTradeEvents(
+      rawEvents,
+      {
+        kinds: kindsSetting,
+        thresholdMode,
+        minTradeNotionalUsd,
+        minLiquidationNotionalUsd,
+      },
+      evaluations,
+    );
+    let recentMaxNotionalUsd = 1;
+    const recentStart = Math.max(0, filteredEvents.length - RELATIVE_RECENT_WINDOW);
+    for (let i = recentStart; i < filteredEvents.length; i++) {
+      const notional = filteredEvents[i].notionalUsd;
+      if (notional > recentMaxNotionalUsd) recentMaxNotionalUsd = notional;
+    }
+
+    stage1 = {
+      market,
+      scope,
+      kindsSetting,
       thresholdMode,
       minTradeNotionalUsd,
       minLiquidationNotionalUsd,
-    },
-    evaluations,
-  );
+      asOfTime,
+      sourceRef: source,
+      evaluateFnRef,
+      bufferRef: buffer,
+      bufferRevision,
+      clearEpoch: liveTradeBufferClearEpoch,
+      kinds,
+      filteredEvents,
+      recentMaxNotionalUsd,
+      totalEvents: rawEvents.length,
+    };
+    if (!instanceCache) {
+      instanceCache = { stage1, stage2: null };
+      liveTradeBubblesCaches.set(ctx.series, instanceId, instanceCache);
+    } else {
+      instanceCache.stage1 = stage1;
+      instanceCache.stage2 = null;
+    }
+  }
 
-  const bars = ctx.series.listReadonly();
   const intervalMs = ctx.chart?.intervalMs ?? ctx.series.config.intervalMs;
-  const area = ctx.view.area;
-  const projected: ProjectedBubbleInput[] = [];
-
-  for (const event of filtered) {
-    const x = eventXInBars(event.time, bars, intervalMs, (idx) => ctx.view.xOfIndex(idx));
-    if (x === null || x < area.left - MAX_BUBBLE_RADIUS_PX || x > area.left + area.width + MAX_BUBBLE_RADIUS_PX) {
-      continue;
-    }
-    const y = ctx.view.yOfPrice(event.price);
-    if (!Number.isFinite(y) || y < area.top - MAX_BUBBLE_RADIUS_PX || y > area.top + area.height + MAX_BUBBLE_RADIUS_PX) {
-      continue;
-    }
-    projected.push({ event, x, y });
-  }
-
-  const clustered = clusterProjectedBubbles(projected, DEFAULT_CLUSTER_CELL_PX);
-  const recentSlice = filtered.slice(-RELATIVE_RECENT_WINDOW);
-  let refMaxNotionalUsd = 1;
-  for (const ev of recentSlice) {
-    if (ev.notionalUsd > refMaxNotionalUsd) refMaxNotionalUsd = ev.notionalUsd;
-  }
-  for (const b of clustered) {
-    if (b.notionalUsd > refMaxNotionalUsd) refMaxNotionalUsd = b.notionalUsd;
-  }
-
+  const view = ctx.view;
+  const area = view.area;
+  const viewScaleMode = (view as { priceScaleMode?: unknown; scaleMode?: unknown }).priceScaleMode
+    ?? (view as { scaleMode?: unknown }).scaleMode;
   const scaleMode = normalizeScaleMode(ctx.settings.scaleMode);
   const sizeScale = clamp(Number(ctx.settings.sizeScale) || 1, 0.2, 4);
-  const bubbles: RenderedBubble[] = clustered
-    .map((cluster) => ({
-      ...cluster,
-      radius: computeBubbleRadius(cluster.notionalUsd, { scaleMode, sizeScale, refMaxNotionalUsd }),
-      color: bubbleColorFor(cluster.kind, cluster.side),
-    }))
-    .sort((a, b) => b.radius - a.radius);
 
-  const hovered = ctx.crosshair?.visible
-    ? hitTestBubble(bubbles, ctx.crosshair.x, ctx.crosshair.y)
-    : null;
+  let stage2 = instanceCache!.stage2;
+  if (
+    stage2
+    && stage2.stage1Ref === stage1
+    && stage2.seriesRef === ctx.series
+    && stage2.seriesRevision === ctx.series.revision
+    && stage2.seriesResetEpoch === ctx.series.resetEpoch
+    && stage2.intervalMs === intervalMs
+    && stage2.viewRef === view
+    && stage2.xOfIndexRef === view.xOfIndex
+    && stage2.yOfPriceRef === view.yOfPrice
+    && Object.is(stage2.offsetX, view.offsetX)
+    && Object.is(stage2.colWidth, view.colWidth)
+    && Object.is(stage2.priceTop, view.priceTop)
+    && Object.is(stage2.pricePerPx, view.pricePerPx)
+    && Object.is(stage2.viewScaleMode, viewScaleMode)
+    && Object.is(stage2.areaLeft, area.left)
+    && Object.is(stage2.areaTop, area.top)
+    && Object.is(stage2.areaWidth, area.width)
+    && Object.is(stage2.areaHeight, area.height)
+    && stage2.scaleMode === scaleMode
+    && stage2.sizeScale === sizeScale
+  ) {
+    incrementPerformanceCounter("liveTradeBubbles.stage2.hit");
+  } else {
+    incrementPerformanceCounter("liveTradeBubbles.stage2.miss");
+    const bars = ctx.series.listReadonly();
+    const projected: ProjectedBubbleInput[] = [];
+    const xOfIdx = (idx: number) => view.xOfIndex(idx);
+
+    for (const event of stage1.filteredEvents) {
+      const x = eventXInBars(event.time, bars, intervalMs, xOfIdx);
+      if (x === null || x < area.left - MAX_BUBBLE_RADIUS_PX || x > area.left + area.width + MAX_BUBBLE_RADIUS_PX) {
+        continue;
+      }
+      const y = view.yOfPrice(event.price);
+      if (!Number.isFinite(y) || y < area.top - MAX_BUBBLE_RADIUS_PX || y > area.top + area.height + MAX_BUBBLE_RADIUS_PX) {
+        continue;
+      }
+      projected.push({ event, x, y });
+    }
+
+    const clustered = clusterProjectedBubbles(projected, DEFAULT_CLUSTER_CELL_PX);
+    let refMaxNotionalUsd = stage1.recentMaxNotionalUsd;
+    for (const b of clustered) {
+      if (b.notionalUsd > refMaxNotionalUsd) refMaxNotionalUsd = b.notionalUsd;
+    }
+
+    const bubbles: RenderedBubble[] = clustered
+      .map((cluster) => ({
+        ...cluster,
+        radius: computeBubbleRadius(cluster.notionalUsd, { scaleMode, sizeScale, refMaxNotionalUsd }),
+        color: bubbleColorFor(cluster.kind, cluster.side),
+      }))
+      .sort((a, b) => b.radius - a.radius);
+
+    const noHoverPrepared: LiveTradeBubblesPreparedData = {
+      status: "ok",
+      points: [],
+      meta: {
+        market,
+        scope,
+        kinds: stage1.kinds,
+        bubbles,
+        hovered: null,
+        totalEvents: stage1.totalEvents,
+      },
+    };
+    stage2 = {
+      stage1Ref: stage1,
+      seriesRef: ctx.series,
+      seriesRevision: ctx.series.revision,
+      seriesResetEpoch: ctx.series.resetEpoch,
+      intervalMs,
+      viewRef: view,
+      xOfIndexRef: view.xOfIndex,
+      yOfPriceRef: view.yOfPrice,
+      offsetX: view.offsetX,
+      colWidth: view.colWidth,
+      priceTop: view.priceTop,
+      pricePerPx: view.pricePerPx,
+      viewScaleMode,
+      areaLeft: area.left,
+      areaTop: area.top,
+      areaWidth: area.width,
+      areaHeight: area.height,
+      scaleMode,
+      sizeScale,
+      bubbles,
+      noHoverPrepared,
+    };
+    instanceCache!.stage2 = stage2;
+  }
+
+  if (!ctx.crosshair?.visible) {
+    return stage2.noHoverPrepared;
+  }
+
+  const hovered = hitTestBubble(stage2.bubbles, ctx.crosshair.x, ctx.crosshair.y);
+  if (!hovered) {
+    return stage2.noHoverPrepared;
+  }
 
   return {
     status: "ok",
@@ -680,10 +902,10 @@ function prepareLiveTradeBubbles(ctx: IndicatorDrawContext<LiveTradeBubblesSetti
     meta: {
       market,
       scope,
-      kinds,
-      bubbles,
+      kinds: stage1.kinds,
+      bubbles: stage2.bubbles,
       hovered,
-      totalEvents: rawEvents.length,
+      totalEvents: stage1.totalEvents,
     },
   };
 }
