@@ -542,36 +542,40 @@ test("#423: WebGPU heatmap lazy immediate pipeline, deduplicated prewarm, zero-a
     dispose() {},
   };
   const surface = new WebGpuSurface(canvas, handle);
-  submitCalls = 0;
-  loadOps.length = 0;
-  draws.length = 0;
-  const view = new View();
-  view.area = { left: 0, top: 0, width: 800, height: 600 };
-  view.colWidth = 20;
-  view.priceTop = 50_500;
-  view.pricePerPx = 1;
-
-  surface.beginNativeComposite();
   try {
-    const okScene = surface.renderNativeScene(
-      { r: 0, g: 0, b: 0, a: 1 },
-      800,
-      600,
-      { view, series: new FootprintSeries({ intervalMs: 60_000, priceStep: 1 }), drawFootprint: false, generation: 1, tailRevision: 1, candleTotalCount: 0, cellTotalCount: 0, chartType: "candlestick", readCandle: () => null, readCell: () => null },
-    );
-    assert.equal(okScene, true);
-    assert.equal(submitCalls, 0, "renderNativeScene defers submit during beginNativeComposite");
-    const okHm = surface.renderNativeResidentHeatmap(residentFrame, plot);
-    assert.equal(okHm, true);
-    assert.equal(submitCalls, 0, "heatmap pass merges into deferred pass without extra submit");
+    await surface.prewarmAsync({ includeHeatmap: true });
+    submitCalls = 0;
+    loadOps.length = 0;
+    draws.length = 0;
+    const view = new View();
+    view.area = { left: 0, top: 0, width: 800, height: 600 };
+    view.colWidth = 20;
+    view.priceTop = 50_500;
+    view.pricePerPx = 1;
+
+    surface.beginNativeComposite();
+    try {
+      const okScene = surface.renderNativeScene(
+        { r: 0, g: 0, b: 0, a: 1 },
+        800,
+        600,
+        { view, series: new FootprintSeries({ intervalMs: 60_000, priceStep: 1 }), drawFootprint: false, generation: 1, tailRevision: 1, candleTotalCount: 0, cellTotalCount: 0, chartType: "candlestick", readCandle: () => null, readCell: () => null },
+      );
+      assert.equal(okScene, true);
+      assert.equal(submitCalls, 0, "renderNativeScene defers submit during beginNativeComposite");
+      const okHm = surface.renderNativeResidentHeatmap(residentFrame, plot);
+      assert.equal(okHm, true);
+      assert.equal(submitCalls, 0, "heatmap pass merges into deferred pass without extra submit");
+    } finally {
+      surface.flushNativeComposite();
+    }
+    assert.equal(submitCalls, 1, "composited frame emits exactly 1 queue.submit");
+    assert.deepEqual(loadOps, ["clear"], "single render pass uses loadOp='clear' and zero loadOp='load'");
+    assert.ok(draws.some((d) => d.inst === 2), "resident heatmap draw recorded in shared pass");
   } finally {
-    surface.flushNativeComposite();
+    surface.dispose();
+    assert.equal(getWebGpuHeatmapModuleReservedBytesForTest(), 0);
   }
-  assert.equal(submitCalls, 1, "composited frame emits exactly 1 queue.submit");
-  assert.deepEqual(loadOps, ["clear"], "single render pass uses loadOp='clear' and zero loadOp='load'");
-  assert.ok(draws.some((d) => d.inst === 2), "resident heatmap draw recorded in shared pass");
-  surface.dispose();
-  assert.equal(getWebGpuHeatmapModuleReservedBytesForTest(), 0);
 });
 
 test("#422: LiquidationProfile caches model decode/replay across series revisions and merges pixel rows once per Y scale", () => {

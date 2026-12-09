@@ -151,11 +151,14 @@ export interface GpuSurface {
   renderNativeScene?(clear: RGBA, logicalWidth: number, logicalHeight: number, scene: GpuNativeSceneInput): boolean;
   didLastNativeSceneRenderText?(): boolean;
   supportsNativeHeatmap?(): boolean;
+  hasPermanentNativeHeatmapFailure?(): boolean;
   reserveNativeHeatmapPayload?(logicalBytes: number): { release(): void } | null;
   renderNativeHeatmap?(frame: GpuNativeHeatmapFrame, plot: GpuNativeHeatmapPlot): boolean;
   renderNativeResidentHeatmap?(frame: GpuNativeHeatmapResidentFrame, plot: GpuNativeHeatmapPlot): boolean;
   wasLastHeatmapFailureRecoverable?(): boolean;
   disposeNativeHeatmap?(): void;
+  prewarmAsync?(options?: { includeHeatmap?: boolean }): Promise<void>;
+  onHeatmapReady?(listener: () => void): () => void;
   requestCapture(): Promise<RgbaFrame>;
   onLost(listener: (reason: GpuLossReason) => void): () => void;
   dispose(): void;
