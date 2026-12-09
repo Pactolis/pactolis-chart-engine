@@ -4,7 +4,7 @@ import type { FootprintBar } from "../../types.js";
 import type { ResolvedChartDisplayOptions } from "../../model/chartDisplayOptions.js";
 import { quoteVolumeForBar } from "../../model/footprintCellMetrics.js";
 import { configDecimals } from "../../axisLabelUtils.js";
-import { bucketStart } from "../../time.js";
+import { bucketEnd, bucketStart } from "../../time.js";
 import { uiColor } from "../../ui/seriesPalette.js";
 import { HUD_ROW_HEIGHT, hudMaxRows, layoutHud, type HudPart } from "../hudLayout.js";
 import { TOUCH_MENU_BUTTON_RESERVE, touchMenuButtonRect } from "../touchControlsRenderer.js";
@@ -140,12 +140,15 @@ export function drawHud(
     }
   } else {
     const syncTime = deps.getSyncCrosshairTime?.();
-    if (syncTime != null) {
-      const startTime = series.at(0)?.startTime;
-      if (startTime !== undefined) {
-        const idx = Math.floor((syncTime - startTime) / series.config.intervalMs);
-        const b = series.at(idx);
-        if (b) {
+    if (syncTime != null && Number.isFinite(syncTime)) {
+      const rawIdx = series.indexOfTime(syncTime);
+      const idx = Math.floor(rawIdx);
+      const b = idx >= 0 && idx < series.length ? series.at(idx) : undefined;
+      if (b) {
+        const nextBar = series.at(idx + 1);
+        const nominalEnd = bucketEnd(b.startTime, series.config.intervalMs);
+        const barEnd = nextBar ? Math.min(nextBar.startTime, nominalEnd) : nominalEnd;
+        if (b.startTime <= syncTime && syncTime < barEnd) {
           bar = b;
           hovered = true;
         }
