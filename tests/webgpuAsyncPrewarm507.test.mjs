@@ -25,6 +25,7 @@ function makeAsyncTrackingWebGpuEnv({
   const asyncPipelineCalls = [];
   const shaderModuleCalls = [];
   let heatmapFailuresRemaining = failHeatmapAsyncCount;
+  let deferHeatmap = deferHeatmapAsync;
   const deferredHeatmapResolvers = [];
 
   const device = {
@@ -82,7 +83,7 @@ function makeAsyncTrackingWebGpuEnv({
           heatmapFailuresRemaining--;
           throw new Error(`simulated heatmap async compile failure: ${desc.label}`);
         }
-        if (deferHeatmapAsync) {
+        if (deferHeatmap) {
           await new Promise((resolve) => {
             deferredHeatmapResolvers.push(resolve);
           });
@@ -170,6 +171,7 @@ function makeAsyncTrackingWebGpuEnv({
     asyncPipelineCalls,
     shaderModuleCalls,
     flushDeferredHeatmap() {
+      deferHeatmap = false;
       while (deferredHeatmapResolvers.length > 0) {
         const resolve = deferredHeatmapResolvers.shift();
         resolve();
@@ -184,20 +186,20 @@ test("#507: WebGpuQuadPipeline.createAsync and WebGpuSurface.createAsync avoid s
   const originalNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
 
   try {
-    const env = makeAsyncTrackingWebGpuEnv();
-    const quadPipeline = await WebGpuQuadPipeline.createAsync(env.device, "rgba8unorm");
-    assert.equal(env.syncPipelineCalls.length, 0);
-    assert.deepEqual(env.asyncPipelineCalls, ["QuadRenderPipeline"]);
+    const env1 = makeAsyncTrackingWebGpuEnv();
+    const quadPipeline = await WebGpuQuadPipeline.createAsync(env1.device, "rgba8unorm");
+    assert.equal(env1.syncPipelineCalls.length, 0);
+    assert.deepEqual(env1.asyncPipelineCalls, ["QuadRenderPipeline"]);
     quadPipeline.dispose();
 
-    env.asyncPipelineCalls.length = 0;
-    const surface = await WebGpuSurface.createAsync(env.canvas, env.handle);
-    assert.equal(env.syncPipelineCalls.length, 0);
-    assert.deepEqual(env.asyncPipelineCalls, ["QuadRenderPipeline"]);
+    const env2 = makeAsyncTrackingWebGpuEnv();
+    const surface = await WebGpuSurface.createAsync(env2.canvas, env2.handle);
+    assert.equal(env2.syncPipelineCalls.length, 0);
+    assert.deepEqual(env2.asyncPipelineCalls, ["QuadRenderPipeline"]);
     surface.dispose();
 
     // Verify createGpuSurfaceAsync uses WebGpuSurface.createAsync -> 0 sync quad compile
-    env.asyncPipelineCalls.length = 0;
+    const env3 = makeAsyncTrackingWebGpuEnv();
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
       writable: true,
@@ -206,7 +208,7 @@ test("#507: WebGpuQuadPipeline.createAsync and WebGpuSurface.createAsync avoid s
           async requestAdapter() {
             return {
               async requestDevice() {
-                return env.device;
+                return env3.device;
               },
             };
           },
@@ -216,12 +218,12 @@ test("#507: WebGpuQuadPipeline.createAsync and WebGpuSurface.createAsync avoid s
         },
       },
     });
-    const selectedSurface = await createGpuSurfaceAsync(env.canvas, "webgpu");
+    const selectedSurface = await createGpuSurfaceAsync(env3.canvas, "webgpu");
     assert.equal(selectedSurface.kind, "webgpu");
-    assert.equal(env.syncPipelineCalls.length, 0);
-    assert.ok(env.asyncPipelineCalls.includes("QuadRenderPipeline"));
+    assert.equal(env3.syncPipelineCalls.length, 0);
+    assert.ok(env3.asyncPipelineCalls.includes("QuadRenderPipeline"));
     await selectedSurface.prewarmAsync?.({ includeHeatmap: false });
-    assert.equal(env.syncPipelineCalls.length, 0);
+    assert.equal(env3.syncPipelineCalls.length, 0);
     selectedSurface.dispose();
   } finally {
     if (originalNav) {
