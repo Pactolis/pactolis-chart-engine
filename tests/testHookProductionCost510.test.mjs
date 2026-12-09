@@ -329,6 +329,18 @@ async function mountTestChart(t, { exposeDebugGlobals }) {
     },
   ]);
 
+  const analysisContext = {
+    market: MARKET,
+    profileSettings: { enabled: false },
+    previousWeekStrategySettings: { enabled: false },
+    previousWeekStrategyLevels: [{ price: 101 }],
+    mondayRangeSettings: { enabled: false },
+    mondayRangeLevels: [{ price: 104 }],
+    nakedPocs: [],
+    referenceLevels: [{ price: 99 }],
+    drawings,
+  };
+
   let tradeCb = null;
   const services = {
     subscribeToTrades(_market, cb) {
@@ -338,17 +350,7 @@ async function mountTestChart(t, { exposeDebugGlobals }) {
     fetchPriceStep: async () => PRICE_STEP,
     fetchPriceStepResult: async () => ({ step: PRICE_STEP, resolved: true }),
     fetchPricePrecision: async () => 1,
-    getAnalysisContext: () => ({
-      market: MARKET,
-      profileSettings: { enabled: false },
-      previousWeekStrategySettings: { enabled: false },
-      previousWeekStrategyLevels: [{ price: 101 }],
-      mondayRangeSettings: { enabled: false },
-      mondayRangeLevels: [{ price: 104 }],
-      nakedPocs: [],
-      referenceLevels: [{ price: 99 }],
-      drawings,
-    }),
+    getAnalysisContext: () => analysisContext,
     notify() {},
     getAnalysisRevisionSnapshot: () => ({
       market: MARKET,
@@ -458,7 +460,7 @@ test("CE#510: debug hook enabled (exposeDebugGlobals = true) preserves full diag
     emitTrade({
       id: "dbg-tick-1",
       time: bars[9].startTime + 5000,
-      price: 125,
+      price: 112,
       qty: 3,
       isBuy: true,
       market: MARKET,
@@ -470,7 +472,7 @@ test("CE#510: debug hook enabled (exposeDebugGlobals = true) preserves full diag
     await flushMicrotasks(2);
 
     const tailAfter = JSON.parse(hook.getAttribute("data-series-tail") ?? "[]");
-    assert.equal(tailAfter[0].close, 125);
+    assert.equal(tailAfter[0].close, 112);
 
     const rangeBefore = hook.getAttribute("data-visible-range");
     runtime.view.offsetX -= runtime.view.colWidth * 3;
