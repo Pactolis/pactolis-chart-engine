@@ -16,8 +16,8 @@ Kaynak: [src/features/chart/historyContracts.ts](../src/features/chart/historyCo
 
 - **HistoryQuery / HistoryBatch:** `HistoryQuery` market listesi, `from`/`to` (ms epoch bucket
    aralığı), `interval` (**milisaniye**) ve `priceStep` taşır. Birimler source'ta ms'dir:
-   pipeline her sorguda `interval: this._intervalMs` gönderir
-   ([ChartDataPipeline.ts](../src/features/chart/ChartDataPipeline.ts) :640 / :838 / :882 / :955 / :1067),
+   history yükleme boru hattı her sorguda `interval` alanını ms olarak gönderir
+   ([historyLoad.ts](../src/features/chart/pipeline/historyLoad.ts) :544 / :555 / :616 / :640 / :704 / :720 / :833 / :959),
    bucket hesapları `bucketStart`/`bucketEnd` ms parametrelidir
    ([time.ts](../src/core/time.ts)); `AggTrade.time` ve `FootprintBar.startTime` de ms epoch'tur.
    `rebuild`, `includeFootprint`, `preferCache`,
@@ -101,3 +101,35 @@ While deferred, live cells resume and data stays degraded until an authoritative
 snapshot repairs the gap. `pipeline.repair.buffer_high_water` reports the aggregate
 high-water entries and `pipeline.repair.overflow_deferred` counts deferred overflows.
 The independent live flush queue keeps its existing bound; it is not a history journal.
+
+## Timeframes sözleşmesi
+
+Kaynak: [src/core/timeframes.ts](../src/core/timeframes.ts).
+
+- `TIMEFRAMES` listelenmiş standart aralıkları (`1m`..`12M`) tanımlar; `MAX_CUSTOM_TIMEFRAME_DAYS = 365` özel gün bazlı aralıkların üst sınırıdır.
+- `selectBaseTimeframe(intervalMs)`: pozitif tam sayı `intervalMs` değerini kanonik `ResolvedTimeframeSpec` (`label`, `ms`, `isCustom`, `baseLabel`, `baseMs`, `factor`) nesnesine ve `intervalMs`'i tam bölen en büyük backend destekli temel aralığa eşler; geçersiz aralıkta `null` döner. Gün içi özel aralıklar `1440` dakikalık UTC günü tam bölmelidir; gün bazlı özel aralıklar `1..365` gün olmalıdır.
+- `parseTimeframeInputResult(raw)`: kullanıcı girdisini doğrular ve `{ ok: true; label; ms; spec }` veya yapısal hata kodu (`TimeframeParseErrorCode`: `EMPTY_INPUT`, `INVALID_FORMAT`, `NON_POSITIVE_OR_FRACTIONAL`, `UNSUPPORTED_UNIT`, `INTRADAY_NOT_DAY_DIVISOR`, `UNSUPPORTED_WEEK_MULTIPLE`, `UNSUPPORTED_MONTH_MULTIPLE`, `OUT_OF_RANGE`) döndürür. Hafta yalnızca `1w`/`2w`, ay yalnızca `1M`/`2M`/`3M`/`6M`/`12M` destekler.
+
+## Position entry ladder sözleşmesi
+
+Kaynak: [src/core/analysis/positionLadder.ts](../src/core/analysis/positionLadder.ts).
+
+- `calculatePositionEntryLadder(drawing, settings)` yalnız `long-position` ve `short-position` çizimleri için çalışır; geçerli girişlerde `orders` (emir başına `price`, `usd`, `qty`, `entryFee`, `stopFee`, `targetFee`, `stopLoss`, `grossReward`, `netReward`), `cumulativeFills` ve özet metrikleri (`avgEntry`, `totalUsd`, `totalQty`, `totalStopLoss`, `riskReward`, `netRiskReward`, `riskBudget`, `scaleFactor`), geçersiz girişlerde ise açık `PositionLadderErrorCode` ile `{ valid: false, errorCode, errorMessage }` döner.
+- `normalizePositionEntryLadderPreset` şablonların fiyattan bağımsız kalması için `rangeEnd` olmadan kopyalar; `normalizePositionEntryLadder` doğrulamanın yakalayabilmesi için geçersiz sayısal alanları sessizce kırpmaz.
+- `formatLadderOrders(result, options)` borsa tick/lot yuvarlaması yapmayan salt görüntüleme amaçlı pano biçimlendiricisidir.
+
+## Expected Move sözleşmesi
+
+Kaynak: [src/core/analysis/expectedMove.ts](../src/core/analysis/expectedMove.ts).
+
+- `EXPECTED_MOVE_STALE_MS` (`3` saat) üzerindeki yüzey zaman damgaları `stale: true` işaretlenir; `EXPECTED_MOVE_HORIZON_DAYS` desteklenen ufukları (`"1d": 1`, `"1w": 7`, `"1m": 30`) tanımlar.
+- `resolveExpectedMoveBaseAsset(market)` BTC/ETH piyasalarını doğrudan, diğer tüm sembolleri ise açık `"BTC"` rozetiyle (`isFallback: true`) BTC tabanına çözer; `resolveStrictExpectedMoveBaseAsset(market)` fallback yapmadan `"BTC" | "ETH" | null` döner.
+- `computeExpectedMovePct` / `computeExpectedMoveFromSurface` vade yapısında hedef ufku çevreleyen vadeler arasında toplam-varyans (`iv^2 * t`) lineer enterpolasyonu uygular (çevreleyen vade yoksa en yakın gelecek vadeyi kullanır; sabit 30g kovası kullanmaz) ve 1-sigma beklenen hareketi `ivHorizonPct * sqrt(horizonDays / 365)` olarak hesaplar. `computeExpectedMoveBand(referencePrice, movePct, sigma)` yüzde ölçekli hareketi üst/alt fiyat bandına çevirir.
+
+## Live Trade Bubbles sözleşmesi
+
+Kaynak: [src/features/indicators/builtins/liveTradeBubbles.ts](../src/features/indicators/builtins/liveTradeBubbles.ts), [src/features/indicators/metricContracts.ts](../src/features/indicators/metricContracts.ts).
+
+- `LiveTradeBubblesSettings`: `kinds` (`"both" | "trades" | "liquidations"`), `scope` (`"base" | "market"`), `thresholdMode?: "fixed" | "auto"` (varsayılan `"fixed"`), `minTradeNotionalUsd`, `minLiquidationNotionalUsd`, `scaleMode` (`"relative" | "fixed"`).
+- `thresholdMode === "auto"` iken işlem (`"trade"`) olayları için `IndicatorDataSource.evaluateLiveTradeThresholds` opsiyonel port metodu çağrılır (`LiveTradeThresholdRequest` → `LiveTradeThresholdEvaluation`); değerlendirme sonucu baloncuk meta verisinde (`thresholdMode`, `appliedThresholdUsd`, `appliedMultiplier`) ve readout çıktısında taşınır.
+- Halka tamponlar piyasa/kapsam başına `MAX_LIVE_TRADE_EVENTS_PER_MARKET = 5_000` kayıt ve en fazla `MAX_LIVE_TRADE_MARKETS = 16` aktif tampon ile LRU sınırlıdır.

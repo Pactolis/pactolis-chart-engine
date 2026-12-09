@@ -2,7 +2,7 @@ import type { IndicatorDefinition, IndicatorDrawContext, IndicatorPreparedData, 
 import { seriesOhlcv, dmi } from "../../../core/analysis/calc/ta.js";
 import { wilderAdvance, wilderFull, type WilderState } from "../../../core/analysis/calc/tailState.js";
 import { resolveIncremental, type IncrementalBase } from "./incrementalSeries.js";
-import { defaultPaneSettings, drawMultiSeries, makeSeriesPoints, numericSetting, prepareMultiSeries, simpleHeader, standardAppearanceFields, stringSetting, visibleIndexRange, type PlotSeries } from "./taShared.js";
+import { defaultPaneSettings, drawMultiSeries, drawMultiSeriesInteraction, makeSeriesPoints, numericSetting, prepareMultiSeries, simpleHeader, standardAppearanceFields, stringSetting, visibleIndexRange, type PlotSeries } from "./taShared.js";
 import { uiColor } from "../../../core/ui/seriesPalette.js";
 
 export interface DmiSettings extends IndicatorSettings { period: number; adxPeriod: number; plusColor: string; minusColor: string; adxColor: string; lineWidth: number; showLastValueLabel: boolean; showReadout: boolean; showAxisTicks: boolean; showPlotLabel: boolean; }
@@ -85,5 +85,5 @@ export const dmiIndicatorDefinition: IndicatorDefinition<DmiSettings> = {
   type: "dmi", name: "DMI + ADX", category: "custom", defaultPane: "separate", canOverlay: false, defaultPlacement: "separate-pane", supportedPlacements: ["separate-pane"], paneHeight: 124,
   defaultSettings: () => defaultPaneSettings({ period: 14, adxPeriod: 14, plusColor: uiColor.buy, minusColor: uiColor.sell, adxColor: uiColor.warn }) as DmiSettings,
   settingsSchema: { sections: [{ title: "Calculation", titleKey: "indicator.common.section.calculation", fields: [{ kind: "number", key: "period", label: "DI Period", labelKey: "indicator.dmi.period", min: 1, max: 200, step: 1, requiresRecalc: true }, { kind: "number", key: "adxPeriod", label: "ADX Period", labelKey: "indicator.dmi.adxPeriod", min: 1, max: 200, step: 1, requiresRecalc: true }] }, { title: "Style", titleKey: "indicator.common.section.style", fields: [{ kind: "color", key: "plusColor", label: "+DI Color", labelKey: "indicator.dmi.plusColor" }, { kind: "color", key: "minusColor", label: "-DI Color", labelKey: "indicator.dmi.minusColor" }, { kind: "color", key: "adxColor", label: "ADX Color", labelKey: "indicator.dmi.adxColor" }, ...standardAppearanceFields()] }] },
-  getHeaderLabel: simpleHeader("DMI + ADX"), prepareCache: "series-range", prepareData: prepareDmi, drawSubPane: drawDmiPane,
+  getHeaderLabel: simpleHeader("DMI + ADX"), prepareCache: "series-range", prepareData: prepareDmi, drawSubPane: drawDmiPane, drawInteraction: drawMultiSeriesInteraction,
 };
