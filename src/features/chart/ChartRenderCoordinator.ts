@@ -35,11 +35,14 @@ export class ChartRenderCoordinator {
     const indicatorKey = indicators
       .map((indicator, index) => `${index}:${indicator.id}:${indicator.visible === false ? 0 : 1}`)
       .join("|");
+    const ofp = config.tpoOrderFlowProfile;
     const nextKey = [
       config.chartType,
       config.tpoMode,
       config.tpoProfilePeriod,
       config.tpoBracketSize,
+      config.tpoPriceView ?? "chart-candles",
+      ofp ? `${ofp.enabled ? 1 : 0}:${ofp.metric}:${ofp.side}:${ofp.allowOhlcvEstimate ? 1 : 0}` : "0",
       config.clusterCellData,
       config.profileCellData,
       indicatorKey,

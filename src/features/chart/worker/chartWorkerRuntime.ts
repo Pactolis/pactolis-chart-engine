@@ -34,11 +34,16 @@ import {
 import { FootprintRenderer } from "../../../core/render/footprintRenderer.js";
 import { Overlay, type Crosshair } from "../../../core/render/overlay.js";
 import {
+  LEGACY_TPO_PRICE_VIEW,
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
+  resolveTpoOrderFlowProfileSettings,
+  resolveTpoPriceView,
   settings,
   type ChartViewConfig,
   type ImbalanceRatio,
+  type TpoOrderFlowProfileSettings,
+  type TpoPriceView,
 } from "../../../core/settings.js";
 import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.js";
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
@@ -145,6 +150,10 @@ export interface ChartWorkerDiagnostics {
   readonly requestedBackend: GpuBackendPreference;
   readonly activeBackend: GpuBackendKind | null;
   readonly chartType: BuiltInChartType;
+  readonly tpoProfilePeriod: ChartViewConfig["tpoProfilePeriod"];
+  readonly tpoBracketSize: ChartViewConfig["tpoBracketSize"];
+  readonly tpoPriceView: TpoPriceView;
+  readonly tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
   readonly scaleMode: "linear" | "log";
   readonly width: number;
   readonly height: number;
@@ -327,6 +336,10 @@ export class ChartWorkerPanelRuntime {
   private chartType: BuiltInChartType = "footprint";
   private cellData: ChartViewConfig["clusterCellData"] = settings.clusterCellData;
   private tpoMode: ChartViewConfig["tpoMode"] = settings.tpoMode;
+  private tpoProfilePeriod: ChartViewConfig["tpoProfilePeriod"] = settings.tpoProfilePeriod;
+  private tpoBracketSize: ChartViewConfig["tpoBracketSize"] = settings.tpoBracketSize;
+  private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
+  private tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings> = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
   private scaleMode: "linear" | "log" = "linear";
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
   private residentHeatmapEnabled: boolean = readGpuSettings().residentHeatmap;
@@ -617,6 +630,10 @@ export class ChartWorkerPanelRuntime {
       requestedBackend: this.requestedBackend,
       activeBackend: this.gpuSurface?.kind ?? null,
       chartType: this.chartType,
+      tpoProfilePeriod: this.tpoProfilePeriod,
+      tpoBracketSize: this.tpoBracketSize,
+      tpoPriceView: this.tpoPriceView,
+      tpoOrderFlowProfile: { ...this.tpoOrderFlowProfile },
       scaleMode: this.scaleMode,
       width: this.width,
       height: this.height,
@@ -672,8 +689,10 @@ export class ChartWorkerPanelRuntime {
     return {
       chartType: this.chartType,
       tpoMode: this.tpoMode,
-      tpoProfilePeriod: settings.tpoProfilePeriod,
-      tpoBracketSize: settings.tpoBracketSize,
+      tpoProfilePeriod: this.tpoProfilePeriod,
+      tpoBracketSize: this.tpoBracketSize,
+      tpoPriceView: this.tpoPriceView,
+      tpoOrderFlowProfile: this.tpoOrderFlowProfile,
       clusterCellData: this.cellData,
       profileCellData: this.cellData,
       candles: this.candlesVisible,
@@ -876,6 +895,21 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.tpoMode !== undefined) {
       this.tpoMode = patch.tpoMode;
+    }
+    if (patch.tpoProfilePeriod !== undefined) {
+      this.tpoProfilePeriod = patch.tpoProfilePeriod;
+    }
+    if (patch.tpoBracketSize !== undefined) {
+      this.tpoBracketSize = patch.tpoBracketSize;
+    }
+    if (patch.tpoPriceView !== undefined) {
+      this.tpoPriceView = resolveTpoPriceView(patch.tpoPriceView, LEGACY_TPO_PRICE_VIEW);
+    }
+    if (patch.tpoOrderFlowProfile !== undefined) {
+      this.tpoOrderFlowProfile = resolveTpoOrderFlowProfileSettings({
+        ...this.tpoOrderFlowProfile,
+        ...patch.tpoOrderFlowProfile,
+      });
     }
     if (patch.scaleMode !== undefined) {
       this.scaleMode = patch.scaleMode;

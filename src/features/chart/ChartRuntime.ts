@@ -47,13 +47,18 @@ import type { IndicatorInstance, IndicatorPaneScaleMode } from "../indicators/ty
 import { footprintVisiblePriceRange } from "../../core/model/footprintAutoscale.js";
 import { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
 import {
+  LEGACY_TPO_PRICE_VIEW,
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
+  resolveTpoOrderFlowProfileSettings,
+  resolveTpoPriceView,
   settings,
   type ChartViewConfig,
   type FootprintCellData,
-  type TpoProfilePeriod,
   type TpoBracketSize,
+  type TpoOrderFlowProfileSettings,
+  type TpoPriceView,
+  type TpoProfilePeriod,
 } from "../../core/settings.js";
 import { TimeScaleModel } from "../../core/model/timeScale.js";
 import type { ChartCaptureReadiness } from "./captureReadiness.js";
@@ -185,6 +190,10 @@ export interface ChartRuntime {
   setTpoMode(mode: TpoMode): void;
   setTpoProfilePeriod(period: TpoProfilePeriod): void;
   setTpoBracketSize(size: TpoBracketSize): void;
+  setTpoPriceView(view: TpoPriceView): void;
+  getTpoPriceView(): TpoPriceView;
+  setTpoOrderFlowProfile(profile: Partial<TpoOrderFlowProfileSettings>): void;
+  getTpoOrderFlowProfile(): Required<TpoOrderFlowProfileSettings>;
   mergeTpoProfileLeft(sessionStart: number): boolean;
   undoTpoProfileMerges(sessionStarts: readonly number[]): boolean;
   listIndicators(): IndicatorInstance[];
@@ -1328,6 +1337,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       tpoMode: s.tpoMode ?? settings.tpoMode,
       tpoProfilePeriod: s.tpoProfilePeriod ?? settings.tpoProfilePeriod,
       tpoBracketSize: s.tpoBracketSize ?? settings.tpoBracketSize,
+      tpoPriceView: resolveTpoPriceView(s.tpoPriceView ?? settings.tpoPriceView, LEGACY_TPO_PRICE_VIEW),
+      tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(s.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile),
       clusterCellData: s.clusterCellData ?? settings.clusterCellData,
       profileCellData: s.profileCellData ?? settings.profileCellData,
       candles: s.candles ?? settings.candles,
@@ -1392,6 +1403,29 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
   setTpoBracketSize(size: TpoBracketSize): void {
     if ((this.state.tpoBracketSize ?? settings.tpoBracketSize) !== size) this.applyViewState({ tpoBracketSize: size });
+  }
+  getTpoPriceView(): TpoPriceView {
+    return resolveTpoPriceView(this.state.tpoPriceView ?? settings.tpoPriceView, LEGACY_TPO_PRICE_VIEW);
+  }
+  setTpoPriceView(view: TpoPriceView): void {
+    const next = resolveTpoPriceView(view, LEGACY_TPO_PRICE_VIEW);
+    if (this.getTpoPriceView() !== next) this.applyViewState({ tpoPriceView: next });
+  }
+  getTpoOrderFlowProfile(): Required<TpoOrderFlowProfileSettings> {
+    return resolveTpoOrderFlowProfileSettings(this.state.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile);
+  }
+  setTpoOrderFlowProfile(profile: Partial<TpoOrderFlowProfileSettings>): void {
+    const current = this.getTpoOrderFlowProfile();
+    const next = resolveTpoOrderFlowProfileSettings({ ...current, ...profile });
+    if (
+      current.enabled === next.enabled
+      && current.metric === next.metric
+      && current.side === next.side
+      && current.allowOhlcvEstimate === next.allowOhlcvEstimate
+    ) {
+      return;
+    }
+    this.applyViewState({ tpoOrderFlowProfile: next });
   }
   mergeTpoProfileLeft(sessionStart: number): boolean {
     if (this.disposed || !Number.isFinite(sessionStart)) return false;
