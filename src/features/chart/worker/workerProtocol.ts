@@ -6,6 +6,7 @@
  */
 
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
+import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
 import type {
   ImbalanceRatio,
   TpoBracketSize,
@@ -107,6 +108,17 @@ export interface WorkerChartStatePatch {
   stackedImbalance?: boolean;
   imbalanceRatio?: ImbalanceRatio;
   imbalanceMinShare?: number;
+  partialTailRedrawEnabled?: boolean;
+  interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
+}
+
+export interface WorkerChartInit {
+  surfaces: ReadonlyArray<WorkerSurfaceDescriptor>;
+  viewport: { width: number; height: number; dpr: number };
+  backendPreference?: "auto" | "webgpu" | "webgl2" | "canvas2d";
+  offscreenCanvases?: Partial<Record<WorkerSurfaceRole, OffscreenCanvas>>;
+  partialTailRedrawEnabled?: boolean;
+  interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
 }
 
 export interface WorkerSurfaceDescriptor {
@@ -331,12 +343,7 @@ export type MainWorkerMessage =
   | WorkerEnvelopeBase<
       "main",
       "main:init",
-      {
-        surfaces: ReadonlyArray<WorkerSurfaceDescriptor>;
-        viewport: { width: number; height: number; dpr: number };
-        backendPreference?: "auto" | "webgpu" | "webgl2" | "canvas2d";
-        offscreenCanvases?: Partial<Record<WorkerSurfaceRole, OffscreenCanvas>>;
-      }
+      WorkerChartInit
     >
   | WorkerEnvelopeBase<
       "main",

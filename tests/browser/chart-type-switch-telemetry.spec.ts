@@ -158,6 +158,10 @@ async function installBrowserProbe(page: Page, intervalMs: number, frozenNow: nu
 async function runBackendChartTypeSuite(page: Page, backend: "webgl2" | "canvas2d") {
   const fullBars = buildBars(120);
   const candleOnlyBars = fullBars.map((bar) => ({ ...bar, cells: [] }));
+  const liveStart = FROZEN_NOW + INTERVAL_MS;
+  const lastClose = fullBars[fullBars.length - 1].c;
+  const liveBar = { t: liveStart, o: lastClose, h: lastClose, l: lastClose, c: lastClose, v: 0, d: 0, n: 0, cells: [] };
+  await page.clock.setFixedTime(new Date(liveStart + INTERVAL_MS / 2));
   let holdPhase2Footprint = false;
   const releasePhase2Queue: Array<() => void> = [];
   let currentTag = "init";
@@ -183,7 +187,8 @@ async function runBackendChartTypeSuite(page: Page, backend: "webgl2" | "canvas2
       });
     }
 
-    const bars = includeFootprint ? fullBars : candleOnlyBars;
+    const liveSeed = !includeFootprint && q.get("rebuild") === "1" && from === liveStart;
+    const bars = liveSeed ? [liveBar] : includeFootprint ? fullBars : candleOnlyBars;
     const meta = {
       schemaVersion: 2,
       generatedAt: FROZEN_NOW,
@@ -508,7 +513,8 @@ async function runBackendChartTypeSuite(page: Page, backend: "webgl2" | "canvas2
   await openHarness(page, `?chart=${encodeURIComponent(MARKET)}&timeframe=${TIMEFRAME}&type=candlestick&priceStep=10&gpu=${backend}`);
   const hook = page.locator('[data-testid="chart-hook"]');
   await expect(hook).toHaveAttribute("data-history-loading", "false");
-  await expect(hook).toHaveAttribute("data-series-len", String(fullBars.length));
+  // Complete the normal startup OHLC seed before measuring the type switches.
+  await expect(hook).toHaveAttribute("data-series-len", String(fullBars.length + 1));
 
   await installBrowserProbe(page, INTERVAL_MS, FROZEN_NOW);
   await page.evaluate(async ({ frozenNow, intervalMs }) => {

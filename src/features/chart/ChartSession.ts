@@ -360,6 +360,10 @@ export class ChartSession {
     }
   }
 
+  hasInteractionQualityController(): boolean {
+    return this.interactionQualityController !== null;
+  }
+
   /** Report pan/zoom motion to the optional interaction quality controller. */
   notifyInteractionMotion(sample?: InteractionQualityMotionSample): InteractionQualitySnapshot | null {
     if (!this.interactionQualityController) return null;
@@ -559,10 +563,10 @@ export class ChartSession {
   }
 
   setRenderPriority(priority: ChartRenderPriority): void {
-    if (this.renderPriority === priority) return;
     this.renderPriority = priority;
-    if (this.scheduledOnWindow !== null) {
-      getGlobalRenderScheduler(this.scheduledOnWindow)?.setPriority(this, priority);
+    const win = this.scheduledOnWindow ?? (this.isUsingGlobalScheduler() ? this.ownerDocument.defaultView : null);
+    if (win !== null) {
+      getGlobalRenderScheduler(win)?.setPriority(this, priority);
     }
   }
 
