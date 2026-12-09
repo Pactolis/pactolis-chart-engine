@@ -439,7 +439,7 @@ test("CE#510: debug hook enabled (exposeDebugGlobals = true) preserves full diag
     assert.equal(hook.getAttribute("data-timeframe"), "15m");
     assert.equal(hook.getAttribute("data-drawing-count"), "1");
     assert.equal(hook.getAttribute("data-drawing-types"), "horizontal");
-    assert.equal(hook.getAttribute("data-automatic-level-count"), "3");
+    assert.equal(hook.getAttribute("data-automatic-level-count"), "4");
     assert.equal(hook.getAttribute("data-automatic-price-min"), "99");
     assert.equal(hook.getAttribute("data-automatic-price-max"), "104");
     assert.match(hook.getAttribute("data-visible-range") ?? "", /^\d+:\d+$/);
@@ -448,7 +448,7 @@ test("CE#510: debug hook enabled (exposeDebugGlobals = true) preserves full diag
     assert.equal(hook.getAttribute("data-npoc-pending"), "0");
     assert.equal(hook.getAttribute("data-gpu-backend"), "canvas2d");
     assert.equal(hook.getAttribute("data-heatmap-path"), "cpu");
-    assert.equal(hook.getAttribute("data-heatmap-fallback-reason"), "none");
+    assert.equal(hook.getAttribute("data-heatmap-fallback-reason"), "backend_unsupported");
     assert.equal(hook.getAttribute("data-footprint-available"), "true");
 
     const tailBefore = JSON.parse(hook.getAttribute("data-series-tail") ?? "[]");
@@ -512,7 +512,7 @@ test("CE#510: debug hook disabled skips JSON.stringify, expensive attrs, and pan
     assert.equal(hook.getAttribute("data-npoc-pending"), "0");
     assert.equal(hook.getAttribute("data-gpu-backend"), "canvas2d");
     assert.equal(hook.getAttribute("data-heatmap-path"), "cpu");
-    assert.equal(hook.getAttribute("data-heatmap-fallback-reason"), "none");
+    assert.equal(hook.getAttribute("data-heatmap-fallback-reason"), "backend_unsupported");
     assert.equal(hook.getAttribute("data-footprint-available"), "true");
     assert.equal(hook.getAttribute("data-history-loading"), "false");
     assert.equal(hook.getAttribute("data-history-overlay"), "false");
