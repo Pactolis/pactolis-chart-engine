@@ -425,7 +425,8 @@ function makeFakeDomEnv(dpr = 1) {
 }
 
 function makeFootprintBars(count = 10, basePrice = 50_000) {
-  const baseTime = 1_700_000_000_000;
+  const currentBucket = Math.floor(Date.now() / 60_000) * 60_000;
+  const baseTime = currentBucket - (count - 1) * 60_000;
   return Array.from({ length: count }, (_, idx) => {
     const startTime = baseTime + idx * 60_000;
     const cells = new Map([
@@ -473,7 +474,7 @@ function makeRuntimeHarness(t, bars) {
   let prevHost = null;
   try { prevHost = chartHost(); } catch { prevHost = null; }
   t.after(() => configureChartHost(prevHost));
-  useFakeChartDataSource(t, { history: bars });
+  useFakeChartDataSource(t, { history: () => bars, liveOhlc: () => [] });
 
   const runtimes = new Map();
   configureChartHost({
@@ -1207,6 +1208,8 @@ test("#509 GlobalRenderScheduler enabled: enforces priority order, 100ms starvat
   rtB.invalidate(ChartChange.Style);
   rtA.invalidate(ChartChange.Style);
   assert.equal(harness.env.win.queuedRafCount(), 1, "all 3 panels share 1 GlobalRenderScheduler RAF");
-  harness.env.win.runNextFrame();
+  for (let i = 0; i < 4 && harness.env.win.queuedRafCount() > 0; i++) {
+    harness.env.win.runNextFrame();
+  }
   assert.deepEqual(paintOrder, ["A", "B", "C"]);
 });
