@@ -7,7 +7,13 @@
 
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
 import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
-import type { ImbalanceRatio } from "../../../core/settings.js";
+import type {
+  ImbalanceRatio,
+  TpoBracketSize,
+  TpoOrderFlowProfileSettings,
+  TpoPriceView,
+  TpoProfilePeriod,
+} from "../../../core/settings.js";
 import type { IndicatorInstance } from "../../indicators/types.js";
 
 export type WorkerPortChannel = "ingress" | "history" | "main";
@@ -81,6 +87,10 @@ export interface WorkerChartStatePatch {
     | "avgTradeSize"
     | "avgTradeSizeBidask";
   tpoMode?: "blocks" | "letters";
+  tpoProfilePeriod?: TpoProfilePeriod;
+  tpoBracketSize?: TpoBracketSize;
+  tpoPriceView?: TpoPriceView;
+  tpoOrderFlowProfile?: Partial<TpoOrderFlowProfileSettings>;
   scaleMode?: "linear" | "log";
   orderbookHeatmapMode?: "off" | "single" | "aggregated" | "custom";
   orderbookHeatmapSettings?: Partial<OrderbookHeatmapSettings>;

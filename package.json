@@ -83,6 +83,14 @@
       "types": "./dist/core/analysis/topTradingDays.d.ts",
       "default": "./dist/core/analysis/topTradingDays.js"
     },
+    "./core/analysis/tpoOrderFlowProfile": {
+      "types": "./dist/core/analysis/tpoOrderFlowProfile.d.ts",
+      "default": "./dist/core/analysis/tpoOrderFlowProfile.js"
+    },
+    "./core/analysis/tpoProfile": {
+      "types": "./dist/core/analysis/tpoProfile.d.ts",
+      "default": "./dist/core/analysis/tpoProfile.js"
+    },
     "./core/analysis/volumeProfile": {
       "types": "./dist/core/analysis/volumeProfile.d.ts",
       "default": "./dist/core/analysis/volumeProfile.js"

@@ -1,6 +1,15 @@
 // English text for the message keys the chart engine displays, so browser tests read
 // the same labels an application would show. Keys missing here render as the key.
 export const messages: Readonly<Record<string, string>> = {
+  "analysis.tpo.effectiveBracket": "{requested} -> {effective}",
+  "analysis.tpo.partial": "Partial",
+  "analysis.tpo.profile.estimated": "Estimated",
+  "analysis.tpo.profile.missingFootprint": "Missing footprint",
+  "analysis.tpo.profile.metric.averageTradeSize": "Avg Size",
+  "analysis.tpo.profile.metric.delta": "Delta",
+  "analysis.tpo.profile.metric.tradeCount": "Trade Count",
+  "analysis.tpo.profile.metric.volume": "Volume",
+  "analysis.tpo.profile.unavailable": "No footprint",
   "command.drawingBringForward": "Bring selected drawing forward",
   "command.drawingCopy": "Copy selected drawing",
   "command.drawingDelete": "Delete selected drawing",

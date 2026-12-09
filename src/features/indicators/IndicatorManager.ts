@@ -1,4 +1,5 @@
 import type { View } from "../../core/engine/view.js";
+import type { Canvas2dContext } from "../../core/gpu/canvasTarget.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import { ChartChange } from "../../core/render/scene/chartScene.js";
 import type { AnalysisIndicatorSnapshot } from "../../core/analysisSnapshot.js";
@@ -15,6 +16,7 @@ import {
   type IndicatorPrepareRunner,
 } from "./prepareScheduler.js";
 import { purgeIndicatorBuiltinState, runIndicatorCleanup } from "./builtins/stateRegistry.js";
+import { drawMultiSeries, drawMultiSeriesInteraction } from "./builtins/taShared.js";
 import { indicatorPaneScaleMode } from "./scale/indicatorScale.js";
 import { buildIndicatorAnalysisSnapshot } from "./analysisSnapshot.js";
 import {
@@ -47,6 +49,7 @@ const HEADER_H = 24;
 const COLLAPSED_PANE_H = 28;
 const MIN_PANE_H = 60;
 const MIN_MAIN_CHART_H = 80;
+const LEGACY_CROSSHAIR_PANE_TYPES = new Set<string>();
 
 interface IndicatorManagerOptions {
   ownerDocument?: Document;
@@ -369,6 +372,14 @@ export class IndicatorManager {
   private cachedPaneRenderTimeframe = "";
   private cachedPaneRenders: IndicatorPaneRender[] = [];
 
+  private cachedInteractionPaneRevision = -1;
+  private cachedInteractionPaneMaximized: "chart" | string | null = null;
+  private cachedInteractionPaneSubPanesH = -1;
+  private cachedInteractionPaneTimeframe = "";
+  private cachedInteractionPaneBaseRef: readonly IndicatorPaneRender[] | null = null;
+  private cachedInteractionPaneRenders: IndicatorPaneRender[] = [];
+  private cachedRequiresInteractionRedraw = false;
+
   private cachedPriceOverlayRevision = -1;
   private cachedPriceOverlayTimeframe = "";
   private cachedPriceOverlayRenders: IndicatorPaneRender[] = [];
@@ -409,6 +420,7 @@ export class IndicatorManager {
     this.dismissSettingsSession("dispose");
     this.unsubscribeHeaderLocale();
     this.preparedDataCache.clear();
+    this.clearInteractionCache();
     for (const instance of this.instances) purgeIndicatorBuiltinState(instance.id);
     this.headers.panes = [];
     this.headers.lastRemovedTitle = "";
@@ -448,6 +460,7 @@ export class IndicatorManager {
       if (!instance.visible) runIndicatorCleanup(instance.id);
     }
     this.renderRevision++;
+    this.clearInteractionCache();
     this.renderHeaders();
     if (this.latestView) this.layout(this.latestView);
     this.onLayoutChange();
@@ -495,6 +508,7 @@ export class IndicatorManager {
     this.lastPreparedByInstance.clear();
     for (const instance of this.instances) runIndicatorCleanup(instance.id);
     this.renderRevision++;
+    this.clearInteractionCache();
     this.renderHeaders();
     this.onInvalidate(ChartChange.Style);
   }
@@ -685,6 +699,114 @@ export class IndicatorManager {
     this.cachedPaneRenderTimeframe = timeframe;
     this.cachedPaneRenders = result;
     return result;
+  }
+
+  clearInteractionCache(): void {
+    this.cachedInteractionPaneRevision = -1;
+    this.cachedInteractionPaneMaximized = null;
+    this.cachedInteractionPaneSubPanesH = -1;
+    this.cachedInteractionPaneTimeframe = "";
+    this.cachedInteractionPaneBaseRef = null;
+    this.cachedInteractionPaneRenders = [];
+    this.cachedRequiresInteractionRedraw = false;
+  }
+
+  /** Shared DOM-free interaction wrapper for both main-thread and worker sub-pane renderers. */
+  getPaneRendersWithInteraction(): IndicatorPaneRender[] {
+    const basePanes = this.getPaneRenders();
+    const subPanesH = this.latestView?.subPanesH ?? 0;
+    const timeframe = this.getChartContext?.()?.timeframe ?? "";
+
+    if (
+      this.cachedInteractionPaneBaseRef === basePanes
+      && this.cachedInteractionPaneRevision === this.renderRevision
+      && this.cachedInteractionPaneMaximized === this.maximizedPane
+      && this.cachedInteractionPaneSubPanesH === subPanesH
+      && this.cachedInteractionPaneTimeframe === timeframe
+    ) {
+      return this.cachedInteractionPaneRenders;
+    }
+
+    const instances = new Map(this.instances.map((instance) => [instance.id, instance]));
+    const result: IndicatorPaneRender[] = basePanes.map((pane) => {
+      const instance = instances.get(pane.id);
+      const definition = instance ? getIndicatorDefinition(instance.type) : undefined;
+      const drawInteraction = definition?.drawInteraction
+        ?? (definition?.drawSubPane === drawMultiSeries ? drawMultiSeriesInteraction : undefined);
+      const requiresInteractionRedraw = Boolean(
+        instance
+        && LEGACY_CROSSHAIR_PANE_TYPES.has(instance.type)
+        && !definition?.drawInteraction,
+      );
+      if (!instance || !drawInteraction || !definition?.prepareData || definition.inputSource === "view") {
+        return requiresInteractionRedraw ? { ...pane, requiresInteractionRedraw: true } : pane;
+      }
+      const resolvedSettings = effectiveSettings(
+        definition,
+        { ...definition.defaultSettings(), ...instance.settings },
+      );
+      return {
+        ...pane,
+        drawInteraction: (
+          ctx: CanvasRenderingContext2D,
+          view: View,
+          series: FootprintSeries,
+          rect: IndicatorPaneRect,
+          range: [number, number],
+          crosshair: IndicatorCrosshair,
+        ) => {
+          if (definition.inputSource === "view") return;
+          const drawContext: IndicatorDrawContext<IndicatorSettings> = {
+            ctx,
+            view,
+            series,
+            rect,
+            range,
+            instance: instance as IndicatorInstance<IndicatorSettings>,
+            settings: resolvedSettings,
+            chart: this.getChartContext?.(),
+            crosshair,
+            requestRefresh: () => this.onInvalidate(),
+            queuePriceLabel: this.queuePriceLabel,
+          };
+          const prepared = this.getOrPrepareInteractionData(instance, definition, drawContext)
+            ?? { status: "no-data", points: [] };
+          drawInteraction(drawContext, prepared);
+        },
+      };
+    });
+
+    this.cachedInteractionPaneBaseRef = basePanes;
+    this.cachedInteractionPaneRevision = this.renderRevision;
+    this.cachedInteractionPaneMaximized = this.maximizedPane;
+    this.cachedInteractionPaneSubPanesH = subPanesH;
+    this.cachedInteractionPaneTimeframe = timeframe;
+    this.cachedInteractionPaneRenders = result;
+    this.cachedRequiresInteractionRedraw = result.some((pane) => !pane.collapsed && pane.requiresInteractionRedraw === true);
+    return result;
+  }
+
+  /** Renders active sub-pane indicator interaction overlays onto the given 2D interaction context. */
+  renderPaneInteractions(
+    ctx: Canvas2dContext,
+    view: View,
+    series: FootprintSeries,
+    range: [number, number],
+    crosshair: IndicatorCrosshair,
+  ): void {
+    let top = view.area.top + view.area.height;
+    for (const pane of this.getPaneRendersWithInteraction()) {
+      const rect = { top, height: pane.height };
+      if (!pane.collapsed) {
+        pane.drawInteraction?.(ctx as CanvasRenderingContext2D, view, series, rect, range, crosshair);
+      }
+      top += pane.height;
+    }
+  }
+
+  requiresAnnotationInteractionRedraw(): boolean {
+    this.getPaneRendersWithInteraction();
+    return this.cachedRequiresInteractionRedraw;
   }
 
   getPriceOverlayRenders(): IndicatorPaneRender[] {

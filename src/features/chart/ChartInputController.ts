@@ -177,6 +177,8 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   const touches = new TouchPointers();
   const canCacheRect = typeof ResizeObserver === "function";
   let cachedRect: DOMRect | null = null;
+  let rectFrameResetId: number | null = null;
+  let rectFrameResetToken = 0;
   const hasActiveGesture = (): boolean =>
     gestures.pan !== null
     || gestures.indicatorScale !== null
@@ -184,8 +186,33 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     || gestures.pinch !== null
     || gestures.inspect !== null
     || gestures.menuPress !== null;
+  const cancelRectFrameReset = (): void => {
+    rectFrameResetToken += 1;
+    if (rectFrameResetId === null) return;
+    ownerWindow?.cancelAnimationFrame?.(rectFrameResetId);
+    rectFrameResetId = null;
+  };
   const invalidateRect = (): void => {
     cachedRect = null;
+    cancelRectFrameReset();
+  };
+  const canFrameCacheRect = (): boolean =>
+    canCacheRect && typeof ownerWindow?.requestAnimationFrame === "function";
+  const scheduleRectFrameReset = (): void => {
+    if (rectFrameResetId !== null || !ownerWindow || typeof ownerWindow.requestAnimationFrame !== "function") {
+      return;
+    }
+    const token = ++rectFrameResetToken;
+    let firedSynchronously = false;
+    const frameId = ownerWindow.requestAnimationFrame(() => {
+      firedSynchronously = true;
+      if (token !== rectFrameResetToken) return;
+      rectFrameResetId = null;
+      if (!hasActiveGesture()) cachedRect = null;
+    });
+    if (!firedSynchronously && token === rectFrameResetToken) {
+      rectFrameResetId = frameId;
+    }
   };
   const rectObserver = canCacheRect ? new ResizeObserver(invalidateRect) : null;
   rectObserver?.observe(canvas);
@@ -195,15 +222,30 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   }
   const getCanvasRect = (refresh = false): DOMRect => {
     if (!canCacheRect) return canvas.getBoundingClientRect();
-    if (!refresh && hasActiveGesture() && cachedRect && cachedRect.width > 0) {
-      return cachedRect;
+    if (refresh) invalidateRect();
+    if (hasActiveGesture()) {
+      if (!refresh && cachedRect && cachedRect.width > 0) {
+        return cachedRect;
+      }
+      const rect = canvas.getBoundingClientRect();
+      cachedRect = rect.width > 0 ? rect : null;
+      return rect;
+    }
+    if (canFrameCacheRect()) {
+      if (!refresh && cachedRect && cachedRect.width > 0 && rectFrameResetId !== null) {
+        return cachedRect;
+      }
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width > 0) {
+        cachedRect = rect;
+        scheduleRectFrameReset();
+      } else {
+        cachedRect = null;
+      }
+      return rect;
     }
     const rect = canvas.getBoundingClientRect();
-    if (refresh || hasActiveGesture()) {
-      cachedRect = rect.width > 0 ? rect : null;
-    } else {
-      cachedRect = null;
-    }
+    cachedRect = refresh && rect.width > 0 ? rect : null;
     return rect;
   };
   let lastCursor = canvas.style.cursor;
@@ -980,9 +1022,11 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       else activeDrawings.pointerUp();
       gestures.releasePointer(pointerId);
     }
+    const hadActiveGesture = hasActiveGesture();
     if (activeDrawings.hasDraft()) activeDrawings.cancelDraft();
     gestures.drawingActive = false;
     endActiveGesture();
+    if (hadActiveGesture && !hasActiveGesture()) invalidateRect();
     const rect = getCanvasRect();
     openContextMenu(e.clientX - rect.left, e.clientY - rect.top, e.clientX, e.clientY);
   };
@@ -1261,6 +1305,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   };
 
   canvas.addEventListener("wheel", onWheel, { passive: false });
+  canvas.addEventListener("pointerenter", invalidateRect);
   canvas.addEventListener("pointermove", onPointerMoveMain);
   canvas.addEventListener("pointerleave", onPointerLeave);
   canvas.addEventListener("pointerdown", onPointerDown);
@@ -1299,6 +1344,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     endActiveGesture();
     finishIndicatorScaleGesture();
     canvas.removeEventListener("wheel", onWheel);
+    canvas.removeEventListener("pointerenter", invalidateRect);
     canvas.removeEventListener("pointermove", onPointerMoveMain);
     canvas.removeEventListener("pointerleave", onPointerLeave);
     canvas.removeEventListener("pointerdown", onPointerDown);
@@ -1320,7 +1366,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       ownerWindow?.removeEventListener("resize", invalidateRect);
       ownerWindow?.removeEventListener("scroll", invalidateRect, { capture: true });
     }
-    cachedRect = null;
+    invalidateRect();
     gestures.reset();
   };
 }
