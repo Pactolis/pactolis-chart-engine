@@ -194,7 +194,7 @@ function makePixelCanvas(width = 640, height = 360, ownerDocument = null) {
     fillText(text, x, y) {
       const s = String(text);
       calls.push({ op: "fillText", text: s, x, y });
-      ownerDocument?.recordedTexts?.push({ canvas: ctx.canvas, text: s, x, y });
+      ownerDocument?.recordedTexts?.push({ canvas: ctx.canvas, text: s, font: this.font, x, y });
       const rgba = hashColor(`${this.fillStyle}:${s}`);
       paintRect(x, y - 4, Math.max(2, s.length * 4), 8, rgba);
     },
@@ -476,12 +476,16 @@ function makeRuntimeHarness(t, bars) {
   let prevHost = null;
   try { prevHost = chartHost(); } catch { prevHost = null; }
   const disposables = [];
-  t.after(() => {
+  let cleanedUp = false;
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
     for (let i = disposables.length - 1; i >= 0; i--) {
       disposables[i].dispose();
     }
     configureChartHost(prevHost);
-  });
+  };
+  t.after(cleanup);
   useFakeChartDataSource(t, { history: () => bars, liveOhlc: () => [] });
 
   const runtimes = new Map();
@@ -545,6 +549,7 @@ function makeRuntimeHarness(t, bars) {
     env,
     runtimes,
     makeServices,
+    cleanup,
     track(disposable) {
       disposables.push(disposable);
       return disposable;
@@ -703,6 +708,11 @@ function makeWorkerRuntimeEnv({
         .slice(sinceIdx)
         .filter((e) => e.canvas !== canvases[0]?.canvas && e.canvas !== canvases[2]?.canvas)
         .length,
+    countFootprintCellTexts: (sinceIdx = 0) =>
+      docLike.recordedTexts
+        .slice(sinceIdx)
+        .filter((e) => e.canvas !== canvases[0]?.canvas && e.canvas !== canvases[2]?.canvas && String(e.font).includes("Menlo"))
+        .length,
     getTextCursor: () => docLike.recordedTexts.length,
     getAnnotationCtx: () => canvases[1]?.ctx,
     loadHistory,
@@ -837,7 +847,7 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   workerEnv.sendTick(50_005, 3, bars[bars.length - 1].startTime + 2000, "buy");
   workerEnv.runtime.renderNow();
   const wTailCalls = wCtx.calls.slice(wBaselineLen);
-  assert.deepEqual(wTailCalls.find((c) => c.op === "clearRect"), { op: "clearRect", x: 0, y: 0, w: 640, h: 360 });
+  assert.deepEqual(wTailCalls.find((c) => c.op === "clearRect"), { op: "clearRect", x: 0, y: 0, w: workerEnv.width, h: workerEnv.height });
   workerEnv.bridge.sendInput({ type: "pointermove", x: 200, y: 150, timestamp: 950 });
   workerEnv.runtime.renderNow();
   const wStyleStart = wCtx.calls.length;
@@ -873,56 +883,61 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
   const runMainScenario = async (partialEnabled) => {
     const bars = makeFootprintBars(12, 50_000);
     const harness = makeRuntimeHarness(t, bars);
-    const panelRoot = harness.env.makeContainer();
-    const surface = {
-      status: "loading",
-      historyOverlay: false,
-      historyBackground: false,
-      indicatorHeaders: createIndicatorPaneHeadersModel(),
-    };
-    const handle = harness.track(mountChartRuntime(
-      panelRoot,
-      {
-        type: "chart",
-        market: MARKET,
-        timeframe: "1m",
-        scaleMode: "linear",
-        chartType: "footprint",
-        candles: true,
-      },
-      harness.makeServices(),
-      `panel-partial-${partialEnabled}`,
-      surface,
-      undefined,
-      { partialTailRedrawEnabled: partialEnabled },
-    ));
-    await waitUntilReady(surface);
+    try {
+      const panelRoot = harness.env.makeContainer();
+      const surface = {
+        status: "loading",
+        historyOverlay: false,
+        historyBackground: false,
+        indicatorHeaders: createIndicatorPaneHeadersModel(),
+      };
+      const handle = harness.track(mountChartRuntime(
+        panelRoot,
+        {
+          type: "chart",
+          market: MARKET,
+          timeframe: "1m",
+          scaleMode: "linear",
+          chartType: "footprint",
+          candles: true,
+        },
+        harness.makeServices(),
+        `panel-partial-${partialEnabled}`,
+        surface,
+        undefined,
+        { partialTailRedrawEnabled: partialEnabled },
+      ));
+      void handle;
+      await waitUntilReady(surface);
 
-    const runtime = harness.runtimes.get(`panel-partial-${partialEnabled}`);
-    assert.equal(runtime.isPartialTailRedrawEnabled(), partialEnabled);
-    await waitForMountedHistory(surface, panelRoot, runtime, harness.env.win);
-    const interactionCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "interaction");
-    interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 100, clientY: 100 });
-    harness.env.win.flushAllRafs();
-    runtime.invalidate(ChartChange.All);
-    harness.env.win.flushAllRafs();
+      const runtime = harness.runtimes.get(`panel-partial-${partialEnabled}`);
+      assert.equal(runtime.isPartialTailRedrawEnabled(), partialEnabled);
+      await waitForMountedHistory(surface, panelRoot, runtime, harness.env.win);
+      const interactionCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "interaction");
+      interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 100, clientY: 100 });
+      harness.env.win.flushAllRafs();
+      runtime.invalidate(ChartChange.All);
+      harness.env.win.flushAllRafs();
 
-    const annotationCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "annotation");
-    const ctx = annotationCanvas.recordedCtx;
-    const beforeCalls = ctx.calls.length;
-    const beforeHit = snapshotPerformanceTelemetry().counters["chart.annotation.partial.hit"] ?? 0;
+      const annotationCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "annotation");
+      const ctx = annotationCanvas.recordedCtx;
+      const beforeCalls = ctx.calls.length;
+      const beforeHit = snapshotPerformanceTelemetry().counters["chart.annotation.partial.hit"] ?? 0;
 
-    const lastBarTime = bars[bars.length - 1].startTime;
-    harness.emitTrade({ time: lastBarTime + 1000, price: 50_005, qty: 4, isBuyerMaker: false, id: "t-tail-1" });
-    harness.env.win.flushAllRafs();
+      const lastBarTime = bars[bars.length - 1].startTime;
+      harness.emitTrade({ time: lastBarTime + 1000, price: 50_005, qty: 4, isBuyerMaker: false, id: "t-tail-1" });
+      harness.env.win.flushAllRafs();
 
-    const afterHit = snapshotPerformanceTelemetry().counters["chart.annotation.partial.hit"] ?? 0;
-    return {
-      view: runtime.view,
-      calls: ctx.calls.slice(beforeCalls),
-      pixels: new Uint8ClampedArray(ctx.pixels),
-      hitDelta: afterHit - beforeHit,
-    };
+      const afterHit = snapshotPerformanceTelemetry().counters["chart.annotation.partial.hit"] ?? 0;
+      return {
+        view: runtime.view,
+        calls: ctx.calls.slice(beforeCalls),
+        pixels: new Uint8ClampedArray(ctx.pixels),
+        hitDelta: afterHit - beforeHit,
+      };
+    } finally {
+      harness.cleanup();
+    }
   };
 
   const mainFull = await runMainScenario(false);
@@ -1071,10 +1086,10 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   const interactionCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "interaction");
   const ctx = annotationCanvas.recordedCtx;
 
-  const countMainAnnotationTexts = (sinceIdx) =>
+  const countMainFootprintTexts = (sinceIdx) =>
     harness.env.doc.recordedTexts
       .slice(sinceIdx)
-      .filter((e) => e.canvas.dataset?.chartSurface !== "interaction" && e.canvas.dataset?.chartSurface !== "gpu-scene")
+      .filter((e) => e.canvas.dataset?.chartSurface !== "interaction" && e.canvas.dataset?.chartSurface !== "gpu-scene" && String(e.font).includes("Menlo"))
       .length;
 
   interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
@@ -1082,8 +1097,8 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   const baseStart = harness.env.doc.recordedTexts.length;
   runtime.invalidate(ChartChange.Style);
   harness.env.win.flushAllRafs();
-  const baselineTextCount = countMainAnnotationTexts(baseStart);
-  assert.ok(baselineTextCount > 1, `expected footprint + axis fillText calls > 1, got ${baselineTextCount}`);
+  const baselineTextCount = countMainFootprintTexts(baseStart);
+  assert.ok(baselineTextCount > 0, `expected footprint cell fillText calls > 0, got ${baselineTextCount}`);
 
   // Sustained fast pointer pan triggers reduced quality through ChartInputController -> ChartSession -> Overlay
   interactionCanvas.dispatchEvent({ type: "pointerdown", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
@@ -1097,8 +1112,8 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
 
   const reducedStart = harness.env.doc.recordedTexts.length;
   harness.env.win.flushAllRafs();
-  const reducedTextCount = countMainAnnotationTexts(reducedStart);
-  assert.ok(reducedTextCount < baselineTextCount, `expected reduced text (${reducedTextCount}) < baseline (${baselineTextCount})`);
+  const reducedTextCount = countMainFootprintTexts(reducedStart);
+  assert.equal(reducedTextCount, 0, `expected reduced footprint cell text (0), got ${reducedTextCount}`);
 
   interactionCanvas.dispatchEvent({ type: "pointerup", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
   await new Promise((resolve) => setTimeout(resolve, settleDelayMs + 40));
@@ -1107,7 +1122,7 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   assert.equal(runtime.overlay.isAdaptiveReducedQualityActive(), false);
   const settledStart = harness.env.doc.recordedTexts.length;
   harness.env.win.flushAllRafs();
-  const settledTextCount = countMainAnnotationTexts(settledStart);
+  const settledTextCount = countMainFootprintTexts(settledStart);
   assert.equal(settledTextCount, baselineTextCount, "full footprint text quality must restore after settleDelayMs");
 
   // 2. Worker ChartWorkerPanelRuntime
@@ -1136,8 +1151,8 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   const wBaseStart = workerEnv.getTextCursor();
   workerEnv.bridge.sendStateUpdate({ chartType: "footprint" });
   workerEnv.runtime.renderNow();
-  const wBaselineTextCount = workerEnv.countAnnotationTexts(wBaseStart);
-  assert.ok(wBaselineTextCount > 1, `expected worker footprint + axis fillText calls > 1, got ${wBaselineTextCount}`);
+  const wBaselineTextCount = workerEnv.countFootprintCellTexts(wBaseStart);
+  assert.ok(wBaselineTextCount > 0, `expected worker footprint cell fillText calls > 0, got ${wBaselineTextCount}`);
 
   workerEnv.bridge.sendInput({ type: "pointerdown", x: 200, y: 150, button: 0, timestamp: 1000 });
   workerEnv.runtime.renderNow();
@@ -1150,8 +1165,8 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   const wReducedStart = workerEnv.getTextCursor();
   workerEnv.bridge.sendInput({ type: "pointermove", x: 240, y: 150, timestamp: 1080 });
   workerEnv.runtime.renderNow();
-  const wReducedTextCount = workerEnv.countAnnotationTexts(wReducedStart);
-  assert.ok(wReducedTextCount < wBaselineTextCount, `worker reduced text (${wReducedTextCount}) < baseline (${wBaselineTextCount})`);
+  const wReducedTextCount = workerEnv.countFootprintCellTexts(wReducedStart);
+  assert.equal(wReducedTextCount, 0, `worker reduced footprint cell text (0), got ${wReducedTextCount}`);
 
   workerEnv.bridge.sendInput({ type: "pointermove", x: 200, y: 150, timestamp: 1096 });
   workerEnv.runtime.renderNow();
@@ -1164,7 +1179,7 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   if (workerEnv.getTextCursor() === wSettledStart) {
     workerEnv.runtime.renderNow();
   }
-  const wSettledTextCount = workerEnv.countAnnotationTexts(wSettledStart);
+  const wSettledTextCount = workerEnv.countFootprintCellTexts(wSettledStart);
   assert.equal(wSettledTextCount, wBaselineTextCount, "worker full footprint text quality must restore after settleDelayMs");
 });
 
