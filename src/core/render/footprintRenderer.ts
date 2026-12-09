@@ -14,8 +14,10 @@ import type { FootprintBar, FootprintCell } from "../types.js";
 import {
   DEFAULT_IMBALANCE_MIN_SHARE,
   DEFAULT_IMBALANCE_RATIO,
+  LEGACY_TPO_PRICE_VIEW,
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
+  resolveTpoPriceView,
   settings,
   type ChartViewConfig,
   type FootprintCellData,
@@ -390,7 +392,9 @@ export class FootprintRenderer {
       return;
     }
 
-    if (activeLayers.has("candles")) {
+    const resolvedTpoPriceView = resolveTpoPriceView(cfg.tpoPriceView, LEGACY_TPO_PRICE_VIEW);
+    const suppressTpoPerBarCandles = chartType === "tpo" && resolvedTpoPriceView !== "chart-candles";
+    if (activeLayers.has("candles") && !suppressTpoPerBarCandles) {
       const candlesStartedAt = telemetryEnabled ? performance.now() : null;
       try {
         if (lod === "pixel-bucket") {

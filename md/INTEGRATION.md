@@ -14,7 +14,7 @@ mount'tan **önce** configure edilmelidir.
 | `configureOrderbookHeatmapSettingsSource` | [src/features/orderbook/heatmapSettingsSource.ts](../src/features/orderbook/heatmapSettingsSource.ts) | Orderbook heatmap kullanılıyorsa zorunlu |
 | `configureFootprintBootstrapMarkets` | [src/core/syncAllowlist.ts](../src/core/syncAllowlist.ts) | İsteğe bağlı; footprint varsayımı |
 | `configurePerformanceTelemetry` | [src/core/performanceTelemetry.ts](../src/core/performanceTelemetry.ts) | İsteğe bağlı opt-in telemetri: `{ enabled: boolean }` ile açılır, ölçümler in-memory tutulur ve `snapshotPerformanceTelemetry()` ile snapshot olarak okunur; callback/sink API'si yoktur |
-| `configureGpuSettingsSource` | [src/core/gpu/gpuSettings.ts](../src/core/gpu/gpuSettings.ts) | İsteğe bağlı; GPU arka uç tercihi (`auto`/`webgpu`/`webgl2`/`canvas2d`), `residentHeatmap` ve `asyncCapture` yönetimi |
+| `configureGpuSettingsSource` | [src/core/gpu/gpuSettings.ts](../src/core/gpu/gpuSettings.ts) | İsteğe bağlı; GPU arka uç tercihi (`auto`/`webgpu`/`webgl2`/`canvas2d`), `residentHeatmap`, `asyncCapture`, `nativeWebGpu`, `nativeWebGpuText`, `webgpuRollout` ve `webgpuKillSwitch` yönetimi |
 
 `ChartDataSource` implementasyonunun tüm üyeleri [src/features/chart/chartDataSource.ts](../src/features/chart/chartDataSource.ts)
 interface'indedir: `streamHistory`/`collectHistory`/`fetchHistory`, open-bar seed için `fetchLiveOhlc`/
@@ -58,7 +58,14 @@ Harness bu seçenekleri URL'den okur: `?density=compact&fit=70&axisw=62&axish=32
 
 ## GPU diagnostics feature paths
 
-The diagnostics snapshot `featurePaths` reports the active path for enabled features. `featurePaths["orderbook-heatmap"]` is `"webgl2"` after a successful WebGL2 heatmap GPU frame and `"cpu"` while CPU rendering is active, including enabled WebGPU/Canvas2D operation and pending/failed GPU rendering. The key is absent (`undefined`) only while the heatmap feature is disabled or unregistered. Consumers (including FE/#703) should rely on these stable values rather than infer the path from the global backend.
+The diagnostics snapshot `featurePaths` ([gpuDiagnostics.ts](../src/core/gpu/gpuDiagnostics.ts)) reports the active rendering path for enabled features:
+
+- `featurePaths["orderbook-heatmap"]`: `"webgpu" | "webgl2" | "cpu" | "cpu-raster"` — `"webgpu"` after a successful WebGPU heatmap frame (resident or immediate), `"webgl2"` after a successful WebGL2 heatmap GPU frame, `"cpu-raster"` while CPU raster mode is active, and `"cpu"` during CPU fallback or pending/failed GPU rendering ([ChartHeatmapGpuCoordinator.ts](../src/features/chart/ChartHeatmapGpuCoordinator.ts)). The key is absent (`undefined`) only while the heatmap feature is disabled or unregistered.
+- `featurePaths["heatmap"]`: `"webgpu-native" | "webgpu-immediate" | "webgl2" | "cpu" | "cpu-raster" | "off"` (or `undefined` when cleared/disposed) — finer-grained heatmap pipeline path reported alongside `orderbook-heatmap` ([ChartHeatmapGpuCoordinator.ts](../src/features/chart/ChartHeatmapGpuCoordinator.ts), [heatmapOverlay.ts](../src/features/orderbook/heatmapOverlay.ts)).
+- `featurePaths["scene"]`: `"webgpu-native" | "immediate-quads"` — active primary candlestick/footprint scene path ([footprintRenderer.ts](../src/core/render/footprintRenderer.ts)).
+- `featurePaths["footprintText"]`: `"webgpu-sdf" | "canvas2d"` — `"webgpu-sdf"` when `WebGpuNativeGlyphPipeline` renders footprint cell labels on WebGPU, otherwise `"canvas2d"` ([footprintRenderer.ts](../src/core/render/footprintRenderer.ts)).
+
+Consumers (including FE/#703) should rely on these stable values rather than infer feature paths from the global backend.
 
 ## Generic host mount/dispose wiring (minimal)
 
@@ -77,7 +84,7 @@ runtime.dispose(); // tüm listener/timer/RAF ve host kaydını geri alır
 ```
 
 `mountChartRuntime` senkron olarak `ChartMountHandle` döndürür; gerçek kurulum asenkrondur
-([ChartRuntime.ts](../src/features/chart/ChartRuntime.ts) :2032-2074). Runtime hazır olana kadar `updateState` çağrısı (örnekteki `runtime` değişkeni bu handle'dır)
+([ChartRuntime.ts](../src/features/chart/ChartRuntime.ts) :2664-2706). Runtime hazır olana kadar `updateState` çağrısı (örnekteki `runtime` değişkeni bu handle'dır)
 pending olarak saklanır: tek bir pending state slotu tutulur ve en son gelen state geçerli olur;
 kurulum tamamlanınca yalnız bu en son state uygulanır. Kurulum
 tamamlanmadan `dispose()` çağrılırsa eventual olarak kurulmuş runtime dispose edilir.

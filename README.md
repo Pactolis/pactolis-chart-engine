@@ -27,6 +27,7 @@ Configure the ports once at startup, before the first chart mounts:
 | `configureOrderbookHeatmapSettingsSource` | `features/orderbook/heatmapSettingsSource` | Order book heatmap settings |
 | `configureFootprintBootstrapMarkets` | `core/syncAllowlist` | Markets assumed to have footprint data until the server says otherwise |
 | `configurePerformanceTelemetry` | `core/performanceTelemetry` | Optional opt-in telemetry (`{ enabled }`); in-process metrics snapshot via `snapshotPerformanceTelemetry` — no callback/sink API |
+| `configureGpuSettingsSource` | `core/gpu/gpuSettings` | Optional GPU backend preference (`auto` / `webgpu` / `webgl2` / `canvas2d`), `residentHeatmap`, `asyncCapture`, `nativeWebGpu`, `nativeWebGpuText`, `webgpuRollout`, and `webgpuKillSwitch` |
 
 ```ts
 import { configureChartLocale } from "@pactolis/chart-engine/core/chartLocale";
@@ -130,12 +131,15 @@ Other files in the package are internal and may change in any release.
 
 ```sh
 npm ci
-npm run check          # type check
-npm test               # build, then run the unit tests with node --test
-npm run check:exports  # every entry point exists and loads
-npm run test:browser   # Playwright specs against the harness page in Chromium
-                       # (--project=default, or --project=census for the multi-chart load census)
-npm run harness        # serve the harness at http://127.0.0.1:4173/harness/?chart=BINANCE_FUTURES:btcusdt
+npm run check                       # type check
+npm test                            # build, then run the unit tests with node --test
+npm run check:exports               # every entry point exists and loads
+npm run check:default-import-graph  # verify ChartRuntime static graph excludes optional GPU modules
+npm run check:browser               # type check Playwright browser specs
+npm run test:browser                # Playwright specs against the harness page in Chromium
+                                    # (--project=default, lifecycle, heatmap-pan-benchmark,
+                                    #  census, or census-load)
+npm run harness                     # serve the harness at http://127.0.0.1:4173/harness/?chart=BINANCE_FUTURES:btcusdt
 ```
 
 Browser specs live in `tests/browser/`. They open `harness/index.html`, which wires

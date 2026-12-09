@@ -42,7 +42,12 @@ import {
   type TpoProfileHit,
   type TpoProfileHitZone,
   type TpoRenderHost,
+  type TpoRenderMeta,
 } from "./overlay/tpoPaintHelpers.js";
+import type {
+  TpoOrderFlowCacheState,
+  TpoSessionOrderFlowProfile,
+} from "../analysis/tpoOrderFlowProfile.js";
 import {
   renderInteractionPass,
   type Crosshair,
@@ -69,7 +74,7 @@ import {
 } from "./overlay/annotationRenderer.js";
 
 export type { Crosshair } from "./overlay/interactionOverlayRenderer.js";
-export type { TpoProfileHit } from "./overlay/tpoPaintHelpers.js";
+export type { TpoProfileHit, TpoRenderMeta, TpoSessionRenderMeta } from "./overlay/tpoPaintHelpers.js";
 
 export class Overlay {
   /** When true, cell/HUD volumes are shown as USDT notional (qty * price). */
@@ -84,6 +89,8 @@ export class Overlay {
   }
   private profileCache: VolumeProfileCacheState | null = null;
   private tpoCache: TpoCacheState | null = null;
+  private tpoOrderFlowCache: TpoOrderFlowCacheState | null = null;
+  private tpoRenderMeta: TpoRenderMeta | null = null;
   private priceMarkers: PriceMarker[] = [];
   private timeMarkers: TimeMarker[] = [];
   private lineLabels: LineLabelEntry[] = [];
@@ -162,6 +169,14 @@ export class Overlay {
   toggleIndicatorAutoCapFullScale(paneId: string): boolean | null {
     const pane = (this.getIndicatorPanes?.() ?? []).find((item) => item.id === paneId);
     return pane?.toggleAutoCapFullScale?.() ?? null;
+  }
+
+  getTpoOrderFlowProfiles(): readonly TpoSessionOrderFlowProfile[] {
+    return this.tpoOrderFlowCache?.profiles ?? [];
+  }
+
+  getTpoRenderMeta(): TpoRenderMeta | null {
+    return this.tpoRenderMeta;
   }
 
   setTpoMergeLeftSessionStarts(starts: ReadonlySet<number>): void {
@@ -252,9 +267,12 @@ export class Overlay {
       get chartConfig() { return self.chartConfig; },
       get tpoCache() { return self.tpoCache; },
       set tpoCache(value) { self.tpoCache = value; },
+      get tpoOrderFlowCache() { return self.tpoOrderFlowCache; },
+      set tpoOrderFlowCache(value) { self.tpoOrderFlowCache = value ?? null; },
       get tpoMergeLeftSessionStarts() { return self.tpoMergeLeftSessionStarts; },
       get getProfileSettings() { return self.getProfileSettings; },
       pushTpoProfileHitZone(zone) { self.tpoProfileHitZones.push(zone); },
+      setTpoRenderMeta(meta) { self.tpoRenderMeta = meta; },
     };
     this.interactionHost = {
       get ctx() { return self.ctx; },
@@ -340,6 +358,8 @@ export class Overlay {
     this.annotationPassCache.clear();
     this.profileCache = null;
     this.tpoCache = null;
+    this.tpoOrderFlowCache = null;
+    this.tpoRenderMeta = null;
   }
 
   /** Replace the annotation 2D context after context restoration and drop warm caches. */
@@ -359,6 +379,8 @@ export class Overlay {
     this.annotationPassCache.clear();
     this.profileCache = null;
     this.tpoCache = null;
+    this.tpoOrderFlowCache = null;
+    this.tpoRenderMeta = null;
     this.priceMarkers = [];
     this.timeMarkers = [];
     this.lineLabels = [];
