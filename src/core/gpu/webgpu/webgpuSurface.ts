@@ -344,6 +344,7 @@ export class WebGpuSurface implements GpuSurface {
     if (!device) return Promise.resolve();
 
     const runHeatmap = (async () => {
+      await Promise.resolve();
       if (this.disposed || this.handle.isLost()) return;
       if (!this.nativeHeatmapPipeline) {
         const heatmapPipeline = await WebGpuNativeHeatmapPipeline.createAsync(
