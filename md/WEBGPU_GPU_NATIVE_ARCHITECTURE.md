@@ -106,41 +106,55 @@ Bunu önlemek için:
   - Tembel (lazy) `mergedRowBuffer` (slot başına 16 B: `buyVol`, `sellVol`, `frameGen`, `rowH`; **hard cap = `4 MiB`**) ve görünür bar başına `mergedBarMaxBuffer` (`f32`) kullanılır. `visibleBars * plotHeight * 16 > 4 MiB` olduğunda `prepareFrame` `{ ok: false }` döner ve `FootprintRenderer` temiz biçimde `immediate-quads` yoluna düşer.
   - `COMPUTE_MERGED_CELLS_WGSL`: Artan `frameGen` damgası sayesinde ayrı clear pass olmadan her görünür barı tek thread ile tarar, ekran piksel satırı `yTop` başına `buyVol`/`sellVol` toplar ve `mergedMax` yazar.
   - `MERGED_CELL_WGSL`: Satır yüksekliğini mum fitil aralığına kırparak (`clipPixelSpanToBar` paritesi) alt-piksel hücre yoğunluğunu çizer (POC/stackedImbalance bu LOD'da atlanır).
-- **WebGPU Resident Heatmap — CPU Konum (`WebGpuNativeHeatmapPipeline`):**
-  - Bu yol gerçek bir "zero-upload" GPU-native heatmap değil, **WebGPU resident heatmap (CPU konum)** katmanıdır: `HeatmapCellRecord` (32 B, 16-byte hizalı) içindeki `x, yTop, width, height` koordinatları her karede CPU'da `prepareReservedGpuCells` (`view.xOfIndex` / `view.yOfPrice`) ile hesaplanır.
-  - **Pan ve zoom sırasında yükleme sıfır değildir:** koordinatlar değiştiği için görünür hücrelerin tamamı `O(n)` bayt karşılaştırmasının ardından GPU storage buffer'ına yeniden yüklenir; yükleme yalnızca `dataKey` + hücre baytlarının birebir eşleştiği **statik karelerde** (`0` bayt storage upload) atlanır.
-  - Log-ölçek yoğunluk, 4 duraklı palet rampası, tam RGB yuvarlama ve 3 ondalıklı alpha quantize hesabı `HEATMAP_GPU_FRAG_SRC` & `heatmapModel.ts` sözleşmesine birebir uyumlu şekilde WGSL shader'da yürütülür ve mevcut frame dokusu üzerine `loadOp: "load", storeOp: "store"` + plot scissor ile çizilir (`chart.gpu.heatmap.render.ms`, `gpu.native.heatmap.upload.bytes`).
+- **WebGPU Resident ve Immediate Heatmap (`WebGpuNativeHeatmapPipeline`, [webgpuNativeHeatmapPipeline.ts](../src/core/gpu/webgpu/webgpuNativeHeatmapPipeline.ts)):**
+  - **Gerçek GPU-native resident heatmap (`NATIVE_RESIDENT_HEATMAP_WGSL`):** Implement edilmiştir. Zaman×fiyat orderbook hücreleri `ResidentHeatmapCell` (16 B, 16-byte hizalı: `barIndex`, `priceBinRel`, `value`, `flags`) düzeninde kalıcı GPU storage buffer'da tutulur (`RESIDENT_HEATMAP_TAIL_HEADROOM = 4096`); ekran konumu her karede vertex shader içinde `ResidentHeatmapUniforms` (64 B: `offsetX`, `colWidth`, `priceTopRel`, `pricePerPx`, `bucketStep`) üzerinden hesaplanarak pan/zoom sırasında 0 bayt veri yüklemesi sağlanır (`featurePaths["heatmap"] = "webgpu-native"`, `featurePaths["orderbook-heatmap"] = "webgpu"`).
+  - **CPU-konumlu immediate WebGPU heatmap (`NATIVE_HEATMAP_WGSL`):** Resident çerçevenin kullanılamadığı durumlarda `HeatmapCellRecord` (32 B: `x, yTop, width, height, value, alphaScale`) koordinatları CPU'da hesaplanır ve yalnızca statik karelerde yükleme atlanır (`featurePaths["heatmap"] = "webgpu-immediate"`, `featurePaths["orderbook-heatmap"] = "webgpu"`).
+  - Her iki yolda da log-ölçek yoğunluk, palet rampası (`buildHeatmapPaletteWgslBranch`), RGB yuvarlama ve 3 ondalıklı alpha quantize hesabı `heatmapModel.ts` sözleşmesine uyumlu şekilde WGSL shader'da yürütülür (`chart.gpu.heatmap.render.ms`, `gpu.native.heatmap.upload.bytes`).
   - **64 MiB per-chart / 256 MiB module-wide** bütçe defterine (`HEATMAP_WEBGPU_CHART_BUDGET_BYTES` / `HEATMAP_WEBGPU_MODULE_BUDGET_BYTES`) tabidir ve bütçe/hata durumunda `"cpu"` fallback'ine döner.
+- **GPU-Native SDF Footprint Metin Boru Hattı (`WebGpuNativeGlyphPipeline`, [webgpuNativeGlyphPipeline.ts](../src/core/gpu/webgpu/webgpuNativeGlyphPipeline.ts)):**
+  - Implement edilmiştir ve varsayılan olarak açıktır (`DEFAULT_GPU_SETTINGS.nativeWebGpuText = true`, URL geçersiz kılma `?webgpuText=0|1` veya `?gpuText=0|1`).
+  - Separable 1D/2D Euclidean Distance Transform (EDT) ile tek seferlik SDF glyph atlası (`GLYPH_CHARSET`, `1024×64`, `48×48` hücre, `GLYPH_SDF_SPREAD = 8`) üretir ve footprint hücre sayılarını `GLYPH_INSTANCE_BYTES = 24` instanced tamponuyla doğrudan WebGPU render pass içinde çizer (`featurePaths["footprintText"] = "webgpu-sdf"`; uygunsuz veya başarısız durumda `"canvas2d"`).
 
-### Aşama 3 (Gerçek GPU-Native Orderbook Heatmap & Gelecek Yol Haritası)
+### Aşama 3 (Kalan Gelecek Notları)
 
-- **Gerçek GPU-Native Orderbook Heatmap:** Zaman×fiyat orderbook ızgarasının kalıcı GPU storage buffer/dokuda tutulması; ekran konumunun her karede vertex shader içinde `ViewUniform` (`offsetX`, `colWidth`, `priceTopRel`, `pricePerPx`) üzerinden hesaplanarak **pan/zoom sırasında da 0 bayt veri yüklemesi** elde edilmesi.
-- **GPU Görünür Fiyat Autoscale Reduction Notu:** Birkaç yüz görünür barda CPU min/max taraması mikrosaniye mertebesinde tamamlanırken WebGPU `mapAsync` readback'i en az 1 kare gecikme ekler; bu nedenle GPU autoscale bu PR'da yer almaz ve yalnızca ileride binlerce görünür bar için CPU maliyeti ölçülürse ayrı bir PR'da gerekçeyle eklenecektir.
-- **Büyük Seri GPU-Driven Çizim & Metin:** Frustum/index culling + `drawIndirect` ve footprint hücre sayıları için SDF/MSDF glyph atlası.
+- **GPU Görünür Fiyat Autoscale Reduction Notu:** Birkaç yüz görünür barda CPU min/max taraması mikrosaniye mertebesinde tamamlanırken WebGPU `mapAsync` readback'i en az 1 kare gecikme ekler; bu nedenle GPU autoscale uygulanmamıştır ve yalnızca ileride binlerce görünür bar için CPU maliyeti ölçülürse ayrı bir çalışmada gerekçeyle ele alınır.
+- **Büyük Seri GPU-Driven Culling:** Frustum/index culling + `drawIndirect` henüz uygulanmamıştır.
 
 ---
 
 ## 6. Fallback Ayrıştırması ve Uygunluk Sınırları
 
-GPU-native WebGPU sahne yolu yalnızca `gpuSettings.nativeWebGpu === true` ve `surface.supportsNativeScene?.()` sağlandığında, aşağıdaki sahne koşullarında etkinleştirilir:
+GPU-native WebGPU sahne yolu `gpuSettings.nativeWebGpu === true` (varsayılan `true`) ve `surface.supportsNativeScene?.()` sağlandığında, aşağıdaki sahne koşullarında etkinleştirilir (`featurePaths["scene"] = "webgpu-native"`):
 
 - `!view.isLogScale()` (lineer fiyat ölçeği)
-- `chartType === "candlestick" || chartType === "footprint"` (Aşama 2 ile `lod === "pixel-bucket"` ve `rowHeight < CELL_PIXEL_MERGE_HEIGHT` da GPU-native'dir)
+- `chartType === "candlestick" || chartType === "footprint"` (`lod === "pixel-bucket"` ve `rowHeight < CELL_PIXEL_MERGE_HEIGHT` dâhil)
 - Alt-piksel birleştirme tamponu `visibleBars * plotHeight * 16 <= 4 MiB` ve seri tamponları `maxBufferSize` sınırı içinde kalmalıdır
 
-WebGPU resident heatmap (CPU konum) yolu ise `nativeWebGpu` bayrağına **değil**, mevcut **`residentHeatmap`** opt-in bayrağına ve `webgpu` backend'ine bağlıdır (`?webgpuNative=0` ile WebGPU resident heatmap kapatılamaz). `backendKind === "webgpu"`, `residentHeatmap === true`, `surface.supportsNativeHeatmap?.()` ve `64 MiB / 256 MiB` bütçe limitleri sağlandığında `featurePaths["orderbook-heatmap"] = "webgpu"` etkinleşir.
+WebGPU heatmap yolu `residentHeatmap` (varsayılan `true`) ayarına ve `webgpu` arka ucuna bağlıdır. `backendKind === "webgpu"`, `residentHeatmap === true`, `surface.supportsNativeHeatmap?.()` ve `64 MiB / 256 MiB` bütçe limitleri sağlandığında `featurePaths["orderbook-heatmap"] = "webgpu"` (resident yolda `featurePaths["heatmap"] = "webgpu-native"`, immediate yolda `"webgpu-immediate"`) etkinleşir.
 
-Bu koşullardan herhangi biri sağlanmadığında (`log` ölçek, `footprintProfile`, `tpo`, `4 MiB` merged-cell sınırı aşımı, `maxBufferSize` taşması, heatmap bütçe/hata durumu, WebGL2 veya Canvas2D) motor mevcut fallback yoluna (`immediate-quads` veya `"cpu"`) düşer.
+Bu koşullardan herhangi biri sağlanmadığında (`log` ölçek, `footprintProfile`, `tpo`, `4 MiB` merged-cell sınırı aşımı, `maxBufferSize` taşması, heatmap bütçe/hata durumu, WebGL2 veya Canvas2D) motor mevcut fallback yoluna (`immediate-quads`, `"canvas2d"` veya `"cpu"`) düşer.
 
 ---
 
-## 7. `nativeWebGpu` Varsayılan Bayrak Karar Kuralı ve Büyük Sahne Profili
+## 7. Varsayılan Ayarlar, Rollout / Kill-Switch ve Büyük Sahne Regresyon Kapısı
 
-`nativeWebGpu` bayrağının varsayılan olarak açılıp açılmaması (`DEFAULT_GO` / `DEFAULT_NO_GO`), donanım üzerinde çalıştırılan kıyas koşusunun `defaultGate` kapısı ile değerlendirilir:
+[src/core/gpu/gpuSettings.ts](../src/core/gpu/gpuSettings.ts) içinde GPU-native WebGPU özellikleri implement edilmiş ve varsayılan olarak açıktır:
+
+- `DEFAULT_GPU_SETTINGS`: `backend: "webgl2"`, `residentHeatmap: true`, `asyncCapture: false`, `nativeWebGpu: true`, `nativeWebGpuText: true`.
+- **URL ve port geçersiz kılmaları (`configureGpuSettingsSource` / `readGpuSettings`):**
+  - `?gpu=auto|webgpu|webgl2|canvas2d` — arka uç tercihi
+  - `?webgpuNative=0|1` (`?gpuNative=0|1`) — `nativeWebGpu`
+  - `?webgpuText=0|1` (`?gpuText=0|1`) — `nativeWebGpuText`
+  - `?residentHeatmap=0|1` (`?heatmapGpu=0|1`) — `residentHeatmap`
+  - `?webgpuRollout=off|canary|auto` — `webgpuRollout` (`WebGpuRolloutMode`)
+  - `?webgpuKillSwitch=0|1` — `webgpuKillSwitch`
+- **Adaptör nitelikleme ve kill-switch ([src/core/gpu/selectBackend.ts](../src/core/gpu/selectBackend.ts)):** `evaluateWebGpuQualification`, `webgpuKillSwitch === true` veya `preference === "auto" && webgpuRollout === "off"` durumunda `kill_switch` ile WebGPU'yu devre dışı bırakır; `auto` modunda yazılım/fallback adaptörleri (`isFallbackAdapter`, SwiftShader/llvmpipe/lavapipe/Microsoft Basic Render) ve yetersiz limitleri (`maxBufferSize < 64 MiB` veya `maxTextureDimension2D < 4096`) reddedip oturumu `latchWebGpuSessionFallback` ile WebGL2/Canvas2D'ye sabitler.
+
+Donanım üzerinde yürütülen büyük sahne kıyas koşusu (`defaultGate` / `WEBGPU_NATIVE_DEFAULT_DECISION_RULE`) regresyon ve donanım doğrulama kapısı olarak korunur:
 
 - **Büyük sahne profili (`requiredProfile: "large"`):** `>= 2.500 bar × 120 hücre` (`fitColumns = 120`, grafik başına `300.000`, `4` grafikte toplam `1.200.000` hücre):
   - Komut: `npm run benchmark:webgpu-native:large -- --output-dir gpu-rapor`
-  - `standard` profili (`600 × 40`) veya küçültülmüş `large` fixture'lar varsayılan kapı için **`NOT_EVALUATED_PROFILE`** üretir (`DEFAULT_GO` verilemez).
+  - `standard` profili (`600 × 40`) veya küçültülmüş `large` fixture'lar kapı için **`NOT_EVALUATED_PROFILE`** üretir (`DEFAULT_GO` verilemez).
   - `timestamp-query` desteği yoksa veya timestamp / rAF örneği eksikse **`NOT_EVALUATED_INCOMPLETE`** üretilir.
 - **`WEBGPU_NATIVE_DEFAULT_DECISION_RULE` (`DEFAULT_GO` koşulları):**
   1. `pan`, `zoom` ve `live` senaryolarında `gpu-native` `chart.frame.render.ms` `maxP95Ratio <= 0.80` (`p95Ms <= immediate p95Ms * 0.80`)
@@ -149,4 +163,4 @@ Bu koşullardan herhangi biri sağlanmadığında (`log` ölçek, `footprintProf
   4. `live-rollover` rollover karelerinde `frame.render` `p99Ms <= immediate p99Ms * 1.05` ve upload tasarrufu sağlanması
   5. `pan` ve `zoom` senaryolarında `gpu.native.upload.dataBytes = 0`
   6. Görsel parite `matchRatio >= 0.99` (kanal toleransı `<= 2`) ve `fallbacks.length === 0`
-  7. Varsayılanın açılması için **en az bir dGPU ve bir iGPU (`requiredDeviceClasses: ["dgpu", "igpu"]`)** üzerinde `DEFAULT_GO` doğrulanması zorunludur.
+  7. Donanım sınıfı kapsamı için **en az bir dGPU ve bir iGPU (`requiredDeviceClasses: ["dgpu", "igpu"]`)** üzerinde `DEFAULT_GO` doğrulanması beklenir.

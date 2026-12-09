@@ -8,18 +8,33 @@ Network erişimi yoktur: veri, ayar, metin ve callback'ler host tarafından port
 
 ```text
 src/
-├── core/     framework-bağımsız model, analiz, render primitives ve scene sahipliği
-│   ├── engine/view.ts         View/scale/coordinate modeli
-│   ├── render/scene/chartScene.ts   surface/stage/invalidation sahipliği
-│   └── model/, analysis/, orderbookHeatmap/
-└── features/ chart runtime, input, history pipeline, drawings, indicators, orderbook, replay
-    └── chart/ChartRuntime.ts  per-panel lifecycle facade
+├── core/     framework-bağımsız model, analiz, timeframe, render primitives ve scene sahipliği
+│   ├── engine/view.ts              View/scale/coordinate modeli
+│   ├── render/scene/chartScene.ts  surface/stage/invalidation sahipliği
+│   ├── timeframes.ts               timeframe ayrıştırma ve base-interval seçimi
+│   └── model/, analysis/ (positionLadder, expectedMove vb.), gpu/, orderbookHeatmap/
+└── features/ chart runtime, worker, input, history pipeline, drawings, indicators, orderbook, replay
+    ├── chart/ChartRuntime.ts       per-panel lifecycle facade (main-thread)
+    ├── chart/worker/               OffscreenCanvas + DedicatedWorker runtime ve köprüler
+    └── indicators/builtins/        yerleşik indikatörler (ör. liveTradeBubbles)
 ```
 
 `features/chart/ChartRuntime.ts` panel başına bağımsız render/data collaborator'larını kompose eder;
 mutasyon içeren state makineleri capability controller'larda yaşar (`ChartSession`, `ChartDataPipeline`,
 `ChartHistoryController`, `ChartInputController`, `ChartRenderCoordinator`, `ChartSyncController`).
 Fonksiyonel iş birimleri `src/core/` altında tutulur.
+
+### Worker-First Mimari ve Yeni Public Modüller
+
+- **DedicatedWorker / `OffscreenCanvas` yolu (`src/features/chart/worker/`):**
+  - `offscreenSurfaceAdapter.ts` (`OffscreenCanvasOwnershipManager`): 3 fiziksel yüzeyin (`gpu-scene`, `annotation`, `interaction`) tek-transfer (`transferControlToOffscreen`) sahipliğini ve context loss / re-home durumunda `<canvas>` yenileyip yeniden transfer edilmesini yönetir.
+  - `workerRuntimeAdapter.ts` (`WorkerChartHostBridge`): ana iş parçacığından girdi, boyutlandırma, durum güncellemesi ve korelasyonlu asenkron sorguları (`requestHitTest`, `requestTooltip`, `requestCapture`) iletir.
+  - `chartWorkerRuntime.ts` (`ChartWorkerPanelRuntime`, `ChartWorkerHostPool`) ve `workerProtocol.ts`: `mainPort`, `historyPort` ve `ingressPort` `MessageChannel` port'ları üzerinden zero-relay worker ↔ worker history/canlı akış ve panel başı render/tanılama (`getDiagnostics()`) çalıştırır.
+- **Public analiz, timeframe ve indikatör modülleri:**
+  - [src/core/timeframes.ts](../src/core/timeframes.ts): listelenmiş ve özel timeframe ayrıştırma (`parseTimeframeInputResult`), UTC 24 saat bölen doğrulaması ve backend base timeframe eşlemesi (`selectBaseTimeframe`, `MAX_CUSTOM_TIMEFRAME_DAYS`).
+  - [src/core/analysis/positionLadder.ts](../src/core/analysis/positionLadder.ts): `long-position` / `short-position` çizimleri için ücret duyarlı çok kademeli giriş merdiveni (`calculatePositionEntryLadder`, `formatLadderOrders`).
+  - [src/core/analysis/expectedMove.ts](../src/core/analysis/expectedMove.ts): opsiyon volatilite vade yapısından toplam-varyans enterpolasyonuyla beklenen hareket yüzdesi ve sigma bandı hesabı (`computeExpectedMovePct`, `computeExpectedMoveBand`).
+  - [src/features/indicators/builtins/liveTradeBubbles.ts](../src/features/indicators/builtins/liveTradeBubbles.ts): canlı işlem ve likidasyon baloncukları, `fixed`/`auto` eşik modu (`evaluateLiveTradeThresholds`), sınırlı halka tampon ve kümeleme/hit-test.
 
 ## Render: GpuSurface (WebGPU / WebGL2 / Canvas2D) + Canvas2D, üç surface
 
@@ -60,7 +75,7 @@ sonrası yeniden kurulur; bağlam geri yükleme zaman aşımına uğrarsa (5 san
 ## GPU Arka Uç Mimarisi ve Fallback Zinciri (Issue #20)
 
 Motorun fiziksel GPU sahnesi tek bir arayüzün (`GpuSurface`) arkasında soyutlanmıştır:
-- `webgpu` — `WebGpuSurface`: WGSL shader'ları, instanced quad boru hattı (`WebGpuQuadPipeline`) ve paylaşımlı tekil cihaz (`WebGpuDeviceHandle`).
+- `webgpu` — `WebGpuSurface`: WGSL shader'ları, paylaşımlı tekil cihaz (`WebGpuDeviceHandle`), GPU-native boru hatları (`WebGpuNativeScenePipeline`, `WebGpuNativeHeatmapPipeline`, `WebGpuNativeGlyphPipeline`) ve immediate-mode yedek quad boru hattı (`WebGpuQuadPipeline`).
 - `webgl2` — `WebGl2Surface`: GLSL ES 3.0 tabanlı instanced `QuadBatch`.
 - `canvas2d` — `Canvas2dSurface`: Başsız veya WebGL/WebGPU desteklemeyen ortamlarda tam işlevsel CPU yedek arka ucu.
 
@@ -70,11 +85,13 @@ Arka uç tercihi yapılandırma veya `?gpu=auto|webgpu|webgl2|canvas2d` URL para
 2. `webgl2` kullanılamazsa veya bağlam geri yükleme zaman aşımına uğrarsa (5 saniye) `Canvas2dSurface` yüzeyine düşüş sağlanır (`replaceSurface`).
 3. Tüm geçişler, tanılamalar (`GpuDiagnostics`: sayaçlar, p50/p95 kare süreleri, düşüş nedenleri) üzerinden izlenir ve `copyGpuDiagnosticsJson()` ile dışa aktarılabilir.
 
-### WebGPU İmplementasyonunun Mevcut Teknik Sınırları:
-- `WebGpuQuadPipeline` ([src/core/gpu/webgpu/webgpuQuadPipeline.ts](../src/core/gpu/webgpu/webgpuQuadPipeline.ts)) `GPUBufferUsage.VERTEX | COPY_DST` instanced vertex buffer kullanır; `RenderPipeline` ve `BindGroup` nesneleri pipeline oluşturulurken bir kez üretilir ve cache'lenir.
-- Her flush çağrısında `uploadInstances(...)`, CPU'da biriken `Float32Array` quad verisini 0. offsetten itibaren tam `byteLength` olarak `device.queue.writeBuffer` ile GPU'ya gönderir.
-- Mevcut mimaride storage buffer (`GPUBufferUsage.STORAGE`), compute shader veya partial buffer upload bulunmaz.
+### WebGPU Native ve Immediate Boru Hatları:
+- **GPU-native sahne (`WebGpuNativeScenePipeline`, [src/core/gpu/webgpu/webgpuNativeScenePipeline.ts](../src/core/gpu/webgpu/webgpuNativeScenePipeline.ts)):** `BarRecord` (32 B) ve `CellRecord` (16 B) verilerini kalıcı `GPUBufferUsage.STORAGE` tamponlarında tutar; `COMPUTE_STATS_WGSL`, `COMPUTE_PIXEL_BUCKET_WGSL` ve `COMPUTE_MERGED_CELLS_WGSL` compute shader'larıyla GPU tarafında indirgeme/LOD üretir; canlı tail ve bar devri (append) güncellemelerinde `device.queue.writeBuffer` ile kısmi (partial/incremental) tampon yüklemesi yapar, pan/zoom karelerinde 0 bayt veri yükler (ayrıntı: [WEBGPU_GPU_NATIVE_ARCHITECTURE.md](WEBGPU_GPU_NATIVE_ARCHITECTURE.md)).
+- **GPU-native resident heatmap (`WebGpuNativeHeatmapPipeline`, [src/core/gpu/webgpu/webgpuNativeHeatmapPipeline.ts](../src/core/gpu/webgpu/webgpuNativeHeatmapPipeline.ts)):** Kalıcı storage-buffer tabanlı `NATIVE_RESIDENT_HEATMAP_WGSL` yoluyla vertex shader içinde ekran projeksiyonu ve palet renklendirmesi yapar; gerektiğinde CPU-konumlu `NATIVE_HEATMAP_WGSL` veya CPU fallback'ine döner.
+- **SDF glyph metin boru hattı (`WebGpuNativeGlyphPipeline`, [src/core/gpu/webgpu/webgpuNativeGlyphPipeline.ts](../src/core/gpu/webgpu/webgpuNativeGlyphPipeline.ts)):** EDT tabanlı SDF glyph atlası (`1024×64`, 24 B instanced kayıt) ile footprint hücre metinlerini doğrudan WebGPU render pass'i içinde çizer.
+- **Immediate-mode yedek (`WebGpuQuadPipeline`, [src/core/gpu/webgpu/webgpuQuadPipeline.ts](../src/core/gpu/webgpu/webgpuQuadPipeline.ts)):** GPU-native yolun devre dışı veya uygunsuz olduğu sahnelerde (ör. log ölçek, `tpo`, `footprintProfile`, tampon sınırı aşımı) `GPUBufferUsage.VERTEX | COPY_DST` instanced vertex tamponu ve tam buffer yüklemesiyle çalışır.
 
-### Performans Telemetrisi ve Sınırları:
-- `src/core/performanceTelemetry.ts` ve `src/features/chart/ChartSession.ts` üzerinden 3 yüzey (`gpu-scene`, `annotation`, `interaction`) ve frame render süreleri (`chart.surface.gpu.draw.ms`, `chart.surface.annotation.draw.ms`, `chart.surface.interaction.draw.ms`, `chart.frame.render.ms`) yalnızca CPU tarafında `performance.now()` ile ölçülür.
-- Donanım seviyesinde GPU `timestamp-query` (WebGPU) veya `EXT_disjoint_timer_query_webgl2` (WebGL2) ve alt-stage (`gpu-background`, `gpu-series`, `gpu-signal`) zaman kırılımı henüz bulunmamaktadır.
+### Performans Telemetrisi ve Zamanlama Sınırları:
+- `src/core/performanceTelemetry.ts` ve `src/features/chart/ChartSession.ts` üzerinden 3 yüzey (`gpu-scene`, `annotation`, `interaction`) ve frame render süreleri (`chart.surface.gpu.draw.ms`, `chart.surface.annotation.draw.ms`, `chart.surface.interaction.draw.ms`, `chart.frame.render.ms`) CPU tarafında `performance.now()` ile ölçülür.
+- **WebGPU `timestamp-query`:** [src/core/gpu/webgpu/webgpuDevice.ts](../src/core/gpu/webgpu/webgpuDevice.ts) adaptör destekliyorsa `requiredFeatures: ["timestamp-query"]` ile cihaz ister (`supportsTimestampQuery`). `WebGpuNativeScenePipeline` non-blocking 2-slot sorgu halkasıyla compute ve render pass donanım sürelerini `chart.gpu.timestamp.compute.ms` ve toplam `chart.gpu.timestamp.ms` olarak kaydeder.
+- **Kalan sınırlar:** WebGL2 tarafında `EXT_disjoint_timer_query_webgl2` ve tüm arka uçlarda ortak alt-stage (`gpu-background`, `gpu-series`, `gpu-signal`) donanım zaman kırılımı bulunmamaktadır.

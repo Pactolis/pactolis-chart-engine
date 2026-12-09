@@ -404,7 +404,12 @@ export class WebGpuNativeHeatmapPipeline {
       bindGroupLayout,
       renderPipeline,
     });
-    await pipeline.prewarmResidentPipelineAsync();
+    try {
+      await pipeline.prewarmResidentPipelineAsync();
+    } catch (error) {
+      pipeline.dispose();
+      throw error;
+    }
     return pipeline;
   }
 
@@ -424,39 +429,75 @@ export class WebGpuNativeHeatmapPipeline {
     }
   }
 
+  private createReservedBuffer(descriptor: { label: string; size: number; usage: number }): any {
+    this.reserve(descriptor.size);
+    try {
+      return this.device.createBuffer(descriptor);
+    } catch (error) {
+      this.releaseBytes(descriptor.size);
+      throw error;
+    }
+  }
+
   private ensureImmediatePipelineResources(): boolean {
     if (this.renderPipeline && this.uniformBuffer && this.cellBuffer && this.bindGroup) {
       return true;
     }
 
+    let createdUniform = false;
     if (!this.uniformBuffer) {
-      this.uniformBuffer = this.device.createBuffer({
+      this.uniformBuffer = this.createReservedBuffer({
         label: "NativeHeatmapUniform",
         size: HEATMAP_UNIFORM_BYTES,
         usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
       });
-      this.reserve(HEATMAP_UNIFORM_BYTES);
+      createdUniform = true;
     }
 
-    if (!this.renderPipeline || !this.bindGroupLayout) {
-      const { bindGroupLayout, descriptor } = WebGpuNativeHeatmapPipeline.createImmediateDescriptors(
-        this.device,
-        this.format,
-      );
-      this.bindGroupLayout ??= bindGroupLayout;
-      this.renderPipeline ??= this.device.createRenderPipeline(descriptor);
-    }
+    try {
+      if (!this.renderPipeline || !this.bindGroupLayout) {
+        const { bindGroupLayout, descriptor } = WebGpuNativeHeatmapPipeline.createImmediateDescriptors(
+          this.device,
+          this.format,
+        );
+        this.bindGroupLayout ??= bindGroupLayout;
+        this.renderPipeline ??= this.device.createRenderPipeline(descriptor);
+      }
 
-    if (!this.cellBuffer) {
-      const initialBytes = Math.max(HEATMAP_CELL_RECORD_BYTES, 256 * HEATMAP_CELL_RECORD_BYTES);
-      this.reserve(initialBytes);
-      this.cellCapacityBytes = initialBytes;
-      this.cellBuffer = this.device.createBuffer({
-        label: "NativeHeatmapCellStorage",
-        size: initialBytes,
-        usage: 0x0080 | 0x0008, // STORAGE | COPY_DST
-      });
-      this.rebuildBindGroup();
+      if (!this.cellBuffer) {
+        const initialBytes = Math.max(HEATMAP_CELL_RECORD_BYTES, 256 * HEATMAP_CELL_RECORD_BYTES);
+        const nextBuffer = this.createReservedBuffer({
+          label: "NativeHeatmapCellStorage",
+          size: initialBytes,
+          usage: 0x0080 | 0x0008, // STORAGE | COPY_DST
+        });
+        try {
+          this.cellCapacityBytes = initialBytes;
+          this.cellBuffer = nextBuffer;
+          this.rebuildBindGroup();
+        } catch (bindError) {
+          this.cellBuffer = null;
+          this.cellCapacityBytes = 0;
+          try {
+            nextBuffer?.destroy?.();
+          } catch {
+            // Mock safety
+          }
+          this.releaseBytes(initialBytes);
+          throw bindError;
+        }
+      }
+    } catch (error) {
+      if (createdUniform && this.uniformBuffer) {
+        try {
+          this.uniformBuffer.destroy?.();
+        } catch {
+          // Mock safety
+        }
+        this.uniformBuffer = null;
+        this.releaseBytes(HEATMAP_UNIFORM_BYTES);
+      }
+      throw error;
     }
 
     return true;
@@ -927,34 +968,67 @@ export class WebGpuNativeHeatmapPipeline {
 
     const promise = (async (): Promise<boolean> => {
       if (this.disposed) return false;
-      if (!this.residentUniformBuffer) {
-        this.reserve(RESIDENT_HEATMAP_UNIFORM_BYTES);
-        this.residentUniformBuffer = this.device.createBuffer({
-          label: "NativeResidentHeatmapUniform",
-          size: RESIDENT_HEATMAP_UNIFORM_BYTES,
-          usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
-        });
-      }
-      if (!this.residentRenderPipeline) {
-        const { bindGroupLayout, descriptor } = this.createResidentDescriptors();
-        const pipeline = typeof this.device.createRenderPipelineAsync === "function"
-          ? await this.device.createRenderPipelineAsync(descriptor)
-          : this.device.createRenderPipeline(descriptor);
-        if (this.disposed) return false;
-        if (!this.residentRenderPipeline) {
-          this.residentBindGroupLayout = bindGroupLayout;
-          this.residentRenderPipeline = pipeline;
+      let createdUniform = false;
+      let createdPipeline = false;
+      const cleanupPartialResident = (): void => {
+        if (createdUniform && this.residentUniformBuffer) {
+          try {
+            this.residentUniformBuffer.destroy?.();
+          } catch {
+            // Mock safety
+          }
+          this.residentUniformBuffer = null;
+          this.releaseBytes(RESIDENT_HEATMAP_UNIFORM_BYTES);
         }
+        if (createdPipeline) {
+          this.residentBindGroupLayout = null;
+          this.residentRenderPipeline = null;
+        }
+      };
+
+      try {
+        if (!this.residentUniformBuffer) {
+          this.residentUniformBuffer = this.createReservedBuffer({
+            label: "NativeResidentHeatmapUniform",
+            size: RESIDENT_HEATMAP_UNIFORM_BYTES,
+            usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
+          });
+          createdUniform = true;
+        }
+        if (!this.residentRenderPipeline) {
+          const { bindGroupLayout, descriptor } = this.createResidentDescriptors();
+          const pipeline = typeof this.device.createRenderPipelineAsync === "function"
+            ? await this.device.createRenderPipelineAsync(descriptor)
+            : this.device.createRenderPipeline(descriptor);
+          if (this.disposed) {
+            cleanupPartialResident();
+            return false;
+          }
+          if (!this.residentRenderPipeline) {
+            this.residentBindGroupLayout = bindGroupLayout;
+            this.residentRenderPipeline = pipeline;
+            createdPipeline = true;
+          }
+        }
+        const ok = this.ensureResidentStorageCells(0);
+        if (!ok || this.disposed) {
+          cleanupPartialResident();
+          return false;
+        }
+        return true;
+      } catch (error) {
+        cleanupPartialResident();
+        throw error;
       }
-      return this.ensureResidentStorageCells(0);
     })();
 
     this.residentPrewarmPromise = promise;
-    void promise.finally(() => {
+    const clearPending = (): void => {
       if (this.residentPrewarmPromise === promise) {
         this.residentPrewarmPromise = null;
       }
-    });
+    };
+    promise.then(clearPending, clearPending);
     return promise;
   }
 
@@ -963,22 +1037,36 @@ export class WebGpuNativeHeatmapPipeline {
       return true;
     }
 
+    let createdUniform = false;
     if (!this.residentUniformBuffer) {
-      this.reserve(RESIDENT_HEATMAP_UNIFORM_BYTES);
-      this.residentUniformBuffer = this.device.createBuffer({
+      this.residentUniformBuffer = this.createReservedBuffer({
         label: "NativeResidentHeatmapUniform",
         size: RESIDENT_HEATMAP_UNIFORM_BYTES,
         usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
       });
+      createdUniform = true;
     }
 
-    if (!this.residentRenderPipeline) {
-      const { bindGroupLayout, descriptor } = this.createResidentDescriptors();
-      this.residentBindGroupLayout = bindGroupLayout;
-      this.residentRenderPipeline = this.device.createRenderPipeline(descriptor);
-    }
+    try {
+      if (!this.residentRenderPipeline) {
+        const { bindGroupLayout, descriptor } = this.createResidentDescriptors();
+        this.residentBindGroupLayout = bindGroupLayout;
+        this.residentRenderPipeline = this.device.createRenderPipeline(descriptor);
+      }
 
-    return this.ensureResidentStorageCells(0);
+      return this.ensureResidentStorageCells(0);
+    } catch (error) {
+      if (createdUniform && this.residentUniformBuffer) {
+        try {
+          this.residentUniformBuffer.destroy?.();
+        } catch {
+          // Mock safety
+        }
+        this.residentUniformBuffer = null;
+        this.releaseBytes(RESIDENT_HEATMAP_UNIFORM_BYTES);
+      }
+      throw error;
+    }
   }
 
   private ensureResidentBarMetadata(barCount: number, preservePrefixCount = 0): void {
@@ -1088,25 +1176,47 @@ export class WebGpuNativeHeatmapPipeline {
     }
 
     const oldBuffer = this.residentCellBuffer;
-    const nextBuffer = this.device.createBuffer({
-      label: "NativeResidentHeatmapCellStorage",
-      size: nextCapBytes,
-      usage: 0x0080 | 0x0008, // STORAGE | COPY_DST
-    });
+    const deltaBytes = nextCapBytes - oldBytes;
+    if (deltaBytes > 0) {
+      this.reserve(deltaBytes);
+    }
+    let nextBuffer: any = null;
+    let nextBindGroup: any = null;
+    try {
+      nextBuffer = this.device.createBuffer({
+        label: "NativeResidentHeatmapCellStorage",
+        size: nextCapBytes,
+        usage: 0x0080 | 0x0008, // STORAGE | COPY_DST
+      });
+      nextBindGroup = this.device.createBindGroup({
+        label: "NativeResidentHeatmapBindGroup",
+        layout: this.residentBindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this.residentUniformBuffer } },
+          { binding: 1, resource: { buffer: nextBuffer } },
+        ],
+      });
+    } catch (error) {
+      if (nextBuffer) {
+        try {
+          nextBuffer.destroy?.();
+        } catch {
+          // Mock safety
+        }
+      }
+      if (deltaBytes > 0) {
+        this.releaseBytes(deltaBytes);
+      }
+      throw error;
+    }
+    if (deltaBytes < 0) {
+      this.releaseBytes(-deltaBytes);
+    }
     oldBuffer?.destroy?.();
-    this.releaseBytes(oldBytes);
-    this.reserve(nextCapBytes);
     this.residentCellBuffer = nextBuffer;
     this.residentCellCapacityCells = targetCells;
     this.residentCellReservedBytes = nextCapBytes;
-    this.residentBindGroup = this.device.createBindGroup({
-      label: "NativeResidentHeatmapBindGroup",
-      layout: this.residentBindGroupLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this.residentUniformBuffer } },
-        { binding: 1, resource: { buffer: this.residentCellBuffer } },
-      ],
-    });
+    this.residentBindGroup = nextBindGroup;
     return true;
   }
 
@@ -1507,10 +1617,22 @@ export class WebGpuNativeHeatmapPipeline {
       let capBytes = Math.max(4096 * 4, this.stagingCapacityBytes);
       while (capBytes < neededBytes) capBytes *= 2;
       const oldBytes = this.stagingCapacityBytes;
-      this.reserve(capBytes);
-      this.stagingData = new Float32Array(capBytes / 4);
+      const deltaBytes = capBytes - oldBytes;
+      if (deltaBytes > 0) {
+        this.reserve(deltaBytes);
+      }
+      try {
+        this.stagingData = new Float32Array(capBytes / 4);
+      } catch (error) {
+        if (deltaBytes > 0) {
+          this.releaseBytes(deltaBytes);
+        }
+        throw error;
+      }
+      if (deltaBytes < 0) {
+        this.releaseBytes(-deltaBytes);
+      }
       this.stagingCapacityBytes = capBytes;
-      this.releaseBytes(oldBytes);
     }
 
     if (neededBytes > this.cellCapacityBytes) {
@@ -1518,17 +1640,46 @@ export class WebGpuNativeHeatmapPipeline {
       while (nextCapBytes < neededBytes) nextCapBytes *= 2;
       nextCapBytes = Math.min(Math.max(neededBytes, nextCapBytes), this.maxBufferSize);
       const oldBytes = this.cellCapacityBytes;
-      this.reserve(nextCapBytes);
-      const nextBuffer = this.device.createBuffer({
-        label: "NativeHeatmapCellStorage",
-        size: nextCapBytes,
-        usage: 0x0080 | 0x0008, // STORAGE | COPY_DST
-      });
+      const deltaBytes = nextCapBytes - oldBytes;
+      if (deltaBytes > 0) {
+        this.reserve(deltaBytes);
+      }
+      let nextBuffer: any = null;
+      let nextBindGroup: any = null;
+      try {
+        nextBuffer = this.device.createBuffer({
+          label: "NativeHeatmapCellStorage",
+          size: nextCapBytes,
+          usage: 0x0080 | 0x0008, // STORAGE | COPY_DST
+        });
+        nextBindGroup = this.device.createBindGroup({
+          label: "NativeHeatmapBindGroup",
+          layout: this.bindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.uniformBuffer } },
+            { binding: 1, resource: { buffer: nextBuffer } },
+          ],
+        });
+      } catch (error) {
+        if (nextBuffer) {
+          try {
+            nextBuffer.destroy?.();
+          } catch {
+            // Mock safety
+          }
+        }
+        if (deltaBytes > 0) {
+          this.releaseBytes(deltaBytes);
+        }
+        throw error;
+      }
+      if (deltaBytes < 0) {
+        this.releaseBytes(-deltaBytes);
+      }
       this.cellBuffer?.destroy?.();
       this.cellBuffer = nextBuffer;
       this.cellCapacityBytes = nextCapBytes;
-      this.rebuildBindGroup();
-      this.releaseBytes(oldBytes);
+      this.bindGroup = nextBindGroup;
     }
   }
 

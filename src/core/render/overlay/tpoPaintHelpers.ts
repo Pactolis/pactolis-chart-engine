@@ -1,16 +1,30 @@
 import type { View } from "../../engine/view.js";
 import type { FootprintSeries } from "../../model/footprint.js";
 import { neighbourBin, quantizeToStep } from "../../priceStep.js";
-import { settings, type ChartViewConfig } from "../../settings.js";
+import {
+  LEGACY_TPO_PRICE_VIEW,
+  resolveTpoOrderFlowProfileSettings,
+  resolveTpoPriceView,
+  settings,
+  type ChartViewConfig,
+  type TpoPriceView,
+} from "../../settings.js";
 import type { VolumeProfileSettings } from "../../analysis/volumeProfile.js";
 import {
+  formatEffectiveTpoBracketLabel,
   tpoBracketLabel,
   type TpoBracketBar,
   type TpoProfileGroup,
 } from "../../analysis/tpoProfile.js";
+import {
+  updateTpoOrderFlowProfileCache,
+  type TpoOrderFlowCacheState,
+  type TpoSessionOrderFlowProfile,
+} from "../../analysis/tpoOrderFlowProfile.js";
+import { profileHistogramParts } from "../orderFlowProfile.js";
 import { getTpoCacheBracket, getTpoCacheBracketCount, updateTpoProfileCache } from "./tpoProfileCache.js";
-import { tOr } from "../../chartLocaleFallbacks.js";
-import { tpoPalette } from "../../ui/seriesPalette.js";
+import { tOr, trText } from "../../chartLocaleFallbacks.js";
+import { tpoPalette, uiColor } from "../../ui/seriesPalette.js";
 import { isPerformanceTelemetryEnabled, recordPerformanceDuration } from "../../performanceTelemetry.js";
 
 export interface TpoProfileHit {
@@ -42,13 +56,38 @@ export interface TpoCacheState {
   groups: TpoCacheGroup[];
 }
 
+export interface TpoSessionRenderMeta {
+  readonly sessionId: string;
+  readonly firstIdx: number;
+  readonly lastIdx: number;
+  readonly priceView: TpoPriceView;
+  readonly left: number;
+  readonly right: number;
+  readonly profileRect: { left: number; right: number } | null;
+  readonly tpoRect: { left: number; right: number };
+  readonly labels: readonly string[];
+  readonly effectiveBracketLabel: string | null;
+  readonly hasMissingFootprint: boolean;
+  readonly missingBracketIndices: readonly number[];
+  readonly hatchedSliceCount: number;
+}
+
+export interface TpoRenderMeta {
+  readonly priceView: TpoPriceView;
+  readonly orderFlowEnabled: boolean;
+  readonly effectiveBracketLabel: string | null;
+  readonly sessions: readonly TpoSessionRenderMeta[];
+}
+
 export interface TpoRenderHost {
   readonly ctx: CanvasRenderingContext2D;
   readonly chartConfig: ChartViewConfig | null;
   tpoCache: TpoCacheState | null;
+  tpoOrderFlowCache?: TpoOrderFlowCacheState | null;
   readonly tpoMergeLeftSessionStarts: ReadonlySet<number>;
   readonly getProfileSettings?: () => VolumeProfileSettings;
   pushTpoProfileHitZone(zone: TpoProfileHitZone): void;
+  setTpoRenderMeta?(meta: TpoRenderMeta): void;
 }
 
 const TPO_BLOCK_TONES = [-0.2, -0.1, 0.03, -0.15, 0.07, -0.05];
@@ -90,6 +129,8 @@ function toHexByte(value: number): string {
   return Math.round(value).toString(16).padStart(2, "0");
 }
 
+const retainedClosedSessionsMeta = new WeakMap<TpoRenderHost, { key: string; sessions: TpoSessionRenderMeta[] }>();
+
 /**
  * TPO (Market Profile) chart type: one horizontal count-histogram per UTC-day
  * session, anchored in that session's own x-region. Bar length = number of
@@ -110,9 +151,25 @@ export function drawTpo(
   const step = series.config.priceStep;
   host.tpoCache = updateTpoProfileCache(host.tpoCache, series, [from, to], chartCfg, vaPercent, host.tpoMergeLeftSessionStarts);
 
-  const paintStartedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
+  const priceView = resolveTpoPriceView(chartCfg.tpoPriceView, LEGACY_TPO_PRICE_VIEW);
+  const ofpSettings = resolveTpoOrderFlowProfileSettings(chartCfg.tpoOrderFlowProfile);
+  const effectiveBracketLabel = formatEffectiveTpoBracketLabel(chartCfg.tpoBracketSize, series.config.intervalMs);
+
   const cache = host.tpoCache;
   const { groups } = cache;
+  host.tpoOrderFlowCache = ofpSettings.enabled
+    ? updateTpoOrderFlowProfileCache(
+        host.tpoOrderFlowCache ?? null,
+        series,
+        groups,
+        (index) => getTpoCacheBracket(cache, index),
+        chartCfg.tpoProfilePeriod,
+        ofpSettings,
+        vaPercent,
+      )
+    : null;
+
+  const paintStartedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
   const midPrice = view.priceOfY(view.area.top + view.area.height / 2);
   const cellH = Math.abs(view.yOfPrice(midPrice) - view.yOfPrice(midPrice + step));
   // Letters need room in both dimensions. Blocks never need the bracket scan.
@@ -128,7 +185,16 @@ export function drawTpo(
     }
   }
 
+  const paintOptions: PaintTpoOptions = {
+    priceView,
+    orderFlowEnabled: ofpSettings.enabled,
+    ofpCache: host.tpoOrderFlowCache ?? null,
+    effectiveBracketLabel,
+    bars: series.listReadonly(),
+  };
+
   try {
+    const sessionsMeta: TpoSessionRenderMeta[] = [];
     if (retainHistory && !lettersMode && !view.isLogScale() && groups.length > 1) {
       // Only the group intersecting the series tail can change in a tail-only frame.
       const closedEnd = groups.at(-1)?.lastIdx === series.length - 1 ? groups.length - 1 : groups.length;
@@ -146,14 +212,37 @@ export function drawTpo(
         }
       }
       const partialLabel = hasPartial ? tOr("analysis.tpo.partial") : "";
-      const key = `${closedEnd}|${vaPercent}|${series.config.intervalMs}|${chartCfg.tpoProfilePeriod}|${chartCfg.tpoBracketSize}|${mergeKey}|${settings.profilePoc ? 1 : 0}${settings.profileVah ? 1 : 0}${settings.profileVal ? 1 : 0}|${partialLabel}`;
-      retainHistory(key, () => paintTpoGroups(host, cache, view, from, to, step, cellH, false, 0, closedEnd));
+      const ofpKey = ofpSettings.enabled
+        ? `1:${ofpSettings.metric}:${ofpSettings.side}:${ofpSettings.allowOhlcvEstimate ? 1 : 0}`
+        : "0";
+      const key = `${closedEnd}|${vaPercent}|${series.config.intervalMs}|${chartCfg.tpoProfilePeriod}|${chartCfg.tpoBracketSize}|${mergeKey}|${settings.profilePoc ? 1 : 0}${settings.profileVah ? 1 : 0}${settings.profileVal ? 1 : 0}|${partialLabel}|${priceView}|${ofpKey}|${effectiveBracketLabel ?? ""}`;
+      let closedRan = false;
+      const closedMeta: TpoSessionRenderMeta[] = [];
+      retainHistory(key, () => {
+        closedRan = true;
+        paintTpoGroups(host, cache, view, from, to, step, cellH, false, 0, closedEnd, paintOptions, closedMeta);
+      });
+      if (closedRan) {
+        retainedClosedSessionsMeta.set(host, { key, sessions: closedMeta });
+        sessionsMeta.push(...closedMeta);
+      } else {
+        const cachedMeta = retainedClosedSessionsMeta.get(host);
+        if (cachedMeta && cachedMeta.key === key) {
+          sessionsMeta.push(...cachedMeta.sessions);
+        }
+      }
       if (closedEnd < groups.length) {
-        paintTpoGroups(host, cache, view, from, to, step, cellH, false, closedEnd, groups.length);
+        paintTpoGroups(host, cache, view, from, to, step, cellH, false, closedEnd, groups.length, paintOptions, sessionsMeta);
       }
     } else {
-      paintTpoGroups(host, cache, view, from, to, step, cellH, lettersMode, 0, groups.length);
+      paintTpoGroups(host, cache, view, from, to, step, cellH, lettersMode, 0, groups.length, paintOptions, sessionsMeta);
     }
+    host.setTpoRenderMeta?.({
+      priceView,
+      orderFlowEnabled: ofpSettings.enabled,
+      effectiveBracketLabel,
+      sessions: sessionsMeta,
+    });
   } finally {
     if (paintStartedAt !== null) recordPerformanceDuration("chart.tpo.paint.ms", performance.now() - paintStartedAt);
   }
@@ -234,9 +323,19 @@ function collectVisibleRowBrackets(
   return indices;
 }
 
+interface PaintTpoOptions {
+  priceView: TpoPriceView;
+  orderFlowEnabled: boolean;
+  ofpCache: TpoOrderFlowCacheState | null;
+  effectiveBracketLabel: string | null;
+  bars: readonly import("../../types.js").FootprintBar[];
+}
+
 function paintTpoGroups(
   host: TpoRenderHost, cache: TpoCacheState, view: View, from: number, to: number, step: number,
   cellH: number, lettersMode: boolean, start: number, end: number,
+  options: PaintTpoOptions,
+  outSessionsMeta?: TpoSessionRenderMeta[],
 ): void {
   const { groups } = cache;
   const ctx = host.ctx;
@@ -271,6 +370,7 @@ function paintTpoGroups(
 
     const left = view.xOfIndex(g.firstIdx);
     const right = view.xOfIndex(g.lastIdx + 1);
+    const sessionId = g.sessionStarts.join("|");
     const labelX = right - 2;
     const canUndoMerges = g.sessionStarts.some((sessionStart, index) =>
       index > 0 && host.tpoMergeLeftSessionStarts.has(sessionStart)
@@ -283,6 +383,40 @@ function paintTpoGroups(
       canMergeLeft: g.firstSpanIndex > 0,
       canUndoMerges,
     });
+
+    const sessionPx = Math.max(view.colWidth, right - left);
+    let profileRect: { left: number; right: number } | null = null;
+    let tpoLeft = left;
+    let tpoMaxW = Math.max(8, sessionPx);
+
+    if (options.orderFlowEnabled) {
+      const rawRight = Math.max(right, left + sessionPx);
+      const profileW = sessionPx >= 12 ? Math.max(4, Math.floor(sessionPx * 0.34)) : Math.max(2, sessionPx * 0.35);
+      const profileRight = left + profileW;
+      const gap = Math.min(4, Math.max(0, rawRight - profileRight));
+      profileRect = { left, right: profileRight };
+      tpoLeft = profileRight + gap;
+      tpoMaxW = Math.max(4, rawRight - tpoLeft);
+    }
+
+    const sessionLabels: string[] = [];
+    const ofpEntry = options.orderFlowEnabled ? options.ofpCache?.profilesBySessionId.get(sessionId) : undefined;
+    let hatchedSliceCount = 0;
+
+    if (profileRect && ofpEntry) {
+      hatchedSliceCount = drawSideOrderFlowProfile(
+        ctx, cache, g, ofpEntry, view, step,
+        profileRect.left, profileRect.right,
+        plotTop, plotBottom, visLoBin, visHiBin, hasFiniteVisPrice,
+        sessionLabels,
+      );
+      if (lettersMode) {
+        ctx.font = `${Math.min(11, cellH - 1)}px ui-monospace, Menlo, monospace`;
+        ctx.textBaseline = "middle";
+        ctx.textAlign = "center";
+      }
+    }
+
     // MMT-style red marker: only the latest/current price bin of the session,
     // not every price row touched by the last bracket's full high-low range.
     const lastBar = getTpoCacheBracket(cache, g.lastBracketIndex)?.bar;
@@ -295,12 +429,14 @@ function paintTpoGroups(
       const [iStart, iEnd] = findVisibleBracketBounds(
         cache, view, g.firstBracketIndex, g.lastBracketIndex, cullLeft - margin, cullRight + margin,
       );
+      const spanW = Math.max(1, right - left);
       for (let i = iStart; i <= iEnd; i++) {
         const bracket = getTpoCacheBracket(cache, i);
         if (!bracket) continue;
         const bar = bracket.bar;
         const label = tpoBracketLabel(i - g.firstBracketIndex);
-        const cx = bracketCenterX(view, bracket);
+        const rawCx = bracketCenterX(view, bracket);
+        const cx = profileRect ? tpoLeft + ((rawCx - left) / spanW) * tpoMaxW : rawCx;
         const lo = quantizeToStep(bar.low, step);
         const hi = quantizeToStep(bar.high, step);
         const drawLo = Math.max(lo, visLoBin);
@@ -323,8 +459,7 @@ function paintTpoGroups(
       // occurrence. Non-POC squares get a slight bracket-based tone variation.
       const maxCount = maxLevelCount(result);
       if (maxCount <= 0) continue;
-      const sessionPx = Math.max(view.colWidth, right - left);
-      const maxWidth = Math.max(8, sessionPx);
+      const maxWidth = tpoMaxW;
       const vaLo = result.val;
       const vaHi = result.vah;
       const rawSquare = Math.min(Math.max(cellH, 4), maxWidth / maxCount);
@@ -334,8 +469,8 @@ function paintTpoGroups(
         const sqH = Math.max(cellH - 1, 1);
         const sqW = Math.max(rawSquare - 1, 1);
         const latestLocalBracketIndex = g.lastBracketIndex - g.firstBracketIndex;
-        const kStart = Math.max(0, Math.ceil((cullLeft - left - sqW) / rawSquare));
-        const kEndMax = Math.min(Math.floor(maxWidth / rawSquare + 1e-9), Math.floor((cullRight - left) / rawSquare));
+        const kStart = Math.max(0, Math.ceil((cullLeft - tpoLeft - sqW) / rawSquare));
+        const kEndMax = Math.min(Math.floor(maxWidth / rawSquare + 1e-9), Math.floor((cullRight - tpoLeft) / rawSquare));
         let previousColor: string | undefined;
 
         if (kStart <= kEndMax) {
@@ -356,8 +491,8 @@ function paintTpoGroups(
               const kEnd = Math.min(occurrences - 1, kEndMax);
               for (let k = kStart; k <= kEnd; k++) {
                 const bracketIndex = occurrenceIndices[k] ?? k;
-                const x = left + k * rawSquare;
-                if (x - left > maxWidth) break;
+                const x = tpoLeft + k * rawSquare;
+                if (x - tpoLeft > maxWidth) break;
                 const color = latestPriceBin && bracketIndex === latestLocalBracketIndex ? tpoPalette.latest
                   : isPoc ? tpoPalette.poc
                   : tones[Math.abs(bracketIndex) % tones.length];
@@ -384,8 +519,8 @@ function paintTpoGroups(
                   const rowIndices = collectVisibleRowBrackets(cache, g.firstBracketIndex, g.lastBracketIndex, bin, step, kEnd + 1);
                   for (let k = kStart; k <= kEnd; k++) {
                     const bracketIndex = rowIndices[k] ?? k;
-                    const x = left + k * rawSquare;
-                    if (x - left > maxWidth) break;
+                    const x = tpoLeft + k * rawSquare;
+                    if (x - tpoLeft > maxWidth) break;
                     const color = latestPriceBin && bracketIndex === latestLocalBracketIndex ? tpoPalette.latest
                       : isPoc ? tpoPalette.poc
                       : tones[Math.abs(bracketIndex) % tones.length];
@@ -412,7 +547,7 @@ function paintTpoGroups(
             const yBottom = view.yOfPrice(level.priceBin);
             if (yBottom < plotTop || yTop > plotBottom) continue;
             const barW = maxWidth * (level.count / maxCount);
-            if (left + barW < cullLeft || left > cullRight) continue;
+            if (tpoLeft + barW < cullLeft || tpoLeft > cullRight) continue;
             const inVA = vaLo !== null && vaHi !== null && level.priceBin >= vaLo && level.priceBin <= vaHi;
             const latestPriceBin = level.priceBin === lastCloseBin;
             const color = latestPriceBin ? tpoPalette.latest
@@ -420,7 +555,7 @@ function paintTpoGroups(
               : inVA ? tpoPalette.valueArea
               : tpoPalette.outside;
             if (color !== previousColor) ctx.fillStyle = previousColor = color;
-            ctx.fillRect(left, yTop, barW, Math.max(1, yBottom - yTop - 1));
+            ctx.fillRect(tpoLeft, yTop, barW, Math.max(1, yBottom - yTop - 1));
           }
         } else if (result.runs && hasFiniteVisPrice) {
           for (let r = findFirstVisibleRun(result.runs, visLoBin); r < result.runs.length; r++) {
@@ -429,7 +564,7 @@ function paintTpoGroups(
             const drawLo = Math.max(run.startPrice, visLoBin);
             const drawHi = Math.min(run.endPrice, visHiBin);
             const barW = maxWidth * (run.count / maxCount);
-            if (left + barW < cullLeft || left > cullRight) continue;
+            if (tpoLeft + barW < cullLeft || tpoLeft > cullRight) continue;
             if (cellH < 1) {
               const paintCoalescedBand = (bandLo: number, bandHi: number, color: string): void => {
                 if (bandHi < bandLo) return;
@@ -437,7 +572,7 @@ function paintTpoGroups(
                 const yBottom = view.yOfPrice(bandLo);
                 if (yBottom < plotTop || yTop > plotBottom) return;
                 if (color !== previousColor) ctx.fillStyle = previousColor = color;
-                ctx.fillRect(left, yTop, barW, Math.max(1, yBottom - yTop));
+                ctx.fillRect(tpoLeft, yTop, barW, Math.max(1, yBottom - yTop));
               };
               if (vaLo !== null && vaHi !== null) {
                 paintCoalescedBand(drawLo, Math.min(drawHi, neighbourBin(vaLo, step, -1)), tpoPalette.outside);
@@ -451,7 +586,7 @@ function paintTpoGroups(
                 const yBottom = view.yOfPrice(result.poc);
                 if (yBottom >= plotTop && yTop <= plotBottom) {
                   if (tpoPalette.poc !== previousColor) ctx.fillStyle = previousColor = tpoPalette.poc;
-                  ctx.fillRect(left, yTop, barW, 1);
+                  ctx.fillRect(tpoLeft, yTop, barW, 1);
                 }
               }
               if (Number.isFinite(lastCloseBin) && lastCloseBin >= drawLo && lastCloseBin <= drawHi) {
@@ -459,7 +594,7 @@ function paintTpoGroups(
                 const yBottom = view.yOfPrice(lastCloseBin);
                 if (yBottom >= plotTop && yTop <= plotBottom) {
                   if (tpoPalette.latest !== previousColor) ctx.fillStyle = previousColor = tpoPalette.latest;
-                  ctx.fillRect(left, yTop, barW, 1);
+                  ctx.fillRect(tpoLeft, yTop, barW, 1);
                 }
               }
             } else {
@@ -476,7 +611,7 @@ function paintTpoGroups(
                     : inVA ? tpoPalette.valueArea
                     : tpoPalette.outside;
                   if (color !== previousColor) ctx.fillStyle = previousColor = color;
-                  ctx.fillRect(left, yTop, barW, Math.max(1, yBottom - yTop - 1));
+                  ctx.fillRect(tpoLeft, yTop, barW, Math.max(1, yBottom - yTop - 1));
                 }
                 bin = neighbourBin(bin, step, 1);
               }
@@ -487,24 +622,386 @@ function paintTpoGroups(
       }
     }
 
-    if (g.partial || result.truncated) {
-      ctx.save();
-      ctx.fillStyle = tpoPalette.leaderVa;
-      ctx.font = "9px ui-monospace, Menlo, monospace";
-      ctx.textAlign = "left";
-      const badgeText = g.partial && result.truncated
-        ? `${tOr("analysis.tpo.partial")} · Budget`
-        : g.partial
-          ? tOr("analysis.tpo.partial")
-          : "Budget";
-      ctx.fillText(badgeText, Math.max(left + 3, view.area.left + 3), view.area.top + 12);
-      ctx.restore();
+    if (options.priceView !== "chart-candles") {
+      drawSessionPriceView(ctx, cache, g, options.bars, view, options.priceView, tpoLeft, right, tpoMaxW, plotTop, plotBottom);
     }
+
+    if (g.partial || result.truncated || options.effectiveBracketLabel !== null || (ofpEntry && (ofpEntry.unavailable || ofpEntry.result.isEstimated || ofpEntry.hasMissingFootprint))) {
+      const parts: string[] = [];
+      if (g.partial) parts.push(tOr("analysis.tpo.partial"));
+      if (result.truncated) parts.push("Budget");
+      if (options.effectiveBracketLabel) parts.push(options.effectiveBracketLabel);
+      if (ofpEntry) {
+        if (ofpEntry.unavailable) {
+          parts.push(ofpEntry.label);
+        } else {
+          if (ofpEntry.result.isEstimated) {
+            parts.push(trText("analysis.tpo.profile.estimated", "Estimated"));
+          }
+          if (ofpEntry.hasMissingFootprint) {
+            parts.push(`${trText("analysis.tpo.profile.missingFootprint", "Missing footprint")} (${ofpEntry.exactBracketCount}/${ofpEntry.totalBracketCount})`);
+          }
+        }
+      }
+      if (parts.length > 0) {
+        const badgeText = parts.join(" · ");
+        sessionLabels.push(badgeText);
+        ctx.save();
+        ctx.fillStyle = ofpEntry?.unavailable || ofpEntry?.hasMissingFootprint ? uiColor.warn : tpoPalette.leaderVa;
+        ctx.font = "9px ui-monospace, Menlo, monospace";
+        ctx.textAlign = "left";
+        ctx.fillText(badgeText, Math.max(left + 3, view.area.left + 3), view.area.top + 12);
+        ctx.restore();
+      }
+    }
+
     // Level leaders + labels (both modes): solid white POC, dashed VA.
-    if (settings.profilePoc && result.poc !== null) drawTpoLeader(ctx, view, result.poc + step / 2, "POC", tpoPalette.leaderPoc, left, labelX, false);
-    if (settings.profileVah && result.vah !== null) drawTpoLeader(ctx, view, result.vah + step / 2, "VAH", tpoPalette.leaderVa, left, labelX, true);
-    if (settings.profileVal && result.val !== null) drawTpoLeader(ctx, view, result.val + step / 2, "VAL", tpoPalette.leaderVa, left, labelX, true);
+    const leaderLeft = profileRect ? tpoLeft : left;
+    if (settings.profilePoc && result.poc !== null) drawTpoLeader(ctx, view, result.poc + step / 2, "POC", tpoPalette.leaderPoc, leaderLeft, labelX, false);
+    if (settings.profileVah && result.vah !== null) drawTpoLeader(ctx, view, result.vah + step / 2, "VAH", tpoPalette.leaderVa, leaderLeft, labelX, true);
+    if (settings.profileVal && result.val !== null) drawTpoLeader(ctx, view, result.val + step / 2, "VAL", tpoPalette.leaderVa, leaderLeft, labelX, true);
+
+    outSessionsMeta?.push({
+      sessionId,
+      firstIdx: g.firstIdx,
+      lastIdx: g.lastIdx,
+      priceView: options.priceView,
+      left,
+      right,
+      profileRect,
+      tpoRect: { left: tpoLeft, right: Math.max(right, tpoLeft + tpoMaxW) },
+      labels: sessionLabels,
+      effectiveBracketLabel: options.effectiveBracketLabel,
+      hasMissingFootprint: ofpEntry?.hasMissingFootprint ?? false,
+      missingBracketIndices: ofpEntry?.missingBracketIndices ?? [],
+      hatchedSliceCount,
+    });
   }
+  ctx.restore();
+}
+
+function drawSessionPriceView(
+  ctx: CanvasRenderingContext2D,
+  cache: TpoCacheState,
+  g: TpoCacheGroup,
+  bars: readonly import("../../types.js").FootprintBar[],
+  view: View,
+  priceView: Exclude<TpoPriceView, "chart-candles">,
+  tpoLeft: number,
+  right: number,
+  tpoMaxW: number,
+  plotTop: number,
+  plotBottom: number,
+): void {
+  const firstBar = bars[g.firstIdx];
+  const lastBar = bars[g.lastIdx];
+  if (!firstBar || !lastBar) return;
+  const openPrice = firstBar.open;
+  const closePrice = lastBar.close;
+  const bullish = closePrice >= openPrice;
+  const closeColor = bullish ? uiColor.buy : uiColor.sell;
+
+  if (priceView === "open-close") {
+    const tickW = Math.min(10, Math.max(4, tpoMaxW * 0.14));
+    const yOpen = view.yOfPrice(openPrice);
+    if (Number.isFinite(yOpen) && yOpen >= plotTop && yOpen <= plotBottom) {
+      ctx.fillStyle = uiColor.warn;
+      ctx.fillRect(tpoLeft, yOpen - 1, tickW, 2);
+      ctx.fillRect(tpoLeft, yOpen - 2, 3, 4);
+    }
+    const yClose = view.yOfPrice(closePrice);
+    if (Number.isFinite(yClose) && yClose >= plotTop && yClose <= plotBottom) {
+      const closeLeft = Math.max(tpoLeft, right - tickW);
+      ctx.fillStyle = closeColor;
+      ctx.fillRect(closeLeft, yClose - 1, Math.max(2, right - closeLeft), 2);
+      ctx.fillRect(Math.max(tpoLeft, right - 3), yClose - 2, 3, 4);
+    }
+    return;
+  }
+
+  // "session-candle": 1 OHLC candle per merged TPO session group.
+  let sessionHigh = -Infinity;
+  let sessionLow = Infinity;
+  for (let i = g.firstBracketIndex; i <= g.lastBracketIndex; i++) {
+    const bracket = getTpoCacheBracket(cache, i);
+    if (!bracket) continue;
+    if (bracket.bar.high > sessionHigh) sessionHigh = bracket.bar.high;
+    if (bracket.bar.low < sessionLow) sessionLow = bracket.bar.low;
+  }
+  if (!Number.isFinite(sessionHigh) || !Number.isFinite(sessionLow)) {
+    sessionHigh = Math.max(openPrice, closePrice);
+    sessionLow = Math.min(openPrice, closePrice);
+  }
+  const yHigh = Math.max(plotTop, Math.min(plotBottom, view.yOfPrice(sessionHigh)));
+  const yLow = Math.max(plotTop, Math.min(plotBottom, view.yOfPrice(sessionLow)));
+  const yOpen = Math.max(plotTop, Math.min(plotBottom, view.yOfPrice(openPrice)));
+  const yClose = Math.max(plotTop, Math.min(plotBottom, view.yOfPrice(closePrice)));
+  const candleW = Math.min(10, Math.max(3, tpoMaxW * 0.14));
+  const candleLeft = tpoLeft + 1;
+  const cx = candleLeft + candleW / 2;
+  ctx.fillStyle = closeColor;
+  const wickTop = Math.min(yHigh, yLow);
+  const wickH = Math.max(1, Math.abs(yLow - yHigh));
+  ctx.fillRect(cx - 0.5, wickTop, 1, wickH);
+  const bodyTop = Math.min(yOpen, yClose);
+  const bodyH = Math.max(2, Math.abs(yClose - yOpen));
+  const bodyW = Math.max(2, candleW * 0.72);
+  ctx.fillRect(cx - bodyW / 2, bodyTop, bodyW, bodyH);
+}
+
+function drawHatchedSlices(
+  ctx: CanvasRenderingContext2D,
+  profileLeft: number,
+  profileRight: number,
+  spans: readonly { yTop: number; yBottom: number; x0: number; x1: number }[],
+  plotTop: number,
+  plotBottom: number,
+): void {
+  if (spans.length === 0 || profileRight <= profileLeft) return;
+  const sorted = spans.slice().sort((a, b) => a.yTop - b.yTop);
+  const merged: Array<{ yTop: number; yBottom: number }> = [];
+  for (const span of sorted) {
+    const prev = merged[merged.length - 1];
+    if (prev && span.yTop <= prev.yBottom + 1) {
+      prev.yBottom = Math.max(prev.yBottom, span.yBottom);
+    } else {
+      merged.push({ yTop: span.yTop, yBottom: span.yBottom });
+    }
+  }
+
+  const laneW = profileRight - profileLeft;
+  for (const band of merged) {
+    const h = Math.max(2, band.yBottom - band.yTop);
+    ctx.save();
+    ctx.fillStyle = "rgba(230,200,79,0.14)";
+    ctx.fillRect(profileLeft, band.yTop, laneW, h);
+    if (typeof ctx.rect === "function" && typeof ctx.clip === "function") {
+      ctx.beginPath();
+      ctx.rect(profileLeft, band.yTop, laneW, h);
+      ctx.clip();
+    }
+    ctx.strokeStyle = uiColor.warn;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    const stepPx = 6;
+    ctx.beginPath();
+    for (let x = profileLeft - h; x < profileRight + h; x += stepPx) {
+      ctx.moveTo(x, band.yBottom);
+      ctx.lineTo(x + h, band.yTop);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Also mark individual missing bracket time spans when visible width >= 2px.
+  for (const span of spans) {
+    const bw = span.x1 - span.x0;
+    if (bw < 2) continue;
+    const stripY = Math.max(plotTop, Math.min(plotBottom - 3, span.yBottom - 3));
+    ctx.save();
+    ctx.strokeStyle = uiColor.warn;
+    ctx.globalAlpha = 0.7;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let x = span.x0; x < span.x1; x += 4) {
+      ctx.moveTo(x, stripY + 3);
+      ctx.lineTo(Math.min(span.x1, x + 3), stripY);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawSideOrderFlowProfile(
+  ctx: CanvasRenderingContext2D,
+  cache: TpoCacheState,
+  g: TpoCacheGroup,
+  entry: TpoSessionOrderFlowProfile,
+  view: View,
+  step: number,
+  profileLeft: number,
+  profileRight: number,
+  plotTop: number,
+  plotBottom: number,
+  visLoBin: number,
+  visHiBin: number,
+  hasFiniteVisPrice: boolean,
+  sessionLabels: string[],
+): number {
+  const profileW = Math.max(2, profileRight - profileLeft);
+  let hatchedSliceCount = 0;
+
+  if (entry.hasMissingFootprint && entry.missingBracketIndices.length > 0) {
+    const spans: Array<{ yTop: number; yBottom: number; x0: number; x1: number }> = [];
+    for (const localIdx of entry.missingBracketIndices) {
+      const bracket = getTpoCacheBracket(cache, g.firstBracketIndex + localIdx);
+      if (!bracket) continue;
+      const yTop = Math.max(plotTop, Math.min(plotBottom, view.yOfPrice(bracket.bar.high)));
+      const yBottom = Math.max(plotTop, Math.min(plotBottom, view.yOfPrice(bracket.bar.low)));
+      if (yBottom <= plotTop || yTop >= plotBottom) continue;
+      spans.push({
+        yTop,
+        yBottom: Math.max(yTop + 4, yBottom),
+        x0: view.xOfIndex(bracket.firstIdx),
+        x1: view.xOfIndex(bracket.lastIdx + 1),
+      });
+      hatchedSliceCount++;
+    }
+    drawHatchedSlices(ctx, profileLeft, profileRight, spans, plotTop, plotBottom);
+  }
+
+  if (entry.unavailable) {
+    sessionLabels.push(entry.label);
+    return hatchedSliceCount;
+  }
+
+  const levels = entry.result.levels;
+  if (levels.length > 0) {
+    const [lStart, lEnd] = hasFiniteVisPrice
+      ? findVisibleOrderFlowLevelBounds(levels, visLoBin, visHiBin)
+      : [0, levels.length - 1];
+    ctx.save();
+    ctx.globalAlpha = 0.6;
+    if (entry.metric === "delta") {
+      const zeroX = profileLeft + profileW / 2;
+      ctx.strokeStyle = uiColor.separatorStrong;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(zeroX, plotTop);
+      ctx.lineTo(zeroX, plotBottom);
+      ctx.stroke();
+
+      if (entry.maxMagnitude > 0) {
+        for (let li = lStart; li <= lEnd; li++) {
+          const level = levels[li];
+          const yTop = view.yOfPrice(level.priceBin + step);
+          const yBottom = view.yOfPrice(level.priceBin);
+          if (yBottom < plotTop || yTop > plotBottom) continue;
+          const rowH = Math.max(1, yBottom - yTop - 1);
+          const parts = profileHistogramParts(level, "delta", "total");
+          for (const part of parts) {
+            const w = (profileW / 2) * (part.value / entry.maxMagnitude);
+            if (!(w > 0)) continue;
+            ctx.fillStyle = part.signed >= 0 ? uiColor.buy : uiColor.sell;
+            ctx.fillRect(part.signed >= 0 ? zeroX : zeroX - w, yTop, w, rowH);
+          }
+        }
+      }
+    } else if (entry.maxMagnitude > 0) {
+      for (let li = lStart; li <= lEnd; li++) {
+        const level = levels[li];
+        const yTop = view.yOfPrice(level.priceBin + step);
+        const yBottom = view.yOfPrice(level.priceBin);
+        if (yBottom < plotTop || yTop > plotBottom) continue;
+        const rowH = Math.max(1, yBottom - yTop - 1);
+        const parts = profileHistogramParts(level, entry.metric, entry.side);
+        let cursor = profileRight;
+        const ordered = parts.length > 1 ? [...parts].reverse() : parts;
+        for (const part of ordered) {
+          const w = profileW * (part.value / entry.maxMagnitude);
+          if (!(w > 0)) continue;
+          ctx.fillStyle = part.side === "sell"
+            ? uiColor.sell
+            : part.side === "buy"
+              ? uiColor.buy
+              : uiColor.info;
+          ctx.fillRect(cursor - w, yTop, w, rowH);
+          cursor -= w;
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // Unfiltered side-profile levels & labels.
+  if (entry.metric === "volume") {
+    sessionLabels.push(entry.label);
+    if (settings.profilePoc && entry.result.poc !== null) {
+      drawSideProfileLeader(ctx, view, entry.result.poc + step / 2, entry.label, uiColor.warn, profileLeft, profileRight, false);
+    }
+    if (settings.profileVah && entry.result.vah !== null) {
+      drawSideProfileLeader(ctx, view, entry.result.vah + step / 2, "VAH", uiColor.info, profileLeft, profileRight, true);
+    }
+    if (settings.profileVal && entry.result.val !== null) {
+      drawSideProfileLeader(ctx, view, entry.result.val + step / 2, "VAL", uiColor.info, profileLeft, profileRight, true);
+    }
+  } else if (entry.metric === "delta") {
+    sessionLabels.push(entry.label);
+    if (entry.peakPriceBin !== null && entry.peakValue !== null) {
+      const color = entry.peakValue >= 0 ? uiColor.buy : uiColor.sell;
+      drawSideProfileLeader(ctx, view, entry.peakPriceBin + step / 2, entry.label, color, profileLeft, profileRight, false);
+    }
+  } else if (entry.metric === "trade-count") {
+    sessionLabels.push(entry.label);
+    if (entry.peakPriceBin !== null) {
+      drawSideProfileLeader(ctx, view, entry.peakPriceBin + step / 2, entry.label, uiColor.special, profileLeft, profileRight, false);
+    }
+    if (settings.profileVah && entry.result.vah !== null) {
+      drawSideProfileLeader(ctx, view, entry.result.vah + step / 2, "VAH", uiColor.info, profileLeft, profileRight, true);
+    }
+    if (settings.profileVal && entry.result.val !== null) {
+      drawSideProfileLeader(ctx, view, entry.result.val + step / 2, "VAL", uiColor.info, profileLeft, profileRight, true);
+    }
+  } else {
+    sessionLabels.push(entry.label);
+    if (entry.peakPriceBin !== null) {
+      drawSideProfileLeader(ctx, view, entry.peakPriceBin + step / 2, entry.label, uiColor.info, profileLeft, profileRight, false);
+    }
+  }
+
+  return hatchedSliceCount;
+}
+
+function findVisibleOrderFlowLevelBounds(
+  levels: readonly { priceBin: number }[],
+  minPrice: number,
+  maxPrice: number,
+): [number, number] {
+  let lo = 0;
+  let hi = levels.length;
+  while (lo < hi) {
+    const mid = lo + ((hi - lo) >>> 1);
+    if (levels[mid].priceBin < minPrice) lo = mid + 1;
+    else hi = mid;
+  }
+  const start = lo;
+  lo = start;
+  hi = levels.length;
+  while (lo < hi) {
+    const mid = lo + ((hi - lo) >>> 1);
+    if (levels[mid].priceBin <= maxPrice) lo = mid + 1;
+    else hi = mid;
+  }
+  return [start, lo - 1];
+}
+
+function drawSideProfileLeader(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  centerPrice: number,
+  label: string,
+  color: string,
+  left: number,
+  right: number,
+  dashed: boolean,
+): void {
+  const y = view.yOfPrice(centerPrice);
+  if (y < view.area.top || y > view.area.top + view.area.height) return;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = dashed ? 0.65 : 0.9;
+  ctx.setLineDash(dashed ? [3, 3] : []);
+  ctx.beginPath();
+  ctx.moveTo(left, y);
+  ctx.lineTo(right, y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.globalAlpha = 1;
+  ctx.font = "9px ui-monospace, Menlo, monospace";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.fillStyle = color;
+  ctx.fillText(label, left + 2, y - 6);
   ctx.restore();
 }
 

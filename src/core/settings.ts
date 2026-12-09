@@ -13,6 +13,66 @@ export type FootprintCellData =
   | "avgTradeSizeBidask";
 export type TpoProfilePeriod = "daily" | "weekly" | "monthly" | "visible";
 export type TpoBracketSize = "auto" | "5m" | "15m" | "30m" | "1h";
+export type TpoPriceView = "open-close" | "session-candle" | "chart-candles";
+export type TpoOrderFlowProfileMetric = "volume" | "delta" | "trade-count" | "average-trade-size";
+export type TpoOrderFlowProfileSide = "total" | "buy" | "sell";
+
+export interface TpoOrderFlowProfileSettings {
+  enabled: boolean;
+  metric: TpoOrderFlowProfileMetric;
+  side: TpoOrderFlowProfileSide;
+  allowOhlcvEstimate?: boolean;
+}
+
+export const TPO_PRICE_VIEWS: readonly TpoPriceView[] = ["open-close", "session-candle", "chart-candles"];
+export const DEFAULT_NEW_TPO_PRICE_VIEW: TpoPriceView = "open-close";
+export const LEGACY_TPO_PRICE_VIEW: TpoPriceView = "chart-candles";
+
+export const TPO_ORDER_FLOW_PROFILE_METRICS: readonly TpoOrderFlowProfileMetric[] = [
+  "volume",
+  "delta",
+  "trade-count",
+  "average-trade-size",
+];
+export const TPO_ORDER_FLOW_PROFILE_SIDES: readonly TpoOrderFlowProfileSide[] = ["total", "buy", "sell"];
+
+export const DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS: Readonly<Required<TpoOrderFlowProfileSettings>> = {
+  enabled: false,
+  metric: "volume",
+  side: "total",
+  allowOhlcvEstimate: false,
+};
+
+export function resolveTpoPriceView(
+  value: unknown,
+  fallback: TpoPriceView = LEGACY_TPO_PRICE_VIEW,
+): TpoPriceView {
+  return value === "open-close" || value === "session-candle" || value === "chart-candles"
+    ? value
+    : fallback;
+}
+
+export function resolveTpoOrderFlowProfileSettings(
+  input: Partial<TpoOrderFlowProfileSettings> | null | undefined,
+): Required<TpoOrderFlowProfileSettings> {
+  const metric: TpoOrderFlowProfileMetric =
+    input?.metric === "delta"
+    || input?.metric === "trade-count"
+    || input?.metric === "average-trade-size"
+    || input?.metric === "volume"
+      ? input.metric
+      : DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS.metric;
+  const rawSide: TpoOrderFlowProfileSide =
+    input?.side === "buy" || input?.side === "sell" || input?.side === "total"
+      ? input.side
+      : DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS.side;
+  return {
+    enabled: input?.enabled === true,
+    metric,
+    side: metric === "delta" ? "total" : rawSide,
+    allowOhlcvEstimate: input?.allowOhlcvEstimate === true,
+  };
+}
 export type MagnetMode = "weak" | "strong";
 export type FootprintWheelZoomMode = "horizontal" | "dual";
 export type ImbalanceRatio = 2 | 3 | 4;
@@ -48,6 +108,8 @@ export interface ChartViewConfig {
   tpoMode: "blocks" | "letters";
   tpoProfilePeriod: TpoProfilePeriod;
   tpoBracketSize: TpoBracketSize;
+  tpoPriceView?: TpoPriceView;
+  tpoOrderFlowProfile?: TpoOrderFlowProfileSettings;
   clusterCellData: FootprintCellData;
   profileCellData: FootprintCellData;
   // Footprint visibility toggles. These used to be read straight off the global
@@ -80,6 +142,10 @@ export interface DisplaySettings {
   tpoProfilePeriod: TpoProfilePeriod;
   /** Time span represented by one TPO bracket inside a profile. */
   tpoBracketSize: TpoBracketSize;
+  /** How price is displayed on a TPO chart ("open-close" | "session-candle" | "chart-candles"). */
+  tpoPriceView?: TpoPriceView;
+  /** Session-bound side Order Flow Profile settings on TPO charts. */
+  tpoOrderFlowProfile?: TpoOrderFlowProfileSettings;
   /** Buy/sell volume heat behind each footprint cell. */
   heat: boolean;
   /** Buy/sell volume numbers inside each cell. */
@@ -129,6 +195,8 @@ export const settings: DisplaySettings = {
   tpoMode: "blocks",
   tpoProfilePeriod: "daily",
   tpoBracketSize: "30m",
+  tpoPriceView: LEGACY_TPO_PRICE_VIEW,
+  tpoOrderFlowProfile: { ...DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS },
   heat: true,
   cellNumbers: true,
   clusterCellData: "bidask",
