@@ -12,7 +12,7 @@ import {
 import {
   buildHeatmapPaletteWgslBranch,
   heatmapPaletteIndex,
-} from "../../../features/orderbook/heatmapModel.js";
+} from "../../orderbookHeatmap/paletteWgsl.js";
 
 /** HeatmapCellRecord: 8 x 32-bit floats (32 bytes, 16-byte aligned). */
 export const HEATMAP_CELL_RECORD_WORDS = 8;

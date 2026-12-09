@@ -1,6 +1,6 @@
 import { QuadBatch } from "../../engine/quadBatch.js";
 import type { CanvasTarget, GpuFrame, GpuLossReason, GpuSurface, QuadSink, RGBA, RgbaFrame } from "../gpuBackend.js";
-import { flipRgbaRows } from "../../../features/chart/nativeCapture.js";
+import { flipRgbaRows } from "../../render/rgbaPixels.js";
 
 function hasWebGl2ShaderCapabilities(gl: WebGL2RenderingContext): boolean {
   return Boolean(

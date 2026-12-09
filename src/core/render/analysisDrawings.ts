@@ -29,8 +29,7 @@ import {
   buildOiRevisionKey,
   formatOiDeltaBadge,
   parseOiResolutionMs,
-} from "../../features/indicators/builtins/oiDeltaProfile.js";
-import { indicatorDataSource } from "../../features/indicators/indicatorDataSource.js";
+} from "../analysis/oiDeltaProfile.js";
 import type {
   OpenInterestRequestInput,
   OpenInterestSeriesResponse,
@@ -42,6 +41,20 @@ export interface AnalysisDrawingsOptions {
   timeframe?: string;
   requestOpenInterestSeries?: (input: OpenInterestRequestInput) => OpenInterestSeriesState;
   createOiUpdateCallback?: (drawingId: string, requestKey: string) => () => void;
+}
+
+let registeredOpenInterestRequester:
+  | ((input: OpenInterestRequestInput) => OpenInterestSeriesState)
+  | undefined;
+
+/**
+ * Registers the host's open-interest series requester for analysis drawings so
+ * `core/render/analysisDrawings` never imports `features/indicators` at runtime.
+ */
+export function configureAnalysisOpenInterestRequester(
+  requester: ((input: OpenInterestRequestInput) => OpenInterestSeriesState) | undefined,
+): void {
+  registeredOpenInterestRequester = requester;
 }
 
 interface SharedOiRequestEntry {
@@ -497,12 +510,7 @@ function safeLocaleTag(): string {
 function resolveOpenInterestRequester(
   analysisOptions: AnalysisDrawingsOptions | undefined,
 ): ((input: OpenInterestRequestInput) => OpenInterestSeriesState) | undefined {
-  if (analysisOptions?.requestOpenInterestSeries) return analysisOptions.requestOpenInterestSeries;
-  try {
-    return indicatorDataSource().requestOpenInterestSeries;
-  } catch {
-    return undefined;
-  }
+  return analysisOptions?.requestOpenInterestSeries ?? registeredOpenInterestRequester;
 }
 
 function requestSharedOpenInterestSeries(

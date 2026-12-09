@@ -15,7 +15,7 @@ import {
 import {
   computeBarOiDeltas,
   parseOiResolutionMs,
-} from "../../features/indicators/builtins/oiDeltaProfile.js";
+} from "./oiDeltaProfile.js";
 import type { OpenInterestSeriesResponse, OpenInterestVenue } from "../../features/indicators/metricContracts.js";
 
 export interface RangeProfileResult extends VolumeProfileResult {

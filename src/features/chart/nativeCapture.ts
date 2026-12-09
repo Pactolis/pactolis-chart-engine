@@ -1,4 +1,5 @@
 import type { ChartWebGlOptions } from "../../core/model/chartDisplayOptions.js";
+import { flipRgbaRows as flipRgbaRowsCore } from "../../core/render/rgbaPixels.js";
 import type { ChartCaptureReadiness } from "./captureReadiness.js";
 
 export const MAX_CAPTURE_WIDTH = 4096;
@@ -141,17 +142,11 @@ export function validateEncodedPngSize(bytes: number): void {
 }
 
 export function flipRgbaRows(source: Uint8Array, width: number, height: number): Uint8ClampedArray {
-  const rowBytes = width * 4;
-  const expected = rowBytes * height;
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 || source.byteLength !== expected) {
-    throw new ChartCaptureError("CAPTURE_FAILED", "invalid WebGL RGBA capture buffer");
+  try {
+    return flipRgbaRowsCore(source, width, height);
+  } catch (error) {
+    throw new ChartCaptureError("CAPTURE_FAILED", error instanceof Error ? error.message : "invalid WebGL RGBA capture buffer");
   }
-  const output = new Uint8ClampedArray(expected);
-  for (let sourceRow = 0; sourceRow < height; sourceRow++) {
-    const targetRow = height - 1 - sourceRow;
-    output.set(source.subarray(sourceRow * rowBytes, (sourceRow + 1) * rowBytes), targetRow * rowBytes);
-  }
-  return output;
 }
 
 export async function encodeGpuAndAnnotationPng(
