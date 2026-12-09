@@ -38,6 +38,7 @@ import type { ReplaySnapshot } from "../replay/replayController.js";
 import { chartHost } from "./chartHost.js";
 import { drawIndicatorPaneBackground } from "../indicators/IndicatorManager.js";
 import { indicatorDataSource } from "../indicators/indicatorDataSource.js";
+import type { OpenInterestRequestInput, OpenInterestSeriesState } from "../indicators/metricContracts.js";
 import {
   incrementPerformanceCounter,
   measurePerformance,
@@ -566,7 +567,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         try {
           measurePerformance("chart.annotation.drawings.analysis.ms", () => {
             let requestOpenInterestSeries:
-              | ((input: import("../indicators/metricContracts.js").OpenInterestRequestInput) => import("../indicators/metricContracts.js").OpenInterestSeriesState)
+              | ((input: OpenInterestRequestInput) => OpenInterestSeriesState)
               | undefined;
             try {
               const ds = indicatorDataSource();

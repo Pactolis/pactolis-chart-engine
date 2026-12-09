@@ -117,18 +117,31 @@ test("re-exports from features/** preserve exact identity and compatibility with
   assert.equal(featureOiDelta.parseOiResolutionMs, coreOiDelta.parseOiResolutionMs);
 });
 
-test("analysisDrawings supports explicit injected OI requester, configured data source, and graceful unconfigured fallback", async () => {
+test("#505: analysis drawings request OI only through the render option and show no-data without it", async () => {
   const [
     { tOr },
+    { chartLocale, configureChartLocale },
     { FootprintSeries },
-    { configureAnalysisOpenInterestRequester, drawAnalysisDrawings },
+    { drawAnalysisDrawings },
     { configureIndicatorDataSource, indicatorDataSource },
   ] = await Promise.all([
     import("../dist/core/chartLocaleFallbacks.js"),
+    import("../dist/core/chartLocale.js"),
     import("../dist/core/model/footprint.js"),
     import("../dist/core/render/analysisDrawings.js"),
     import("../dist/features/indicators/indicatorDataSource.js"),
   ]);
+
+  try {
+    chartLocale();
+  } catch {
+    configureChartLocale({
+      locale: () => "en-US",
+      timeZone: () => "UTC",
+      translate: (key) => key,
+      onLocaleChange: () => () => {},
+    });
+  }
 
   let prevDataSource = null;
   try {
@@ -241,15 +254,25 @@ test("analysisDrawings supports explicit injected OI requester, configured data 
   };
 
   try {
-    // 1. No OI requester configured and none passed in options -> graceful fallback badge, zero throw.
-    configureAnalysisOpenInterestRequester(undefined);
+    let dataSourceRequests = 0;
+    configureIndicatorDataSource({
+      requestLiquidationSeries: () => ({ status: "idle" }),
+      requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
+      requestFuturesPositioningSeries: () => ({ status: "idle" }),
+      requestOpenInterestSeries: () => {
+        dataSourceRequests++;
+        return readyResponse;
+      },
+      fetchOptionsGexSurface: async () => { throw new Error("unused"); },
+    });
+
     const unconfiguredCanvas = makeCtx();
     drawAnalysisDrawings(unconfiguredCanvas.ctx, view, series, timeCtx, [makeDrawing("d-none")], "BINANCE_FUTURES:btcusdt");
     const expectedNoData = tOr("indicator.volumeProfile.oiNoData");
     assert.ok(unconfiguredCanvas.fillTexts.some((t) => t === expectedNoData));
     assert.equal(unconfiguredCanvas.fillRects.length, 0);
 
-    // 2. Explicit requestOpenInterestSeries option works even when global requester is undefined.
+    let explicitRequests = 0;
     const explicitCanvas = makeCtx();
     drawAnalysisDrawings(
       explicitCanvas.ctx,
@@ -259,23 +282,16 @@ test("analysisDrawings supports explicit injected OI requester, configured data 
       [makeDrawing("d-explicit")],
       "BINANCE_FUTURES:btcusdt",
       undefined,
-      { timeframe: "1m", requestOpenInterestSeries: () => readyResponse },
+      { timeframe: "1m", requestOpenInterestSeries: () => {
+        explicitRequests++;
+        return readyResponse;
+      } },
     );
     assert.ok(explicitCanvas.fillRects.length > 0);
 
-    // 3. configureIndicatorDataSource wires the registered requester for callers omitting requestOpenInterestSeries.
-    configureIndicatorDataSource({
-      requestLiquidationSeries: () => ({ status: "idle" }),
-      requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
-      requestFuturesPositioningSeries: () => ({ status: "idle" }),
-      requestOpenInterestSeries: () => readyResponse,
-      fetchOptionsGexSurface: async () => { throw new Error("unused"); },
-    });
-    const wiredCanvas = makeCtx();
-    drawAnalysisDrawings(wiredCanvas.ctx, view, series, timeCtx, [makeDrawing("d-wired")], "BINANCE_FUTURES:btcusdt");
-    assert.ok(wiredCanvas.fillRects.length > 0);
+    assert.equal(explicitRequests, 1);
+    assert.equal(dataSourceRequests, 0);
   } finally {
     if (prevDataSource !== null) configureIndicatorDataSource(prevDataSource);
-    else configureAnalysisOpenInterestRequester(undefined);
   }
 });

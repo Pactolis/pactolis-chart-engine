@@ -19,7 +19,6 @@ import type {
 } from "./metricContracts.js";
 import type { GexWallSurface } from "./gexWall.js";
 import type { OptionsVolTermPoint, OptionsVolTermSnapshot } from "../../core/analysis/expectedMove.js";
-import { configureAnalysisOpenInterestRequester } from "../../core/render/analysisDrawings.js";
 
 export type { OptionsVolTermPoint, OptionsVolTermSnapshot };
 
@@ -58,11 +57,6 @@ let configured: IndicatorDataSource | null = null;
 
 export function configureIndicatorDataSource(source: IndicatorDataSource): void {
   configured = source;
-  configureAnalysisOpenInterestRequester(
-    source.requestOpenInterestSeries
-      ? (input) => source.requestOpenInterestSeries!(input)
-      : undefined,
-  );
 }
 
 export function indicatorDataSource(): IndicatorDataSource {

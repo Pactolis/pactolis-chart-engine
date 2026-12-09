@@ -23,7 +23,6 @@ const {
   normalizeDrawing,
   ORDER_FLOW_PROFILE_STYLE_KEYS,
 } = await import("../dist/features/drawings/drawingPrimitives.js");
-const { configureIndicatorDataSource } = await import("../dist/features/indicators/indicatorDataSource.js");
 
 const T0 = Date.UTC(2026, 2, 1, 0, 0, 0);
 const MIN = 60_000;
@@ -159,16 +158,6 @@ function makeOiDrawing(from, to, overrides = {}) {
   };
 }
 
-function setOiDataSource(provider) {
-  configureIndicatorDataSource({
-    requestLiquidationSeries: () => ({ status: "idle" }),
-    requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
-    requestFuturesPositioningSeries: () => ({ status: "idle" }),
-    requestOpenInterestSeries: provider,
-    fetchOptionsGexSurface: async () => { throw new Error("unused"); },
-  });
-}
-
 test("total conservation matches #372 exact fixture", () => {
   const bars = [
     exactBar(T0, [
@@ -260,7 +249,7 @@ test("request sharing, caching, out-of-range live hit, and invalidation on OI/ve
   let oiTail = 1100;
   let requestCalls = 0;
 
-  setOiDataSource(() => {
+  const requestOpenInterestSeries = () => {
     requestCalls += 1;
     return {
       status: "ready",
@@ -287,49 +276,49 @@ test("request sharing, caching, out-of-range live hit, and invalidation on OI/ve
         ],
       },
     };
-  });
+  };
 
   // Two drawings with same (market, from, to, venues) share 1 request
   const d1 = makeOiDrawing(T0, T0 + MIN, { id: "d1" });
   const d2 = makeOiDrawing(T0, T0 + MIN, { id: "d2" });
   const { ctx } = createCanvasMock();
-  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1, d2], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m" });
+  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1, d2], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m", requestOpenInterestSeries });
   assert.equal(requestCalls, 1);
 
   // Repeat render hits cache
   resetPerformanceTelemetry();
-  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m" });
+  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m", requestOpenInterestSeries });
   assert.equal(snapshotPerformanceTelemetry().counters["analysis.drawings.frvp.cache.hit"], 1);
   assert.equal(snapshotPerformanceTelemetry().counters["analysis.drawings.frvp.cache.miss"] ?? 0, 0);
 
   // Out-of-range live tick on bar 2 hits cache
   resetPerformanceTelemetry();
   series.addTrade({ id: 1, time: T0 + 2 * MIN + 100, price: 102, qty: 5, isBuy: true });
-  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m" });
+  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m", requestOpenInterestSeries });
   assert.equal(snapshotPerformanceTelemetry().counters["analysis.drawings.frvp.cache.hit"], 1);
   assert.equal(snapshotPerformanceTelemetry().counters["analysis.drawings.frvp.cache.miss"] ?? 0, 0);
 
   // OI revision change invalidates cache
   resetPerformanceTelemetry();
   oiTail = 1200;
-  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m" });
+  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m", requestOpenInterestSeries });
   assert.equal(snapshotPerformanceTelemetry().counters["analysis.drawings.frvp.cache.miss"], 1);
 
   // Venue change invalidates cache
   resetPerformanceTelemetry();
   d1.oiVenues = { binance: true, bybit: false, okx: false, hyperliquid: false };
-  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m" });
+  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m", requestOpenInterestSeries });
   assert.equal(snapshotPerformanceTelemetry().counters["analysis.drawings.frvp.cache.miss"], 1);
 
   // oiDeltaDisplay change invalidates cache
   resetPerformanceTelemetry();
   d1.oiDeltaDisplay = "split";
-  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m" });
+  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "1m", requestOpenInterestSeries });
   assert.equal(snapshotPerformanceTelemetry().counters["analysis.drawings.frvp.cache.miss"], 1);
 
   // timeframe change invalidates cache
   resetPerformanceTelemetry();
-  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "5m" });
+  drawAnalysisDrawings(ctx, view, series, timeCtx, [d1], "BINANCE_FUTURES:btcusdt", undefined, { timeframe: "5m", requestOpenInterestSeries });
   assert.equal(snapshotPerformanceTelemetry().counters["analysis.drawings.frvp.cache.miss"], 1);
 });
 
@@ -341,26 +330,26 @@ test("loading and error/no-data states render expected TR/EN badges", () => {
   const drawing = makeOiDrawing(T0, T0);
 
   installLocale("tr-TR");
-  setOiDataSource(() => ({ status: "loading" }));
+  const loading = { requestOpenInterestSeries: () => ({ status: "loading" }) };
   let canvas = createCanvasMock();
-  drawAnalysisDrawings(canvas.ctx, view, series, timeCtx, [drawing], "BINANCE_FUTURES:btcusdt");
+  drawAnalysisDrawings(canvas.ctx, view, series, timeCtx, [drawing], "BINANCE_FUTURES:btcusdt", undefined, loading);
   assert.ok(canvas.fillTexts.some((t) => t.text === "OI yükleniyor..."));
 
   installLocale("en-US");
   canvas = createCanvasMock();
-  drawAnalysisDrawings(canvas.ctx, view, series, timeCtx, [drawing], "BINANCE_FUTURES:btcusdt");
+  drawAnalysisDrawings(canvas.ctx, view, series, timeCtx, [drawing], "BINANCE_FUTURES:btcusdt", undefined, loading);
   assert.ok(canvas.fillTexts.some((t) => t.text === "Loading OI..."));
 
   installLocale("tr-TR");
-  setOiDataSource(() => ({ status: "error", message: "boom" }));
+  const error = { requestOpenInterestSeries: () => ({ status: "error", message: "boom" }) };
   canvas = createCanvasMock();
-  drawAnalysisDrawings(canvas.ctx, view, series, timeCtx, [drawing], "BINANCE_FUTURES:btcusdt");
+  drawAnalysisDrawings(canvas.ctx, view, series, timeCtx, [drawing], "BINANCE_FUTURES:btcusdt", undefined, error);
   assert.ok(canvas.fillTexts.some((t) => t.text === "OI verisi yok"));
 
   installLocale("en-US");
-  setOiDataSource(() => ({ status: "unsupported", message: "none" }));
+  const unsupported = { requestOpenInterestSeries: () => ({ status: "unsupported", message: "none" }) };
   canvas = createCanvasMock();
-  drawAnalysisDrawings(canvas.ctx, view, series, timeCtx, [drawing], "BINANCE_FUTURES:btcusdt");
+  drawAnalysisDrawings(canvas.ctx, view, series, timeCtx, [drawing], "BINANCE_FUTURES:btcusdt", undefined, unsupported);
   assert.ok(canvas.fillTexts.some((t) => t.text === "No OI data"));
 });
 
@@ -372,24 +361,24 @@ test("off-screen, hidden, and non-oi-delta drawings skip OI request", () => {
   const series = makeSeries(bars);
   const timeCtx = createTimeCtx(series);
   let requestCalls = 0;
-  setOiDataSource(() => {
+  const requestOpenInterestSeries = () => {
     requestCalls += 1;
     return { status: "ready", data: { unit: "base", resolution: "1m", venues: [] } };
-  });
+  };
 
   // Off-screen view (area starts at x = 5000)
   const offScreenView = createViewMock(series, { left: 5000, top: 0, width: 400, height: 400 });
   const { ctx } = createCanvasMock();
-  drawAnalysisDrawings(ctx, offScreenView, series, timeCtx, [makeOiDrawing(T0, T0 + MIN)], "BINANCE_FUTURES:btcusdt");
+  drawAnalysisDrawings(ctx, offScreenView, series, timeCtx, [makeOiDrawing(T0, T0 + MIN)], "BINANCE_FUTURES:btcusdt", undefined, { requestOpenInterestSeries });
   assert.equal(requestCalls, 0);
 
   // Hidden drawing
   const onScreenView = createViewMock(series);
-  drawAnalysisDrawings(ctx, onScreenView, series, timeCtx, [makeOiDrawing(T0, T0 + MIN, { visible: false })], "BINANCE_FUTURES:btcusdt");
+  drawAnalysisDrawings(ctx, onScreenView, series, timeCtx, [makeOiDrawing(T0, T0 + MIN, { visible: false })], "BINANCE_FUTURES:btcusdt", undefined, { requestOpenInterestSeries });
   assert.equal(requestCalls, 0);
 
   // Non-oi-delta metric
-  drawAnalysisDrawings(ctx, onScreenView, series, timeCtx, [makeOiDrawing(T0, T0 + MIN, { profileMetric: "volume" })], "BINANCE_FUTURES:btcusdt");
+  drawAnalysisDrawings(ctx, onScreenView, series, timeCtx, [makeOiDrawing(T0, T0 + MIN, { profileMetric: "volume" })], "BINANCE_FUTURES:btcusdt", undefined, { requestOpenInterestSeries });
   assert.equal(requestCalls, 0);
 });
 
@@ -403,7 +392,7 @@ test("renders split OI delta around deltaZeroX, OHLCV estimate badge, and record
   const series = makeSeries(bars);
   const view = createViewMock(series);
   const timeCtx = createTimeCtx(series);
-  setOiDataSource(() => ({
+  const requestOpenInterestSeries = () => ({
     status: "ready",
     data: {
       unit: "base",
@@ -419,7 +408,7 @@ test("renders split OI delta around deltaZeroX, OHLCV estimate badge, and record
         ],
       }],
     },
-  }));
+  });
 
   const drawing = makeOiDrawing(T0, T0 + 2 * MIN, {
     oiDeltaDisplay: "split",
@@ -429,7 +418,7 @@ test("renders split OI delta around deltaZeroX, OHLCV estimate badge, and record
     valMode: "static",
   });
   const canvas = createCanvasMock();
-  drawAnalysisDrawings(canvas.ctx, view, series, timeCtx, [drawing], "BINANCE_FUTURES:btcusdt");
+  drawAnalysisDrawings(canvas.ctx, view, series, timeCtx, [drawing], "BINANCE_FUTURES:btcusdt", undefined, { requestOpenInterestSeries });
 
   const buyRects = canvas.fillRects.filter((r) => r.fillStyle === uiColor.buy && r.w > 0);
   const sellRects = canvas.fillRects.filter((r) => r.fillStyle === uiColor.sell && r.w > 0);

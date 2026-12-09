@@ -43,20 +43,6 @@ export interface AnalysisDrawingsOptions {
   createOiUpdateCallback?: (drawingId: string, requestKey: string) => () => void;
 }
 
-let registeredOpenInterestRequester:
-  | ((input: OpenInterestRequestInput) => OpenInterestSeriesState)
-  | undefined;
-
-/**
- * Registers the host's open-interest series requester for analysis drawings so
- * `core/render/analysisDrawings` never imports `features/indicators` at runtime.
- */
-export function configureAnalysisOpenInterestRequester(
-  requester: ((input: OpenInterestRequestInput) => OpenInterestSeriesState) | undefined,
-): void {
-  registeredOpenInterestRequester = requester;
-}
-
 interface SharedOiRequestEntry {
   state: OpenInterestSeriesState;
   callbacks: Set<() => void>;
@@ -507,12 +493,6 @@ function safeLocaleTag(): string {
   }
 }
 
-function resolveOpenInterestRequester(
-  analysisOptions: AnalysisDrawingsOptions | undefined,
-): ((input: OpenInterestRequestInput) => OpenInterestSeriesState) | undefined {
-  return analysisOptions?.requestOpenInterestSeries ?? registeredOpenInterestRequester;
-}
-
 function requestSharedOpenInterestSeries(
   cache: Map<string, SharedOiRequestEntry>,
   requestFn: (input: OpenInterestRequestInput) => OpenInterestSeriesState,
@@ -585,7 +565,7 @@ function drawRangeProfile(
     if (!Number.isFinite(left) || !Number.isFinite(right) || right < areaLeft || left > areaRight) {
       return;
     }
-    const requestFn = resolveOpenInterestRequester(analysisOptions);
+    const requestFn = analysisOptions?.requestOpenInterestSeries;
     if (!requestFn) {
       drawStatusBadge(ctx, view, left, right, placement, tOr("indicator.volumeProfile.oiNoData"), uiColor.warn);
       return;
