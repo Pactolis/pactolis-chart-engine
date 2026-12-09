@@ -2,6 +2,11 @@ import type { ChartArea } from "../../engine/view.js";
 import { incrementPerformanceCounter } from "../../performanceTelemetry.js";
 import { createScratchCanvas, type Canvas2dContext } from "../canvasTarget.js";
 import type { NativeGlyphSink } from "../gpuBackend.js";
+import {
+  acquireSharedWebGpuResourceAsync,
+  acquireSharedWebGpuResourceSync,
+  type SharedWebGpuLease,
+} from "./webgpuSharedResources.js";
 
 export const GLYPH_CHARSET = "0123456789.+-kM%,KB ";
 export const GLYPH_COUNT = GLYPH_CHARSET.length; // 20
@@ -202,7 +207,7 @@ function fillSyntheticGlyphMask(charIndex: number, char: string, cellSize: numbe
 }
 
 function createGlyphAtlasBuildState(): GlyphAtlasBuildState {
-  const pixels = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT * 4);
+  const pixels = new Uint8Array(GLYPH_ATLAS_WIDTH * GLYPH_ATLAS_HEIGHT);
   let advanceRatio = DEFAULT_ADVANCE_RATIO;
 
   let ctx: Canvas2dContext | null = null;
@@ -311,11 +316,7 @@ function processGlyphAtlasSlice(state: GlyphAtlasBuildState, maxGlyphs: number):
           const clamped = Math.max(-0.5, Math.min(1.0, (dIn - dOut) / twoSpread));
           byteVal = Math.round(Math.max(0, Math.min(1, 0.5 + clamped)) * 255);
         }
-        const dst = (atlasRow + originX + x) * 4;
-        pixels[dst] = byteVal;
-        pixels[dst + 1] = byteVal;
-        pixels[dst + 2] = byteVal;
-        pixels[dst + 3] = byteVal;
+        pixels[atlasRow + originX + x] = byteVal;
       }
     }
   }
@@ -456,7 +457,7 @@ fn vs_main(@builtin(vertex_index) vertex_idx: u32, instance: InstanceInput) -> V
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-  let d = textureSample(u_atlas, u_sampler, in.uv).a;
+  let d = textureSample(u_atlas, u_sampler, in.uv).r;
   let w = clamp(fwidth(d) * 0.75, 0.02, 0.25);
   if (
     in.screenPos.x < u_uniforms.clipArea.x ||
@@ -564,6 +565,18 @@ export class WebGpuGlyphSink implements NativeGlyphSink {
   }
 }
 
+interface SharedGlyphPipelineBundle {
+  readonly shaderModule: any;
+  readonly bindGroupLayout: any;
+  readonly pipeline: any;
+}
+
+interface SharedGlyphAtlasEntry {
+  readonly texture: any;
+  readonly view: any;
+  readonly sampler: any;
+}
+
 export class WebGpuNativeGlyphPipeline {
   readonly atlas: GlyphAtlasData;
   readonly pipeline: any;
@@ -573,6 +586,8 @@ export class WebGpuNativeGlyphPipeline {
   readonly bindGroup: any;
   private instanceBuffer: any;
   private instanceCapacityGlyphs: number;
+  private atlasLease: SharedWebGpuLease<SharedGlyphAtlasEntry> | null = null;
+  private pipelineLease: SharedWebGpuLease<SharedGlyphPipelineBundle> | null = null;
   private readonly viewScratch = new Float32Array(8);
   private lastResW = Number.NaN;
   private lastResH = Number.NaN;
@@ -655,6 +670,54 @@ export class WebGpuNativeGlyphPipeline {
     };
   }
 
+  private static acquireSharedAtlas(
+    device: any,
+    format: string,
+    atlas: GlyphAtlasData,
+  ): SharedWebGpuLease<SharedGlyphAtlasEntry> {
+    return acquireSharedWebGpuResourceSync<SharedGlyphAtlasEntry>(
+      device,
+      format,
+      "glyph-atlas",
+      () => {
+        const atlasTexture = device.createTexture({
+          label: "NativeGlyphSdfAtlasTexture",
+          size: [atlas.width, atlas.height, 1],
+          format: "r8unorm",
+          usage: 0x0004 | 0x0002, // TEXTURE_BINDING | COPY_DST
+        });
+        try {
+          device.queue.writeTexture(
+            { texture: atlasTexture },
+            atlas.pixels,
+            { bytesPerRow: atlas.width, rowsPerImage: atlas.height },
+            [atlas.width, atlas.height, 1],
+          );
+          const sampler = device.createSampler({
+            label: "NativeGlyphSdfSampler",
+            magFilter: "linear",
+            minFilter: "linear",
+            addressModeU: "clamp-to-edge",
+            addressModeV: "clamp-to-edge",
+          });
+          const view = atlasTexture.createView();
+          return { texture: atlasTexture, view, sampler };
+        } catch (err) {
+          try { atlasTexture?.destroy?.(); } catch {}
+          throw err;
+        }
+      },
+      {
+        scope: "device",
+        bytes: atlas.width * atlas.height,
+        destroyOnZeroRef: true,
+        destroy: (entry) => {
+          entry.texture?.destroy?.();
+        },
+      },
+    );
+  }
+
   static async createAsync(
     device: any,
     format: string,
@@ -671,30 +734,44 @@ export class WebGpuNativeGlyphPipeline {
     }
 
     const atlas = await prewarmGlyphAtlasAsync();
-    const shaderModule = device.createShaderModule({
-      label: "NativeGlyphSdfShader",
-      code: GLYPH_WGSL,
-    });
-    const bindGroupLayout = WebGpuNativeGlyphPipeline.createBindGroupLayout(device);
-    const pipelineLayout = device.createPipelineLayout({
-      label: "NativeGlyphPipelineLayout",
-      bindGroupLayouts: [bindGroupLayout],
-    });
-    const descriptor = WebGpuNativeGlyphPipeline.createRenderPipelineDescriptor(
+    const pipelineLease = await acquireSharedWebGpuResourceAsync<SharedGlyphPipelineBundle>(
+      device,
       format,
-      shaderModule,
-      pipelineLayout,
+      "glyph-pipeline",
+      async () => {
+        const shaderModule = device.createShaderModule({
+          label: "NativeGlyphSdfShader",
+          code: GLYPH_WGSL,
+        });
+        const bindGroupLayout = WebGpuNativeGlyphPipeline.createBindGroupLayout(device);
+        const pipelineLayout = device.createPipelineLayout({
+          label: "NativeGlyphPipelineLayout",
+          bindGroupLayouts: [bindGroupLayout],
+        });
+        const descriptor = WebGpuNativeGlyphPipeline.createRenderPipelineDescriptor(
+          format,
+          shaderModule,
+          pipelineLayout,
+        );
+        const pipeline = typeof device.createRenderPipelineAsync === "function"
+          ? await device.createRenderPipelineAsync(descriptor)
+          : device.createRenderPipeline(descriptor);
+        return { shaderModule, bindGroupLayout, pipeline };
+      },
     );
-    const pipeline = typeof device.createRenderPipelineAsync === "function"
-      ? await device.createRenderPipelineAsync(descriptor)
-      : device.createRenderPipeline(descriptor);
 
-    return new WebGpuNativeGlyphPipeline(device, format, initialCapacityGlyphs, {
-      atlas,
-      shaderModule,
-      bindGroupLayout,
-      pipeline,
-    });
+    try {
+      return new WebGpuNativeGlyphPipeline(device, format, initialCapacityGlyphs, {
+        atlas,
+        shaderModule: pipelineLease.value.shaderModule,
+        bindGroupLayout: pipelineLease.value.bindGroupLayout,
+        pipeline: pipelineLease.value.pipeline,
+        pipelineLease,
+      });
+    } catch (error) {
+      pipelineLease.release();
+      throw error;
+    }
   }
 
   constructor(
@@ -706,6 +783,7 @@ export class WebGpuNativeGlyphPipeline {
       shaderModule?: any;
       bindGroupLayout?: any;
       pipeline?: any;
+      pipelineLease?: SharedWebGpuLease<SharedGlyphPipelineBundle>;
     },
   ) {
     if (
@@ -722,67 +800,59 @@ export class WebGpuNativeGlyphPipeline {
     this.atlas = precompiled?.atlas ?? getOrCreateGlyphAtlas();
 
     let uniformBuffer: any = null;
-    let atlasTexture: any = null;
+    let atlasLease: SharedWebGpuLease<SharedGlyphAtlasEntry> | null = null;
+    let pipelineLease: SharedWebGpuLease<SharedGlyphPipelineBundle> | null = precompiled?.pipelineLease ?? null;
     let instanceBuffer: any = null;
 
     try {
-      const shaderModule = precompiled?.shaderModule ?? device.createShaderModule({
-        label: "NativeGlyphSdfShader",
-        code: GLYPH_WGSL,
-      });
-
       uniformBuffer = device.createBuffer({
         label: "NativeGlyphUniforms",
         size: 32, // resolution vec2 + pad vec2 + clipArea vec4
         usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
       });
 
-      atlasTexture = device.createTexture({
-        label: "NativeGlyphSdfAtlasTexture",
-        size: [this.atlas.width, this.atlas.height, 1],
-        format: "rgba8unorm",
-        usage: 0x0004 | 0x0002, // TEXTURE_BINDING | COPY_DST
-      });
+      atlasLease = WebGpuNativeGlyphPipeline.acquireSharedAtlas(device, format, this.atlas);
+      const { texture: atlasTexture, view: atlasView, sampler } = atlasLease.value;
 
-      device.queue.writeTexture(
-        { texture: atlasTexture },
-        this.atlas.pixels,
-        { bytesPerRow: this.atlas.width * 4, rowsPerImage: this.atlas.height },
-        [this.atlas.width, this.atlas.height, 1],
-      );
-
-      const sampler = device.createSampler({
-        label: "NativeGlyphSdfSampler",
-        magFilter: "linear",
-        minFilter: "linear",
-        addressModeU: "clamp-to-edge",
-        addressModeV: "clamp-to-edge",
-      });
-
-      const bindGroupLayout = precompiled?.bindGroupLayout ?? WebGpuNativeGlyphPipeline.createBindGroupLayout(device);
+      let bindGroupLayout: any;
+      let pipeline: any;
+      if (precompiled?.bindGroupLayout && precompiled?.pipeline) {
+        bindGroupLayout = precompiled.bindGroupLayout;
+        pipeline = precompiled.pipeline;
+      } else {
+        pipelineLease = acquireSharedWebGpuResourceSync<SharedGlyphPipelineBundle>(
+          device,
+          format,
+          "glyph-pipeline",
+          () => {
+            const shaderModule = precompiled?.shaderModule ?? device.createShaderModule({
+              label: "NativeGlyphSdfShader",
+              code: GLYPH_WGSL,
+            });
+            const layout = precompiled?.bindGroupLayout ?? WebGpuNativeGlyphPipeline.createBindGroupLayout(device);
+            const pipelineLayout = device.createPipelineLayout({
+              label: "NativeGlyphPipelineLayout",
+              bindGroupLayouts: [layout],
+            });
+            const compiled = device.createRenderPipeline(
+              WebGpuNativeGlyphPipeline.createRenderPipelineDescriptor(format, shaderModule, pipelineLayout),
+            );
+            return { shaderModule, bindGroupLayout: layout, pipeline: compiled };
+          },
+        );
+        bindGroupLayout = pipelineLease.value.bindGroupLayout;
+        pipeline = pipelineLease.value.pipeline;
+      }
 
       const bindGroup = device.createBindGroup({
         label: "NativeGlyphBindGroup",
         layout: bindGroupLayout,
         entries: [
           { binding: 0, resource: { buffer: uniformBuffer } },
-          { binding: 1, resource: atlasTexture.createView() },
+          { binding: 1, resource: atlasView },
           { binding: 2, resource: sampler },
         ],
       });
-
-      let pipeline: any;
-      if (precompiled?.pipeline) {
-        pipeline = precompiled.pipeline;
-      } else {
-        const pipelineLayout = device.createPipelineLayout({
-          label: "NativeGlyphPipelineLayout",
-          bindGroupLayouts: [bindGroupLayout],
-        });
-        pipeline = device.createRenderPipeline(
-          WebGpuNativeGlyphPipeline.createRenderPipelineDescriptor(format, shaderModule, pipelineLayout),
-        );
-      }
 
       instanceBuffer = this.allocateInstanceBuffer(this.instanceCapacityGlyphs);
 
@@ -792,6 +862,8 @@ export class WebGpuNativeGlyphPipeline {
       this.bindGroup = bindGroup;
       this.pipeline = pipeline;
       this.instanceBuffer = instanceBuffer;
+      this.atlasLease = atlasLease;
+      this.pipelineLease = pipelineLease;
     } catch (err) {
       const destroyOnce = (resource: any): void => {
         if (!resource || typeof resource.destroy !== "function") return;
@@ -802,7 +874,8 @@ export class WebGpuNativeGlyphPipeline {
         }
       };
       destroyOnce(instanceBuffer);
-      destroyOnce(atlasTexture);
+      atlasLease?.release();
+      pipelineLease?.release();
       destroyOnce(uniformBuffer);
       throw err;
     }
@@ -886,9 +959,12 @@ export class WebGpuNativeGlyphPipeline {
     try {
       this.uniformBuffer?.destroy?.();
       this.instanceBuffer?.destroy?.();
-      this.atlasTexture?.destroy?.();
     } catch {
       // Mock safety
     }
+    this.atlasLease?.release();
+    this.atlasLease = null;
+    this.pipelineLease?.release();
+    this.pipelineLease = null;
   }
 }
