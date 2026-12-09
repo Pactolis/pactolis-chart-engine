@@ -93,7 +93,7 @@ export class WebGpuSurface implements GpuSurface {
     canvas: CanvasTarget,
     handle: WebGpuDeviceHandle,
   ): Promise<WebGpuSurface> {
-    const ctx = canvas.getContext ? canvas.getContext("webgpu") : null;
+    const ctx: any = canvas.getContext ? canvas.getContext("webgpu") : null;
     const device = handle.device;
     const hasErrorScope =
       typeof device?.pushErrorScope === "function"
