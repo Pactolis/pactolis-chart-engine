@@ -6,7 +6,8 @@ import { resolveChartDisplayOptions } from "../dist/core/model/chartDisplayOptio
 import { renderInteractionPass } from "../dist/core/render/overlay/interactionOverlayRenderer.js";
 import { drawHud } from "../dist/core/render/overlay/hudRenderer.js";
 import { ChartSyncController } from "../dist/features/chart/ChartSyncController.js";
-import { MONTH_TOKEN_MS } from "../dist/core/time.js";
+import { DrawingManager } from "../dist/features/drawings/drawingManager.js";
+import { bucketEnd, DAY_MS, MONTH_TOKEN_MS } from "../dist/core/time.js";
 import { syncCrosshairLineColor } from "../dist/core/ui/seriesPalette.js";
 
 const MINUTE_MS = 60_000;
@@ -77,6 +78,43 @@ function makeView(colWidth = 20) {
   view.offsetX = 40;
   return view;
 }
+
+for (const [timeframe, intervalMs] of [["1m", MINUTE_MS], ["1h", 60 * MINUTE_MS], ["1d", DAY_MS], ["1M", MONTH_TOKEN_MS]]) {
+  test(`#512: time and index round-trip across gaps and the last bucket on ${timeframe}`, () => {
+    const first = Date.UTC(2025, 8, 1);
+    const last = timeframe === "1M" ? Date.UTC(2026, 0, 1) : first + 4 * intervalMs;
+    const end = bucketEnd(last, intervalMs);
+    const series = new FootprintSeries({ intervalMs, priceStep: 1 });
+    series.loadBars([makeBar(first, 100), makeBar(last, 110)]);
+    for (const time of [first - intervalMs / 2, first, (first + last) / 2, last, last + 1, end - 1, end, end + intervalMs / 2]) {
+      assert.ok(Math.abs(series.timeOfIndex(series.indexOfTime(time)) - time) <= 1, `time: ${time}`);
+    }
+    for (const index of [-0.5, 0, 0.5, 1, 1.5, 2, 2.5]) {
+      assert.ok(Math.abs(series.indexOfTime(series.timeOfIndex(index)) - index) <= 1 / intervalMs, `index: ${index}`);
+    }
+    assert.equal(series.timeOfIndex(series.length), end);
+  });
+}
+
+test("#512: a future monthly drawing point renders at the same x after save and reload", () => {
+  const series = new FootprintSeries({ intervalMs: MONTH_TOKEN_MS, priceStep: 1 });
+  series.loadBars([makeBar(Date.UTC(2025, 11, 1), 100), makeBar(Date.UTC(2026, 0, 1), 110)]);
+  const view = makeView();
+  const index = 2.5;
+  const point = { time: series.timeOfIndex(index), price: 100 };
+  const market = "TEST:asset";
+  const source = new DrawingManager(() => {});
+  source.replace([{
+    id: "future", type: "vertical", points: [point, point], market,
+    color: "#fff", lineWidth: 1, visible: true, locked: true, showLabel: false,
+  }]);
+  const restored = new DrawingManager(() => {});
+  restored.replace(JSON.parse(JSON.stringify(source.list())));
+
+  const ctx = makeCanvasCtx();
+  restored.render(ctx, view, { indexForTime: (time) => series.indexOfTime(time) }, undefined, undefined, market);
+  assert.equal(ctx.strokes[0]?.points[0]?.x, view.xOfIndex(index) + view.colWidth / 2);
+});
 
 function renderSyncAndHud(view, series, syncTime, range = [0, series.length]) {
   const interactionCtx = makeCanvasCtx();
