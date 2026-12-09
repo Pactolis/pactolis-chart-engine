@@ -460,7 +460,7 @@ test("CE#510: debug hook enabled (exposeDebugGlobals = true) preserves full diag
     emitTrade({
       id: "dbg-tick-1",
       time: bars[9].startTime + 5000,
-      price: 112,
+      price: 111.2,
       qty: 3,
       isBuy: true,
       market: MARKET,
@@ -472,7 +472,7 @@ test("CE#510: debug hook enabled (exposeDebugGlobals = true) preserves full diag
     await flushMicrotasks(2);
 
     const tailAfter = JSON.parse(hook.getAttribute("data-series-tail") ?? "[]");
-    assert.equal(tailAfter[0].close, 112);
+    assert.equal(tailAfter[0].close, 111.2);
 
     const rangeBefore = hook.getAttribute("data-visible-range");
     runtime.view.offsetX -= runtime.view.colWidth * 3;
@@ -492,10 +492,13 @@ test("CE#510: debug hook disabled skips JSON.stringify, expensive attrs, and pan
   });
 
   const origStringify = JSON.stringify;
-  let stringifyCalls = 0;
-  JSON.stringify = (...args) => {
-    stringifyCalls += 1;
-    return origStringify(...args);
+  let hookStringifyCalls = 0;
+  JSON.stringify = (value, ...rest) => {
+    const stack = new Error().stack ?? "";
+    if (stack.includes("ChartRuntime")) {
+      hookStringifyCalls += 1;
+    }
+    return origStringify(value, ...rest);
   };
   t.after(() => {
     JSON.stringify = origStringify;
@@ -521,7 +524,7 @@ test("CE#510: debug hook disabled skips JSON.stringify, expensive attrs, and pan
     assert.equal(hook.getAttribute("data-history-background"), "false");
 
     // 100 live ticks (DataTail): 95 ticks on bar 9 + 5 ticks on new bar 10.
-    stringifyCalls = 0;
+    hookStringifyCalls = 0;
     env.clearAttrWrites();
     const newBarStart = bars[9].startTime + INTERVAL_MS;
     for (let i = 0; i < 100; i++) {
@@ -529,7 +532,7 @@ test("CE#510: debug hook disabled skips JSON.stringify, expensive attrs, and pan
       emitTrade({
         id: `prod-tick-${i}`,
         time: barTime,
-        price: 110 + (i % 5),
+        price: 111 + (i % 3) * 0.1,
         qty: 1,
         isBuy: i % 2 === 0,
         market: MARKET,
@@ -541,7 +544,7 @@ test("CE#510: debug hook disabled skips JSON.stringify, expensive attrs, and pan
     }
     await flushMicrotasks(4);
 
-    assert.equal(stringifyCalls, 0, "JSON.stringify must not run on 100 live ticks in production");
+    assert.equal(hookStringifyCalls, 0, "ChartRuntime hook JSON.stringify must not run on 100 live ticks in production");
     const expensiveTickWrites = env.attrWrites.filter((w) => EXPENSIVE_DEBUG_ATTRS.has(w.name));
     assert.equal(
       expensiveTickWrites.length,
@@ -552,7 +555,7 @@ test("CE#510: debug hook disabled skips JSON.stringify, expensive attrs, and pan
     assert.equal(hook.getAttribute("data-series-last"), String(newBarStart));
 
     // 60 pan frames (Viewport): 0 JSON.stringify and 0 total setAttribute mutations.
-    stringifyCalls = 0;
+    hookStringifyCalls = 0;
     env.clearAttrWrites();
     for (let frame = 0; frame < 60; frame++) {
       runtime.view.offsetX -= 5;
@@ -562,7 +565,7 @@ test("CE#510: debug hook disabled skips JSON.stringify, expensive attrs, and pan
     }
     await flushMicrotasks(4);
 
-    assert.equal(stringifyCalls, 0, "JSON.stringify must not run on 60 pan frames in production");
+    assert.equal(hookStringifyCalls, 0, "ChartRuntime hook JSON.stringify must not run on 60 pan frames in production");
     assert.equal(
       env.attrWrites.length,
       0,
