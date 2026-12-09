@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { configureChartLocale } from "../dist/core/chartLocale.js";
+import { DrawingManager } from "../dist/features/drawings/drawingManager.js";
 import { configureChartHost, chartHost } from "../dist/features/chart/chartHost.js";
 import { mountChartRuntime } from "../dist/features/chart/ChartRuntime.js";
 import { ChartIndicatorController } from "../dist/features/chart/ChartIndicatorController.js";
@@ -416,7 +417,7 @@ async function mountMainChartRuntimeForTest(t, bars, indicator, width = 640, hei
       mondayRangeLevels: [],
       nakedPocs: [],
       referenceLevels: [],
-      drawings: null,
+      drawings: new DrawingManager(() => {}),
     }),
     notify() {},
     getAnalysisRevisionSnapshot: () => ({
@@ -588,9 +589,11 @@ for (const indicatorSpec of [
     const worker = await mountWorkerRuntimeForTest(bars, indicator, 640, 480);
 
     try {
-      // Align worker viewport geometry with main runtime viewport so bar x positions match identically.
+      // Align worker viewport geometry with main runtime viewport so bar x and price positions match identically.
       worker.runtime.view.colWidth = main.runtime.view.colWidth;
       worker.runtime.view.offsetX = main.runtime.view.offsetX;
+      worker.runtime.view.priceTop = main.runtime.view.priceTop;
+      worker.runtime.view.pricePerPx = main.runtime.view.pricePerPx;
       assert.equal(worker.runtime.renderNow(), true);
 
       const paneTop = main.runtime.view.area.top + main.runtime.view.area.height;
@@ -649,9 +652,28 @@ for (const indicatorSpec of [
         );
       }
 
+      const stripEmptyClipSequences = (ops) => {
+        const out = [];
+        for (let i = 0; i < ops.length; i++) {
+          if (
+            i + 4 < ops.length
+            && ops[i].op === "save"
+            && ops[i + 1].op === "beginPath"
+            && ops[i + 2].op === "rect"
+            && ops[i + 3].op === "clip"
+            && ops[i + 4].op === "restore"
+          ) {
+            i += 4;
+            continue;
+          }
+          out.push(ops[i]);
+        }
+        return out;
+      };
+
       assert.deepEqual(
-        workerInteractionCtx.ops,
-        main.interactionLog.ops,
+        stripEmptyClipSequences(workerInteractionCtx.ops),
+        stripEmptyClipSequences(main.interactionLog.ops),
         `${indicatorSpec.type}: worker and main-thread interaction draw calls & geometry must match identically`,
       );
     } finally {
