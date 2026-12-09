@@ -465,7 +465,15 @@ export class FootprintSeries {
     const first = order[0];
     if (time <= first) return (time - first) / this.cfg.intervalMs;
     const last = order[n - 1];
-    if (time >= last) return n - 1 + (time - last) / this.cfg.intervalMs;
+    if (time >= last) {
+      const end = bucketEnd(last, this.cfg.intervalMs);
+      if (time < end && end > last) {
+        return n - 1 + (time - last) / (end - last);
+      }
+      return end > last
+        ? n + (time - end) / this.cfg.intervalMs
+        : n - 1 + (time - last) / this.cfg.intervalMs;
+    }
     let lo = 0;
     let hi = n - 1;
     while (lo < hi) {
