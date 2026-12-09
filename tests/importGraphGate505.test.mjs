@@ -119,23 +119,23 @@ test("re-exports from features/** preserve exact identity and compatibility with
 
 test("analysisDrawings supports explicit injected OI requester, configured data source, and graceful unconfigured fallback", async () => {
   const [
-    { configureChartLocale },
+    { tOr },
     { FootprintSeries },
     { configureAnalysisOpenInterestRequester, drawAnalysisDrawings },
-    { configureIndicatorDataSource },
+    { configureIndicatorDataSource, indicatorDataSource },
   ] = await Promise.all([
-    import("../dist/core/chartLocale.js"),
+    import("../dist/core/chartLocaleFallbacks.js"),
     import("../dist/core/model/footprint.js"),
     import("../dist/core/render/analysisDrawings.js"),
     import("../dist/features/indicators/indicatorDataSource.js"),
   ]);
 
-  configureChartLocale({
-    locale: () => "en-US",
-    timeZone: () => "UTC",
-    translate: (key) => key,
-    onLocaleChange: () => () => {},
-  });
+  let prevDataSource = null;
+  try {
+    prevDataSource = indicatorDataSource();
+  } catch {
+    prevDataSource = null;
+  }
 
   const T0 = Date.UTC(2026, 2, 1, 0, 0, 0);
   const MIN = 60_000;
@@ -245,7 +245,8 @@ test("analysisDrawings supports explicit injected OI requester, configured data 
     configureAnalysisOpenInterestRequester(undefined);
     const unconfiguredCanvas = makeCtx();
     drawAnalysisDrawings(unconfiguredCanvas.ctx, view, series, timeCtx, [makeDrawing("d-none")], "BINANCE_FUTURES:btcusdt");
-    assert.ok(unconfiguredCanvas.fillTexts.some((t) => t === "No OI data"));
+    const expectedNoData = tOr("indicator.volumeProfile.oiNoData");
+    assert.ok(unconfiguredCanvas.fillTexts.some((t) => t === expectedNoData));
     assert.equal(unconfiguredCanvas.fillRects.length, 0);
 
     // 2. Explicit requestOpenInterestSeries option works even when global requester is undefined.
@@ -274,6 +275,7 @@ test("analysisDrawings supports explicit injected OI requester, configured data 
     drawAnalysisDrawings(wiredCanvas.ctx, view, series, timeCtx, [makeDrawing("d-wired")], "BINANCE_FUTURES:btcusdt");
     assert.ok(wiredCanvas.fillRects.length > 0);
   } finally {
-    configureAnalysisOpenInterestRequester(undefined);
+    if (prevDataSource !== null) configureIndicatorDataSource(prevDataSource);
+    else configureAnalysisOpenInterestRequester(undefined);
   }
 });
