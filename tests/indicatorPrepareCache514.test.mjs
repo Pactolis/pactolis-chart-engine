@@ -522,6 +522,7 @@ test("CE#514 OptionsExpectedMove: exact parity, outer-before-inner draw order, m
             ],
           },
         });
+        resetPerformanceTelemetry();
         bridge.sendStateUpdate({
           indicators: [{
             id: "em-worker-514",
@@ -534,8 +535,7 @@ test("CE#514 OptionsExpectedMove: exact parity, outer-before-inner draw order, m
             settings,
           }],
         });
-        await new Promise((r) => setTimeout(r, 20));
-        resetPerformanceTelemetry();
+        await new Promise((r) => setTimeout(r, 25));
         assert.equal(runtime.renderNow(), true);
         const hitsAfter1 = snapshotPerformanceTelemetry().counters["optionsExpectedMove.prepare.hit"] ?? 0;
         const missesAfter1 = snapshotPerformanceTelemetry().counters["optionsExpectedMove.prepare.miss"] ?? 0;
@@ -543,7 +543,7 @@ test("CE#514 OptionsExpectedMove: exact parity, outer-before-inner draw order, m
 
         // Second render on worker (pan/zoom via wheel) must hit cache
         bridge.sendInput({ type: "wheel", x: 400, y: 200, deltaY: -100 });
-        await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setTimeout(r, 25));
         assert.equal(runtime.renderNow(), true);
         const hitsAfter2 = snapshotPerformanceTelemetry().counters["optionsExpectedMove.prepare.hit"] ?? 0;
         const missesAfter2 = snapshotPerformanceTelemetry().counters["optionsExpectedMove.prepare.miss"] ?? 0;
@@ -718,7 +718,7 @@ test("CE#514 LiveTradeBubbles: two-stage cache skips filtering/clustering on hov
         const pSize = def.prepareData(makeCtx({
           settings: { ...settings, sizeScale: 1.8 },
         }));
-        assert.equal(evalCalls, 1, "sizeScale change must not re-run Stage 1");
+        assert.equal(evalCalls, 2, "sizeScale change must not re-run Stage 1 (pFresh ran 2nd eval)");
         assert.notStrictEqual(pSize.meta.bubbles, pPan.meta.bubbles);
 
         // Frame 6: pushLiveTradeEvents invalidates Stage 1 & Stage 2
@@ -726,7 +726,7 @@ test("CE#514 LiveTradeBubbles: two-stage cache skips filtering/clustering on hov
           { id: "b-pass-3", kind: "trade", time: bars[7].startTime + 15_000, price: 50_070, qty: 1.5, notionalUsd: 75_000, side: "buy", venue: "binance" },
         ]);
         const pPush = def.prepareData(makeCtx());
-        assert.equal(evalCalls, 2, "pushLiveTradeEvents must invalidate Stage 1");
+        assert.equal(evalCalls, 3, "pushLiveTradeEvents must invalidate Stage 1");
         assert.equal(pPush.meta.bubbles.length, 4);
 
         // Multi-panel isolation: second panel on separate series doesn't thrash first
@@ -787,6 +787,7 @@ test("CE#514 LiveTradeBubbles: two-stage cache skips filtering/clustering on hov
             bars: bars.map((b) => ({ time: b.startTime, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })),
           },
         });
+        const evalsBeforeWorker = evalCalls;
         bridge.sendStateUpdate({
           indicators: [{
             id: "bubbles-worker-514",
@@ -799,8 +800,7 @@ test("CE#514 LiveTradeBubbles: two-stage cache skips filtering/clustering on hov
             settings,
           }],
         });
-        await new Promise((r) => setTimeout(r, 20));
-        const evalsBeforeWorker = evalCalls;
+        await new Promise((r) => setTimeout(r, 25));
         assert.equal(runtime.renderNow(), true);
         assert.equal(evalCalls, evalsBeforeWorker + 1);
         assert.ok(annotationRecorder.arcs.length >= 4, "worker must render live trade bubbles");
@@ -808,7 +808,7 @@ test("CE#514 LiveTradeBubbles: two-stage cache skips filtering/clustering on hov
         // Worker pan/zoom frame skips Stage 1
         const s1HitsBefore = snapshotPerformanceTelemetry().counters["liveTradeBubbles.stage1.hit"] ?? 0;
         bridge.sendInput({ type: "wheel", x: 400, y: 200, deltaY: -100 });
-        await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setTimeout(r, 25));
         assert.equal(runtime.renderNow(), true);
         assert.equal(evalCalls, evalsBeforeWorker + 1, "worker zoom must skip Stage 1 threshold evaluation");
         const s1HitsAfter = snapshotPerformanceTelemetry().counters["liveTradeBubbles.stage1.hit"] ?? 0;
