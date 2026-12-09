@@ -547,6 +547,25 @@ async function waitUntilReady(surface) {
   assert.equal(surface.status, "ready");
 }
 
+async function waitForMountedHistory(surface, panelRoot, runtime, win) {
+  await waitUntilReady(surface);
+  const hook = panelRoot.children.find((el) => el.getAttribute("data-testid") === "chart-hook");
+  for (let i = 0; i < 60; i++) {
+    win.flushAllRafs();
+    if (
+      runtime.pipeline.series.length > 0
+      && hook?.getAttribute("data-history-loading") === "false"
+    ) {
+      break;
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  win.flushAllRafs();
+  assert.ok(runtime.pipeline.series.length > 0, "expected initial history bars to load");
+  runtime.invalidate(ChartChange.All);
+  win.flushAllRafs();
+}
+
 function makePortPair() {
   const listenersA = new Set();
   const listenersB = new Set();
@@ -736,7 +755,7 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   assert.equal(runtime.isPartialTailRedrawEnabled(), false);
   assert.equal(runtime.getInteractionQualityController(), null);
 
-  harness.env.win.flushAllRafs();
+  await waitForMountedHistory(surface, panelRoot, runtime, harness.env.win);
   const annotationCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "annotation");
   const interactionCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "interaction");
   const annotationCtx = annotationCanvas.recordedCtx;
@@ -754,6 +773,8 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   assert.equal(counters["chart.scheduler.frames"], undefined);
 
   // Fast pointer drag must NOT reduce footprint text when interactionQuality is default OFF.
+  interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
+  harness.env.win.flushAllRafs();
   const styleBaseStart = annotationCtx.calls.length;
   runtime.invalidate(ChartChange.Style);
   harness.env.win.flushAllRafs();
@@ -787,6 +808,8 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   workerEnv.runtime.renderNow();
   const wTailCalls = wCtx.calls.slice(wBaselineLen);
   assert.deepEqual(wTailCalls.find((c) => c.op === "clearRect"), { op: "clearRect", x: 0, y: 0, w: 640, h: 360 });
+  workerEnv.bridge.sendInput({ type: "pointermove", x: 200, y: 150, timestamp: 950 });
+  workerEnv.runtime.renderNow();
   const wStyleStart = wCtx.calls.length;
   workerEnv.bridge.sendStateUpdate({ chartType: "footprint" });
   workerEnv.runtime.renderNow();
@@ -848,7 +871,7 @@ test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price 
 
     const runtime = harness.runtimes.get(`panel-partial-${partialEnabled}`);
     assert.equal(runtime.isPartialTailRedrawEnabled(), partialEnabled);
-    harness.env.win.flushAllRafs();
+    await waitForMountedHistory(surface, panelRoot, runtime, harness.env.win);
 
     const annotationCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "annotation");
     const ctx = annotationCanvas.recordedCtx;
@@ -984,11 +1007,13 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   assert.ok(controller instanceof InteractionQualityController);
   assert.equal(controller.getPolicy().enabled, true);
 
-  harness.env.win.flushAllRafs();
+  await waitForMountedHistory(surface, panelRoot, runtime, harness.env.win);
   const annotationCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "annotation");
   const interactionCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "interaction");
   const ctx = annotationCanvas.recordedCtx;
 
+  interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
+  harness.env.win.flushAllRafs();
   const baseStart = ctx.calls.length;
   runtime.invalidate(ChartChange.Style);
   harness.env.win.flushAllRafs();
@@ -1039,6 +1064,8 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   workerEnv.runtime.renderNow();
 
   const wCtx = workerEnv.getAnnotationCtx();
+  workerEnv.bridge.sendInput({ type: "pointermove", x: 200, y: 150, timestamp: 950 });
+  workerEnv.runtime.renderNow();
   const wBaseStart = wCtx.calls.length;
   workerEnv.bridge.sendStateUpdate({ chartType: "footprint" });
   workerEnv.runtime.renderNow();
