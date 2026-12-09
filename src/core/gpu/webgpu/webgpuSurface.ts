@@ -88,6 +88,7 @@ export class WebGpuSurface implements GpuSurface {
   private initVerificationPromise: Promise<void> | null = null;
   private basePrewarmPromise: Promise<void> | null = null;
   private heatmapPrewarmPromise: Promise<void> | null = null;
+  private heatmapPrewarmFailedOnce = false;
 
   static async createAsync(
     canvas: CanvasTarget,
@@ -343,16 +344,15 @@ export class WebGpuSurface implements GpuSurface {
     const device = this.handle.device;
     if (!device) return Promise.resolve();
 
-    const runHeatmap = (async () => {
-      await Promise.resolve();
-      if (this.disposed || this.handle.isLost()) return;
+    const runHeatmap = Promise.resolve().then(async () => {
+      if (this.heatmapPrewarmPromise !== runHeatmap || this.disposed || this.handle.isLost()) return;
       if (!this.nativeHeatmapPipeline) {
         const heatmapPipeline = await WebGpuNativeHeatmapPipeline.createAsync(
           device,
           this.handle.format,
           this.handle.limits?.maxBufferSize,
         );
-        if (this.disposed || this.handle.isLost()) {
+        if (this.heatmapPrewarmPromise !== runHeatmap || this.disposed || this.handle.isLost()) {
           heatmapPipeline.dispose();
           return;
         }
@@ -364,22 +364,29 @@ export class WebGpuSurface implements GpuSurface {
       } else {
         await this.nativeHeatmapPipeline.prewarmResidentPipelineAsync();
       }
-    })();
+    });
 
     this.heatmapPrewarmPromise = runHeatmap;
     runHeatmap.then(
       () => {
-        if (this.heatmapPrewarmPromise === runHeatmap && (this.disposed || this.handle.isLost() || !this.nativeHeatmapPipeline)) {
+        if (this.heatmapPrewarmPromise !== runHeatmap) return;
+        if (this.disposed || this.handle.isLost() || !this.nativeHeatmapPipeline) {
           this.heatmapPrewarmPromise = null;
+          return;
         }
-        if (!this.disposed && !this.handle.isLost() && this.nativeHeatmapPipeline) {
-          this.notifyHeatmapReady();
-        }
+        this.heatmapPrewarmFailedOnce = false;
+        this.notifyHeatmapReady();
       },
-      () => {
-        if (this.heatmapPrewarmPromise === runHeatmap) {
-          this.heatmapPrewarmPromise = null;
+      (error: unknown) => {
+        if (this.heatmapPrewarmPromise !== runHeatmap) return;
+        this.heatmapPrewarmPromise = null;
+        if (this.disposed || this.handle.isLost()) return;
+        if (this.heatmapPrewarmFailedOnce || (error as { reason?: string } | null)?.reason === "validation") {
+          this.nativeHeatmapDisabled = true;
+          this.disposeNativeHeatmap();
+          return;
         }
+        this.heatmapPrewarmFailedOnce = true;
       },
     );
     return runHeatmap;
@@ -599,6 +606,10 @@ export class WebGpuSurface implements GpuSurface {
       device
       && (typeof device.createRenderPipeline === "function" || typeof device.createRenderPipelineAsync === "function"),
     );
+  }
+
+  hasPermanentNativeHeatmapFailure(): boolean {
+    return this.nativeHeatmapDisabled && !this.disposed && !this.handle.isLost();
   }
 
   private supportsAsyncPipelineCompile(): boolean {

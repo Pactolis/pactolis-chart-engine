@@ -151,6 +151,7 @@ export interface GpuSurface {
   renderNativeScene?(clear: RGBA, logicalWidth: number, logicalHeight: number, scene: GpuNativeSceneInput): boolean;
   didLastNativeSceneRenderText?(): boolean;
   supportsNativeHeatmap?(): boolean;
+  hasPermanentNativeHeatmapFailure?(): boolean;
   reserveNativeHeatmapPayload?(logicalBytes: number): { release(): void } | null;
   renderNativeHeatmap?(frame: GpuNativeHeatmapFrame, plot: GpuNativeHeatmapPlot): boolean;
   renderNativeResidentHeatmap?(frame: GpuNativeHeatmapResidentFrame, plot: GpuNativeHeatmapPlot): boolean;

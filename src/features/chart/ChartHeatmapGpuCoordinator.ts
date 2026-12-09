@@ -202,7 +202,7 @@ export class ChartHeatmapGpuCoordinator {
     return !this.heatmapGpuFailureLatched && this.supportsHeatmapGpu();
   }
 
-  private supportsHeatmapGpu(): boolean {
+  private supportsHeatmapGpu(view?: View): boolean {
     if (!this.heatmapTexturePrototypeEnabled) {
       setGpuFeaturePath(HEATMAP_GPU_FEATURE, undefined);
       setGpuFeaturePath("heatmap", "off");
@@ -211,6 +211,10 @@ export class ChartHeatmapGpuCoordinator {
     const backend = this.host.backendKind ?? "webgl2";
     if (backend === "webgpu") {
       if (!this.surface?.supportsNativeHeatmap?.()) {
+        if (this.surface?.hasPermanentNativeHeatmapFailure?.()) {
+          if (view) this.latchWebGpuHeatmapFailure(this.usesWebGpuResidentHeatmap(view));
+          return false;
+        }
         setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu");
         setGpuFeaturePath("heatmap", "cpu");
         if (!this.heatmapGpuUnsupportedEpisode) {
@@ -261,6 +265,23 @@ export class ChartHeatmapGpuCoordinator {
       setGpuFeaturePath("heatmap", "cpu");
     }
     return true;
+  }
+
+  private usesWebGpuResidentHeatmap(view: View): boolean {
+    return !view.isLogScale?.()
+      && typeof this.surface?.renderNativeResidentHeatmap === "function"
+      && typeof this.host.orderbookHeatmap?.prepareResidentGpuScene === "function";
+  }
+
+  private latchWebGpuHeatmapFailure(resident: boolean): void {
+    if (this.heatmapGpuFailureLatched) return;
+    this.disposeHeatmapGpuRenderer();
+    this.heatmapGpuFailureLatched = true;
+    this.lastFallbackReason = resident ? "webgpu-resident-permanent" : "webgpu-immediate-permanent";
+    this.lastHeatmapPath = "cpu";
+    setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu");
+    setGpuFeaturePath("heatmap", "cpu");
+    incrementPerformanceCounter("chart.gpu.heatmap.fallback.permanent");
   }
 
   setResidentHeatmapEnabled(enabled: boolean, explicitOverride = false): void {
@@ -466,7 +487,7 @@ export class ChartHeatmapGpuCoordinator {
     const backend = this.host.backendKind ?? "webgl2";
     const isWebGpu = backend === "webgpu";
     this.pendingResidentFrame = null;
-    if (!this.supportsHeatmapGpu() || this.heatmapGpuFailureLatched) {
+    if (!this.supportsHeatmapGpu(v) || this.heatmapGpuFailureLatched) {
       this.clearPreparedCache();
       return null;
     }
@@ -501,12 +522,7 @@ export class ChartHeatmapGpuCoordinator {
     const range = this.host.renderer.visibleRange(v, s.length);
     const isLogScale = typeof (v as { isLogScale?: () => boolean }).isLogScale === "function"
       && (v as { isLogScale: () => boolean }).isLogScale();
-    if (
-      isWebGpu
-      && !isLogScale
-      && typeof this.surface?.renderNativeResidentHeatmap === "function"
-      && typeof (overlay as { prepareResidentGpuScene?: unknown }).prepareResidentGpuScene === "function"
-    ) {
+    if (isWebGpu && this.usesWebGpuResidentHeatmap(v)) {
       this.clearPreparedCache();
       this.pendingResidentFrame = overlay.prepareResidentGpuScene(v, s, range);
       return null;
@@ -634,7 +650,7 @@ export class ChartHeatmapGpuCoordinator {
   renderHeatmapGpuCells(frame: HeatmapGpuCellFrame | null, v: View, s: FootprintSeries): void {
     const residentFrame = this.pendingResidentFrame;
     this.pendingResidentFrame = null;
-    if (!this.supportsHeatmapGpu()) {
+    if (!this.supportsHeatmapGpu(v)) {
       frame?.preparedLease?.release();
       return;
     }
@@ -680,10 +696,7 @@ export class ChartHeatmapGpuCoordinator {
             this.lastFallbackReason = "recoverable-frame-skip";
             incrementPerformanceCounter("chart.gpu.heatmap.fallback.recoverable");
           } else {
-            this.disposeHeatmapGpuRenderer();
-            this.heatmapGpuFailureLatched = true;
-            this.lastFallbackReason = "webgpu-resident-permanent";
-            incrementPerformanceCounter("chart.gpu.heatmap.fallback.permanent");
+            this.latchWebGpuHeatmapFailure(true);
           }
           this.lastHeatmapPath = "cpu";
           setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu");
@@ -747,10 +760,7 @@ export class ChartHeatmapGpuCoordinator {
             this.lastFallbackReason = "recoverable-frame-skip";
             incrementPerformanceCounter("chart.gpu.heatmap.fallback.recoverable");
           } else {
-            this.disposeHeatmapGpuRenderer();
-            this.heatmapGpuFailureLatched = true;
-            this.lastFallbackReason = "webgpu-immediate-permanent";
-            incrementPerformanceCounter("chart.gpu.heatmap.fallback.permanent");
+            this.latchWebGpuHeatmapFailure(false);
           }
           this.lastHeatmapPath = "cpu";
           setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu");

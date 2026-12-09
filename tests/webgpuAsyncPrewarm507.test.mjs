@@ -434,3 +434,60 @@ test("#507: ChartHeatmapGpuCoordinator triggers WebGPU prewarmAsync({ includeHea
     assert.equal(getWebGpuHeatmapModuleReservedBytesForTest(), 0);
   }
 });
+
+for (const mode of ["immediate", "resident"]) {
+  test(`#507: repeated async heatmap rejection latches one permanent ${mode} CPU fallback across 60 frames`, async () => {
+    resetGpuDiagnosticsForTest();
+    resetPerformanceTelemetry();
+    configurePerformanceTelemetry({ enabled: true });
+    resetGlyphAtlasForTest();
+
+    const env = makeAsyncTrackingWebGpuEnv({ failHeatmapAsyncCount: Infinity });
+    const surface = await WebGpuSurface.createAsync(env.canvas, env.handle);
+    const view = new View();
+    view.area = { left: 0, top: 0, width: 800, height: 600 };
+    const series = new FootprintSeries({ intervalMs: 60_000, priceStep: 1 });
+    series.loadBars([
+      { startTime: 0, open: 100, high: 110, low: 95, close: 105, volume: 10, delta: 0, count: 1, cells: new Map() },
+    ]);
+    const frame = { dataKey: "failed-prewarm", main: [], extension: [] };
+    const coord = new ChartHeatmapGpuCoordinator({
+      backendKind: "webgpu",
+      orderbookHeatmap: mode === "resident"
+        ? { prepareResidentGpuScene: () => frame }
+        : { prepareGpuCells: () => frame },
+      renderCoordinator: { getAnnotationLayerOrder: () => ["orderbook-heatmap"] },
+      renderer: { visibleRange: () => [0, 0] },
+      invalidateSession() {},
+    });
+
+    try {
+      coord.setSurface(surface);
+      coord.setResidentHeatmapEnabled(true);
+      for (let i = 0; i < 60; i++) {
+        coord.beginFrameAttempt();
+        coord.renderHeatmapGpuCells(coord.prepareHeatmapGpuCells(view, series), view, series);
+        await coord.whenHeatmapGpuRendererReady();
+      }
+
+      assert.deepEqual(env.asyncPipelineCalls.filter((label) => label.includes("Heatmap")), [
+        "NativeHeatmapRenderPipeline",
+        "NativeHeatmapRenderPipeline",
+      ]);
+      assert.equal(surface.supportsNativeHeatmap(), false);
+      assert.equal(surface[mode === "resident" ? "renderNativeResidentHeatmap" : "renderNativeHeatmap"](frame, view.area), false);
+      assert.equal(surface.wasLastHeatmapFailureRecoverable(), false);
+      assert.equal(coord.getDiagnostics().failureLatched, true);
+      assert.equal(coord.getDiagnostics().fallbackReason, `webgpu-${mode}-permanent`);
+      assert.equal(getGpuDiagnostics().featurePaths.heatmap, "cpu");
+      assert.equal(snapshotPerformanceTelemetry().counters["chart.gpu.heatmap.fallback.permanent"], 1);
+    } finally {
+      coord.dispose();
+      surface.dispose();
+      resetPerformanceTelemetry();
+      resetGpuDiagnosticsForTest();
+      resetGlyphAtlasForTest();
+      assert.equal(getWebGpuHeatmapModuleReservedBytesForTest(), 0);
+    }
+  });
+}
