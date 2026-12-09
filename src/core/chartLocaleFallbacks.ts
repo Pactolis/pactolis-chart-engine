@@ -5,6 +5,38 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Kısmi",
     en: "Partial",
   },
+  "analysis.tpo.effectiveBracket": {
+    tr: "{requested} -> fiilen {effective}",
+    en: "{requested} -> {effective}",
+  },
+  "analysis.tpo.profile.estimated": {
+    tr: "Tahmini",
+    en: "Estimated",
+  },
+  "analysis.tpo.profile.unavailable": {
+    tr: "Footprint yok",
+    en: "No footprint",
+  },
+  "analysis.tpo.profile.missingFootprint": {
+    tr: "Eksik footprint",
+    en: "Missing footprint",
+  },
+  "analysis.tpo.profile.metric.volume": {
+    tr: "Hacim",
+    en: "Volume",
+  },
+  "analysis.tpo.profile.metric.delta": {
+    tr: "Delta",
+    en: "Delta",
+  },
+  "analysis.tpo.profile.metric.tradeCount": {
+    tr: "İşlem Sayısı",
+    en: "Trade Count",
+  },
+  "analysis.tpo.profile.metric.averageTradeSize": {
+    tr: "Ort. İşlem",
+    en: "Avg Size",
+  },
   "indicator.volumeProfile.estimated": {
     tr: "Tahmini (OHLCV)",
     en: "Estimated (OHLCV)",

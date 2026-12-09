@@ -4,13 +4,11 @@ import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { AnalysisIndicatorSnapshot } from "../../core/analysisSnapshot.js";
 import { IndicatorManager } from "../indicators/IndicatorManager.js";
 import { getIndicatorDefinition } from "../indicators/registry.js";
-import { drawMultiSeries, drawMultiSeriesInteraction } from "../indicators/builtins/taShared.js";
 import type { IndicatorPaneHeadersModel } from "../indicators/indicatorPaneHeaders.js";
 import type {
   IndicatorCrosshair,
   IndicatorDrawContext,
   IndicatorInstance,
-  IndicatorPaneRect,
   IndicatorPaneRender,
   IndicatorPreparedData,
   IndicatorSettings,
@@ -28,28 +26,14 @@ interface IndicatorControllerOptions {
   headers: IndicatorPaneHeadersModel;
 }
 
-const LEGACY_CROSSHAIR_PANE_TYPES = new Set<string>();
-
 /** Thin ownership boundary around IndicatorManager and its pane/layout lifecycle. */
 export class ChartIndicatorController {
   private readonly manager: IndicatorManager;
   private readonly options: IndicatorControllerOptions;
   private latestView: View | null = null;
 
-  private cachedPaneRendersRevision = -1;
-  private cachedPaneRendersTimeframe = "";
-  private cachedPaneRendersMaximized: boolean | null = null;
-  private cachedBasePanesRef: readonly IndicatorPaneRender[] | null = null;
-  private cachedControllerPaneRenders: IndicatorPaneRender[] = [];
-  private cachedRequiresInteractionRedraw = false;
-
   clearInteractionCache(): void {
-    this.cachedPaneRendersRevision = -1;
-    this.cachedPaneRendersTimeframe = "";
-    this.cachedPaneRendersMaximized = null;
-    this.cachedBasePanesRef = null;
-    this.cachedControllerPaneRenders = [];
-    this.cachedRequiresInteractionRedraw = false;
+    this.manager.clearInteractionCache();
   }
 
   constructor(options: IndicatorControllerOptions) {
@@ -90,70 +74,7 @@ export class ChartIndicatorController {
   toggleChartPaneMaximized(): void { this.manager.toggleChartPaneMaximized(); }
   hasSeparatePanes(): boolean { return this.manager.hasSeparatePanes(); }
   getPaneRenders(): IndicatorPaneRender[] {
-    const basePanes = this.manager.getPaneRenders();
-    const revision = this.manager.getRenderRevision();
-    const timeframe = this.options.getChartContext().timeframe;
-    const isMaximized = this.manager.isIndicatorPaneMaximized();
-
-    if (
-      this.cachedBasePanesRef === basePanes
-      && this.cachedPaneRendersRevision === revision
-      && this.cachedPaneRendersTimeframe === timeframe
-      && this.cachedPaneRendersMaximized === isMaximized
-    ) {
-      return this.cachedControllerPaneRenders;
-    }
-
-    const instances = new Map(this.manager.peekInstances().map((instance) => [instance.id, instance]));
-    const result: IndicatorPaneRender[] = basePanes.map((pane) => {
-      const instance = instances.get(pane.id);
-      const definition = instance ? getIndicatorDefinition(instance.type) : undefined;
-      const drawInteraction = definition?.drawInteraction
-        ?? (definition?.drawSubPane === drawMultiSeries ? drawMultiSeriesInteraction : undefined);
-      const requiresInteractionRedraw = Boolean(instance
-        && LEGACY_CROSSHAIR_PANE_TYPES.has(instance.type)
-        && !definition?.drawInteraction);
-      if (!instance || !drawInteraction || !definition?.prepareData || definition?.inputSource === "view") {
-        return requiresInteractionRedraw ? { ...pane, requiresInteractionRedraw: true } : pane;
-      }
-      const mergedSettings = { ...definition.defaultSettings(), ...instance.settings };
-      return {
-        ...pane,
-        drawInteraction: (
-          ctx: CanvasRenderingContext2D,
-          view: View,
-          series: FootprintSeries,
-          rect: IndicatorPaneRect,
-          range: [number, number],
-          crosshair: IndicatorCrosshair,
-        ) => {
-          if (definition.inputSource === "view") return;
-          const drawContext: IndicatorDrawContext<IndicatorSettings> = {
-            ctx,
-            view,
-            series,
-            rect,
-            range,
-            instance: instance as IndicatorInstance<IndicatorSettings>,
-            settings: mergedSettings,
-            chart: this.options.getChartContext(),
-            crosshair,
-            requestRefresh: () => this.options.onInvalidate(),
-            queuePriceLabel: this.options.queuePriceLabel,
-          };
-          const prepared = this.prepareInteractionData(instance, definition, drawContext);
-          drawInteraction(drawContext, prepared);
-        },
-      };
-    });
-
-    this.cachedBasePanesRef = basePanes;
-    this.cachedPaneRendersRevision = revision;
-    this.cachedPaneRendersTimeframe = timeframe;
-    this.cachedPaneRendersMaximized = isMaximized;
-    this.cachedControllerPaneRenders = result;
-    this.cachedRequiresInteractionRedraw = result.some((pane) => !pane.collapsed && pane.requiresInteractionRedraw === true);
-    return result;
+    return this.manager.getPaneRendersWithInteraction();
   }
   getPriceOverlayRenders(): ReturnType<IndicatorManager["getPriceOverlayRenders"]> { return this.manager.getPriceOverlayRenders(); }
 
@@ -164,20 +85,15 @@ export class ChartIndicatorController {
     range: [number, number],
     crosshair: IndicatorCrosshair,
   ): void {
-    let top = view.area.top + view.area.height;
-    for (const pane of this.getPaneRenders()) {
-      const rect = { top, height: pane.height };
-      if (!pane.collapsed) pane.drawInteraction?.(ctx, view, series, rect, range, crosshair);
-      top += pane.height;
-    }
+    this.manager.renderPaneInteractions(ctx, view, series, range, crosshair);
   }
 
   requiresAnnotationInteractionRedraw(): boolean {
-    this.getPaneRenders();
-    return this.cachedRequiresInteractionRedraw;
+    return this.manager.requiresAnnotationInteractionRedraw();
   }
 
-  private prepareInteractionData(
+  /** @internal */
+  prepareInteractionData(
     instance: IndicatorInstance,
     definition: NonNullable<ReturnType<typeof getIndicatorDefinition>>,
     drawContext: IndicatorDrawContext<IndicatorSettings>,
