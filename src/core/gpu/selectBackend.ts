@@ -505,8 +505,7 @@ export async function createGpuSurfaceAsync(
               }
               if (webgpuCtx) {
                 canvasLocked = true;
-                createdSurface = new WebGpuSurface(canvas, handle);
-                await (createdSurface as { verifyInit?: () => Promise<void> }).verifyInit?.();
+                createdSurface = await WebGpuSurface.createAsync(canvas, handle);
                 void (createdSurface as { prewarmAsync?: (options?: { includeHeatmap?: boolean }) => Promise<void> }).prewarmAsync?.({ includeHeatmap: false });
                 commitSelectionDiagnostics(
                   preference,

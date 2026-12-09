@@ -28,7 +28,6 @@ type CrosshairEvent = { time: number | null; price: number | null };
 export class ChartSyncController {
   private applyingExternal = false;
   private syncCrosshairTime: number | null = null;
-  private syncCrosshairDisplayTime: number | null = null;
   private readonly rangeListeners = new Set<(range: VisibleRange) => void>();
   private readonly crosshairListeners = new Set<(event: CrosshairEvent) => void>();
   private readonly timeframeListeners = new Set<(timeframe: string) => void>();
@@ -38,8 +37,8 @@ export class ChartSyncController {
   constructor(private readonly host: ChartSyncControllerHost) {}
 
   get isApplyingExternal(): boolean { return this.applyingExternal; }
-  /** Logical-time projection consumed by the overlay's contiguous index arithmetic. */
-  get ghostCrosshairTime(): number | null { return this.syncCrosshairDisplayTime; }
+  /** Raw source timestamp mapped by the overlay via `series.indexOfTime`. */
+  get ghostCrosshairTime(): number | null { return this.syncCrosshairTime; }
   get ghostCrosshairSourceTime(): number | null { return this.syncCrosshairTime; }
 
   getVisibleTimeRange(): VisibleRange | null {
@@ -115,18 +114,12 @@ export class ChartSyncController {
   showCrosshair(time: number): void {
     if (this.host.isDisposed()) return;
     this.syncCrosshairTime = time;
-    const series = this.host.pipeline.series;
-    const firstTime = series.at(0)?.startTime;
-    this.syncCrosshairDisplayTime = firstTime === undefined
-      ? time
-      : firstTime + series.indexOfTime(time) * series.config.intervalMs;
     this.host.session.invalidate(ChartChange.Interaction);
   }
 
   hideCrosshair(): void {
-    if (this.syncCrosshairTime == null && this.syncCrosshairDisplayTime == null) return;
+    if (this.syncCrosshairTime == null) return;
     this.syncCrosshairTime = null;
-    this.syncCrosshairDisplayTime = null;
     this.host.session.invalidate(ChartChange.Interaction);
   }
 

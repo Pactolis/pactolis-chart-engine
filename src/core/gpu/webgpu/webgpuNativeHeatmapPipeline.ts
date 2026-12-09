@@ -13,6 +13,16 @@ import {
   buildHeatmapPaletteWgslBranch,
   heatmapPaletteIndex,
 } from "../../orderbookHeatmap/paletteWgsl.js";
+import {
+  acquireSharedWebGpuResourceAsync,
+  acquireSharedWebGpuResourceSync,
+  type SharedWebGpuLease,
+} from "./webgpuSharedResources.js";
+
+interface SharedHeatmapPipelineBundle {
+  readonly bindGroupLayout: any;
+  readonly renderPipeline: any;
+}
 
 /** HeatmapCellRecord: 8 x 32-bit floats (32 bytes, 16-byte aligned). */
 export const HEATMAP_CELL_RECORD_WORDS = 8;
@@ -305,7 +315,17 @@ export class WebGpuNativeHeatmapPipeline {
     return this.disposed;
   }
 
+  public isImmediatePipelineReady(): boolean {
+    return !this.disposed && Boolean(this.renderPipeline);
+  }
+
+  public isResidentPipelineReady(): boolean {
+    return !this.disposed && Boolean(this.residentRenderPipeline && this.residentUniformBuffer && this.residentCellBuffer);
+  }
+
   private residentRenderPipeline: any = null;
+  private immediateLease: SharedWebGpuLease<SharedHeatmapPipelineBundle> | null = null;
+  private residentLease: SharedWebGpuLease<SharedHeatmapPipelineBundle> | null = null;
   private residentPrewarmPromise: Promise<boolean> | null = null;
   private residentBindGroupLayout: any = null;
   private residentUniformBuffer: any = null;
@@ -396,13 +416,22 @@ export class WebGpuNativeHeatmapPipeline {
     format: string,
     maxBufferSize?: number,
   ): Promise<WebGpuNativeHeatmapPipeline> {
-    const { bindGroupLayout, descriptor } = WebGpuNativeHeatmapPipeline.createImmediateDescriptors(device, format);
-    const renderPipeline = typeof device.createRenderPipelineAsync === "function"
-      ? await device.createRenderPipelineAsync(descriptor)
-      : device.createRenderPipeline(descriptor);
+    const immediateLease = await acquireSharedWebGpuResourceAsync<SharedHeatmapPipelineBundle>(
+      device,
+      format,
+      "heatmap-immediate",
+      async () => {
+        const { bindGroupLayout, descriptor } = WebGpuNativeHeatmapPipeline.createImmediateDescriptors(device, format);
+        const renderPipeline = typeof device.createRenderPipelineAsync === "function"
+          ? await device.createRenderPipelineAsync(descriptor)
+          : device.createRenderPipeline(descriptor);
+        return { bindGroupLayout, renderPipeline };
+      },
+    );
     const pipeline = new WebGpuNativeHeatmapPipeline(device, format, maxBufferSize, {
-      bindGroupLayout,
-      renderPipeline,
+      bindGroupLayout: immediateLease.value.bindGroupLayout,
+      renderPipeline: immediateLease.value.renderPipeline,
+      immediateLease,
     });
     try {
       await pipeline.prewarmResidentPipelineAsync();
@@ -420,10 +449,12 @@ export class WebGpuNativeHeatmapPipeline {
     precompiled?: {
       bindGroupLayout?: any;
       renderPipeline?: any;
+      immediateLease?: SharedWebGpuLease<SharedHeatmapPipelineBundle>;
     },
   ) {
     this.maxBufferSize = maxBufferSize ?? device.limits?.maxBufferSize ?? 268435456;
     if (precompiled?.bindGroupLayout && precompiled?.renderPipeline) {
+      this.immediateLease = precompiled.immediateLease ?? null;
       this.bindGroupLayout = precompiled.bindGroupLayout;
       this.renderPipeline = precompiled.renderPipeline;
     }
@@ -456,12 +487,24 @@ export class WebGpuNativeHeatmapPipeline {
 
     try {
       if (!this.renderPipeline || !this.bindGroupLayout) {
-        const { bindGroupLayout, descriptor } = WebGpuNativeHeatmapPipeline.createImmediateDescriptors(
+        const lease = acquireSharedWebGpuResourceSync<SharedHeatmapPipelineBundle>(
           this.device,
           this.format,
+          "heatmap-immediate",
+          () => {
+            const { bindGroupLayout, descriptor } = WebGpuNativeHeatmapPipeline.createImmediateDescriptors(
+              this.device,
+              this.format,
+            );
+            return {
+              bindGroupLayout,
+              renderPipeline: this.device.createRenderPipeline(descriptor),
+            };
+          },
         );
-        this.bindGroupLayout ??= bindGroupLayout;
-        this.renderPipeline ??= this.device.createRenderPipeline(descriptor);
+        this.immediateLease = lease;
+        this.bindGroupLayout ??= lease.value.bindGroupLayout;
+        this.renderPipeline ??= lease.value.renderPipeline;
       }
 
       if (!this.cellBuffer) {
@@ -981,6 +1024,8 @@ export class WebGpuNativeHeatmapPipeline {
           this.releaseBytes(RESIDENT_HEATMAP_UNIFORM_BYTES);
         }
         if (createdPipeline) {
+          this.residentLease?.release();
+          this.residentLease = null;
           this.residentBindGroupLayout = null;
           this.residentRenderPipeline = null;
         }
@@ -996,18 +1041,30 @@ export class WebGpuNativeHeatmapPipeline {
           createdUniform = true;
         }
         if (!this.residentRenderPipeline) {
-          const { bindGroupLayout, descriptor } = this.createResidentDescriptors();
-          const pipeline = typeof this.device.createRenderPipelineAsync === "function"
-            ? await this.device.createRenderPipelineAsync(descriptor)
-            : this.device.createRenderPipeline(descriptor);
+          const lease = await acquireSharedWebGpuResourceAsync<SharedHeatmapPipelineBundle>(
+            this.device,
+            this.format,
+            "heatmap-resident",
+            async () => {
+              const { bindGroupLayout, descriptor } = this.createResidentDescriptors();
+              const renderPipeline = typeof this.device.createRenderPipelineAsync === "function"
+                ? await this.device.createRenderPipelineAsync(descriptor)
+                : this.device.createRenderPipeline(descriptor);
+              return { bindGroupLayout, renderPipeline };
+            },
+          );
           if (this.disposed) {
+            lease.release();
             cleanupPartialResident();
             return false;
           }
           if (!this.residentRenderPipeline) {
-            this.residentBindGroupLayout = bindGroupLayout;
-            this.residentRenderPipeline = pipeline;
+            this.residentLease = lease;
+            this.residentBindGroupLayout = lease.value.bindGroupLayout;
+            this.residentRenderPipeline = lease.value.renderPipeline;
             createdPipeline = true;
+          } else {
+            lease.release();
           }
         }
         const ok = this.ensureResidentStorageCells(0);
@@ -1038,6 +1095,7 @@ export class WebGpuNativeHeatmapPipeline {
     }
 
     let createdUniform = false;
+    let createdPipeline = false;
     if (!this.residentUniformBuffer) {
       this.residentUniformBuffer = this.createReservedBuffer({
         label: "NativeResidentHeatmapUniform",
@@ -1049,13 +1107,32 @@ export class WebGpuNativeHeatmapPipeline {
 
     try {
       if (!this.residentRenderPipeline) {
-        const { bindGroupLayout, descriptor } = this.createResidentDescriptors();
-        this.residentBindGroupLayout = bindGroupLayout;
-        this.residentRenderPipeline = this.device.createRenderPipeline(descriptor);
+        const lease = acquireSharedWebGpuResourceSync<SharedHeatmapPipelineBundle>(
+          this.device,
+          this.format,
+          "heatmap-resident",
+          () => {
+            const { bindGroupLayout, descriptor } = this.createResidentDescriptors();
+            return {
+              bindGroupLayout,
+              renderPipeline: this.device.createRenderPipeline(descriptor),
+            };
+          },
+        );
+        this.residentLease = lease;
+        this.residentBindGroupLayout = lease.value.bindGroupLayout;
+        this.residentRenderPipeline = lease.value.renderPipeline;
+        createdPipeline = true;
       }
 
       return this.ensureResidentStorageCells(0);
     } catch (error) {
+      if (createdPipeline) {
+        this.residentLease?.release();
+        this.residentLease = null;
+        this.residentBindGroupLayout = null;
+        this.residentRenderPipeline = null;
+      }
       if (createdUniform && this.residentUniformBuffer) {
         try {
           this.residentUniformBuffer.destroy?.();
@@ -1732,5 +1809,11 @@ export class WebGpuNativeHeatmapPipeline {
     this.hasUploadedResidentUniform = false;
 
     this.releaseBytes(this.reservedBytes);
+    this.immediateLease?.release();
+    this.immediateLease = null;
+    this.residentLease?.release();
+    this.residentLease = null;
+    this.renderPipeline = null;
+    this.bindGroupLayout = null;
   }
 }

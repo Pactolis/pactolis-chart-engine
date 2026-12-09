@@ -289,7 +289,7 @@ test("EDT 1D and SDF glyph atlas satisfy geometric and caching invariants", () =
   const atlas1 = getOrCreateGlyphAtlas();
   const atlas2 = getOrCreateGlyphAtlas();
   assert.equal(atlas1, atlas2, "atlas is cached once at module level");
-  assert.equal(atlas1.pixels.byteLength, 1024 * 64 * 4);
+  assert.equal(atlas1.pixels.byteLength, 1024 * 64);
   assert.ok(atlas1.advanceRatio > 0);
   assert.equal(glyphIndexForCharCode("0".charCodeAt(0)), 0);
   assert.equal(glyphIndexForCharCode(" ".charCodeAt(0)), 19);

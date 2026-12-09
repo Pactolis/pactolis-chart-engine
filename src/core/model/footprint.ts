@@ -465,7 +465,15 @@ export class FootprintSeries {
     const first = order[0];
     if (time <= first) return (time - first) / this.cfg.intervalMs;
     const last = order[n - 1];
-    if (time >= last) return n - 1 + (time - last) / this.cfg.intervalMs;
+    if (time >= last) {
+      const end = bucketEnd(last, this.cfg.intervalMs);
+      if (time < end && end > last) {
+        return n - 1 + (time - last) / (end - last);
+      }
+      return end > last
+        ? n + (time - end) / this.cfg.intervalMs
+        : n - 1 + (time - last) / this.cfg.intervalMs;
+    }
     let lo = 0;
     let hi = n - 1;
     while (lo < hi) {
@@ -482,7 +490,14 @@ export class FootprintSeries {
     const n = order.length;
     if (n === 0) return Date.now();
     if (index <= 0) return order[0] + index * this.cfg.intervalMs;
-    if (index >= n - 1) return order[n - 1] + (index - (n - 1)) * this.cfg.intervalMs;
+    if (index >= n - 1) {
+      const last = order[n - 1];
+      if (index === n - 1) return last;
+      const end = bucketEnd(last, this.cfg.intervalMs);
+      if (!(end > last)) return last + (index - (n - 1)) * this.cfg.intervalMs;
+      if (index < n) return last + (index - (n - 1)) * (end - last);
+      return end + (index - n) * this.cfg.intervalMs;
+    }
     const lo = Math.floor(index);
     const spanned = order[lo + 1] - order[lo];
     return order[lo] + (index - lo) * spanned;

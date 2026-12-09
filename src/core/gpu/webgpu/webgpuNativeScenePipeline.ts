@@ -7,6 +7,11 @@ import {
 } from "../../model/footprint.js";
 import type { FootprintBar } from "../../types.js";
 import { incrementPerformanceCounter, recordPerformanceDuration } from "../../performanceTelemetry.js";
+import {
+  acquireSharedWebGpuResourceAsync,
+  acquireSharedWebGpuResourceSync,
+  type SharedWebGpuLease,
+} from "./webgpuSharedResources.js";
 
 /** BarRecord: 8 x 32-bit words (32 bytes, 16-byte aligned). */
 export const BAR_RECORD_WORDS = 8;
@@ -856,15 +861,26 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 `;
 
+interface SharedSceneBaseBundle {
+  readonly computeBindGroupLayout: any;
+  readonly renderBindGroupLayout: any;
+  readonly computePipeline: any;
+  readonly candlePipeline: any;
+  readonly footprintPipeline: any;
+}
+
+interface SharedSceneLodBundle {
+  readonly computeBindGroupLayout: any;
+  readonly renderBindGroupLayout: any;
+  readonly computePipeline: any;
+  readonly renderPipeline: any;
+}
+
 export interface WebGpuNativeScenePipelineOptions {
   readonly supportsTimestampQuery?: boolean;
   readonly maxBufferSize?: number;
-  readonly precompiled?: {
-    readonly computeBindGroupLayout: any;
-    readonly renderBindGroupLayout: any;
-    readonly computePipeline: any;
-    readonly candlePipeline: any;
-    readonly footprintPipeline: any;
+  readonly precompiled?: SharedSceneBaseBundle & {
+    readonly sharedLease?: SharedWebGpuLease<SharedSceneBaseBundle>;
   };
 }
 
@@ -984,11 +1000,10 @@ export class WebGpuNativeScenePipeline {
   private dirtyCount = 0;
   private priceOriginValue = 0;
 
-  private pixelBucketShaderModuleCompute: any = null;
-  private pixelBucketShaderModuleRender: any = null;
+  private sceneBaseLease: SharedWebGpuLease<SharedSceneBaseBundle> | null = null;
+  private pixelBucketLease: SharedWebGpuLease<SharedSceneLodBundle> | null = null;
+  private mergedCellsLease: SharedWebGpuLease<SharedSceneLodBundle> | null = null;
   private pixelBucketPrewarmPromise: Promise<void> | null = null;
-  private mergedCellsShaderModuleCompute: any = null;
-  private mergedCellsShaderModuleRender: any = null;
   private mergedCellsPrewarmPromise: Promise<void> | null = null;
   private lodPrewarmScheduled = false;
 
@@ -997,23 +1012,24 @@ export class WebGpuNativeScenePipeline {
   private readonly timestampSlots: TimestampSlot[] = [];
   private disposed = false;
 
-  static async createAsync(
-    device: any,
-    format: string,
-    options?: Omit<WebGpuNativeScenePipelineOptions, "precompiled">,
-  ): Promise<WebGpuNativeScenePipeline> {
-    const blend = {
-      color: {
-        srcFactor: "src-alpha",
-        dstFactor: "one-minus-src-alpha",
-        operation: "add",
-      },
-      alpha: {
-        srcFactor: "one",
-        dstFactor: "one-minus-src-alpha",
-        operation: "add",
+  private static createAlphaBlendTarget(format: string): { format: string; blend: any } {
+    return {
+      format,
+      blend: {
+        color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+        alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
       },
     };
+  }
+
+  private static createBaseDescriptors(device: any, format: string): {
+    computeBindGroupLayout: any;
+    renderBindGroupLayout: any;
+    computeDesc: any;
+    candleDesc: any;
+    footprintDesc: any;
+  } {
+    const blendTarget = WebGpuNativeScenePipeline.createAlphaBlendTarget(format);
     const computeShader = device.createShaderModule({
       label: "NativeSceneComputeStatsShader",
       code: COMPUTE_STATS_WGSL,
@@ -1060,40 +1076,78 @@ export class WebGpuNativeScenePipeline {
       label: "NativeSceneCandlePipeline",
       layout: renderPipelineLayout,
       vertex: { module: candleShader, entryPoint: "vs_main" },
-      fragment: { module: candleShader, entryPoint: "fs_main", targets: [{ format, blend }] },
+      fragment: { module: candleShader, entryPoint: "fs_main", targets: [blendTarget] },
       primitive: { topology: "triangle-list" },
     };
     const footprintDesc = {
       label: "NativeSceneFootprintPipeline",
       layout: renderPipelineLayout,
       vertex: { module: footprintShader, entryPoint: "vs_main" },
-      fragment: { module: footprintShader, entryPoint: "fs_main", targets: [{ format, blend }] },
+      fragment: { module: footprintShader, entryPoint: "fs_main", targets: [blendTarget] },
       primitive: { topology: "triangle-list" },
     };
 
-    const [computePipeline, candlePipeline, footprintPipeline] = await Promise.all([
-      typeof device.createComputePipelineAsync === "function"
-        ? device.createComputePipelineAsync(computeDesc)
-        : Promise.resolve(device.createComputePipeline(computeDesc)),
-      typeof device.createRenderPipelineAsync === "function"
-        ? device.createRenderPipelineAsync(candleDesc)
-        : Promise.resolve(device.createRenderPipeline(candleDesc)),
-      typeof device.createRenderPipelineAsync === "function"
-        ? device.createRenderPipelineAsync(footprintDesc)
-        : Promise.resolve(device.createRenderPipeline(footprintDesc)),
-    ]);
+    return {
+      computeBindGroupLayout,
+      renderBindGroupLayout,
+      computeDesc,
+      candleDesc,
+      footprintDesc,
+    };
+  }
 
-    const pipeline = new WebGpuNativeScenePipeline(device, format, {
-      ...options,
-      precompiled: {
-        computeBindGroupLayout,
-        renderBindGroupLayout,
-        computePipeline,
-        candlePipeline,
-        footprintPipeline,
+  static async createAsync(
+    device: any,
+    format: string,
+    options?: Omit<WebGpuNativeScenePipelineOptions, "precompiled">,
+  ): Promise<WebGpuNativeScenePipeline> {
+    const sharedLease = await acquireSharedWebGpuResourceAsync<SharedSceneBaseBundle>(
+      device,
+      format,
+      "scene-base",
+      async () => {
+        const {
+          computeBindGroupLayout,
+          renderBindGroupLayout,
+          computeDesc,
+          candleDesc,
+          footprintDesc,
+        } = WebGpuNativeScenePipeline.createBaseDescriptors(device, format);
+
+        const [computePipeline, candlePipeline, footprintPipeline] = await Promise.all([
+          typeof device.createComputePipelineAsync === "function"
+            ? device.createComputePipelineAsync(computeDesc)
+            : Promise.resolve(device.createComputePipeline(computeDesc)),
+          typeof device.createRenderPipelineAsync === "function"
+            ? device.createRenderPipelineAsync(candleDesc)
+            : Promise.resolve(device.createRenderPipeline(candleDesc)),
+          typeof device.createRenderPipelineAsync === "function"
+            ? device.createRenderPipelineAsync(footprintDesc)
+            : Promise.resolve(device.createRenderPipeline(footprintDesc)),
+        ]);
+
+        return {
+          computeBindGroupLayout,
+          renderBindGroupLayout,
+          computePipeline,
+          candlePipeline,
+          footprintPipeline,
+        };
       },
-    });
-    return pipeline;
+    );
+
+    try {
+      return new WebGpuNativeScenePipeline(device, format, {
+        ...options,
+        precompiled: {
+          ...sharedLease.value,
+          sharedLease,
+        },
+      });
+    } catch (error) {
+      sharedLease.release();
+      throw error;
+    }
   }
 
   constructor(
@@ -1103,123 +1157,74 @@ export class WebGpuNativeScenePipeline {
   ) {
     this.maxBufferSize = options?.maxBufferSize ?? device.limits?.maxBufferSize ?? 268435456;
 
-    this.viewUniformBuffer = device.createBuffer({
-      label: "NativeSceneViewUniform",
-      size: VIEW_UNIFORM_BYTES,
-      usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
-    });
-    this.computeUniformBuffer = device.createBuffer({
-      label: "NativeSceneComputeUniform",
-      size: COMPUTE_UNIFORM_BYTES,
-      usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
-    });
-
     if (options?.precompiled) {
+      this.sceneBaseLease = options.precompiled.sharedLease ?? null;
       this.computeBindGroupLayout = options.precompiled.computeBindGroupLayout;
       this.renderBindGroupLayout = options.precompiled.renderBindGroupLayout;
       this.computePipeline = options.precompiled.computePipeline;
       this.candlePipeline = options.precompiled.candlePipeline;
       this.footprintPipeline = options.precompiled.footprintPipeline;
     } else {
-      const blend = {
-        color: {
-          srcFactor: "src-alpha",
-          dstFactor: "one-minus-src-alpha",
-          operation: "add",
+      const lease = acquireSharedWebGpuResourceSync<SharedSceneBaseBundle>(
+        device,
+        format,
+        "scene-base",
+        () => {
+          const {
+            computeBindGroupLayout,
+            renderBindGroupLayout,
+            computeDesc,
+            candleDesc,
+            footprintDesc,
+          } = WebGpuNativeScenePipeline.createBaseDescriptors(device, format);
+          const computePipeline = device.createComputePipeline(computeDesc);
+          const candlePipeline = device.createRenderPipeline(candleDesc);
+          const footprintPipeline = device.createRenderPipeline(footprintDesc);
+          return {
+            computeBindGroupLayout,
+            renderBindGroupLayout,
+            computePipeline,
+            candlePipeline,
+            footprintPipeline,
+          };
         },
-        alpha: {
-          srcFactor: "one",
-          dstFactor: "one-minus-src-alpha",
-          operation: "add",
-        },
-      };
-
-      const computeShader = device.createShaderModule({
-        label: "NativeSceneComputeStatsShader",
-        code: COMPUTE_STATS_WGSL,
-      });
-      const candleShader = device.createShaderModule({
-        label: "NativeSceneCandleShader",
-        code: CANDLE_WGSL,
-      });
-      const footprintShader = device.createShaderModule({
-        label: "NativeSceneFootprintCellShader",
-        code: FOOTPRINT_CELL_WGSL,
-      });
-
-      this.computeBindGroupLayout = device.createBindGroupLayout({
-        label: "NativeSceneComputeBindGroupLayout",
-        entries: [
-          { binding: 0, visibility: 0x4, buffer: { type: "uniform" } },
-          { binding: 1, visibility: 0x4, buffer: { type: "storage" } },
-          { binding: 2, visibility: 0x4, buffer: { type: "read-only-storage" } },
-        ],
-      });
-      this.renderBindGroupLayout = device.createBindGroupLayout({
-        label: "NativeSceneRenderBindGroupLayout",
-        entries: [
-          { binding: 0, visibility: 0x1, buffer: { type: "uniform" } },
-          { binding: 1, visibility: 0x1, buffer: { type: "read-only-storage" } },
-          { binding: 2, visibility: 0x1, buffer: { type: "read-only-storage" } },
-        ],
-      });
-
-      const computePipelineLayout = device.createPipelineLayout({
-        label: "NativeSceneComputePipelineLayout",
-        bindGroupLayouts: [this.computeBindGroupLayout],
-      });
-      const renderPipelineLayout = device.createPipelineLayout({
-        label: "NativeSceneRenderPipelineLayout",
-        bindGroupLayouts: [this.renderBindGroupLayout],
-      });
-
-      this.computePipeline = device.createComputePipeline({
-        label: "NativeSceneComputeStatsPipeline",
-        layout: computePipelineLayout,
-        compute: {
-          module: computeShader,
-          entryPoint: "cs_main",
-        },
-      });
-
-      this.candlePipeline = device.createRenderPipeline({
-        label: "NativeSceneCandlePipeline",
-        layout: renderPipelineLayout,
-        vertex: {
-          module: candleShader,
-          entryPoint: "vs_main",
-        },
-        fragment: {
-          module: candleShader,
-          entryPoint: "fs_main",
-          targets: [{ format, blend }],
-        },
-        primitive: { topology: "triangle-list" },
-      });
-
-      this.footprintPipeline = device.createRenderPipeline({
-        label: "NativeSceneFootprintPipeline",
-        layout: renderPipelineLayout,
-        vertex: {
-          module: footprintShader,
-          entryPoint: "vs_main",
-        },
-        fragment: {
-          module: footprintShader,
-          entryPoint: "fs_main",
-          targets: [{ format, blend }],
-        },
-        primitive: { topology: "triangle-list" },
-      });
+      );
+      this.sceneBaseLease = lease;
+      this.computeBindGroupLayout = lease.value.computeBindGroupLayout;
+      this.renderBindGroupLayout = lease.value.renderBindGroupLayout;
+      this.computePipeline = lease.value.computePipeline;
+      this.candlePipeline = lease.value.candlePipeline;
+      this.footprintPipeline = lease.value.footprintPipeline;
     }
 
-    const maxBarsFit = Math.max(1, Math.floor(this.maxBufferSize / BAR_RECORD_BYTES));
-    const maxCellsFit = Math.max(1, Math.floor(this.maxBufferSize / CELL_RECORD_BYTES));
-    this.barCapacity = Math.min(64, maxBarsFit);
-    this.cellCapacity = Math.min(1024, maxCellsFit);
-    this.barBuffer = this.allocateStorageBuffer("NativeSceneBarStorage", this.barCapacity * BAR_RECORD_BYTES);
-    this.cellBuffer = this.allocateStorageBuffer("NativeSceneCellStorage", this.cellCapacity * CELL_RECORD_BYTES);
-    this.rebuildBindGroups();
+    try {
+      this.viewUniformBuffer = device.createBuffer({
+        label: "NativeSceneViewUniform",
+        size: VIEW_UNIFORM_BYTES,
+        usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
+      });
+      this.computeUniformBuffer = device.createBuffer({
+        label: "NativeSceneComputeUniform",
+        size: COMPUTE_UNIFORM_BYTES,
+        usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
+      });
+
+      const maxBarsFit = Math.max(1, Math.floor(this.maxBufferSize / BAR_RECORD_BYTES));
+      const maxCellsFit = Math.max(1, Math.floor(this.maxBufferSize / CELL_RECORD_BYTES));
+      this.barCapacity = Math.min(64, maxBarsFit);
+      this.cellCapacity = Math.min(1024, maxCellsFit);
+      this.barBuffer = this.allocateStorageBuffer("NativeSceneBarStorage", this.barCapacity * BAR_RECORD_BYTES);
+      this.cellBuffer = this.allocateStorageBuffer("NativeSceneCellStorage", this.cellCapacity * CELL_RECORD_BYTES);
+      this.rebuildBindGroups();
+    } catch (error) {
+      try { this.viewUniformBuffer?.destroy?.(); } catch {}
+      try { this.computeUniformBuffer?.destroy?.(); } catch {}
+      try { this.barBuffer?.destroy?.(); } catch {}
+      try { this.cellBuffer?.destroy?.(); } catch {}
+      this.sceneBaseLease?.release();
+      this.sceneBaseLease = null;
+      throw error;
+    }
 
     const tsEnabled = Boolean(
       (options?.supportsTimestampQuery ?? device.features?.has?.("timestamp-query"))
@@ -1916,127 +1921,119 @@ export class WebGpuNativeScenePipeline {
     return this.lodUniformBuffer;
   }
 
-  private createAlphaBlendTarget(): { format: string; blend: any } {
-    return {
-      format: this.format,
-      blend: {
-        color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
-        alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
-      },
-    };
-  }
-
-  private preparePixelBucketDescriptors(): { computeDesc: any; renderDesc: any } {
-    if (!this.pixelBucketShaderModuleCompute) {
-      this.pixelBucketShaderModuleCompute = this.device.createShaderModule({
-        label: "NativeSceneComputePixelBucketShader",
-        code: COMPUTE_PIXEL_BUCKET_WGSL,
-      });
-    }
-    if (!this.pixelBucketShaderModuleRender) {
-      this.pixelBucketShaderModuleRender = this.device.createShaderModule({
-        label: "NativeScenePixelBucketCandleShader",
-        code: PIXEL_BUCKET_CANDLE_WGSL,
-      });
-    }
-    if (!this.pixelBucketComputeBindGroupLayout) {
-      this.pixelBucketComputeBindGroupLayout = this.device.createBindGroupLayout({
-        label: "NativeScenePixelBucketComputeBindGroupLayout",
-        entries: [
-          { binding: 0, visibility: 0x4, buffer: { type: "uniform" } },
-          { binding: 1, visibility: 0x4, buffer: { type: "uniform" } },
-          { binding: 2, visibility: 0x4, buffer: { type: "read-only-storage" } },
-          { binding: 3, visibility: 0x4, buffer: { type: "storage" } },
-        ],
-      });
-    }
-    if (!this.pixelBucketRenderBindGroupLayout) {
-      this.pixelBucketRenderBindGroupLayout = this.device.createBindGroupLayout({
-        label: "NativeScenePixelBucketRenderBindGroupLayout",
-        entries: [
-          { binding: 0, visibility: 0x1, buffer: { type: "uniform" } },
-          { binding: 1, visibility: 0x1, buffer: { type: "read-only-storage" } },
-        ],
-      });
-    }
+  private static preparePixelBucketDescriptors(device: any, format: string): {
+    computeBindGroupLayout: any;
+    renderBindGroupLayout: any;
+    computeDesc: any;
+    renderDesc: any;
+  } {
+    const computeShader = device.createShaderModule({
+      label: "NativeSceneComputePixelBucketShader",
+      code: COMPUTE_PIXEL_BUCKET_WGSL,
+    });
+    const renderShader = device.createShaderModule({
+      label: "NativeScenePixelBucketCandleShader",
+      code: PIXEL_BUCKET_CANDLE_WGSL,
+    });
+    const computeBindGroupLayout = device.createBindGroupLayout({
+      label: "NativeScenePixelBucketComputeBindGroupLayout",
+      entries: [
+        { binding: 0, visibility: 0x4, buffer: { type: "uniform" } },
+        { binding: 1, visibility: 0x4, buffer: { type: "uniform" } },
+        { binding: 2, visibility: 0x4, buffer: { type: "read-only-storage" } },
+        { binding: 3, visibility: 0x4, buffer: { type: "storage" } },
+      ],
+    });
+    const renderBindGroupLayout = device.createBindGroupLayout({
+      label: "NativeScenePixelBucketRenderBindGroupLayout",
+      entries: [
+        { binding: 0, visibility: 0x1, buffer: { type: "uniform" } },
+        { binding: 1, visibility: 0x1, buffer: { type: "read-only-storage" } },
+      ],
+    });
     const computeDesc = {
       label: "NativeScenePixelBucketComputePipeline",
-      layout: this.device.createPipelineLayout({
+      layout: device.createPipelineLayout({
         label: "NativeScenePixelBucketComputePipelineLayout",
-        bindGroupLayouts: [this.pixelBucketComputeBindGroupLayout],
+        bindGroupLayouts: [computeBindGroupLayout],
       }),
-      compute: { module: this.pixelBucketShaderModuleCompute, entryPoint: "cs_main" },
+      compute: { module: computeShader, entryPoint: "cs_main" },
     };
     const renderDesc = {
       label: "NativeScenePixelBucketCandlePipeline",
-      layout: this.device.createPipelineLayout({
+      layout: device.createPipelineLayout({
         label: "NativeScenePixelBucketRenderPipelineLayout",
-        bindGroupLayouts: [this.pixelBucketRenderBindGroupLayout],
+        bindGroupLayouts: [renderBindGroupLayout],
       }),
-      vertex: { module: this.pixelBucketShaderModuleRender, entryPoint: "vs_main" },
-      fragment: { module: this.pixelBucketShaderModuleRender, entryPoint: "fs_main", targets: [this.createAlphaBlendTarget()] },
+      vertex: { module: renderShader, entryPoint: "vs_main" },
+      fragment: {
+        module: renderShader,
+        entryPoint: "fs_main",
+        targets: [WebGpuNativeScenePipeline.createAlphaBlendTarget(format)],
+      },
       primitive: { topology: "triangle-list" },
     };
-    return { computeDesc, renderDesc };
+    return { computeBindGroupLayout, renderBindGroupLayout, computeDesc, renderDesc };
   }
 
-  private prepareMergedCellsDescriptors(): { computeDesc: any; renderDesc: any } {
-    if (!this.mergedCellsShaderModuleCompute) {
-      this.mergedCellsShaderModuleCompute = this.device.createShaderModule({
-        label: "NativeSceneComputeMergedCellsShader",
-        code: COMPUTE_MERGED_CELLS_WGSL,
-      });
-    }
-    if (!this.mergedCellsShaderModuleRender) {
-      this.mergedCellsShaderModuleRender = this.device.createShaderModule({
-        label: "NativeSceneMergedCellsShader",
-        code: MERGED_CELL_WGSL,
-      });
-    }
-    if (!this.mergedCellsComputeBindGroupLayout) {
-      this.mergedCellsComputeBindGroupLayout = this.device.createBindGroupLayout({
-        label: "NativeSceneMergedCellsComputeBindGroupLayout",
-        entries: [
-          { binding: 0, visibility: 0x4, buffer: { type: "uniform" } },
-          { binding: 1, visibility: 0x4, buffer: { type: "uniform" } },
-          { binding: 2, visibility: 0x4, buffer: { type: "read-only-storage" } },
-          { binding: 3, visibility: 0x4, buffer: { type: "read-only-storage" } },
-          { binding: 4, visibility: 0x4, buffer: { type: "storage" } },
-          { binding: 5, visibility: 0x4, buffer: { type: "storage" } },
-        ],
-      });
-    }
-    if (!this.mergedCellsRenderBindGroupLayout) {
-      this.mergedCellsRenderBindGroupLayout = this.device.createBindGroupLayout({
-        label: "NativeSceneMergedCellsRenderBindGroupLayout",
-        entries: [
-          { binding: 0, visibility: 0x1, buffer: { type: "uniform" } },
-          { binding: 1, visibility: 0x1, buffer: { type: "uniform" } },
-          { binding: 2, visibility: 0x1, buffer: { type: "read-only-storage" } },
-          { binding: 3, visibility: 0x1, buffer: { type: "read-only-storage" } },
-          { binding: 4, visibility: 0x1, buffer: { type: "read-only-storage" } },
-        ],
-      });
-    }
+  private static prepareMergedCellsDescriptors(device: any, format: string): {
+    computeBindGroupLayout: any;
+    renderBindGroupLayout: any;
+    computeDesc: any;
+    renderDesc: any;
+  } {
+    const computeShader = device.createShaderModule({
+      label: "NativeSceneComputeMergedCellsShader",
+      code: COMPUTE_MERGED_CELLS_WGSL,
+    });
+    const renderShader = device.createShaderModule({
+      label: "NativeSceneMergedCellsShader",
+      code: MERGED_CELL_WGSL,
+    });
+    const computeBindGroupLayout = device.createBindGroupLayout({
+      label: "NativeSceneMergedCellsComputeBindGroupLayout",
+      entries: [
+        { binding: 0, visibility: 0x4, buffer: { type: "uniform" } },
+        { binding: 1, visibility: 0x4, buffer: { type: "uniform" } },
+        { binding: 2, visibility: 0x4, buffer: { type: "read-only-storage" } },
+        { binding: 3, visibility: 0x4, buffer: { type: "read-only-storage" } },
+        { binding: 4, visibility: 0x4, buffer: { type: "storage" } },
+        { binding: 5, visibility: 0x4, buffer: { type: "storage" } },
+      ],
+    });
+    const renderBindGroupLayout = device.createBindGroupLayout({
+      label: "NativeSceneMergedCellsRenderBindGroupLayout",
+      entries: [
+        { binding: 0, visibility: 0x1, buffer: { type: "uniform" } },
+        { binding: 1, visibility: 0x1, buffer: { type: "uniform" } },
+        { binding: 2, visibility: 0x1, buffer: { type: "read-only-storage" } },
+        { binding: 3, visibility: 0x1, buffer: { type: "read-only-storage" } },
+        { binding: 4, visibility: 0x1, buffer: { type: "read-only-storage" } },
+      ],
+    });
     const computeDesc = {
       label: "NativeSceneMergedCellsComputePipeline",
-      layout: this.device.createPipelineLayout({
+      layout: device.createPipelineLayout({
         label: "NativeSceneMergedCellsComputePipelineLayout",
-        bindGroupLayouts: [this.mergedCellsComputeBindGroupLayout],
+        bindGroupLayouts: [computeBindGroupLayout],
       }),
-      compute: { module: this.mergedCellsShaderModuleCompute, entryPoint: "cs_main" },
+      compute: { module: computeShader, entryPoint: "cs_main" },
     };
     const renderDesc = {
       label: "NativeSceneMergedCellsRenderPipeline",
-      layout: this.device.createPipelineLayout({
+      layout: device.createPipelineLayout({
         label: "NativeSceneMergedCellsRenderPipelineLayout",
-        bindGroupLayouts: [this.mergedCellsRenderBindGroupLayout],
+        bindGroupLayouts: [renderBindGroupLayout],
       }),
-      vertex: { module: this.mergedCellsShaderModuleRender, entryPoint: "vs_main" },
-      fragment: { module: this.mergedCellsShaderModuleRender, entryPoint: "fs_main", targets: [this.createAlphaBlendTarget()] },
+      vertex: { module: renderShader, entryPoint: "vs_main" },
+      fragment: {
+        module: renderShader,
+        entryPoint: "fs_main",
+        targets: [WebGpuNativeScenePipeline.createAlphaBlendTarget(format)],
+      },
       primitive: { topology: "triangle-list" },
     };
-    return { computeDesc, renderDesc };
+    return { computeBindGroupLayout, renderBindGroupLayout, computeDesc, renderDesc };
   }
 
   /** Asynchronously compiles LOD compute/render pipelines ahead of zoom-out transitions. */
@@ -2046,39 +2043,89 @@ export class WebGpuNativeScenePipeline {
 
     if (!this.pixelBucketComputePipeline || !this.pixelBucketRenderPipeline) {
       if (!this.pixelBucketPrewarmPromise) {
-        const { computeDesc, renderDesc } = this.preparePixelBucketDescriptors();
-        this.pixelBucketPrewarmPromise = Promise.all([
-          typeof this.device.createComputePipelineAsync === "function"
-            ? this.device.createComputePipelineAsync(computeDesc)
-            : Promise.resolve(this.device.createComputePipeline(computeDesc)),
-          typeof this.device.createRenderPipelineAsync === "function"
-            ? this.device.createRenderPipelineAsync(renderDesc)
-            : Promise.resolve(this.device.createRenderPipeline(renderDesc)),
-        ]).then(([computePipeline, renderPipeline]) => {
-          if (!this.disposed) {
-            if (!this.pixelBucketComputePipeline) this.pixelBucketComputePipeline = computePipeline;
-            if (!this.pixelBucketRenderPipeline) this.pixelBucketRenderPipeline = renderPipeline;
+        this.pixelBucketPrewarmPromise = acquireSharedWebGpuResourceAsync<SharedSceneLodBundle>(
+          this.device,
+          this.format,
+          "scene-pixel-bucket",
+          async () => {
+            const {
+              computeBindGroupLayout,
+              renderBindGroupLayout,
+              computeDesc,
+              renderDesc,
+            } = WebGpuNativeScenePipeline.preparePixelBucketDescriptors(this.device, this.format);
+            const [computePipeline, renderPipeline] = await Promise.all([
+              typeof this.device.createComputePipelineAsync === "function"
+                ? this.device.createComputePipelineAsync(computeDesc)
+                : Promise.resolve(this.device.createComputePipeline(computeDesc)),
+              typeof this.device.createRenderPipelineAsync === "function"
+                ? this.device.createRenderPipelineAsync(renderDesc)
+                : Promise.resolve(this.device.createRenderPipeline(renderDesc)),
+            ]);
+            return {
+              computeBindGroupLayout,
+              renderBindGroupLayout,
+              computePipeline,
+              renderPipeline,
+            };
+          },
+        ).then((lease) => {
+          if (this.disposed || this.pixelBucketLease) {
+            lease.release();
+            return;
           }
-        }).catch(() => {});
+          this.pixelBucketLease = lease;
+          this.pixelBucketComputeBindGroupLayout = lease.value.computeBindGroupLayout;
+          this.pixelBucketRenderBindGroupLayout = lease.value.renderBindGroupLayout;
+          this.pixelBucketComputePipeline = lease.value.computePipeline;
+          this.pixelBucketRenderPipeline = lease.value.renderPipeline;
+        }).catch(() => {
+          this.pixelBucketPrewarmPromise = null;
+        });
       }
     }
 
     if (!this.mergedCellsComputePipeline || !this.mergedCellsRenderPipeline) {
       if (!this.mergedCellsPrewarmPromise) {
-        const { computeDesc, renderDesc } = this.prepareMergedCellsDescriptors();
-        this.mergedCellsPrewarmPromise = Promise.all([
-          typeof this.device.createComputePipelineAsync === "function"
-            ? this.device.createComputePipelineAsync(computeDesc)
-            : Promise.resolve(this.device.createComputePipeline(computeDesc)),
-          typeof this.device.createRenderPipelineAsync === "function"
-            ? this.device.createRenderPipelineAsync(renderDesc)
-            : Promise.resolve(this.device.createRenderPipeline(renderDesc)),
-        ]).then(([computePipeline, renderPipeline]) => {
-          if (!this.disposed) {
-            if (!this.mergedCellsComputePipeline) this.mergedCellsComputePipeline = computePipeline;
-            if (!this.mergedCellsRenderPipeline) this.mergedCellsRenderPipeline = renderPipeline;
+        this.mergedCellsPrewarmPromise = acquireSharedWebGpuResourceAsync<SharedSceneLodBundle>(
+          this.device,
+          this.format,
+          "scene-merged-cells",
+          async () => {
+            const {
+              computeBindGroupLayout,
+              renderBindGroupLayout,
+              computeDesc,
+              renderDesc,
+            } = WebGpuNativeScenePipeline.prepareMergedCellsDescriptors(this.device, this.format);
+            const [computePipeline, renderPipeline] = await Promise.all([
+              typeof this.device.createComputePipelineAsync === "function"
+                ? this.device.createComputePipelineAsync(computeDesc)
+                : Promise.resolve(this.device.createComputePipeline(computeDesc)),
+              typeof this.device.createRenderPipelineAsync === "function"
+                ? this.device.createRenderPipelineAsync(renderDesc)
+                : Promise.resolve(this.device.createRenderPipeline(renderDesc)),
+            ]);
+            return {
+              computeBindGroupLayout,
+              renderBindGroupLayout,
+              computePipeline,
+              renderPipeline,
+            };
+          },
+        ).then((lease) => {
+          if (this.disposed || this.mergedCellsLease) {
+            lease.release();
+            return;
           }
-        }).catch(() => {});
+          this.mergedCellsLease = lease;
+          this.mergedCellsComputeBindGroupLayout = lease.value.computeBindGroupLayout;
+          this.mergedCellsRenderBindGroupLayout = lease.value.renderBindGroupLayout;
+          this.mergedCellsComputePipeline = lease.value.computePipeline;
+          this.mergedCellsRenderPipeline = lease.value.renderPipeline;
+        }).catch(() => {
+          this.mergedCellsPrewarmPromise = null;
+        });
       }
     }
 
@@ -2095,13 +2142,30 @@ export class WebGpuNativeScenePipeline {
 
     const lodUniform = this.ensureLodUniformBuffer();
     if (!this.pixelBucketComputePipeline || !this.pixelBucketRenderPipeline) {
-      const { computeDesc, renderDesc } = this.preparePixelBucketDescriptors();
-      if (!this.pixelBucketComputePipeline) {
-        this.pixelBucketComputePipeline = this.device.createComputePipeline(computeDesc);
-      }
-      if (!this.pixelBucketRenderPipeline) {
-        this.pixelBucketRenderPipeline = this.device.createRenderPipeline(renderDesc);
-      }
+      const lease = acquireSharedWebGpuResourceSync<SharedSceneLodBundle>(
+        this.device,
+        this.format,
+        "scene-pixel-bucket",
+        () => {
+          const {
+            computeBindGroupLayout,
+            renderBindGroupLayout,
+            computeDesc,
+            renderDesc,
+          } = WebGpuNativeScenePipeline.preparePixelBucketDescriptors(this.device, this.format);
+          return {
+            computeBindGroupLayout,
+            renderBindGroupLayout,
+            computePipeline: this.device.createComputePipeline(computeDesc),
+            renderPipeline: this.device.createRenderPipeline(renderDesc),
+          };
+        },
+      );
+      this.pixelBucketLease = lease;
+      this.pixelBucketComputeBindGroupLayout = lease.value.computeBindGroupLayout;
+      this.pixelBucketRenderBindGroupLayout = lease.value.renderBindGroupLayout;
+      this.pixelBucketComputePipeline = lease.value.computePipeline;
+      this.pixelBucketRenderPipeline = lease.value.renderPipeline;
     }
 
     if (needed > this.pixelBucketCapacity) {
@@ -2154,13 +2218,30 @@ export class WebGpuNativeScenePipeline {
 
     const lodUniform = this.ensureLodUniformBuffer();
     if (!this.mergedCellsComputePipeline || !this.mergedCellsRenderPipeline) {
-      const { computeDesc, renderDesc } = this.prepareMergedCellsDescriptors();
-      if (!this.mergedCellsComputePipeline) {
-        this.mergedCellsComputePipeline = this.device.createComputePipeline(computeDesc);
-      }
-      if (!this.mergedCellsRenderPipeline) {
-        this.mergedCellsRenderPipeline = this.device.createRenderPipeline(renderDesc);
-      }
+      const lease = acquireSharedWebGpuResourceSync<SharedSceneLodBundle>(
+        this.device,
+        this.format,
+        "scene-merged-cells",
+        () => {
+          const {
+            computeBindGroupLayout,
+            renderBindGroupLayout,
+            computeDesc,
+            renderDesc,
+          } = WebGpuNativeScenePipeline.prepareMergedCellsDescriptors(this.device, this.format);
+          return {
+            computeBindGroupLayout,
+            renderBindGroupLayout,
+            computePipeline: this.device.createComputePipeline(computeDesc),
+            renderPipeline: this.device.createRenderPipeline(renderDesc),
+          };
+        },
+      );
+      this.mergedCellsLease = lease;
+      this.mergedCellsComputeBindGroupLayout = lease.value.computeBindGroupLayout;
+      this.mergedCellsRenderBindGroupLayout = lease.value.renderBindGroupLayout;
+      this.mergedCellsComputePipeline = lease.value.computePipeline;
+      this.mergedCellsRenderPipeline = lease.value.renderPipeline;
     }
 
     const safeNeededBytes = Math.max(16, neededBytes);
@@ -2528,5 +2609,11 @@ export class WebGpuNativeScenePipeline {
       // Mock safety
     }
     this.timestampSlots.length = 0;
+    this.sceneBaseLease?.release();
+    this.sceneBaseLease = null;
+    this.pixelBucketLease?.release();
+    this.pixelBucketLease = null;
+    this.mergedCellsLease?.release();
+    this.mergedCellsLease = null;
   }
 }
