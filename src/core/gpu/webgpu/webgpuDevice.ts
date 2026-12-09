@@ -10,6 +10,7 @@ import {
 } from "../gpuDiagnostics.js";
 import type { ChartPowerPreference } from "../../model/chartDisplayOptions.js";
 import { isWebGpuSupported } from "../gpuSettings.js";
+import { evictSharedWebGpuDeviceResources } from "./webgpuSharedResources.js";
 export { isWebGpuSupported } from "../gpuSettings.js";
 
 export interface WebGpuLimits {
@@ -267,6 +268,7 @@ export async function requestWebGpuDevice(options?: {
           // mock safety
         }
         clearSharedIfOwned();
+        evictSharedWebGpuDeviceResources(device);
         triggerFatalSessionFallback(fatalReason);
         notifyLostListeners(fatalReason);
         try {
@@ -286,6 +288,7 @@ export async function requestWebGpuDevice(options?: {
         }
         recordGpuDeviceLoss();
         clearSharedIfOwned();
+        evictSharedWebGpuDeviceResources(device);
         triggerFatalSessionFallback("device-lost");
         notifyLostListeners("device-lost");
       };
@@ -337,6 +340,7 @@ export async function requestWebGpuDevice(options?: {
           }
           lostListeners.clear();
           clearSharedIfOwned();
+          evictSharedWebGpuDeviceResources(device);
           try {
             device.destroy?.();
           } catch {
