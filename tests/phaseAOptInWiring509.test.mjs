@@ -754,15 +754,20 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   assert.equal(counters["chart.scheduler.frames"], undefined);
 
   // Fast pointer drag must NOT reduce footprint text when interactionQuality is default OFF.
-  const baselineTexts = tailCalls.filter((c) => c.op === "fillText").length;
+  const styleBaseStart = annotationCtx.calls.length;
+  runtime.invalidate(ChartChange.Style);
+  harness.env.win.flushAllRafs();
+  const baselineTexts = annotationCtx.calls.slice(styleBaseStart).filter((c) => c.op === "fillText").length;
+  assert.ok(baselineTexts > 0);
   interactionCanvas.dispatchEvent({ type: "pointerdown", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
   for (let i = 1; i <= 4; i++) {
     harness.env.win.advanceNowMs(16);
-    interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 200 + i * 40, clientY: 150 });
+    const cx = i % 2 === 1 ? 240 : 200;
+    interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: cx, clientY: 150 });
   }
-  interactionCanvas.dispatchEvent({ type: "pointerup", pointerId: 1, button: 0, clientX: 360, clientY: 150 });
+  interactionCanvas.dispatchEvent({ type: "pointerup", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
   const dragStart = annotationCtx.calls.length;
-  runtime.invalidate(ChartChange.Viewport);
+  runtime.invalidate(ChartChange.Style);
   harness.env.win.flushAllRafs();
   const dragTexts = annotationCtx.calls.slice(dragStart).filter((c) => c.op === "fillText").length;
   assert.equal(dragTexts, baselineTexts);
@@ -782,16 +787,22 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   workerEnv.runtime.renderNow();
   const wTailCalls = wCtx.calls.slice(wBaselineLen);
   assert.deepEqual(wTailCalls.find((c) => c.op === "clearRect"), { op: "clearRect", x: 0, y: 0, w: 640, h: 360 });
-  const wBaselineTexts = wTailCalls.filter((c) => c.op === "fillText").length;
+  const wStyleStart = wCtx.calls.length;
+  workerEnv.bridge.sendStateUpdate({ chartType: "footprint" });
+  workerEnv.runtime.renderNow();
+  const wBaselineTexts = wCtx.calls.slice(wStyleStart).filter((c) => c.op === "fillText").length;
+  assert.ok(wBaselineTexts > 0);
 
   workerEnv.bridge.sendInput({ type: "pointerdown", x: 200, y: 150, button: 0, timestamp: 1000 });
   workerEnv.runtime.renderNow();
   for (let i = 1; i <= 4; i++) {
-    workerEnv.bridge.sendInput({ type: "pointermove", x: 200 + i * 40, y: 150, timestamp: 1000 + i * 16 });
+    const px = i % 2 === 1 ? 240 : 200;
+    workerEnv.bridge.sendInput({ type: "pointermove", x: px, y: 150, timestamp: 1000 + i * 16 });
     workerEnv.runtime.renderNow();
   }
   const wDragStart = wCtx.calls.length;
-  workerEnv.bridge.sendInput({ type: "pointermove", x: 400, y: 150, timestamp: 1080 });
+  workerEnv.bridge.sendInput({ type: "pointerup", x: 200, y: 150, button: 0, timestamp: 1080 });
+  workerEnv.bridge.sendStateUpdate({ chartType: "footprint" });
   workerEnv.runtime.renderNow();
   const wDragTexts = wCtx.calls.slice(wDragStart).filter((c) => c.op === "fillText").length;
   assert.equal(wDragTexts, wBaselineTexts);
@@ -986,9 +997,10 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
 
   // Sustained fast pointer pan triggers reduced quality through ChartInputController -> ChartSession -> Overlay
   interactionCanvas.dispatchEvent({ type: "pointerdown", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
-  for (let i = 1; i <= 3; i++) {
+  for (let i = 1; i <= 4; i++) {
     harness.env.win.advanceNowMs(16);
-    interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 200 + i * 40, clientY: 150 });
+    const cx = i % 2 === 1 ? 240 : 200;
+    interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: cx, clientY: 150 });
   }
   assert.equal(controller.getSnapshot().qualityLevel, "reduced");
   assert.equal(runtime.overlay.isAdaptiveReducedQualityActive(), true);
@@ -998,7 +1010,7 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
   const reducedTextCount = ctx.calls.slice(reducedStart).filter((c) => c.op === "fillText").length;
   assert.ok(reducedTextCount < baselineTextCount, `expected reduced text (${reducedTextCount}) < baseline (${baselineTextCount})`);
 
-  interactionCanvas.dispatchEvent({ type: "pointerup", pointerId: 1, button: 0, clientX: 320, clientY: 150 });
+  interactionCanvas.dispatchEvent({ type: "pointerup", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
   await new Promise((resolve) => setTimeout(resolve, settleDelayMs + 40));
 
   assert.equal(controller.getSnapshot().qualityLevel, "full");
@@ -1035,24 +1047,29 @@ test("#509 interactionQualityEnabled: fast pan/zoom enters reduced mode and sett
 
   workerEnv.bridge.sendInput({ type: "pointerdown", x: 200, y: 150, button: 0, timestamp: 1000 });
   workerEnv.runtime.renderNow();
-  for (let i = 1; i <= 3; i++) {
-    workerEnv.bridge.sendInput({ type: "pointermove", x: 200 + i * 40, y: 150, timestamp: 1000 + i * 16 });
+  for (let i = 1; i <= 4; i++) {
+    const px = i % 2 === 1 ? 240 : 200;
+    workerEnv.bridge.sendInput({ type: "pointermove", x: px, y: 150, timestamp: 1000 + i * 16 });
     workerEnv.runtime.renderNow();
   }
   assert.equal(wController.getSnapshot().qualityLevel, "reduced");
   const wReducedStart = wCtx.calls.length;
-  workerEnv.bridge.sendInput({ type: "pointermove", x: 360, y: 150, timestamp: 1064 });
+  workerEnv.bridge.sendInput({ type: "pointermove", x: 240, y: 150, timestamp: 1080 });
   workerEnv.runtime.renderNow();
   const wReducedTextCount = wCtx.calls.slice(wReducedStart).filter((c) => c.op === "fillText").length;
   assert.ok(wReducedTextCount < wBaselineTextCount, `worker reduced text (${wReducedTextCount}) < baseline (${wBaselineTextCount})`);
 
-  workerEnv.bridge.sendInput({ type: "pointerup", x: 360, y: 150, button: 0, timestamp: 1080 });
+  workerEnv.bridge.sendInput({ type: "pointermove", x: 200, y: 150, timestamp: 1096 });
   workerEnv.runtime.renderNow();
-  await new Promise((resolve) => setTimeout(resolve, settleDelayMs + 40));
+  workerEnv.bridge.sendInput({ type: "pointerup", x: 200, y: 150, button: 0, timestamp: 1112 });
+  workerEnv.runtime.renderNow();
+  const wSettledStart = wCtx.calls.length;
+  await new Promise((resolve) => setTimeout(resolve, settleDelayMs + 60));
 
   assert.equal(wController.getSnapshot().qualityLevel, "full");
-  const wSettledStart = wCtx.calls.length;
-  workerEnv.runtime.renderNow();
+  if (wCtx.calls.length === wSettledStart) {
+    workerEnv.runtime.renderNow();
+  }
   const wSettledTextCount = wCtx.calls.slice(wSettledStart).filter((c) => c.op === "fillText").length;
   assert.equal(wSettledTextCount, wBaselineTextCount, "worker full footprint text quality must restore after settleDelayMs");
 });

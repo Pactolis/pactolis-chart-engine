@@ -32,6 +32,10 @@ import {
   snapshotPerformanceTelemetry,
 } from "../../../core/performanceTelemetry.js";
 import { FootprintRenderer } from "../../../core/render/footprintRenderer.js";
+import {
+  InteractionQualityController,
+  type InteractionQualityPolicy,
+} from "../../../core/render/interactionQuality.js";
 import { Overlay, type Crosshair } from "../../../core/render/overlay.js";
 import {
   resolveImbalanceMinShare,
@@ -63,6 +67,7 @@ import {
   INGRESS_TICKS_STRIDE,
   type HeatmapProtocolBar,
   type HistoryPackedSchema2,
+  type WorkerChartInit,
   type WorkerChartStatePatch,
   type WorkerHistoryBar,
   type WorkerInputEvent,
@@ -132,6 +137,8 @@ export interface ChartWorkerPanelOptions {
   backendPreference?: GpuBackendPreference;
   residentHeatmap?: boolean;
   residentHeatmapExplicit?: boolean;
+  partialTailRedrawEnabled?: boolean;
+  interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
   initialGeneration?: number;
   createScratchCanvas?: () => CanvasTarget;
   getWebGl2Context?: (canvas: CanvasTarget) => WebGL2RenderingContext | null;
@@ -352,6 +359,12 @@ export class ChartWorkerPanelRuntime {
   private expectedNextTickSeq: number | null = null;
   private dragging = false;
   private lastPointerX = 0;
+  private partialTailRedrawEnabled = false;
+  private interactionQualityController: InteractionQualityController | null = null;
+  private interactionQualityUnsubscribe: (() => void) | null = null;
+  private lastMotionAt: number | null = null;
+  private lastWheelAt: number | null = null;
+  private wheelIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly crosshair: Crosshair = { x: 0, y: 0, visible: false };
   private readonly scratchLiveTrade: {
     time: number;
@@ -421,6 +434,12 @@ export class ChartWorkerPanelRuntime {
     }
     if (options.residentHeatmapExplicit !== undefined) {
       this.residentHeatmapExplicit = options.residentHeatmapExplicit === true;
+    }
+    if (options.partialTailRedrawEnabled !== undefined) {
+      this.partialTailRedrawEnabled = Boolean(options.partialTailRedrawEnabled);
+    }
+    if (options.interactionQuality !== undefined) {
+      this.setInteractionQuality(options.interactionQuality);
     }
 
     const self = this;
@@ -640,9 +659,63 @@ export class ChartWorkerPanelRuntime {
     };
   }
 
+  setPartialTailRedrawEnabled(enabled: boolean): void {
+    this.partialTailRedrawEnabled = Boolean(enabled);
+    this.overlay?.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
+  }
+
+  isPartialTailRedrawEnabled(): boolean {
+    return this.overlay?.isPartialTailRedrawEnabled() ?? this.partialTailRedrawEnabled;
+  }
+
+  setInteractionQuality(option: boolean | Partial<InteractionQualityPolicy>): void {
+    if (this.disposed) return;
+    const enabled = option === true || (typeof option === "object" && option !== null && option.enabled === true);
+    if (!enabled) {
+      this.clearWheelIdleTimer();
+      this.interactionQualityUnsubscribe?.();
+      this.interactionQualityUnsubscribe = null;
+      this.overlay?.setInteractionQualityController(null);
+      this.interactionQualityController?.dispose();
+      this.interactionQualityController = null;
+      return;
+    }
+    const policyPatch: Partial<InteractionQualityPolicy> =
+      option === true ? { enabled: true } : { ...option, enabled: true };
+    if (!this.interactionQualityController) {
+      const controller = new InteractionQualityController({ policy: policyPatch });
+      this.interactionQualityController = controller;
+      this.interactionQualityUnsubscribe = controller.onSettle(() => {
+        if (!this.disposed && !this.paused && this.interactionQualityController === controller) {
+          this.invalidate(ChartChange.Style);
+        }
+      });
+      this.overlay?.setInteractionQualityController(controller);
+    } else {
+      this.interactionQualityController.setPolicy(policyPatch);
+    }
+  }
+
+  getInteractionQualityController(): InteractionQualityController | null {
+    return this.interactionQualityController;
+  }
+
+  private clearWheelIdleTimer(): void {
+    if (this.wheelIdleTimer !== null) {
+      clearTimeout(this.wheelIdleTimer);
+      this.wheelIdleTimer = null;
+    }
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearWheelIdleTimer();
+    this.interactionQualityUnsubscribe?.();
+    this.interactionQualityUnsubscribe = null;
+    this.overlay?.setInteractionQualityController(null);
+    this.interactionQualityController?.dispose();
+    this.interactionQualityController = null;
     this.scheduledFrame?.cancel();
     this.scheduledFrame = null;
     const heatmapKey = `${this.panelId}:${this.marketId}`;
@@ -692,15 +765,16 @@ export class ChartWorkerPanelRuntime {
     this.overlay?.setChartConfig(cfg);
   }
 
-  private async handleInit(payload: {
-    surfaces: ReadonlyArray<WorkerSurfaceDescriptor>;
-    viewport: { width: number; height: number; dpr: number };
-    backendPreference?: GpuBackendPreference;
-    offscreenCanvases?: Partial<Record<WorkerSurfaceRole, OffscreenCanvas>>;
-  }): Promise<void> {
+  private async handleInit(payload: WorkerChartInit): Promise<void> {
     if (this.disposed) return;
     if (payload.backendPreference) {
       this.requestedBackend = payload.backendPreference;
+    }
+    if (payload.partialTailRedrawEnabled !== undefined) {
+      this.setPartialTailRedrawEnabled(payload.partialTailRedrawEnabled);
+    }
+    if (payload.interactionQuality !== undefined) {
+      this.setInteractionQuality(payload.interactionQuality);
     }
     this.offscreenCanvases = payload.offscreenCanvases;
 
@@ -844,6 +918,8 @@ export class ChartWorkerPanelRuntime {
           this.overlay.updateInteractionContext(interactionCtx);
         }
       }
+      this.overlay.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
+      this.overlay.setInteractionQualityController(this.interactionQualityController);
     }
 
     this.applyChartConfig();
@@ -971,6 +1047,12 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.telemetryEnabled !== undefined) {
       configurePerformanceTelemetry({ enabled: patch.telemetryEnabled });
+    }
+    if (patch.partialTailRedrawEnabled !== undefined) {
+      this.setPartialTailRedrawEnabled(patch.partialTailRedrawEnabled);
+    }
+    if (patch.interactionQuality !== undefined) {
+      this.setInteractionQuality(patch.interactionQuality);
     }
 
     this.applyChartConfig();
@@ -1371,9 +1453,12 @@ export class ChartWorkerPanelRuntime {
     if (this.disposed) return;
     switch (event.type) {
       case "pointerdown": {
+        this.clearWheelIdleTimer();
+        this.lastWheelAt = null;
         this.dragging = true;
         this.orderbookHeatmap?.setPointerDragging(true);
         this.lastPointerX = event.x;
+        this.lastMotionAt = Number.isFinite(event.timestamp) ? event.timestamp : Date.now();
         this.crosshair.x = event.x;
         this.crosshair.y = event.y;
         this.crosshair.visible = true;
@@ -1392,6 +1477,16 @@ export class ChartWorkerPanelRuntime {
             if (this.view.isPriceAutoScale()) {
               this.autoFitVisiblePrices();
             }
+            if (this.interactionQualityController) {
+              const now = Number.isFinite(event.timestamp) ? event.timestamp : Date.now();
+              const prevAt = this.lastMotionAt;
+              const dtMs = prevAt !== null && now > prevAt ? Math.max(1, now - prevAt) : 16;
+              this.lastMotionAt = now;
+              this.interactionQualityController.noteMotion({
+                velocityPxPerSec: (Math.abs(dx) / dtMs) * 1000,
+                now,
+              });
+            }
             this.invalidate(ChartChange.Viewport | ChartChange.Interaction);
             break;
           }
@@ -1401,7 +1496,9 @@ export class ChartWorkerPanelRuntime {
       }
       case "pointerup": {
         this.dragging = false;
+        this.lastMotionAt = null;
         this.orderbookHeatmap?.setPointerDragging(false);
+        this.interactionQualityController?.endInteraction();
         this.invalidate(ChartChange.Interaction);
         break;
       }
@@ -1411,12 +1508,36 @@ export class ChartWorkerPanelRuntime {
         if (this.view.isPriceAutoScale()) {
           this.autoFitVisiblePrices();
         }
+        if (this.interactionQualityController) {
+          const modeScale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 120 : 1;
+          const pxMagnitude = Math.hypot(event.deltaX, event.deltaY) * modeScale;
+          if (Number.isFinite(pxMagnitude) && pxMagnitude > 0) {
+            const now = Number.isFinite(event.timestamp) ? event.timestamp : Date.now();
+            const prevAt = this.lastWheelAt !== null && now - this.lastWheelAt <= 250 ? this.lastWheelAt : null;
+            const dtMs = prevAt !== null && now > prevAt ? Math.max(1, now - prevAt) : 16;
+            this.lastWheelAt = now;
+            this.interactionQualityController.noteMotion({
+              velocityPxPerSec: (pxMagnitude / dtMs) * 1000,
+              now,
+            });
+            this.clearWheelIdleTimer();
+            this.wheelIdleTimer = setTimeout(() => {
+              this.wheelIdleTimer = null;
+              this.lastWheelAt = null;
+              this.interactionQualityController?.endInteraction();
+            }, 48);
+          }
+        }
         this.invalidate(ChartChange.Viewport);
         break;
       }
       case "blur": {
+        this.clearWheelIdleTimer();
+        this.lastWheelAt = null;
+        this.lastMotionAt = null;
         this.dragging = false;
         this.orderbookHeatmap?.setPointerDragging(false);
+        this.interactionQualityController?.endInteraction();
         this.crosshair.visible = false;
         this.invalidate(ChartChange.Interaction);
         break;
@@ -1550,6 +1671,10 @@ export class ChartWorkerPanelRuntime {
     switch (payload.action) {
       case "pause":
         this.paused = true;
+        this.clearWheelIdleTimer();
+        this.lastWheelAt = null;
+        this.lastMotionAt = null;
+        this.interactionQualityController?.cancel();
         this.scheduledFrame?.cancel();
         this.scheduledFrame = null;
         break;
@@ -1573,11 +1698,19 @@ export class ChartWorkerPanelRuntime {
         this.dispose();
         break;
       case "epoch-bump":
+        this.clearWheelIdleTimer();
+        this.lastWheelAt = null;
+        this.lastMotionAt = null;
+        this.interactionQualityController?.cancel();
         this.expectedNextTickSeq = null;
         this.dragging = false;
         this.crosshair.visible = false;
         break;
       case "abort":
+        this.clearWheelIdleTimer();
+        this.lastWheelAt = null;
+        this.lastMotionAt = null;
+        this.interactionQualityController?.cancel();
         this.dragging = false;
         this.crosshair.visible = false;
         break;

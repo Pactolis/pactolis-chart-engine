@@ -211,6 +211,10 @@
       "types": "./dist/core/priceStep.d.ts",
       "default": "./dist/core/priceStep.js"
     },
+    "./core/render/interactionQuality": {
+      "types": "./dist/core/render/interactionQuality.d.ts",
+      "default": "./dist/core/render/interactionQuality.js"
+    },
     "./core/settings": {
       "types": "./dist/core/settings.d.ts",
       "default": "./dist/core/settings.js"
@@ -298,6 +302,10 @@
     "./features/chart/drawingInteractionState": {
       "types": "./dist/features/chart/drawingInteractionState.d.ts",
       "default": "./dist/features/chart/drawingInteractionState.js"
+    },
+    "./features/chart/globalRenderScheduler": {
+      "types": "./dist/features/chart/globalRenderScheduler.d.ts",
+      "default": "./dist/features/chart/globalRenderScheduler.js"
     },
     "./features/chart/historyContracts": {
       "types": "./dist/features/chart/historyContracts.d.ts",

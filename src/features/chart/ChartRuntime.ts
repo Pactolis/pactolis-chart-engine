@@ -31,6 +31,10 @@ import { View } from "../../core/engine/view.js";
 import { FootprintRenderer } from "../../core/render/footprintRenderer.js";
 import { Overlay } from "../../core/render/overlay.js";
 import type { Crosshair } from "../../core/render/overlay.js";
+import {
+  InteractionQualityController,
+  type InteractionQualityPolicy,
+} from "../../core/render/interactionQuality.js";
 import { ChartChange, ChartSurfaceDirty } from "../../core/render/scene/chartScene.js";
 import { TIMEFRAMES, resolveTimeframeSpec } from "../../core/timeframes.js";
 import type { NakedPocLevel } from "../../core/analysis/nakedPoc.js";
@@ -73,6 +77,7 @@ import { ChartAnalysisBridge } from "./ChartAnalysisBridge.js";
 import { ChartHistoryController } from "./ChartHistoryController.js";
 import { ChartSyncController } from "./ChartSyncController.js";
 import { ChartRenderCoordinator } from "./ChartRenderCoordinator.js";
+import type { ChartRenderPriority } from "./globalRenderScheduler.js";
 import { ChartIndicatorController } from "./ChartIndicatorController.js";
 import { ChartMagnetController, type MagnetSnapTarget } from "./ChartMagnetController.js";
 import { ChartHeatmapGpuCoordinator, type HeatmapGpuRenderFrame } from "./ChartHeatmapGpuCoordinator.js";
@@ -107,6 +112,12 @@ export interface ChartRuntime {
   subscribeOrderbookHeatmapStatus?(listener: (status: OrderbookHeatmapRuntimeStatus) => void): () => void;
   activate(): void;
   deactivate(): void;
+  setPanelPriority(priority: ChartRenderPriority): void;
+  getPanelPriority(): ChartRenderPriority;
+  setPartialTailRedrawEnabled(enabled: boolean): void;
+  isPartialTailRedrawEnabled(): boolean;
+  setInteractionQuality(option: ChartInteractionQualityOption): void;
+  getInteractionQualityController(): InteractionQualityController | null;
   refreshHostLifecycle(): void;
   /** Re-read `ChartHost.displayOptions()` and re-lay the chart out when the answer changed. */
   refreshDisplayOptions(): void;
@@ -193,9 +204,21 @@ export interface ChartRuntime {
   openIndicatorSettings(id: string): void;
 }
 
+export type ChartInteractionQualityOption = boolean | Partial<InteractionQualityPolicy>;
+
+export interface MountChartRuntimeOptions {
+  readonly panelPriority?: ChartRenderPriority;
+  readonly useGlobalScheduler?: boolean;
+  readonly partialTailRedrawEnabled?: boolean;
+  readonly interactionQuality?: ChartInteractionQualityOption;
+}
+
 export interface ChartMountHandle {
   dispose(): void;
   updateState(next: ChartPanelState): void;
+  setPanelPriority?(priority: ChartRenderPriority): void;
+  setPartialTailRedrawEnabled?(enabled: boolean): void;
+  setInteractionQuality?(option: ChartInteractionQualityOption): void;
 }
 
 class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
@@ -308,6 +331,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     anchors: Array<{ time: number; price: number; drawingId: string }>;
   } | null = null;
   private readonly oiRequestStates = new Map<string, { key: string; gen: number }>();
+  private panelPriority: ChartRenderPriority;
+  private interactionQualityController: InteractionQualityController | null = null;
 
   activeMagnetSnap: MagnetSnapTarget | null = null;
 
@@ -425,7 +450,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     hook: HTMLElement,
     display: ResolvedChartDisplayOptions,
     gpuSurface: GpuSurface,
+    mountOptions?: MountChartRuntimeOptions,
   ) {
+    this.panelPriority = mountOptions?.panelPriority ?? "active";
     this.requestedChartType = initialState.chartType ?? settings.chartType;
     this.state = {
       ...initialState,
@@ -732,6 +759,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
           this.overlay.renderAnnotations(v, s, c, r, this.renderCoordinator?.getAnnotationLayerOrder() ?? [], changes, this.replayCoordinator?.getSnapshot()?.virtualTime);
         },
         requiresInteractionRedraw: () => this.indicatorController.requiresAnnotationInteractionRedraw(),
+        setInteractionQualityController: (controller) => this.overlay.setInteractionQualityController(controller),
       },
       interaction: {
         render: (v, s, c, r) => {
@@ -779,6 +807,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       onBackendChanged: (backend) => this._hook.setAttribute("data-gpu-backend", backend),
       maxDevicePixelRatio: display.maxDevicePixelRatio,
       webglOptions: display.webgl,
+      useGlobalScheduler: mountOptions?.useGlobalScheduler,
+      renderPriority: this.panelPriority,
       onResize: (w, h, dpr) => {
         this.view.pixelRatio = dpr;
         this._lastKnownSize = { width: w, height: h };
@@ -821,6 +851,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       listIndicators: () => this.indicatorController.listInstances(),
     });
     this.renderCoordinator.applyConfig(this.chartViewConfig());
+    this.renderCoordinator.setPanelPriority(this.panelPriority);
+    if (mountOptions?.partialTailRedrawEnabled !== undefined) {
+      this.setPartialTailRedrawEnabled(mountOptions.partialTailRedrawEnabled);
+    }
+    if (mountOptions?.interactionQuality !== undefined) {
+      this.setInteractionQuality(mountOptions.interactionQuality);
+    }
 
     this.captureCoordinator = new ChartCaptureCoordinator({
       pipeline: this.pipeline,
@@ -1255,6 +1292,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   activate(): void {
     this.hostActive = true;
+    this.setPanelPriority("active");
     this.session.activate();
     if (!this.replayCoordinator.isActive() && !this.replayCoordinator.isSelecting()) {
       this.pipeline.setPaused(false);
@@ -1262,8 +1300,51 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
   deactivate(): void {
     this.hostActive = false;
+    this.setPanelPriority("visible");
     this.pipeline.setPaused(true);
     this.session.deactivate();
+  }
+
+  setPanelPriority(priority: ChartRenderPriority): void {
+    if (this.disposed) return;
+    this.panelPriority = priority;
+    this.renderCoordinator.setPanelPriority(priority);
+  }
+
+  getPanelPriority(): ChartRenderPriority {
+    return this.panelPriority;
+  }
+
+  setPartialTailRedrawEnabled(enabled: boolean): void {
+    if (this.disposed) return;
+    this.overlay.setPartialTailRedrawEnabled(Boolean(enabled));
+  }
+
+  isPartialTailRedrawEnabled(): boolean {
+    return this.overlay.isPartialTailRedrawEnabled();
+  }
+
+  setInteractionQuality(option: ChartInteractionQualityOption): void {
+    if (this.disposed) return;
+    const enabled = option === true || (typeof option === "object" && option !== null && option.enabled === true);
+    if (!enabled) {
+      this.session.setInteractionQualityController(null);
+      this.interactionQualityController?.dispose();
+      this.interactionQualityController = null;
+      return;
+    }
+    const policyPatch: Partial<InteractionQualityPolicy> =
+      option === true ? { enabled: true } : { ...option, enabled: true };
+    if (!this.interactionQualityController) {
+      this.interactionQualityController = new InteractionQualityController({ policy: policyPatch });
+      this.session.setInteractionQualityController(this.interactionQualityController);
+    } else {
+      this.interactionQualityController.setPolicy(policyPatch);
+    }
+  }
+
+  getInteractionQualityController(): InteractionQualityController | null {
+    return this.interactionQualityController;
   }
 
   getVisibleTimeRange(): { from: number; to: number } | null {
@@ -1827,6 +1908,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.releaseFocusStyle();
     this.releaseFocusStyle = () => undefined;
     this.focusStyleDocument = null;
+    this.session.setInteractionQualityController(null);
+    this.interactionQualityController?.dispose();
+    this.interactionQualityController = null;
     this.session.destroy();
     this.renderCoordinator.dispose();
     this.overlay.dispose();
@@ -2395,6 +2479,7 @@ async function buildChartRuntime(
   panelId: string,
   surface: ChartSurfaceModel,
   onStateChange?: (next: ChartPanelState) => void,
+  options?: MountChartRuntimeOptions,
 ): Promise<ChartRuntimeImpl> {
   const doc = panelRoot.ownerDocument;
   const tf = resolveTimeframeSpec(initialState.timeframe);
@@ -2530,6 +2615,7 @@ async function buildChartRuntime(
     gpuCanvas, annotationCanvas, interactionCanvas, gl, annotationCtx2d, interactionCtx2d,
     panelRoot, surface, pipeline, panelId, hook, display,
     gpuSurface,
+    options,
   );
   runtime.setResidentHeatmapEnabled(gpuSettings.residentHeatmap, gpuSettings.residentHeatmapExplicit === true);
 
@@ -2668,19 +2754,38 @@ export function mountChartRuntime(
   panelId: string,
   surface: ChartSurfaceModel,
   onStateChange?: (next: ChartPanelState) => void,
+  options?: MountChartRuntimeOptions,
 ): ChartMountHandle {
   let runtime: ChartRuntimeImpl | null = null;
   let disposed = false;
   let pendingState: ChartPanelState | null = null;
+  let pendingPanelPriority: ChartRenderPriority | undefined;
+  let pendingPartialTailRedrawEnabled: boolean | undefined;
+  let pendingInteractionQuality: ChartInteractionQualityOption | undefined;
   surface.status = "loading";
 
-  void buildChartRuntime(panelRoot, initialState, services, panelId, surface, onStateChange).then((built) => {
+  void buildChartRuntime(panelRoot, initialState, services, panelId, surface, onStateChange, options).then((built) => {
     if (disposed) {
       built.dispose();
       return;
     }
     surface.status = "ready";
     runtime = built;
+    if (pendingPanelPriority !== undefined) {
+      const p = pendingPanelPriority;
+      pendingPanelPriority = undefined;
+      runtime.setPanelPriority(p);
+    }
+    if (pendingPartialTailRedrawEnabled !== undefined) {
+      const enabled = pendingPartialTailRedrawEnabled;
+      pendingPartialTailRedrawEnabled = undefined;
+      runtime.setPartialTailRedrawEnabled(enabled);
+    }
+    if (pendingInteractionQuality !== undefined) {
+      const quality = pendingInteractionQuality;
+      pendingInteractionQuality = undefined;
+      runtime.setInteractionQuality(quality);
+    }
     if (pendingState) {
       const toApply = pendingState;
       pendingState = null;
@@ -2695,12 +2800,27 @@ export function mountChartRuntime(
     dispose: () => {
       disposed = true;
       pendingState = null;
+      pendingPanelPriority = undefined;
+      pendingPartialTailRedrawEnabled = undefined;
+      pendingInteractionQuality = undefined;
       runtime?.dispose();
       runtime = null;
     },
     updateState: (next: ChartPanelState) => {
       if (runtime) runtime.updateState(next);
       else pendingState = next;
+    },
+    setPanelPriority: (priority: ChartRenderPriority) => {
+      if (runtime) runtime.setPanelPriority(priority);
+      else pendingPanelPriority = priority;
+    },
+    setPartialTailRedrawEnabled: (enabled: boolean) => {
+      if (runtime) runtime.setPartialTailRedrawEnabled(enabled);
+      else pendingPartialTailRedrawEnabled = enabled;
+    },
+    setInteractionQuality: (option: ChartInteractionQualityOption) => {
+      if (runtime) runtime.setInteractionQuality(option);
+      else pendingInteractionQuality = option;
     },
   };
 }
