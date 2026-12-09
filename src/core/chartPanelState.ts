@@ -2,13 +2,40 @@
 
 import type { IndicatorInstance } from "./indicatorTypes.js";
 import type { OrderbookHeatmapMode } from "./orderbookHeatmap/settings.js";
-import type {
-  FootprintCellData,
-  FootprintWheelZoomMode,
-  ImbalanceRatio,
-  TpoProfilePeriod,
-  TpoBracketSize,
+import {
+  DEFAULT_NEW_TPO_PRICE_VIEW,
+  DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS,
+  LEGACY_TPO_PRICE_VIEW,
+  TPO_ORDER_FLOW_PROFILE_METRICS,
+  TPO_ORDER_FLOW_PROFILE_SIDES,
+  TPO_PRICE_VIEWS,
+  resolveTpoOrderFlowProfileSettings,
+  resolveTpoPriceView,
+  type FootprintCellData,
+  type FootprintWheelZoomMode,
+  type ImbalanceRatio,
+  type TpoBracketSize,
+  type TpoOrderFlowProfileMetric,
+  type TpoOrderFlowProfileSettings,
+  type TpoOrderFlowProfileSide,
+  type TpoPriceView,
+  type TpoProfilePeriod,
 } from "./settings.js";
+
+export {
+  DEFAULT_NEW_TPO_PRICE_VIEW,
+  DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS,
+  LEGACY_TPO_PRICE_VIEW,
+  TPO_ORDER_FLOW_PROFILE_METRICS,
+  TPO_ORDER_FLOW_PROFILE_SIDES,
+  TPO_PRICE_VIEWS,
+  resolveTpoOrderFlowProfileSettings,
+  resolveTpoPriceView,
+  type TpoOrderFlowProfileMetric,
+  type TpoOrderFlowProfileSettings,
+  type TpoOrderFlowProfileSide,
+  type TpoPriceView,
+};
 import type { AnalysisPeriod } from "./analysis/periods.js";
 import type { ReferenceLevelFamily } from "./analysis/referenceLevels.js";
 import type { PreviousWeekStrategyId } from "./analysis/previousWeekStrategy.js";
@@ -30,6 +57,8 @@ export interface ChartPanelState {
   tpoMode?: TpoMode;
   tpoProfilePeriod?: TpoProfilePeriod;
   tpoBracketSize?: TpoBracketSize;
+  tpoPriceView?: TpoPriceView;
+  tpoOrderFlowProfile?: TpoOrderFlowProfileSettings;
   candles?: boolean;
   heat?: boolean;
   cellNumbers?: boolean;
@@ -57,6 +86,32 @@ export function hasChartAutomaticVisibility(state: ChartPanelState): boolean {
     || state.nakedPocVisibility !== undefined
     || state.hiddenReferenceLevelIds !== undefined
     || state.referenceVisibility !== undefined;
+}
+
+export function createNewTpoPanelState(
+  base: Omit<ChartPanelState, "type" | "chartType"> & {
+    type?: "chart";
+    chartType?: ChartType;
+  },
+): ChartPanelState {
+  return {
+    ...base,
+    type: "chart",
+    chartType: base.chartType ?? "tpo",
+    tpoPriceView: resolveTpoPriceView(base.tpoPriceView, DEFAULT_NEW_TPO_PRICE_VIEW),
+    tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(base.tpoOrderFlowProfile),
+  };
+}
+
+export function resolveTpoPanelState(state: ChartPanelState): ChartPanelState & {
+  tpoPriceView: TpoPriceView;
+  tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+} {
+  return {
+    ...state,
+    tpoPriceView: resolveTpoPriceView(state.tpoPriceView, LEGACY_TPO_PRICE_VIEW),
+    tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(state.tpoOrderFlowProfile),
+  };
 }
 
 export type LinkGroupColor = "red" | "blue" | "green" | "orange" | "purple";

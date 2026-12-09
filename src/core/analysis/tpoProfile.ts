@@ -1,7 +1,41 @@
 import type { FootprintBar } from "../types.js";
 import { bucketEnd, bucketStart, DAY_MS, MONTH_TOKEN_MS, WEEK_MS } from "../time.js";
-import type { TpoBracketSize, TpoProfilePeriod } from "../settings.js";
+import {
+  DEFAULT_NEW_TPO_PRICE_VIEW,
+  DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS,
+  LEGACY_TPO_PRICE_VIEW,
+  TPO_ORDER_FLOW_PROFILE_METRICS,
+  TPO_ORDER_FLOW_PROFILE_SIDES,
+  TPO_PRICE_VIEWS,
+  resolveTpoOrderFlowProfileSettings,
+  resolveTpoPriceView,
+  type TpoBracketSize,
+  type TpoOrderFlowProfileMetric,
+  type TpoOrderFlowProfileSettings,
+  type TpoOrderFlowProfileSide,
+  type TpoPriceView,
+  type TpoProfilePeriod,
+} from "../settings.js";
 import { quantizeToStep } from "../priceStep.js";
+import { chartLocale } from "../chartLocale.js";
+import { trText } from "../chartLocaleFallbacks.js";
+
+export {
+  DEFAULT_NEW_TPO_PRICE_VIEW,
+  DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS,
+  LEGACY_TPO_PRICE_VIEW,
+  TPO_ORDER_FLOW_PROFILE_METRICS,
+  TPO_ORDER_FLOW_PROFILE_SIDES,
+  TPO_PRICE_VIEWS,
+  resolveTpoOrderFlowProfileSettings,
+  resolveTpoPriceView,
+  type TpoBracketSize,
+  type TpoOrderFlowProfileMetric,
+  type TpoOrderFlowProfileSettings,
+  type TpoOrderFlowProfileSide,
+  type TpoPriceView,
+  type TpoProfilePeriod,
+};
 
 /**
  * TPO (Time-Price Opportunity / Market Profile) profile.
@@ -111,6 +145,51 @@ export function tpoRequestedBracketMs(size: TpoBracketSize, chartIntervalMs: num
 export function effectiveTpoBracketMs(size: TpoBracketSize, chartIntervalMs: number): number {
   const requested = tpoRequestedBracketMs(size, chartIntervalMs);
   return Math.max(chartIntervalMs, requested);
+}
+
+function isTurkishLocaleTag(localeTag: string): boolean {
+  const normalized = localeTag.toLowerCase();
+  return normalized === "tr" || normalized.startsWith("tr-") || normalized.startsWith("tr_");
+}
+
+export function formatTpoDurationToken(ms: number, localeTag?: string): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0m";
+  let lang = localeTag ?? "";
+  if (!lang) {
+    try {
+      lang = chartLocale().locale();
+    } catch {
+      lang = "en";
+    }
+  }
+  const tr = isTurkishLocaleTag(lang);
+  if (ms >= DAY_MS && ms % DAY_MS === 0) return `${ms / DAY_MS}${tr ? "g" : "d"}`;
+  if (ms >= 60 * 60_000 && ms % (60 * 60_000) === 0) return `${ms / (60 * 60_000)}${tr ? "s" : "h"}`;
+  if (ms >= 60_000 && ms % 60_000 === 0) return `${ms / 60_000}${tr ? "dk" : "m"}`;
+  return `${Math.max(1, Math.round(ms / 1000))}${tr ? "sn" : "s"}`;
+}
+
+export function formatEffectiveTpoBracketLabel(
+  requestedBracketSize: TpoBracketSize,
+  chartIntervalMs: number,
+): string | null {
+  if (requestedBracketSize === "auto" || !Number.isFinite(chartIntervalMs) || chartIntervalMs <= 0) {
+    return null;
+  }
+  const requestedMs = tpoRequestedBracketMs(requestedBracketSize, chartIntervalMs);
+  const effectiveMs = effectiveTpoBracketMs(requestedBracketSize, chartIntervalMs);
+  if (effectiveMs <= requestedMs) return null;
+
+  let lang = "en";
+  try {
+    lang = chartLocale().locale();
+  } catch {
+    lang = "en";
+  }
+  const requested = formatTpoDurationToken(requestedMs, lang);
+  const effective = formatTpoDurationToken(effectiveMs, lang);
+  const fallback = isTurkishLocaleTag(lang) ? "{requested} -> fiilen {effective}" : "{requested} -> {effective}";
+  return trText("analysis.tpo.effectiveBracket", fallback, { requested, effective });
 }
 
 export function buildTpoSessionSpans(
