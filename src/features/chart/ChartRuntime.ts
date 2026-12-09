@@ -401,6 +401,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.releaseFocusStyle = acquireInteractionCanvasFocusStyle(nextDoc, this.panelRoot);
   }
 
+  private isDebugHookEnabled(): boolean {
+    return chartHost().exposeDebugGlobals() || isLoadTraceEnabled();
+  }
+
   private setHookAttr(name: string, value: string): void {
     if (this.hookAttrCache.get(name) === value) return;
     this.hookAttrCache.set(name, value);
@@ -590,7 +594,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       () => this.indicatorController.getPriceOverlayRenders(),
       () => this.syncController?.ghostCrosshairTime ?? null,
       (text) => {
-        this.setHookAttr("data-hud", text ?? "");
+        if (this.isDebugHookEnabled()) this.setHookAttr("data-hud", text ?? "");
       },
       drawIndicatorPaneBackground,
       () => this.indicatorController.isPaneMaximized(),
@@ -788,6 +792,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this._maybeApplyNpoc();
       },
       onInvalidate: (changes) => {
+        if (!this.isDebugHookEnabled() && changes === ChartChange.Viewport) return;
         if (this.hookFollowsInvalidation && changes !== ChartChange.Interaction) this._queueHookUpdate();
       },
       onRendered: (surfaces) => {
@@ -2035,27 +2040,31 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   private _updateHook(): void {
-    const analysis = this.analysisContextForChart();
-    const drawings = analysis.drawings;
-    const drawingSummary = drawings.marketSummary(this.state.market);
-    const range = this.syncController?.getVisibleTimeRange() ?? null;
-    const replay = this.replayCoordinator?.getSnapshot() ?? null;
+    const series = this.pipeline.series;
+    const seriesLen = series.length;
+    this.setHookAttr("data-series-len", String(seriesLen));
+    this.setHookAttr("data-series-first", String(series.at(0)?.startTime ?? ""));
+    this.setHookAttr("data-series-last", String(series.at(seriesLen - 1)?.startTime ?? ""));
+    this.setHookAttr("data-series-interval", String(series.config.intervalMs));
+    this.setHookAttr("data-market", this.state.market);
+    this.setHookAttr("data-timeframe", this.state.timeframe);
+    this.setHookAttr("data-npoc-count", String(this.levelContextController.getNpocLevelsRaw().length));
+    this.setHookAttr("data-npoc-pending", String(this.levelContextController.getPendingNpocCount()));
+    this.setHookAttr("data-npoc-history-ready", String(this.levelContextController.isNpocHistoryReady()));
 
-    this.setHookAttr("data-series-len", String(this.pipeline.series.length));
-    this.setHookAttr("data-series-first", String(this.pipeline.series.at(0)?.startTime ?? ""));
-    this.setHookAttr("data-series-last", String(this.pipeline.series.at(this.pipeline.series.length - 1)?.startTime ?? ""));
-    this.setHookAttr("data-series-interval", String(this.pipeline.series.config.intervalMs));
+    if (!this.isDebugHookEnabled()) return;
+
     if (isLoadTraceEnabled()) {
       let seriesCellCount = 0;
       let barsWithCells = 0;
-      for (let index = 0; index < this.pipeline.series.length; index++) {
-        const cells = this.pipeline.series.at(index)?.cells.size ?? 0;
+      for (let index = 0; index < seriesLen; index++) {
+        const cells = series.at(index)?.cells.size ?? 0;
         seriesCellCount += cells;
         if (cells > 0) barsWithCells++;
       }
       this.setHookAttr("data-series-cells", String(seriesCellCount));
       this.setHookAttr("data-bars-with-cells", String(barsWithCells));
-      const timeMarks = TimeScaleModel.fromSeries(this.pipeline.series).marks(this.view);
+      const timeMarks = TimeScaleModel.fromSeries(series).marks(this.view);
       this.setHookAttr("data-time-mark-count", String(timeMarks.length));
       this.setHookAttr("data-time-mark-coords", JSON.stringify(timeMarks.map((mark) => ({
         x: Math.round(mark.coord * 10) / 10,
@@ -2065,18 +2074,17 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.setHookAttr("data-col-width", String(this.view.colWidth));
       this.setHookAttr("data-plot-width", String(this.view.area.width));
       const traceMidPrice = this.view.priceOfY(this.view.area.top + this.view.area.height / 2);
-      this.setHookAttr("data-price-step", String(this.pipeline.series.config.priceStep));
+      this.setHookAttr("data-price-step", String(series.config.priceStep));
       this.setHookAttr("data-cell-height", String(Math.abs(
         this.view.yOfPrice(traceMidPrice)
-          - this.view.yOfPrice(traceMidPrice + this.pipeline.series.config.priceStep),
+          - this.view.yOfPrice(traceMidPrice + series.config.priceStep),
       )));
     }
 
-    const seriesLen = this.pipeline.series.length;
     let tailSig = String(seriesLen);
     const tailCount = Math.min(5, seriesLen);
     for (let i = 0; i < tailCount; i++) {
-      const b = this.pipeline.series.at(seriesLen - 1 - i);
+      const b = series.at(seriesLen - 1 - i);
       if (b) {
         tailSig += "|" + b.startTime + ":" + b.open + ":" + b.high + ":" + b.low + ":" + b.close + ":" + b.volume + ":" + b.count;
       }
@@ -2085,7 +2093,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.lastSeriesTailSig = tailSig;
       this.lastSeriesTailJson = JSON.stringify(
         Array.from({ length: tailCount }, (_, offset) => {
-          const bar = this.pipeline.series.at(seriesLen - 1 - offset);
+          const bar = series.at(seriesLen - 1 - offset);
           return bar ? {
             time: bar.startTime,
             open: bar.open,
@@ -2099,6 +2107,12 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       );
     }
     this.setHookAttr("data-series-tail", this.lastSeriesTailJson);
+
+    const analysis = this.analysisContextForChart();
+    const drawings = analysis.drawings;
+    const drawingSummary = drawings.marketSummary(this.state.market);
+    const range = this.syncController?.getVisibleTimeRange() ?? null;
+    const replay = this.replayCoordinator?.getSnapshot() ?? null;
 
     let automaticPriceCount = 0;
     let automaticPriceMin = Infinity;
@@ -2119,13 +2133,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     }
     const analysisRevision = this.svc.getAnalysisRevisionSnapshot(this.state.market).revision;
 
-    this.setHookAttr("data-market", this.state.market);
     this.setHookAttr("data-analysis-market", analysis.market);
     this.setHookAttr("data-analysis-revision", String(analysisRevision));
-    this.setHookAttr("data-npoc-count", String(this.levelContextController.getNpocLevelsRaw().length));
     this.setHookAttr("data-npoc-visible-count", String(analysis.nakedPocs.length));
-    this.setHookAttr("data-npoc-pending", String(this.levelContextController.getPendingNpocCount()));
-    this.setHookAttr("data-npoc-history-ready", String(this.levelContextController.isNpocHistoryReady()));
     this.setHookAttr("data-automatic-level-count", String(automaticPriceCount));
     this.setHookAttr("data-automatic-price-min", automaticPriceCount ? String(automaticPriceMin) : "");
     this.setHookAttr("data-automatic-price-max", automaticPriceCount ? String(automaticPriceMax) : "");
@@ -2138,7 +2148,6 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.setHookAttr("data-sync-time", this.syncController?.ghostCrosshairTime != null ? String(this.syncController.ghostCrosshairTime) : "");
     this.setHookAttr("data-visible-range", range ? Math.round(range.from) + ":" + Math.round(range.to) : "");
     this.setHookAttr("data-follow-latest", String(this.timeViewport.followsLatest()));
-    this.setHookAttr("data-timeframe", this.state.timeframe);
     this.setHookAttr("data-link-group", this.state.linkGroup ?? "");
     this.setHookAttr("data-replay-state", replay?.state ?? "");
     this.setHookAttr("data-replay-visible", replay ? String(replay.visibleBars) : "");
