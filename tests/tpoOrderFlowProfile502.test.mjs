@@ -13,6 +13,7 @@ import { Overlay } from "../dist/core/render/overlay.js";
 import { drawTpo } from "../dist/core/render/overlay/tpoPaintHelpers.js";
 import { ChartChange } from "../dist/core/render/scene/chartScene.js";
 import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
+import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
 
 const INTERVAL_30M = 30 * 60_000;
 const INTERVAL_1H = 60 * 60_000;
@@ -590,6 +591,7 @@ test("CE#502 FootprintRenderer suppresses per-bar GPU candles in BOTH pixel-buck
 
   const surface = makeMockGpuSurface();
   const renderer = new FootprintRenderer(surface);
+  const candleOnlyLayers = new Set(["candles"]);
   try {
     for (const colWidth of [0.5, 4, 12]) {
       for (const tpoPriceView of ["open-close", "session-candle"]) {
@@ -599,7 +601,7 @@ test("CE#502 FootprintRenderer suppresses per-bar GPU candles in BOTH pixel-buck
           chartType: "tpo",
           tpoPriceView,
         });
-        renderer.render(makeView(colWidth, 960, 360, 130, 0.25), series);
+        renderer.renderLayers(makeView(colWidth, 960, 360, 130, 0.25), series, candleOnlyLayers);
         assert.equal(surface.quads.length, 0, `Per-bar candles must be suppressed for colWidth=${colWidth}, view=${tpoPriceView}`);
       }
 
@@ -609,7 +611,7 @@ test("CE#502 FootprintRenderer suppresses per-bar GPU candles in BOTH pixel-buck
         chartType: "tpo",
         tpoPriceView: "chart-candles",
       });
-      renderer.render(makeView(colWidth, 960, 360, 130, 0.25), series);
+      renderer.renderLayers(makeView(colWidth, 960, 360, 130, 0.25), series, candleOnlyLayers);
       assert.ok(surface.quads.length > 0, `chart-candles must render per-bar candles for colWidth=${colWidth}`);
     }
   } finally {
@@ -665,7 +667,9 @@ test("CE#502 layout puts TPO right & side profile left, invalidates retained clo
     assert.equal(metaB?.orderFlowEnabled, false);
     assert.equal(metaB?.priceView, "chart-candles");
 
-    // Switching metric on overlayA must invalidate retained closed-tpo cache (no stale reuse).
+    // Switching metric and tpoPriceView on overlayA must invalidate retained closed-tpo cache (no stale reuse)
+    // while keeping TPO POC/VA untouched.
+    const tpoBeforeSwitch = overlayA.tpoCache.groups[0].result;
     const reuseBefore = snapshotPerformanceTelemetry().counters["chart.annotation.pass.closed-tpo.reuse"] ?? 0;
     overlayA.setChartConfig({
       ...settingsMod.settings,
@@ -678,6 +682,7 @@ test("CE#502 layout puts TPO right & side profile left, invalidates retained clo
     overlayA.renderAnnotations(view, series, { x: 0, y: 0, visible: false }, [0, series.length], ["tpo"], ChartChange.DataTail);
     const reuseAfter = snapshotPerformanceTelemetry().counters["chart.annotation.pass.closed-tpo.reuse"] ?? 0;
     assert.equal(reuseAfter, reuseBefore, "Changing tpoPriceView/metric must immediately invalidate closed-tpo bitmap");
+    assert.deepEqual(overlayA.tpoCache.groups[0].result, tpoBeforeSwitch, "Price view switch must preserve TPO POC/VA/levels");
   } finally {
     overlayA.dispose();
     overlayB.dispose();
@@ -699,43 +704,28 @@ test("CE#502 layout puts TPO right & side profile left, invalidates retained clo
     historyPort: historyPorts.portB,
     ingressPort: ingressPorts.portB,
   });
-  mainPorts.portA.postMessage({
-    channel: "main",
-    kind: "panel:init",
+  const bridge = new WorkerChartHostBridge({
     panelId: "wp-tpo-502",
     marketId: "BINANCE_FUTURES:btcusdt",
-    generation: 0,
-    seq: 1,
-    revision: 1,
-    payload: {
-      surfaces: [
-        { role: "gpu-scene", zIndex: 0, width: 640, height: 360, dpr: 1 },
-        { role: "annotation", zIndex: 1, width: 640, height: 360, dpr: 1 },
-        { role: "interaction", zIndex: 2, width: 640, height: 360, dpr: 1 },
-      ],
-      viewport: { width: 640, height: 360, dpr: 1 },
-      backendPreference: "canvas2d",
-    },
   });
+  bridge.attachPorts({ mainPort: mainPorts.portA });
+  bridge.sendInit(
+    [
+      { role: "gpu-scene", zIndex: 0, width: 640, height: 360, dpr: 1 },
+      { role: "annotation", zIndex: 1, width: 640, height: 360, dpr: 1 },
+      { role: "interaction", zIndex: 2, width: 640, height: 360, dpr: 1 },
+    ],
+    { width: 640, height: 360, dpr: 1 },
+    { backendPreference: "canvas2d" },
+  );
   await workerRuntime.waitUntilReady();
 
-  mainPorts.portA.postMessage({
-    channel: "main",
-    kind: "state:update",
-    panelId: "wp-tpo-502",
-    marketId: "BINANCE_FUTURES:btcusdt",
-    generation: 0,
-    seq: 2,
-    revision: 2,
-    payload: {
-      patch: {
-        chartType: "tpo",
-        tpoProfilePeriod: "weekly",
-        tpoBracketSize: "1h",
-        tpoPriceView: "open-close",
-        tpoOrderFlowProfile: { enabled: true, metric: "delta", side: "buy", allowOhlcvEstimate: false },
-      },
-    },
+  bridge.sendStateUpdate({
+    chartType: "tpo",
+    tpoProfilePeriod: "weekly",
+    tpoBracketSize: "1h",
+    tpoPriceView: "open-close",
+    tpoOrderFlowProfile: { enabled: true, metric: "delta", side: "buy", allowOhlcvEstimate: false },
   });
   await new Promise((r) => setTimeout(r, 0));
 
@@ -751,4 +741,5 @@ test("CE#502 layout puts TPO right & side profile left, invalidates retained clo
     allowOhlcvEstimate: false,
   });
   workerRuntime.dispose();
+  bridge.dispose();
 });
