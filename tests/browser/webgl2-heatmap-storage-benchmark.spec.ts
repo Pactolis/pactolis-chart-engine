@@ -70,11 +70,9 @@ function patchHeatmapGpuRendererVariant(body: string, variant: string): string {
 
   const beforeTexCreate = patched;
   patched = patched.replace(
-    /if\s*\(\s*!this\.densityTexture\s*\)\s*this\.densityTexture\s*=\s*gl\.createTexture\(\)\s*;\s*if\s*\(\s*!this\.validityTexture\s*\)\s*this\.validityTexture\s*=\s*gl\.createTexture\(\)\s*;/,
+    /if\s*\(\s*!this\.densityTexture\s*\)\s*this\.densityTexture\s*=\s*gl\.createTexture\(\)\s*;/,
     `if (this.densityTexture) { gl.deleteTexture(this.densityTexture); this.densityTexture = null; }
-      if (this.validityTexture) { gl.deleteTexture(this.validityTexture); this.validityTexture = null; }
-      this.densityTexture = gl.createTexture();
-      this.validityTexture = gl.createTexture();`,
+      this.densityTexture = gl.createTexture();`,
   );
   if (patched === beforeTexCreate) {
     throw new Error(`Failed to patch immutable texture recreation for variant ${variant}`);
@@ -87,15 +85,6 @@ function patchHeatmapGpuRendererVariant(body: string, variant: string): string {
   );
   if (patched === beforeR32F) {
     throw new Error(`Failed to patch R32F texStorage2D for variant ${variant}`);
-  }
-
-  const beforeR8 = patched;
-  patched = patched.replace(
-    /gl\.texImage2D\(\s*gl\.TEXTURE_2D\s*,\s*0\s*,\s*gl\.R8\s*,\s*gridWidth\s*,\s*gridHeight\s*,\s*0\s*,\s*gl\.RED\s*,\s*gl\.UNSIGNED_BYTE\s*,\s*null\s*\)\s*;/,
-    `gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, gridWidth, gridHeight);`,
-  );
-  if (patched === beforeR8) {
-    throw new Error(`Failed to patch R8 texStorage2D for variant ${variant}`);
   }
 
   return patched;

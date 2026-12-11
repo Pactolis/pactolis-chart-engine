@@ -317,10 +317,10 @@ test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging bu
     assert.equal(renderer.renderFrame(fake.gl, smallFrame, plot), true);
     const afterFirstSmall = renderer.getReservedBytes();
 
-    // 200 cells -> gridWidth=200, gridHeight=1 -> R32F=800B, R8=200B (NOT 12,288*4 / 12,288).
-    assert.equal(fake.texSubImageCalls.length, 2);
+    // 200 cells -> gridWidth=200, gridHeight=1 -> one R32F upload of 800B (NOT 12,288*4).
+    // Presence rides in the density texel (negative sentinel), so there is no second mask upload.
+    assert.equal(fake.texSubImageCalls.length, 1);
     assert.equal(fake.texSubImageCalls[0].byteLength, 200 * 4, "density upload sliced to activeTexels");
-    assert.equal(fake.texSubImageCalls[1].byteLength, 200, "validity upload sliced to activeTexels");
     assert.ok(afterFirstSmall < peakReserved, "instance/texture reservations reflect small frame");
 
     // clearUploadedFrameRefs clears retained frame array ref so identical ref/revision doesn't fast-reuse blindly.

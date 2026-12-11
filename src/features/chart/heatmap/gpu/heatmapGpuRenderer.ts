@@ -2,9 +2,10 @@
 // (PR-local experiment; not a public feature). It paints the same cells the
 // canvas overlay would paint into the Session-owned native GPU frame, above
 // the candles and below the annotation surface, so hover/axis/errors stay on
-// the annotation canvas. The density scalar field is uploaded as a R32F
-// texture with an R8 present-cell mask (core WebGL 2, NEAREST + CLAMP_TO_EDGE
-// filtering); a present zero cell stays distinct from an absent bucket.
+// the annotation canvas. The density scalar field is uploaded as a single R32F
+// texture (core WebGL 2, NEAREST + CLAMP_TO_EDGE filtering). An absent bucket
+// holds the negative sentinel HEATMAP_GPU_ABSENT_TEXEL and present values are
+// clamped to >= 0, so a present zero cell stays distinct from an absent bucket.
 //
 // Cache epochs are deliberately separate:
 // - DATA: overlay dataKey + cell values (texture upload only on change)
@@ -115,6 +116,17 @@ const MAX_GRID_TEXELS = 16 * 1024 * 1024;
 const STAGING_SHRINK_HYSTERESIS_FRAMES = 60;
 /** Known CPU-side bytes per prepared cell (visible entry + rect objects + instance floats), matching the overlay's GPU_PREPARED_CELL_PAYLOAD_BYTES. */
 const KNOWN_FRAME_CELL_BYTES = 352;
+/**
+ * Density texel of an absent bucket. Present values are clamped to >= 0 before upload
+ * (a non-positive value is never intense, so the clamp changes no pixel), which keeps
+ * every negative texel free to mean "no cell here".
+ */
+const HEATMAP_GPU_ABSENT_TEXEL = -1;
+
+/** Density texel of a present cell: never negative, so never read as absent. NaN stays NaN (present, not intense). */
+function heatmapGpuPresentTexel(value: number): number {
+  return value < 0 ? 0 : value;
+}
 
 export class HeatmapGpuRenderer {
   private gl: WebGL2RenderingContext | null = null;
@@ -123,7 +135,6 @@ export class HeatmapGpuRenderer {
   private unitBuffer: WebGLBuffer | null = null;
   private instanceBuffer: WebGLBuffer | null = null;
   private densityTexture: WebGLTexture | null = null;
-  private validityTexture: WebGLTexture | null = null;
   private uResolution: WebGLUniformLocation | null = null;
   private uPanScaleX: WebGLUniformLocation | null = null;
   private uPanOffsetX: WebGLUniformLocation | null = null;
@@ -133,17 +144,14 @@ export class HeatmapGpuRenderer {
   private uOpacity: WebGLUniformLocation | null = null;
   private uPalette: WebGLUniformLocation | null = null;
   private uDensity: WebGLUniformLocation | null = null;
-  private uValidity: WebGLUniformLocation | null = null;
 
   private gridWidth = 0;
   private gridHeight = 0;
   private textureReservedTexels = 0;
   private stagingValues: Float32Array | null = null;
-  private stagingValidity: Uint8Array | null = null;
   private stagingReservedElements = 0;
   private lowStagingFrames = 0;
   private uploadedValues: Float32Array | null = null;
-  private uploadedValidity: Uint8Array | null = null;
   private uploadedDataKey = "";
   private uploadedContentRevision = -1;
   private uploadedMainRef: readonly HeatmapGpuRect[] | null = null;
@@ -402,23 +410,19 @@ export class HeatmapGpuRenderer {
       if (this.unitBuffer) gl.deleteBuffer(this.unitBuffer);
       if (this.instanceBuffer) gl.deleteBuffer(this.instanceBuffer);
       if (this.densityTexture) gl.deleteTexture(this.densityTexture);
-      if (this.validityTexture) gl.deleteTexture(this.validityTexture);
       if (this.program) gl.deleteProgram(this.program);
     }
     this.vao = null;
     this.unitBuffer = null;
     this.instanceBuffer = null;
     this.densityTexture = null;
-    this.validityTexture = null;
     this.program = null;
     this.uPanScaleX = null;
     this.uPanOffsetX = null;
     this.uPanY = null;
     this.gl = null;
     this.stagingValues = null;
-    this.stagingValidity = null;
     this.uploadedValues = null;
-    this.uploadedValidity = null;
     this.uploadedDataKey = "";
     this.uploadedContentRevision = -1;
     this.uploadedMainRef = null;
@@ -518,8 +522,7 @@ export class HeatmapGpuRenderer {
       const uOpacity = gl.getUniformLocation(program, "u_opacity");
       const uPalette = gl.getUniformLocation(program, "u_palette");
       const uDensity = gl.getUniformLocation(program, "u_density");
-      const uValidity = gl.getUniformLocation(program, "u_validity");
-      if (!uResolution || !uFloor || !uLogSpan || !uOpacity || !uDensity || !uValidity) {
+      if (!uResolution || !uFloor || !uLogSpan || !uOpacity || !uDensity) {
         gl.deleteProgram(program);
         this.releaseReservation();
         throw new Error("Failed to locate heatmap prototype uniforms");
@@ -588,7 +591,6 @@ export class HeatmapGpuRenderer {
       this.uOpacity = uOpacity;
       this.uPalette = uPalette;
       this.uDensity = uDensity;
-      this.uValidity = uValidity;
       this.vao = vao;
       this.unitBuffer = unitBuffer;
       this.instanceBuffer = instanceBuffer;
@@ -606,7 +608,6 @@ export class HeatmapGpuRenderer {
       this.releaseBytes(this.retainedReservedBytes);
       this.retainedReservedBytes = 0;
       this.uploadedValues = null;
-      this.uploadedValidity = null;
       this.uploadedDataKey = "";
       this.uploadedContentRevision = -1;
       this.uploadedMainRef = null;
@@ -617,30 +618,23 @@ export class HeatmapGpuRenderer {
       // Replacement peak: the driver may transiently hold the old and the new
       // storage together, so reserve the full new size while the old one is
       // still counted, then release the old size after the replacement.
-      const oldTexelBytes = this.textureReservedTexels * 5;
-      const newTexelBytes = texels * 5; // R32F (4B) + R8 (1B)
+      const oldTexelBytes = this.textureReservedTexels * 4;
+      const newTexelBytes = texels * 4; // R32F (4B); absence is a sentinel value, not a mask
       // Reserve before creating or rebinding anything: a budget denial
       // aborts with no new texture objects, canonical GL bindings and no
       // published grid metadata, so the retry re-runs the full storage
       // allocation instead of skipping texImage2D on stale dimensions.
       this.reserve(newTexelBytes);
       if (!this.densityTexture) this.densityTexture = gl.createTexture();
-      if (!this.validityTexture) this.validityTexture = gl.createTexture();
-      if (!this.densityTexture || !this.validityTexture) throw new Error("Failed to create heatmap prototype textures");
+      if (!this.densityTexture) throw new Error("Failed to create heatmap prototype textures");
       gl.bindTexture(gl.TEXTURE_2D, this.densityTexture);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, gridWidth, gridHeight, 0, gl.RED, gl.FLOAT, null);
-      gl.bindTexture(gl.TEXTURE_2D, this.validityTexture);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, gridWidth, gridHeight, 0, gl.RED, gl.UNSIGNED_BYTE, null);
       gl.bindTexture(gl.TEXTURE_2D, null);
-      // Publish the grid metadata only after BOTH texImage2D stores
+      // Publish the grid metadata only after the texImage2D store
       // completed: half-published dimensions must never make a retry skip
       // the storage allocation for a grid it never actually created.
       this.gridWidth = gridWidth;
@@ -661,15 +655,14 @@ export class HeatmapGpuRenderer {
       const elements = Math.max(neededStaging, 4096);
       // Replacement peak: the full new size is reserved while the old arrays
       // are still referenced; the old size is released after the swap.
-      const oldBytes = this.stagingReservedElements * 5;
-      const newBytes = elements * 5; // CPU staging: R32F + R8
+      const oldBytes = this.stagingReservedElements * 4;
+      const newBytes = elements * 4; // CPU staging: R32F
       this.reserve(newBytes);
       this.stagingReservedElements = elements;
       this.stagingValues = new Float32Array(elements);
-      this.stagingValidity = new Uint8Array(elements);
       this.releaseBytes(oldBytes);
     }
-    if (!this.stagingValidity) throw new Error("Heatmap GPU staging missing");
+    if (!this.stagingValues) throw new Error("Heatmap GPU staging missing");
 
     const neededFloats = runCount * FLOATS_PER_RUN;
     const instanceBytes = neededFloats * 4;
@@ -689,147 +682,83 @@ export class HeatmapGpuRenderer {
 
   private uploadData(gl: WebGL2RenderingContext, frame: HeatmapGpuCellFrame): void {
     const staging = this.stagingValues!;
-    const validity = this.stagingValidity!;
     const mainCount = frame.main.length;
     const activeTexels = this.gridWidth * this.gridHeight;
-    staging.fill(0, 0, activeTexels);
-    validity.fill(0, 0, activeTexels);
+    // Unused texels read as absent: the fragment stage discards them.
+    staging.fill(HEATMAP_GPU_ABSENT_TEXEL, 0, activeTexels);
     // MAIN scalars live in their own texels and are never overwritten; each
     // extension duplicates its source main scalar into its own EXT texel so
     // historical/live values stay correct wherever the live cells sit.
     for (let i = 0; i < mainCount; i++) {
-      staging[i] = frame.main[i].value;
-      validity[i] = 255; // normalized R8 samples 1.0, passing the shader's 0.5 present gate
+      staging[i] = heatmapGpuPresentTexel(frame.main[i].value);
     }
     for (let j = 0; j < frame.extension.length; j++) {
       const rect = frame.extension[j];
       const source = rect.sourceMainIndex!;
-      staging[mainCount + j] = frame.main[source].value;
-      validity[mainCount + j] = 255;
+      staging[mainCount + j] = heatmapGpuPresentTexel(frame.main[source].value);
     }
 
     // Re-upload only when the data epoch changed: key, layout size or any
-    // value/validity texel. When the grid dimensions and dataKey match,
+    // texel (value or presence). When the grid dimensions and dataKey match,
     // upload only the dirty sub-row or row span via texSubImage2D.
     const uploaded = this.uploadedValues;
-    const uploadedMask = this.uploadedValidity;
     const canPartial =
       uploaded !== null
-      && uploadedMask !== null
       && uploaded.length === staging.length
-      && uploadedMask.length === validity.length
       && frame.dataKey === this.uploadedDataKey;
 
     if (canPartial) {
       const width = this.gridWidth;
-      const activeTexels = width * this.gridHeight;
       let firstVal = -1;
       let lastVal = -1;
-      let firstMask = -1;
-      let lastMask = -1;
       for (let i = 0; i < activeTexels; i++) {
-        if (uploaded[i] !== staging[i]) {
+        // Object.is keeps a NaN texel equal to itself and tells -0 from 0 apart.
+        if (!Object.is(uploaded[i], staging[i])) {
           if (firstVal === -1) firstVal = i;
           lastVal = i;
         }
-        if (uploadedMask[i] !== validity[i]) {
-          if (firstMask === -1) firstMask = i;
-          lastMask = i;
-        }
       }
-      if (firstVal === -1 && firstMask === -1) return;
+      if (firstVal === -1) return;
 
-      if (firstVal !== -1) {
-        const startRow = Math.floor(firstVal / width);
-        const endRow = Math.floor(lastVal / width);
-        gl.bindTexture(gl.TEXTURE_2D, this.densityTexture);
-        if (startRow === endRow) {
-          const x = firstVal - startRow * width;
-          const w = lastVal - firstVal + 1;
-          const sub = staging.subarray(firstVal, lastVal + 1);
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, x, startRow, w, 1, gl.RED, gl.FLOAT, sub);
-          this.uploadCalls += 1;
-          this.texSubImageCalls += 1;
-          this.uploadedBytes += sub.byteLength;
-          if (isPerformanceTelemetryEnabled()) {
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D");
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", sub.byteLength);
-          }
-        } else {
-          const sliceStart = startRow * width;
-          const sliceEnd = (endRow + 1) * width;
-          const sub = staging.subarray(sliceStart, sliceEnd);
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, startRow, width, endRow - startRow + 1, gl.RED, gl.FLOAT, sub);
-          this.uploadCalls += 1;
-          this.texSubImageCalls += 1;
-          this.uploadedBytes += sub.byteLength;
-          if (isPerformanceTelemetryEnabled()) {
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D");
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", sub.byteLength);
-          }
-        }
-        uploaded.set(staging.subarray(firstVal, lastVal + 1), firstVal);
+      const startRow = Math.floor(firstVal / width);
+      const endRow = Math.floor(lastVal / width);
+      gl.bindTexture(gl.TEXTURE_2D, this.densityTexture);
+      let sub: Float32Array;
+      if (startRow === endRow) {
+        const x = firstVal - startRow * width;
+        const w = lastVal - firstVal + 1;
+        sub = staging.subarray(firstVal, lastVal + 1);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, x, startRow, w, 1, gl.RED, gl.FLOAT, sub);
+      } else {
+        sub = staging.subarray(startRow * width, (endRow + 1) * width);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, startRow, width, endRow - startRow + 1, gl.RED, gl.FLOAT, sub);
       }
-
-      if (firstMask !== -1) {
-        const startRow = Math.floor(firstMask / width);
-        const endRow = Math.floor(lastMask / width);
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-        gl.bindTexture(gl.TEXTURE_2D, this.validityTexture);
-        if (startRow === endRow) {
-          const x = firstMask - startRow * width;
-          const w = lastMask - firstMask + 1;
-          const sub = validity.subarray(firstMask, lastMask + 1);
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, x, startRow, w, 1, gl.RED, gl.UNSIGNED_BYTE, sub);
-          this.uploadCalls += 1;
-          this.texSubImageCalls += 1;
-          this.uploadedBytes += sub.byteLength;
-          if (isPerformanceTelemetryEnabled()) {
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D");
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", sub.byteLength);
-          }
-        } else {
-          const sliceStart = startRow * width;
-          const sliceEnd = (endRow + 1) * width;
-          const sub = validity.subarray(sliceStart, sliceEnd);
-          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, startRow, width, endRow - startRow + 1, gl.RED, gl.UNSIGNED_BYTE, sub);
-          this.uploadCalls += 1;
-          this.texSubImageCalls += 1;
-          this.uploadedBytes += sub.byteLength;
-          if (isPerformanceTelemetryEnabled()) {
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D");
-            incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", sub.byteLength);
-          }
-        }
-        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
-        uploadedMask.set(validity.subarray(firstMask, lastMask + 1), firstMask);
+      this.uploadCalls += 1;
+      this.texSubImageCalls += 1;
+      this.uploadedBytes += sub.byteLength;
+      if (isPerformanceTelemetryEnabled()) {
+        incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
+        incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D");
+        incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", sub.byteLength);
       }
+      uploaded.set(staging.subarray(firstVal, lastVal + 1), firstVal);
       gl.bindTexture(gl.TEXTURE_2D, null);
       return;
     }
 
     const densityView = staging.subarray(0, activeTexels);
-    const validityView = validity.subarray(0, activeTexels);
     gl.bindTexture(gl.TEXTURE_2D, this.densityTexture);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.gridWidth, this.gridHeight, gl.RED, gl.FLOAT, densityView);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.bindTexture(gl.TEXTURE_2D, this.validityTexture);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.gridWidth, this.gridHeight, gl.RED, gl.UNSIGNED_BYTE, validityView);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     gl.bindTexture(gl.TEXTURE_2D, null);
-    this.uploadCalls += 2;
-    this.texSubImageCalls += 2;
-    this.uploadedBytes += densityView.byteLength + validityView.byteLength;
+    this.uploadCalls += 1;
+    this.texSubImageCalls += 1;
+    this.uploadedBytes += densityView.byteLength;
     if (isPerformanceTelemetryEnabled()) {
-      incrementPerformanceCounter("chart.gpu.heatmap.upload.calls", 2);
-      incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D", 2);
-      incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", densityView.byteLength + validityView.byteLength);
+      incrementPerformanceCounter("chart.gpu.heatmap.upload.calls");
+      incrementPerformanceCounter("chart.gpu.heatmap.upload.texSubImage2D");
+      incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", densityView.byteLength);
     }
-    const retainedNeeded = staging.length * 5; // retained copy of what the GPU holds
+    const retainedNeeded = staging.length * 4; // retained copy of what the GPU holds
     if (this.retainedReservedBytes !== retainedNeeded) {
       // Full new reservation first (old copies still alive = replacement peak).
       this.reserve(retainedNeeded);
@@ -838,13 +767,9 @@ export class HeatmapGpuRenderer {
       if (!this.uploadedValues || this.uploadedValues.length !== staging.length) {
         this.uploadedValues = new Float32Array(staging.length);
       }
-      if (!this.uploadedValidity || this.uploadedValidity.length !== validity.length) {
-        this.uploadedValidity = new Uint8Array(validity.length);
-      }
       this.releaseBytes(oldRetained);
     }
     this.uploadedValues!.set(densityView, 0);
-    this.uploadedValidity!.set(validityView, 0);
     this.uploadedDataKey = frame.dataKey;
   }
 
@@ -1011,9 +936,6 @@ export class HeatmapGpuRenderer {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.densityTexture);
       gl.uniform1i(this.uDensity, 0);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, this.validityTexture);
-      gl.uniform1i(this.uValidity, 1);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
 
       // Known stale raster state from earlier GPU layers would silently drop
