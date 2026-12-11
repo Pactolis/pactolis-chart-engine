@@ -581,7 +581,9 @@ export class ChartHeatmapGpuCoordinator {
           panOffsetX,
           panScaleY,
           panOffsetY,
-          ...(typeof (overlay as { getActivePalette?: () => unknown }).getActivePalette === "function"
+          ...(typeof (overlay as { getActivePaletteSpec?: () => unknown }).getActivePaletteSpec === "function"
+            ? { palette: (overlay as { getActivePaletteSpec: () => HeatmapGpuCellFrame["palette"] }).getActivePaletteSpec() }
+            : typeof (overlay as { getActivePalette?: () => unknown }).getActivePalette === "function"
             ? { palette: (overlay as { getActivePalette: () => HeatmapGpuCellFrame["palette"] }).getActivePalette() }
             : {}),
           ...(typeof (overlay as { getActiveOpacity?: () => unknown }).getActiveOpacity === "function"

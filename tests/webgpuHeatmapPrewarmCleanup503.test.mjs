@@ -77,7 +77,9 @@ function makeControlledWebGpuDevice({
         },
       };
     },
+    createTexture(desc) { return { label: desc?.label, format: desc?.format, size: desc?.size, createView() { return {}; }, destroy() {} }; },
     queue: {
+      writeTexture() {},
       writeBuffer() {},
       submit() {},
     },

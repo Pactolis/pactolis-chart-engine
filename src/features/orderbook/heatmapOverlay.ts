@@ -25,6 +25,11 @@ import {
   type OrderbookHeatmapSettings,
   type OrderbookHeatmapUnit,
 } from "../../core/orderbookHeatmap/settings.js";
+import {
+  heatmapPaletteKey,
+  type HeatmapPaletteDefinition,
+  type HeatmapPaletteSpec,
+} from "../../core/orderbookHeatmap/heatmapPalette.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import {
   incrementPerformanceCounter,
@@ -351,6 +356,8 @@ export class OrderbookHeatmapOverlay {
   private static readonly MAX_EMPTY_CHUNK_KEYS = 64;
   private readonly fetchHeatmap?: OrderbookHeatmapFetch;
   private readonly invalidate: () => void;
+  /** Validated custom palette (CE #540); null draws the settings palette. */
+  private customPalette: HeatmapPaletteDefinition | null = null;
   private readonly now: () => number;
   private readonly getMarket: () => string;
   private readonly getPanelId?: () => string | undefined;
@@ -2325,7 +2332,7 @@ export class OrderbookHeatmapOverlay {
     const scaleMode = frame.settings.scaleMode ?? "auto";
     const fixedCeiling = scaleMode === "fixed" ? (frame.settings.fixedCeiling?.[frame.settings.unit] ?? 0) : 0;
     const contrast = frame.settings.contrast ?? "medium";
-    const palette = resolveOrderbookHeatmapPalette(frame.settings.palette);
+    const palette = heatmapPaletteKey(this.paletteSpecFor(frame.settings.palette));
     const replayActive = this.isReplayActive();
     const priceScaleMode = view.priceScaleMode ?? 0;
     const seriesStructRev = (series as { structureRevision?: number }).structureRevision ?? 0;
@@ -2984,7 +2991,7 @@ export class OrderbookHeatmapOverlay {
     const clipHeight = clipRect ? clipRect.height : height;
     if (!(clipWidth > 0 && clipHeight > 0) || barLast < barFirst) return 0;
 
-    const palette = resolveOrderbookHeatmapPalette(frame.settings.palette);
+    const palette = this.paletteSpecFor(frame.settings.palette);
     const floor = this.visibleFloor;
     const ceiling = this.visibleCeiling;
     const colWidth = view.colWidth;
@@ -3555,7 +3562,7 @@ export class OrderbookHeatmapOverlay {
     this.visibleCeiling = resolved.ceiling;
     this.visibleThreshold = preamble.threshold;
     this.visibleOpacity = resolved.opacity;
-    const palette = resolveOrderbookHeatmapPalette(preamble.settings.palette);
+    const palette = this.paletteSpecFor(preamble.settings.palette);
     if (mainCount === 0) {
       return {
         main: [],
@@ -3688,7 +3695,7 @@ export class OrderbookHeatmapOverlay {
 
       const fixedCeiling = this.resolveFixedCeiling(preamble.settings);
       const opacity = resolveOrderbookHeatmapOpacity(preamble.settings.opacity);
-      const palette = resolveOrderbookHeatmapPalette(preamble.settings.palette);
+      const palette = this.paletteSpecFor(preamble.settings.palette);
       const scalePlan = this.evaluateAutoScale(view, series, preamble.settings, threshold, fixedCeiling, replayActive);
       let resolved: { floor: number; ceiling: number; opacity: number };
       if (scalePlan.needsScan) {
@@ -3806,7 +3813,7 @@ export class OrderbookHeatmapOverlay {
       threshold: this.visibleThreshold,
       floor: this.visibleFloor,
       opacity: this.visibleOpacity,
-      palette: resolveOrderbookHeatmapPalette(this.settings.palette),
+      palette: this.paletteSpecFor(this.settings.palette),
       dataKey: this.dataKey,
       contentRevision: ++this.gpuFrameContentRevision,
       anchorOffsetX: view.offsetX,
@@ -3831,9 +3838,34 @@ export class OrderbookHeatmapOverlay {
     return this.wrapGpuFrame(main, view);
   }
 
-  /** Returns the currently active palette identifier. */
+  /** Returns the palette identifier saved in the heatmap settings. */
   getActivePalette(): OrderbookHeatmapPalette {
     return resolveOrderbookHeatmapPalette(this.settings.palette);
+  }
+
+  /**
+   * Returns the palette actually drawn: the custom palette set through
+   * `setCustomPalette`, otherwise the settings palette id (CE #540).
+   */
+  getActivePaletteSpec(): HeatmapPaletteSpec {
+    return this.paletteSpecFor(this.settings.palette);
+  }
+
+  /**
+   * Draws the heatmap with a validated palette definition instead of the
+   * settings palette; `null` returns to the settings palette. The palette is
+   * data: GPU paths re-upload one LUT texture and compile no shader.
+   */
+  setCustomPalette(palette: HeatmapPaletteDefinition | null): void {
+    const nextKey = palette ? heatmapPaletteKey(palette) : "";
+    const currentKey = this.customPalette ? heatmapPaletteKey(this.customPalette) : "";
+    if (nextKey === currentKey) return;
+    this.customPalette = palette;
+    if (!this.disposed) this.invalidate();
+  }
+
+  private paletteSpecFor(settingsPalette: unknown): HeatmapPaletteSpec {
+    return this.customPalette ?? resolveOrderbookHeatmapPalette(settingsPalette);
   }
 
   /** Returns the currently active heatmap opacity. */
@@ -4406,7 +4438,7 @@ export class OrderbookHeatmapOverlay {
     const scaleMode = frame.settings.scaleMode ?? "auto";
     const fixedCeiling = scaleMode === "fixed" ? (frame.settings.fixedCeiling?.[frame.settings.unit] ?? 0) : 0;
     const contrast = frame.settings.contrast ?? "medium";
-    const palettePart = includePalette ? resolveOrderbookHeatmapPalette(frame.settings.palette) : "";
+    const palettePart = includePalette ? heatmapPaletteKey(this.paletteSpecFor(frame.settings.palette)) : "";
     const offsetXPart = includeOffsetX ? view.offsetX : "";
     const seriesStructRev = (series as { structureRevision?: number }).structureRevision ?? 0;
     return `${this.dataKey}|${frame.settings.unit}|${frame.threshold}|${opacityPart}|${scaleMode}|${fixedCeiling}|${contrast}|${palettePart}|${this.barsRevision}|${seriesIdentityId(series)}|${seriesStructRev}|${series.length}|${frame.first}|${frame.last}|${this.isReplayActive()}|${view.colWidth}|${offsetXPart}|${view.area.left}|${view.area.top}|${view.area.width}|${view.area.height}|${view.priceTop}|${view.pricePerPx}|${view.priceScaleMode}`;
@@ -4977,7 +5009,7 @@ export class OrderbookHeatmapOverlay {
       floor: this.visibleFloor > 0 ? this.visibleFloor : threshold,
       ceiling: this.visibleCeiling,
       opacity: resolveOrderbookHeatmapOpacity(settings.opacity),
-      palette: resolveOrderbookHeatmapPalette(settings.palette),
+      palette: this.paletteSpecFor(settings.palette),
       unit: settings.unit,
       failed: isHistoryMarket && hover?.status === "error",
       pricePrecision: Math.min(8, Math.max(1, heatmapStepDecimalPlaces(step))),
@@ -5149,7 +5181,7 @@ interface HoverTable {
   floor: number;
   ceiling: number;
   opacity: number;
-  palette: OrderbookHeatmapPalette;
+  palette: HeatmapPaletteSpec;
   unit: "usd" | "btc";
   failed: boolean;
   pricePrecision: number;

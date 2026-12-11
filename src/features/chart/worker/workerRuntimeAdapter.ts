@@ -7,6 +7,10 @@
  * main-thread relay.
  */
 
+import {
+  validateHeatmapPaletteInput,
+  type HeatmapPaletteInput,
+} from "../../../core/orderbookHeatmap/heatmapPalette.js";
 import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
 import {
   BoundedWorkerPortQueue,
@@ -290,6 +294,22 @@ export class WorkerChartHostBridge {
       revision: ++this.revision,
       payload: { width, height, dpr },
     });
+  }
+
+  /**
+   * Same contract as `ChartRuntime.setHeatmapPalette` (CE #540): validates on
+   * the main thread, returns false and sends nothing for an invalid palette,
+   * otherwise posts it to the worker, which validates it again.
+   */
+  setHeatmapPalette(input: HeatmapPaletteInput | null): boolean {
+    if (input === null) {
+      this.sendStateUpdate({ heatmapPalette: null });
+      return true;
+    }
+    const result = validateHeatmapPaletteInput(input);
+    if (!result.ok) return false;
+    this.sendStateUpdate({ heatmapPalette: { stops: result.palette.stops.map((stop) => [...stop] as const) } });
+    return true;
   }
 
   sendStateUpdate(patch: WorkerChartStatePatch): void {
