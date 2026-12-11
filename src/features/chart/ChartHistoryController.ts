@@ -39,6 +39,14 @@ const LIVE_OHLC_REFRESH_MS = 20_000;
 const RECENT_FOOTPRINT_RETRY_LOOKBACK_MS = 36 * 60 * 60 * 1000;
 const RECENT_FOOTPRINT_RETRY_MAX_WINDOW_MS = 31 * DAY_MS;
 
+/**
+ * Inclusive end of a recent-coverage repair window: the last millisecond of the last closed
+ * bar at `now`. The open bar belongs to the live stream and the live repair path.
+ */
+export function recentCoverageRepairTo(now: number, intervalMs: number): number {
+  return bucketStart(now, intervalMs) - 1;
+}
+
 /** One pending attempt to seed the open bucket the history snapshot excludes. */
 interface LiveBarSeedJob {
   readonly token: number;
@@ -605,8 +613,12 @@ export class ChartHistoryController {
     const cutoff = Date.now();
     const from = Math.max(0, bucketStart(Math.max(0, cutoff - RECENT_FOOTPRINT_RETRY_LOOKBACK_MS), intervalMs));
     if (cutoff - from > RECENT_FOOTPRINT_RETRY_MAX_WINDOW_MS) return "stop";
+    // The repair only rewrites closed bars, so it asks for proof through the last closed bar's
+    // end (inclusive). Coverage of "now" can only reach the last processed trade, so a window
+    // ending inside the open bar would read `pending` forever and the ladder would never finish.
+    const to = recentCoverageRepairTo(cutoff, intervalMs);
 
-    const outcome = await this.host.pipeline.repairRecentFootprintCoverage(from, cutoff);
+    const outcome = await this.host.pipeline.repairRecentFootprintCoverage(from, to);
     if (token !== this.recentCoverageRetryToken || this.host.isDisposed()) return "stop";
     const current = this.host.getState();
     if (current.market !== market || current.timeframe !== timeframe || this.host.pipeline.intervalMs !== intervalMs) return "stop";
