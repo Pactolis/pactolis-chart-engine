@@ -67,6 +67,8 @@ test("automatic sync is not started for a footprint read that failed", () => {
   assert.match(policySource, /RECENT_COVERAGE_RETRY_STEADY_MS = 60_000/, "recent retry steady cadence must stay capped at one minute");
   assert.doesNotMatch(source, /RECENT_FOOTPRINT_RETRY_DELAYS_MS/, "history controller must not retain a private retry table");
   assert.match(source, /scheduleRecentCoverageRetry\(requestedMarket, requestedTimeframe, resolvedIntervalMs\)/);
-  assert.match(source, /repairRecentFootprintCoverage\(from, cutoff\)/);
+  // #548: the repair window ends on the last closed bar, never on the open one.
+  assert.match(source, /const to = recentCoverageRepairTo\(cutoff, intervalMs\);/);
+  assert.match(source, /repairRecentFootprintCoverage\(from, to\)/);
   assert.match(source, /cancelRecentFootprintCoverageRepair\(\)/, "selection\/reload must cancel an in-flight retry");
 });

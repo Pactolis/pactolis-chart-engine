@@ -3,18 +3,25 @@
 import type { IndicatorInstance } from "./indicatorTypes.js";
 import type { OrderbookHeatmapMode } from "./orderbookHeatmap/settings.js";
 import {
+  CANDLESTICK_STYLES,
+  DEFAULT_CANDLESTICK_STYLE,
+  resolveCandlestickStyle,
   DEFAULT_NEW_TPO_PRICE_VIEW,
   DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS,
+  DEFAULT_TPO_MARKER_SETTINGS,
   LEGACY_TPO_PRICE_VIEW,
   TPO_ORDER_FLOW_PROFILE_METRICS,
   TPO_ORDER_FLOW_PROFILE_SIDES,
   TPO_PRICE_VIEWS,
+  resolveTpoMarkerSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   type FootprintCellData,
   type FootprintWheelZoomMode,
+  type CandlestickStyle,
   type ImbalanceRatio,
   type TpoBracketSize,
+  type TpoMarkerSettings,
   type TpoOrderFlowProfileMetric,
   type TpoOrderFlowProfileSettings,
   type TpoOrderFlowProfileSide,
@@ -23,14 +30,21 @@ import {
 } from "./settings.js";
 
 export {
+  CANDLESTICK_STYLES,
+  DEFAULT_CANDLESTICK_STYLE,
+  resolveCandlestickStyle,
+  type CandlestickStyle,
   DEFAULT_NEW_TPO_PRICE_VIEW,
   DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS,
+  DEFAULT_TPO_MARKER_SETTINGS,
   LEGACY_TPO_PRICE_VIEW,
   TPO_ORDER_FLOW_PROFILE_METRICS,
   TPO_ORDER_FLOW_PROFILE_SIDES,
   TPO_PRICE_VIEWS,
+  resolveTpoMarkerSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
+  type TpoMarkerSettings,
   type TpoOrderFlowProfileMetric,
   type TpoOrderFlowProfileSettings,
   type TpoOrderFlowProfileSide,
@@ -59,6 +73,10 @@ export interface ChartPanelState {
   tpoBracketSize?: TpoBracketSize;
   tpoPriceView?: TpoPriceView;
   tpoOrderFlowProfile?: TpoOrderFlowProfileSettings;
+  /** Candlestick sub-mode (CE #534). Absent in old layouts, which keep the standard candle. */
+  candleStyle?: CandlestickStyle;
+  /** TPO single print / poor high-low / Initial Balance markers (CE #535); absent means all off. */
+  tpoMarkers?: TpoMarkerSettings;
   candles?: boolean;
   heat?: boolean;
   cellNumbers?: boolean;

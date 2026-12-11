@@ -41,6 +41,7 @@ type RuntimeProbe = {
     setRasterCacheDisabledForTest(disabled: boolean): void;
     setGpuMotionReuseDisabledForTest(disabled: boolean): void;
     setCellRasterDisabledForTest(disabled: boolean): void;
+    setLiveTickHeldForTest(held: boolean): void;
     reservedCellRasterBytes(): number;
   };
   session: {
@@ -280,6 +281,10 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
     ): number => (after.counters[name] ?? 0) - (before.counters[name] ?? 0);
 
     telemetry.configurePerformanceTelemetry({ enabled: true });
+    // The overlay redraws a quiet chart every 5 s so a due live refresh goes out. That
+    // redraw lands in whichever measured window is open at the time and adds a frame the
+    // loop did not ask for, so it is held while frames are counted.
+    r.orderbookHeatmap.setLiveTickHeldForTest(true);
 
     // Phase 0: CPU Direct (no rasterCache — paints 15k cells directly to annotation canvas each frame)
     r.heatmapTexturePrototypeEnabled = false;
@@ -682,8 +687,11 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
     await r.session.captureCompositePng();
     const reservedAfterModeOffPaint = r.orderbookHeatmap.reservedRasterBytes();
     const moduleReservedAfterModeOffPaint = getHeatmapCpuRasterModuleReservedBytes();
+    const liveTicksHeld = telemetry.snapshotPerformanceTelemetry().counters["chart.cpu.heatmap.liveTick.heldForTest"] ?? 0;
+    r.orderbookHeatmap.setLiveTickHeldForTest(false);
 
     return {
+      liveTicksHeld,
       continuousPan: panSamples,
       viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
       annotationCanvas: { width: annotation.width, height: annotation.height, expectedRasterBytes },

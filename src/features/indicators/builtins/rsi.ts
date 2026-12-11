@@ -5,6 +5,16 @@ import { uiColor } from "../../../core/ui/seriesPalette.js";
 import { incrementPerformanceCounter, measurePerformance } from "../../../core/performanceTelemetry.js";
 import { indicatorPriceSeriesMutation } from "../seriesMutationSummary.js";
 import { createIndicatorSeriesStateStore } from "./stateRegistry.js";
+import { attachWarmupMeta, maskUnwarmedPoints, warmupDrawFloor } from "../warmup.js";
+
+/**
+ * RSI's first value needs `period + 1` closes, but Wilder's smoothing (weight 1/period) still
+ * leans on that seed afterwards. 6×period more changes shrink the seed's weight to about e^-6,
+ * the same residual the EMA rule (3×period at weight 2/(period+1)) leaves.
+ */
+function rsiWarmupBars(period: number): number {
+  return period * 6 + 1;
+}
 
 export interface RsiSettings extends IndicatorSettings { period: number; overbought: number; oversold: number; color: string; lineWidth: number; showLastValueLabel: boolean; showReadout: boolean; showAxisTicks: boolean; showPlotLabel: boolean; }
 
@@ -18,6 +28,8 @@ interface RsiIncrementalState {
   color: string;
   overbought: number;
   oversold: number;
+  /** First index drawn (warm-up floor, CE #541). */
+  floor: number;
   avgGains: Array<number | null>;
   avgLosses: Array<number | null>;
   values: Array<number | null>;
@@ -79,8 +91,13 @@ function rebuildRsiGeometry(
 ): ReturnType<typeof prepareMultiSeries> {
   cached.start = start;
   cached.end = end;
-  cached.plotSeries = [{ key: "rsi", label: "RSI", color: cached.color, points: makeSeriesPoints(cached.values, bars, start, end) }];
-  cached.prepared = prepareMultiSeries(ctx, cached.plotSeries, { scaleMode: "percent", baseline: 50, horizontalLevels: [{ value: cached.overbought, label: "OB" }, { value: cached.oversold, label: "OS" }], axisTicks: [cached.overbought, 50, cached.oversold], fixedRange: { min: 0, max: 100 } });
+  cached.plotSeries = [{ key: "rsi", label: "RSI", color: cached.color, points: maskUnwarmedPoints(makeSeriesPoints(cached.values, bars, start, end), cached.floor) }];
+  cached.prepared = attachWarmupMeta(
+    prepareMultiSeries(ctx, cached.plotSeries, { scaleMode: "percent", baseline: 50, horizontalLevels: [{ value: cached.overbought, label: "OB" }, { value: cached.oversold, label: "OS" }], axisTicks: [cached.overbought, 50, cached.oversold], fixedRange: { min: 0, max: 100 } }),
+    rsiWarmupBars(cached.period),
+    cached.floor,
+    start,
+  );
   return cached.prepared;
 }
 
@@ -91,9 +108,11 @@ function prepareRsi(ctx: IndicatorDrawContext<RsiSettings>) {
   const overbought = numericSetting(ctx.settings, "overbought", 70);
   const oversold = numericSetting(ctx.settings, "oversold", 30);
   const color = stringSetting(ctx.settings, "color", uiColor.special);
+  const floor = warmupDrawFloor(ctx, rsiWarmupBars(period));
   const cached = rsiIncrementalStates.get(ctx.series, ctx.instance.id);
   const sameConfig = Boolean(cached)
     && cached!.instance === ctx.instance
+    && cached!.floor === floor
     && cached!.period === period
     && cached!.color === color
     && cached!.overbought === overbought
@@ -156,9 +175,14 @@ function prepareRsi(ctx: IndicatorDrawContext<RsiSettings>) {
     const closes = bars.map((bar) => bar.close);
     const { avgGains, avgLosses } = fullRsiState(closes, period);
     const values = points.map((point) => point.value);
-    const plotSeries: PlotSeries[] = [{ key: "rsi", label: "RSI", color, points: makeSeriesPoints(values, bars, start, end) }];
-    const prepared = prepareMultiSeries(ctx, plotSeries, { scaleMode: "percent", baseline: 50, horizontalLevels: [{ value: overbought, label: "OB" }, { value: oversold, label: "OS" }], axisTicks: [overbought, 50, oversold], fixedRange: { min: 0, max: 100 } });
-    rsiIncrementalStates.set(ctx.series, ctx.instance.id, { instance: ctx.instance, seriesRevision: ctx.series.revision, structureRevision: ctx.series.structureRevision, start, end, period, color, overbought, oversold, avgGains, avgLosses, values, plotSeries, prepared });
+    const plotSeries: PlotSeries[] = [{ key: "rsi", label: "RSI", color, points: maskUnwarmedPoints(makeSeriesPoints(values, bars, start, end), floor) }];
+    const prepared = attachWarmupMeta(
+      prepareMultiSeries(ctx, plotSeries, { scaleMode: "percent", baseline: 50, horizontalLevels: [{ value: overbought, label: "OB" }, { value: oversold, label: "OS" }], axisTicks: [overbought, 50, oversold], fixedRange: { min: 0, max: 100 } }),
+      rsiWarmupBars(period),
+      floor,
+      start,
+    );
+    rsiIncrementalStates.set(ctx.series, ctx.instance.id, { instance: ctx.instance, seriesRevision: ctx.series.revision, structureRevision: ctx.series.structureRevision, start, end, period, color, overbought, oversold, floor, avgGains, avgLosses, values, plotSeries, prepared });
     incrementPerformanceCounter("indicator.incremental.full.rsi");
     return prepared;
   });
@@ -168,5 +192,6 @@ export const rsiIndicatorDefinition: IndicatorDefinition<RsiSettings> = {
   type: "rsi", name: "RSI", category: "custom", defaultPane: "separate", canOverlay: false, defaultPlacement: "separate-pane", supportedPlacements: ["separate-pane"], paneHeight: 112,
   defaultSettings: () => defaultPaneSettings({ period: 14, overbought: 70, oversold: 30, color: uiColor.special }) as RsiSettings,
   settingsSchema: { sections: [{ title: "Calculation", titleKey: "indicator.common.section.calculation", fields: [{ kind: "number", key: "period", label: "Period", labelKey: "indicator.rsi.period", min: 1, max: 200, step: 1, requiresRecalc: true }, { kind: "number", key: "overbought", label: "Overbought", labelKey: "indicator.rsi.overbought", min: 1, max: 100, step: 1 }, { kind: "number", key: "oversold", label: "Oversold", labelKey: "indicator.rsi.oversold", min: 0, max: 99, step: 1 }] }, { title: "Style", titleKey: "indicator.common.section.style", fields: [{ kind: "color", key: "color", label: "Line Color", labelKey: "indicator.rsi.lineColor" }, ...standardAppearanceFields()] }] },
+  warmupBars: (settings) => rsiWarmupBars(numericSetting(settings, "period", 14, 1, 200)),
   getHeaderLabel: simpleHeader("RSI"), prepareCache: "series-range", prepareData: prepareRsi, drawSubPane: drawMultiSeries, drawInteraction: drawMultiSeriesInteraction,
 };

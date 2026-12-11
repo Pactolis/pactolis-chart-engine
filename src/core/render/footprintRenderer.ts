@@ -8,6 +8,7 @@ import {
   type FootprintSeries,
 } from "../model/footprint.js";
 import { neighbourBin } from "../priceStep.js";
+import { heikinAshiFor } from "../analysis/heikinAshi.js";
 import { TimeScaleModel } from "../model/timeScale.js";
 import { drawTimeGrid } from "./gridRenderer.js";
 import type { FootprintBar, FootprintCell } from "../types.js";
@@ -19,6 +20,7 @@ import {
   resolveImbalanceRatio,
   resolveTpoPriceView,
   settings,
+  usesHeikinAshiCandles,
   type ChartViewConfig,
   type FootprintCellData,
   type ImbalanceRatio,
@@ -333,7 +335,10 @@ export class FootprintRenderer {
     const lod = chartLodForSpacing(view.colWidth);
     const candleW = view.candleStripWidth();
 
-    if (this.tryRenderNativeScene(view, series, activeLayers, dpr, step, cfg, chartType, lod, candleW, telemetryEnabled)) {
+    // Heikin Ashi candles (CE #534) are drawn on the immediate path; the native scene reads the
+    // real series directly, so it stands aside while the candlestick chart is in that mode.
+    const heikinAshi = usesHeikinAshiCandles(cfg) ? heikinAshiFor(series) : null;
+    if (!heikinAshi && this.tryRenderNativeScene(view, series, activeLayers, dpr, step, cfg, chartType, lod, candleW, telemetryEnabled)) {
       return;
     }
     this.lastRenderedNativeFootprintText = false;
@@ -400,7 +405,7 @@ export class FootprintRenderer {
         if (lod === "pixel-bucket") {
           const buckets = buildPixelCandleBuckets(
             from, to,
-            (index) => series.at(index),
+            heikinAshi ? (index) => heikinAshi.at(index) : (index) => series.at(index),
             (index) => view.xOfIndex(index),
             this.scratchCandleBuckets,
           );
@@ -408,7 +413,7 @@ export class FootprintRenderer {
         } else {
           const candleStyle = candleStyleFor(lod, chartType, cfg.candles);
           for (let i = from; candleStyle !== "none" && i < to; i++) {
-            const bar = series.at(i);
+            const bar: OhlcBarLike | undefined = heikinAshi ? heikinAshi.at(i) : series.at(i);
             if (!bar) continue;
             const xLeft = view.xOfIndex(i);
             const colW = view.colWidth;
@@ -1127,7 +1132,7 @@ export class FootprintRenderer {
   }
 
   /** Draw a mini candlestick (wick + body) within the left strip of a column. */
-  private drawCandle(view: View, bar: FootprintBar, xLeft: number, candleW: number): void {
+  private drawCandle(view: View, bar: OhlcBarLike, xLeft: number, candleW: number): void {
     const color = bar.close >= bar.open ? CANDLE_UP : CANDLE_DOWN;
     const cx = xLeft + candleW / 2;
 
@@ -1317,7 +1322,7 @@ export class FootprintRenderer {
    * Draw a full-width candlestick centered in the whole column (plain
    * candlestick chart type, no footprint). Body fills ~70% of the column.
    */
-  private drawFullCandle(view: View, bar: FootprintBar, xLeft: number, colW: number): void {
+  private drawFullCandle(view: View, bar: OhlcBarLike, xLeft: number, colW: number): void {
     const color = bar.close >= bar.open ? CANDLE_UP : CANDLE_DOWN;
     const cx = xLeft + colW / 2;
 
