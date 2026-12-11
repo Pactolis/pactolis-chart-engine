@@ -29,6 +29,7 @@ type RuntimeProbe = {
     bars: Map<number, { t: number; cells: number[][] }>;
     chunks: Map<number, { status: string }>;
     inFlight: Set<AbortController>;
+    setLiveTickHeldForTest(held: boolean): void;
   };
   pipeline: { series: { length: number; timeOfIndex(index: number): number } };
   heatmapGpuCoordinator: {
@@ -77,6 +78,18 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
     }) });
     acknowledgements++;
   });
+  // DIAGNOSTIC (temporary): the GPU heatmap renderer module loads lazily once the private
+  // opt-in turns on. Hold it until the measured run path turns telemetry on, to see whether
+  // a late renderer makes an unchanged frame prepare.
+  let diagReleaseRenderer: () => void = () => {};
+  const diagRendererGate = new Promise<void>((resolve) => { diagReleaseRenderer = resolve; });
+  const diagRendererRequests: number[] = [];
+  await page.exposeFunction("__diagReleaseRenderer", () => { diagReleaseRenderer(); });
+  await page.route(/\/src\/features\/chart\/heatmap\/gpu\/heatmapGpuRenderer\.ts(?:\?.*)?$/, async (route) => {
+    diagRendererRequests.push(Date.now());
+    await diagRendererGate;
+    await route.continue();
+  });
   await openHarness(page, "?chart=BINANCE_FUTURES:btcusdt&timeframe=15m&priceStep=50&priceStepResolved=0");
   const hook = page.locator(hookSelector);
   await expect(hook).toHaveCount(1);
@@ -118,7 +131,7 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
     let diagOwn = false;
     let diagLabel = "setup";
     const diagForeign: Array<{ label: string; at: number; changes: number | undefined; stack: string }> = [];
-    const diagFrames: Array<{ label: string; at0: number; at1: number; prepares: number }> = [];
+    const diagFrames: Array<{ label: string; at0: number; at1: number; prepares: number; gpuOwned: boolean }> = [];
     const diagNow = () => performance.timeOrigin + performance.now();
     diagSession.invalidate = (changes?: number) => {
       if (!diagOwn) diagForeign.push({ label: diagLabel, at: diagNow(), changes, stack: String(new Error().stack).split("\n").slice(1, 10).join(" | ") });
@@ -137,7 +150,7 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
         diagOwn = false;
         await r.session.captureCompositePng();
         const after = telemetry.snapshotPerformanceTelemetry().metrics["chart.gpu.heatmap.prepare.ms"]?.count ?? 0;
-        diagFrames.push({ label: diagLabel, at0, at1: diagNow(), prepares: after - before });
+        diagFrames.push({ label: diagLabel, at0, at1: diagNow(), prepares: after - before, gpuOwned: r.heatmapGpuFrame !== null });
         diagLabel = `${diagPhase}#${i}:after`;
       }
     };
@@ -153,6 +166,8 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
       await frames(2);
       const whileOff = since(base);
       telemetry.configurePerformanceTelemetry({ enabled: true });
+      // DIAGNOSTIC (temporary): let the held renderer module through now.
+      await (window as unknown as { __diagReleaseRenderer(): Promise<void> }).__diagReleaseRenderer();
       diagPhase = diagPhase.replace(":off", ":cached");
       await frames(3);
       const whileOnCached = since(base);
@@ -168,6 +183,10 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
       };
     };
     const wasEnabled = telemetry.isPerformanceTelemetryEnabled();
+    const liveTicksHeldBefore = telemetry.snapshotPerformanceTelemetry().counters["chart.cpu.heatmap.liveTick.heldForTest"] ?? 0;
+    // The quiet-chart live tick redraws every few seconds; it must not add frames to the
+    // measured ones (CE #570). Held ticks are counted and reported.
+    r.orderbookHeatmap.setLiveTickHeldForTest(true);
     try {
       r.heatmapTexturePrototypeEnabled = true;
       // The run path: the storage of the log axis and of every texture fallback.
@@ -176,13 +195,17 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
       r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
       const texturePath = await run();
       const snapshot = telemetry.snapshotPerformanceTelemetry().metrics;
+      const liveTicksHeld = (telemetry.snapshotPerformanceTelemetry().counters["chart.cpu.heatmap.liveTick.heldForTest"] ?? 0)
+        - liveTicksHeldBefore;
       return {
         ...runPath,
         texturePath,
+        liveTicksHeld,
         diag: { foreign: diagForeign, frames: diagFrames },
         snapshot: Object.fromEntries(metrics.map((metric) => [metric, snapshot[metric]])),
       };
     } finally {
+      r.orderbookHeatmap.setLiveTickHeldForTest(false);
       r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
       r.heatmapTexturePrototypeEnabled = false;
       telemetry.configurePerformanceTelemetry({ enabled: wasEnabled });
@@ -191,7 +214,7 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
   }, { id, metrics: METRICS });
 
   console.log("heatmap-gpu-stage-telemetry " + JSON.stringify(result));
-  console.log("heatmap-gpu-stage-telemetry-diag-requests " + JSON.stringify(diagHeatmapRequests));
+  console.log("heatmap-gpu-stage-telemetry-diag-requests " + JSON.stringify({ heatmap: diagHeatmapRequests, renderer: diagRendererRequests }));
   expect(result.gpuOwned, "the density must really be GPU-owned").toBe(true);
   expect(result.storage, "the first part runs on the run path").toBe("runs");
   for (const metric of METRICS) {
