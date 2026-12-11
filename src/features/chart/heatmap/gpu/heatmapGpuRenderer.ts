@@ -22,10 +22,22 @@ import {
   isPerformanceTelemetryEnabled,
   recordPerformanceDuration,
 } from "../../../../core/performanceTelemetry.js";
-import { HEATMAP_MIN_CEILING_RATIO, heatmapPaletteIndex } from "../../../orderbook/heatmapModel.js";
+import { HEATMAP_MIN_CEILING_RATIO } from "../../../orderbook/heatmapModel.js";
 import { getCanvasOwnerDocument, type CanvasTarget } from "../../../../core/gpu/canvasTarget.js";
-import type { OrderbookHeatmapPalette } from "../../../../core/orderbookHeatmap/settings.js";
+import {
+  HEATMAP_PALETTE_LUT_BYTES,
+  HEATMAP_PALETTE_LUT_SIZE,
+  buildHeatmapPaletteLutTexels,
+  heatmapPaletteLutKey,
+  type HeatmapPaletteSpec,
+} from "../../../../core/orderbookHeatmap/heatmapPalette.js";
 import { HEATMAP_GPU_FRAG_SRC, HEATMAP_GPU_VERT_SRC } from "./heatmapGpuShaders.js";
+import type { GpuNativeHeatmapResidentFrame } from "../../../../core/gpu/gpuBackend.js";
+import {
+  HeatmapGpuTextureScene,
+  type HeatmapTextureSceneResult,
+  type HeatmapTextureSceneStats,
+} from "./heatmapGpuTextureScene.js";
 
 /** One density cell rectangle in CSS pixels with its scalar value. */
 export interface HeatmapGpuRect {
@@ -50,7 +62,8 @@ export interface HeatmapGpuCellFrame {
   threshold: number;
   floor?: number;
   opacity?: number;
-  palette?: OrderbookHeatmapPalette;
+  /** Built-in palette id or a palette definition; read from the LUT texture, never compiled in. */
+  palette?: HeatmapPaletteSpec;
   dataKey: string;
   contentRevision?: number;
   readonly anchorOffsetX?: number;
@@ -124,6 +137,10 @@ export class HeatmapGpuRenderer {
   private instanceBuffer: WebGLBuffer | null = null;
   private densityTexture: WebGLTexture | null = null;
   private validityTexture: WebGLTexture | null = null;
+  /** RGBA32F 1001x1 palette LUT; re-uploaded only when the palette key changes. */
+  private paletteLutTexture: WebGLTexture | null = null;
+  private paletteLutKey = "";
+  private paletteUploads = 0;
   private uResolution: WebGLUniformLocation | null = null;
   private uPanScaleX: WebGLUniformLocation | null = null;
   private uPanOffsetX: WebGLUniformLocation | null = null;
@@ -131,7 +148,7 @@ export class HeatmapGpuRenderer {
   private uFloor: WebGLUniformLocation | null = null;
   private uLogSpan: WebGLUniformLocation | null = null;
   private uOpacity: WebGLUniformLocation | null = null;
-  private uPalette: WebGLUniformLocation | null = null;
+  private uPaletteLut: WebGLUniformLocation | null = null;
   private uDensity: WebGLUniformLocation | null = null;
   private uValidity: WebGLUniformLocation | null = null;
 
@@ -173,6 +190,8 @@ export class HeatmapGpuRenderer {
    */
   private preparedLeaseBytes = 0;
   private disposed = false;
+  /** CE #542 data-texture path for the linear price axis; created on first use. */
+  private textureScene: HeatmapGpuTextureScene | null = null;
   private uploadCalls = 0;
   private texSubImageCalls = 0;
   private bufferSubDataCalls = 0;
@@ -187,17 +206,99 @@ export class HeatmapGpuRenderer {
     texSubImageCalls: number;
     bufferSubDataCalls: number;
     uploadedBytes: number;
+    paletteUploads: number;
   } {
     return {
       uploadCalls: this.uploadCalls,
       texSubImageCalls: this.texSubImageCalls,
       bufferSubDataCalls: this.bufferSubDataCalls,
       uploadedBytes: this.uploadedBytes,
+      paletteUploads: this.paletteUploads,
     };
   }
 
   public getReservedBytes(): number {
     return this.reservedBytes;
+  }
+
+  /**
+   * Whether the data-texture path can draw this column width (CE #542): a
+   * device pixel may cover at most HEATMAP_TEXTURE_MAX_BARS_PER_PIXEL bars.
+   */
+  public supportsTextureScene(colWidth: number, pixelRatio: number): boolean {
+    return !this.disposed && this.getTextureScene().supportsView(colWidth, pixelRatio);
+  }
+
+  public getTextureSceneStats(): HeatmapTextureSceneStats | null {
+    return this.textureScene?.getStats() ?? null;
+  }
+
+  /** Test hook: the chunk texture budget of the data-texture path. */
+  public setTextureBudgetBytesForTest(bytes: number): void {
+    this.getTextureScene().setBudgetBytesForTest(bytes);
+  }
+
+  /**
+   * Draws the heatmap from per-chunk data textures (CE #542, linear price
+   * axis only). "skipped" leaves the renderer intact (the CPU path draws the
+   * frame); "failed" disposes it. Budget denials throw like renderFrame.
+   */
+  renderTextureScene(
+    gl: WebGL2RenderingContext,
+    frame: GpuNativeHeatmapResidentFrame,
+    plot: HeatmapGpuPlot,
+  ): HeatmapTextureSceneResult {
+    if (this.disposed) return "failed";
+    if (this.gl !== null && this.gl !== gl) {
+      this.dispose();
+      return "failed";
+    }
+    this.gl = gl;
+    const canvas = gl.canvas as CanvasTarget | undefined;
+    const ownerWindow = getCanvasOwnerDocument(canvas)?.defaultView;
+    const pixelRatio = plot.pixelRatio ?? (ownerWindow?.devicePixelRatio || 1);
+    // The same stage metric as renderFrame, so `chart.gpu.heatmap.render.ms`
+    // covers the WebGL2 heatmap whichever storage draws it.
+    const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
+    let result: HeatmapTextureSceneResult = "failed";
+    try {
+      result = this.getTextureScene().render(gl, frame, {
+        left: plot.left,
+        top: plot.top,
+        width: plot.width,
+        height: plot.height,
+        pixelRatio,
+      });
+    } finally {
+      if (startedAt !== null) recordPerformanceDuration("chart.gpu.heatmap.render.ms", performance.now() - startedAt);
+    }
+    if (result === "failed") this.dispose();
+    return result;
+  }
+
+  private getTextureScene(): HeatmapGpuTextureScene {
+    if (!this.textureScene) {
+      this.textureScene = new HeatmapGpuTextureScene({
+        reserve: (bytes) => this.reserve(bytes),
+        release: (bytes) => this.releaseBytes(bytes),
+        ensurePaletteLut: (gl, frame) => {
+          this.ensurePaletteLut(gl, frame.palette, frame.opacity);
+          if (!this.paletteLutTexture) throw new Error("Heatmap palette LUT missing");
+          return this.paletteLutTexture;
+        },
+        maxTextureSize: (gl) => {
+          if (this.maxTextureSize === 0) {
+            const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+            if (typeof limit !== "number" || !Number.isFinite(limit) || limit < 1) {
+              throw new Error("Heatmap GPU prototype: MAX_TEXTURE_SIZE unavailable");
+            }
+            this.maxTextureSize = limit;
+          }
+          return this.maxTextureSize;
+        },
+      });
+    }
+    return this.textureScene;
   }
 
   public clearUploadedFrameRefs(): void {
@@ -232,6 +333,8 @@ export class HeatmapGpuRenderer {
 
   /** Validates, uploads and draws one frame; `renderFrame` times it. */
   private submitFrame(gl: WebGL2RenderingContext, frame: HeatmapGpuCellFrame, plot: HeatmapGpuPlot): boolean {
+    // The run path took over (log axis): free the data-texture chunks.
+    this.textureScene?.dropChunks();
     const cells = frame.main.length + frame.extension.length;
     if (cells === 0) return true; // successful empty frame (e.g. acknowledged empty books)
     if (!Number.isFinite(cells) || cells > MAX_GRID_TEXELS) return false;
@@ -320,6 +423,7 @@ export class HeatmapGpuRenderer {
         this.uploadData(gl, frame);
         this.uploadInstances(gl, frame);
       }
+      this.ensurePaletteLut(gl, frame.palette, frame.opacity ?? 1);
       this.draw(gl, frame, plot);
       if (!canFastReuseUploaded) {
         if (
@@ -396,6 +500,8 @@ export class HeatmapGpuRenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.textureScene?.dispose();
+    this.textureScene = null;
     const gl = this.gl;
     if (gl) {
       if (this.vao) gl.deleteVertexArray(this.vao);
@@ -403,6 +509,7 @@ export class HeatmapGpuRenderer {
       if (this.instanceBuffer) gl.deleteBuffer(this.instanceBuffer);
       if (this.densityTexture) gl.deleteTexture(this.densityTexture);
       if (this.validityTexture) gl.deleteTexture(this.validityTexture);
+      if (this.paletteLutTexture) gl.deleteTexture(this.paletteLutTexture);
       if (this.program) gl.deleteProgram(this.program);
     }
     this.vao = null;
@@ -410,6 +517,8 @@ export class HeatmapGpuRenderer {
     this.instanceBuffer = null;
     this.densityTexture = null;
     this.validityTexture = null;
+    this.paletteLutTexture = null;
+    this.paletteLutKey = "";
     this.program = null;
     this.uPanScaleX = null;
     this.uPanOffsetX = null;
@@ -516,10 +625,10 @@ export class HeatmapGpuRenderer {
       const uFloor = gl.getUniformLocation(program, "u_floor");
       const uLogSpan = gl.getUniformLocation(program, "u_logSpan");
       const uOpacity = gl.getUniformLocation(program, "u_opacity");
-      const uPalette = gl.getUniformLocation(program, "u_palette");
+      const uPaletteLut = gl.getUniformLocation(program, "u_paletteLut");
       const uDensity = gl.getUniformLocation(program, "u_density");
       const uValidity = gl.getUniformLocation(program, "u_validity");
-      if (!uResolution || !uFloor || !uLogSpan || !uOpacity || !uDensity || !uValidity) {
+      if (!uResolution || !uFloor || !uLogSpan || !uOpacity || !uDensity || !uValidity || !uPaletteLut) {
         gl.deleteProgram(program);
         this.releaseReservation();
         throw new Error("Failed to locate heatmap prototype uniforms");
@@ -586,7 +695,7 @@ export class HeatmapGpuRenderer {
       this.uFloor = uFloor;
       this.uLogSpan = uLogSpan;
       this.uOpacity = uOpacity;
-      this.uPalette = uPalette;
+      this.uPaletteLut = uPaletteLut;
       this.uDensity = uDensity;
       this.uValidity = uValidity;
       this.vao = vao;
@@ -956,6 +1065,45 @@ export class HeatmapGpuRenderer {
     this.uploadedRunCount = total;
   }
 
+  /**
+   * Keeps the palette LUT texture in step with the frame's palette and
+   * opacity. A change is one texImage2D of 1001 RGBA32F texels (16 KB) and
+   * never touches the program: no shader is compiled or linked for it (CE #540).
+   */
+  private ensurePaletteLut(gl: WebGL2RenderingContext, palette: HeatmapPaletteSpec | undefined, opacity: number): void {
+    const key = heatmapPaletteLutKey(palette ?? "pactolis", opacity);
+    if (this.paletteLutTexture && this.paletteLutKey === key) return;
+    if (!this.paletteLutTexture) {
+      // Reserve before creating: a budget denial leaves no texture behind.
+      this.reserve(HEATMAP_PALETTE_LUT_BYTES);
+      const texture = gl.createTexture();
+      if (!texture) {
+        this.releaseBytes(HEATMAP_PALETTE_LUT_BYTES);
+        throw new Error("Failed to create heatmap palette LUT texture");
+      }
+      this.paletteLutTexture = texture;
+      this.paletteLutKey = "";
+    }
+    const texels = buildHeatmapPaletteLutTexels(palette ?? "pactolis", opacity);
+    gl.bindTexture(gl.TEXTURE_2D, this.paletteLutTexture);
+    try {
+      // RGBA32F is not filterable without an extension: NEAREST keeps the
+      // texture complete, and the shader only ever uses texelFetch.
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, HEATMAP_PALETTE_LUT_SIZE, 1, 0, gl.RGBA, gl.FLOAT, texels);
+    } finally {
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    }
+    this.paletteLutKey = key;
+    this.paletteUploads += 1;
+    this.uploadedBytes += texels.byteLength;
+    incrementPerformanceCounter("chart.gpu.heatmap.palette.upload");
+    incrementPerformanceCounter("chart.gpu.heatmap.palette.upload.bytes", texels.byteLength);
+  }
+
   private draw(gl: WebGL2RenderingContext, frame: HeatmapGpuCellFrame, plot: HeatmapGpuPlot): void {
     const canvas = gl.canvas as CanvasTarget | undefined;
     const ownerWindow = getCanvasOwnerDocument(canvas)?.defaultView;
@@ -1007,13 +1155,15 @@ export class HeatmapGpuRenderer {
       gl.uniform1f(this.uFloor, floor);
       gl.uniform1f(this.uLogSpan, logSpan);
       gl.uniform1f(this.uOpacity, opacity);
-      if (this.uPalette !== null) gl.uniform1i(this.uPalette, heatmapPaletteIndex(frame.palette));
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.densityTexture);
       gl.uniform1i(this.uDensity, 0);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.validityTexture);
       gl.uniform1i(this.uValidity, 1);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.paletteLutTexture);
+      gl.uniform1i(this.uPaletteLut, 2);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
 
       // Known stale raster state from earlier GPU layers would silently drop
@@ -1041,6 +1191,8 @@ export class HeatmapGpuRenderer {
       gl.disable(gl.STENCIL_TEST);
       gl.disable(gl.RASTERIZER_DISCARD);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE0);

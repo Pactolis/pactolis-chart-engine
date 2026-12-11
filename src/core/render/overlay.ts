@@ -12,7 +12,8 @@ import {
 import type { View } from "../engine/view.js";
 import type { FootprintBar } from "../types.js";
 import type { FootprintSeries } from "../model/footprint.js";
-import { settings, type ChartViewConfig } from "../settings.js";
+import { anyTpoMarkerEnabled, settings, usesHeikinAshiCandles, type ChartViewConfig } from "../settings.js";
+import { loadTpoMarkerPainter, loadedTpoMarkerPainter } from "./overlay/tpoMarkerPaintLoader.js";
 import type { IndicatorPaneRender, IndicatorPaneScaleMode } from "../indicatorTypes.js";
 import {
   type IndicatorScaleControlId,
@@ -72,9 +73,26 @@ import {
   type LineLabelEntry,
   type VolumeProfileCacheState,
 } from "./overlay/annotationRenderer.js";
+import {
+  FootprintTextStripCache,
+  footprintTextStripCanvasAvailable,
+  type FootprintTextStripCacheOptions,
+  type FootprintTextStripCacheStats,
+} from "./overlay/footprintTextStripCache.js";
 
 export type { Crosshair } from "./overlay/interactionOverlayRenderer.js";
 export type { TpoProfileHit, TpoRenderMeta, TpoSessionRenderMeta } from "./overlay/tpoPaintHelpers.js";
+
+/**
+ * Order book profile strip, supplied by the runtime (features own the implementation, so
+ * core/render never imports features at runtime). Skipped entirely while inactive.
+ */
+export interface AnnotationBookProfileLayer {
+  isActive(): boolean;
+  /** Changes whenever the painted result can change (snapshot, settings, bucket step). */
+  cacheKey(): string;
+  draw(ctx: CanvasRenderingContext2D, view: View, series: FootprintSeries): void;
+}
 
 export class Overlay {
   /** When true, cell/HUD volumes are shown as USDT notional (qty * price). */
@@ -106,11 +124,15 @@ export class Overlay {
   private interactionQualityController: InteractionQualityController | null = null;
   /** Per-chart görünüm config'i (runtime set eder); null ise global settings. */
   private chartConfig: ChartViewConfig | null = null;
+  private asyncPaintReady: (() => void) | null = null;
+  private disposed = false;
   private readonly axisCache = new AxisLayerCache();
   private readonly annotationPassCache = new AnnotationPassCache<{
     price: PriceMarker[]; time: TimeMarker[]; labels: LineLabelEntry[]; tpoHits: TpoProfileHitZone[];
   }>();
   private readonly cellTextCache = new WeakMap<FootprintBar, BarCellTextCacheEntry>();
+  /** #546: per-bar footprint text strips; null keeps the direct fillText path (default). */
+  private footprintTextStripCache: FootprintTextStripCache | null = null;
   private readonly hudDeps: HudRendererDeps;
   private readonly tpoHost: TpoRenderHost;
   private readonly interactionHost: InteractionOverlayHost;
@@ -198,6 +220,7 @@ export class Overlay {
 
   private ctx: CanvasRenderingContext2D;
   private interactionCtx?: CanvasRenderingContext2D;
+  private bookProfileLayer: AnnotationBookProfileLayer | null = null;
 
   constructor(
     ctx: Canvas2dContext,
@@ -261,6 +284,7 @@ export class Overlay {
       get getSyncCrosshairTime() { return self.getSyncCrosshairTime; },
       get onHudText() { return self.onHudText; },
       get isOpenBarLiveOnly() { return self.isOpenBarLiveOnly; },
+      get heikinAshi() { return usesHeikinAshiCandles(self.chartConfig); },
     };
     this.tpoHost = {
       get ctx() { return self.ctx; },
@@ -282,6 +306,7 @@ export class Overlay {
       get getSyncCrosshairTime() { return self.getSyncCrosshairTime; },
       get onHudText() { return self.onHudText; },
       get isOpenBarLiveOnly() { return self.isOpenBarLiveOnly; },
+      get heikinAshi() { return usesHeikinAshiCandles(self.chartConfig); },
       get isMainChartSuppressed() { return self.isMainChartSuppressed; },
       get getIndicatorPanes() { return self.getIndicatorPanes; },
       get drawInteractionForeground() { return self.drawInteractionForeground; },
@@ -302,6 +327,7 @@ export class Overlay {
       get profileCache() { return self.profileCache; },
       set profileCache(value) { self.profileCache = value; },
       get cellTextCache() { return self.cellTextCache; },
+      get footprintTextStripCache() { return self.footprintTextStripCache; },
       get lineLabels() { return self.lineLabels; },
       get getProfileSettings() { return self.getProfileSettings; },
       get getPreviousWeekStrategySettings() { return self.getPreviousWeekStrategySettings; },
@@ -326,9 +352,40 @@ export class Overlay {
     return this.getDisplayOptions?.() ?? this.defaultDisplayOptions;
   }
 
+  setBookProfileLayer(layer: AnnotationBookProfileLayer | null): void {
+    this.bookProfileLayer = layer;
+  }
+
   /** Enable or disable opt-in dirty-region partial tail redraw on DataTail frames (default: false). */
   setPartialTailRedrawEnabled(enabled: boolean): void {
     this.partialTailRedrawEnabled = Boolean(enabled);
+  }
+
+  /**
+   * #546: enables the per-bar footprint text strip cache. Off by default; the
+   * runtimes turn it on for the WebGL2 backend only. Returns whether it is on
+   * (false when no strip canvas can be created and no factory is given).
+   */
+  setFootprintTextStripCacheEnabled(enabled: boolean, options?: FootprintTextStripCacheOptions): boolean {
+    if (!enabled || (options?.createCanvas === undefined && !footprintTextStripCanvasAvailable())) {
+      this.footprintTextStripCache?.clear();
+      this.footprintTextStripCache = null;
+      return false;
+    }
+    if (this.footprintTextStripCache === null || options !== undefined) {
+      this.footprintTextStripCache?.clear();
+      this.footprintTextStripCache = new FootprintTextStripCache(options);
+    }
+    return true;
+  }
+
+  isFootprintTextStripCacheEnabled(): boolean {
+    return this.footprintTextStripCache !== null;
+  }
+
+  /** Strip cache counters and byte use, or null when the cache is off. */
+  getFootprintTextStripCacheStats(): FootprintTextStripCacheStats | null {
+    return this.footprintTextStripCache?.stats() ?? null;
   }
 
   /** Whether opt-in dirty-region partial tail redraw is enabled. */
@@ -355,6 +412,7 @@ export class Overlay {
   /** Invalidate all warm retained annotation/profile/TPO/axis caches after context restoration. */
   invalidateWarmCaches(): void {
     this.axisCache.invalidate();
+    this.footprintTextStripCache?.clear();
     this.annotationPassCache.clear();
     this.profileCache = null;
     this.tpoCache = null;
@@ -375,7 +433,10 @@ export class Overlay {
 
   /** Release offscreen axis canvases and transient overlay buffers. */
   dispose(): void {
+    this.disposed = true;
+    this.asyncPaintReady = null;
     this.axisCache.dispose();
+    this.footprintTextStripCache?.clear();
     this.annotationPassCache.clear();
     this.profileCache = null;
     this.tpoCache = null;
@@ -410,6 +471,7 @@ export class Overlay {
       "strategy-levels",
       "naked-poc",
       "reference-levels",
+      "book-profile",
       "drawings",
       "indicators",
       "last-price",
@@ -421,6 +483,7 @@ export class Overlay {
     const lastBarStart = series.at(series.length - 1)?.startTime ?? -1;
     const passKey = `${ctx.canvas.width}|${ctx.canvas.height}|${transform?.a ?? 1}|${transform?.d ?? 1}|${view.area.left},${view.area.top},${view.area.width},${view.area.height}|${view.offsetX}|${view.colWidth}|${view.priceTop}|${view.pricePerPx}|${range[0]}:${range[1]}|${series.length}|${lastBarStart}|${series.config.priceStep}|${series.nonTailRevision}|${orderedLayers.join(",")}|${asOfTime ?? ""}|${skipFootprintText ? 1 : 0}`;
     this.annotationPassCache.begin(changes, passKey);
+    this.footprintTextStripCache?.beginFrame();
     const telemetryEnabled = isPerformanceTelemetryEnabled();
     const setupStartedAt = telemetryEnabled ? performance.now() : null;
     const empty = series.length === 0;
@@ -467,6 +530,7 @@ export class Overlay {
     let canRetainTpo = changes === ChartChange.DataTail;
 
     for (const layerId of orderedLayers) {
+      if (layerId === "book-profile" && (empty || mainSuppressed || !this.bookProfileLayer?.isActive())) continue;
       const isIndicatorLayer = layerId === "indicators" || layerId.startsWith("indicator:");
       if (isIndicatorLayer && (indicatorBatchDrawn || empty)) continue;
       if (layerId !== "orderbook-heatmap" && layerId !== "volume-profile" &&
@@ -540,6 +604,9 @@ export class Overlay {
             case "reference-levels":
               drawReferenceLevels(this.annotationHost, view, series);
               break;
+            case "book-profile":
+              this.bookProfileLayer?.draw(this.annotationHost.ctx, view, series);
+              break;
             case "drawings":
               this.drawForeground?.(ctx, view, series);
               break;
@@ -583,6 +650,8 @@ export class Overlay {
 
   private layerCacheKey(layerId: string, crosshair: Crosshair): string {
     switch (layerId) {
+      case "book-profile":
+        return this.bookProfileLayer?.cacheKey() ?? "";
       case "axis": {
         let key = crosshair.touch ? "1|" : "0|";
         for (let i = 0; i < this.lineLabels.length; i++) {
@@ -682,6 +751,7 @@ export class Overlay {
         }
         continue;
       }
+      if (layerId === "book-profile" && !this.bookProfileLayer?.isActive()) continue;
       const livePass = layerId === "drawings" && (this.hasLiveSeriesDrawings?.() ?? false);
       const pass = annotationPass(layerId, livePass);
       if ((pass.interests & ChartChange.DataTail) === 0) {
@@ -766,6 +836,20 @@ export class Overlay {
   /** ChartRuntime her state değişiminde effective config'i buraya iter. */
   setChartConfig(config: ChartViewConfig): void {
     this.chartConfig = config;
+    if (config.chartType === "tpo" && anyTpoMarkerEnabled(config.tpoMarkers) && !loadedTpoMarkerPainter()) {
+      void loadTpoMarkerPainter().then(
+        () => { if (!this.disposed) this.asyncPaintReady?.(); },
+        () => { /* Markers stay off; the profile itself is unaffected. */ },
+      );
+    }
+  }
+
+  /**
+   * Called when content that loads on demand (the TPO marker painter, CE #535) becomes ready, so
+   * the owner can repaint. Main-thread and worker runtimes both set it.
+   */
+  setAsyncPaintReadyListener(listener: (() => void) | null): void {
+    this.asyncPaintReady = listener;
   }
 
   queueLineObject(price: number, text: string, color: string, priority = lineLabelPriority(text)): void {

@@ -26,9 +26,13 @@ function makeSharedTrackingDevice(format = "rgba8unorm") {
   const asyncRenderPipelines = [];
   const syncComputePipelines = [];
   const asyncComputePipelines = [];
+  // Shared (per-device) textures; the per-pipeline heatmap palette LUT
+  // (CE #540) is tracked apart because it is owned by each panel.
   const textures = [];
+  const lutTextures = [];
   const samplers = [];
   const writeTextures = [];
+  const lutWriteTextures = [];
   const buffers = [];
 
   let resolveLost;
@@ -76,7 +80,7 @@ function makeSharedTrackingDevice(format = "rgba8unorm") {
           this.destroyed = true;
         },
       };
-      textures.push(tex);
+      (desc.label === "NativeHeatmapPaletteLut" ? lutTextures : textures).push(tex);
       return tex;
     },
     createSampler(desc) {
@@ -139,7 +143,7 @@ function makeSharedTrackingDevice(format = "rgba8unorm") {
     queue: {
       writeBuffer() {},
       writeTexture(dst, data, layout, size) {
-        writeTextures.push({
+        (dst.texture.label === "NativeHeatmapPaletteLut" ? lutWriteTextures : writeTextures).push({
           label: dst.texture.label,
           byteLength: data.byteLength,
           bytesPerRow: layout.bytesPerRow,
@@ -192,8 +196,10 @@ function makeSharedTrackingDevice(format = "rgba8unorm") {
     syncComputePipelines,
     asyncComputePipelines,
     textures,
+    lutTextures,
     samplers,
     writeTextures,
+    lutWriteTextures,
     buffers,
   };
 }
@@ -232,6 +238,14 @@ test("#508: 16 panels on same (GPUDevice, canvasFormat) compile each pipeline on
     assert.equal(tracker.samplers.length, 1);
     assert.equal(getWebGpuSharedResourceReservedBytesForTest(), 1024 * 64);
     assert.equal(getWebGpuSharedResourceRefCountForTest(tracker.device, "glyph-atlas"), 16);
+    // CE #540: each panel's heatmap pipeline owns one 1001x1 rgba32float palette
+    // LUT (16 KB); prewarm creates it but uploads nothing until a frame draws.
+    assert.equal(tracker.lutTextures.length, 16);
+    for (const lut of tracker.lutTextures) {
+      assert.equal(lut.format, "rgba32float");
+      assert.deepEqual(lut.size, { width: 1001, height: 1, depthOrArrayLayers: 1 });
+    }
+    assert.equal(tracker.lutWriteTextures.length, 0);
 
     // Closing 15 panels must NOT destroy the shared atlas texture or release its VRAM accounting
     for (let i = 0; i < 15; i++) {
@@ -245,6 +259,7 @@ test("#508: 16 panels on same (GPUDevice, canvasFormat) compile each pipeline on
     surfaces[15].dispose();
     surfaces.length = 0;
     assert.equal(tracker.textures[0].destroyed, true);
+    assert.ok(tracker.lutTextures.every((lut) => lut.destroyed), "every panel LUT is destroyed on dispose");
     assert.equal(getWebGpuSharedResourceReservedBytesForTest(), 0);
     assert.equal(getWebGpuSharedResourceRefCountForTest(tracker.device, "glyph-atlas"), 0);
     assert.equal(getWebGpuHeatmapModuleReservedBytesForTest(), 0);

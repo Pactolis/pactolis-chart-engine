@@ -1,12 +1,16 @@
+import { sessionWindowsKey } from "../../analysis/sessionWindows.js";
 import type { View } from "../../engine/view.js";
 import type { FootprintSeries } from "../../model/footprint.js";
 import { neighbourBin, quantizeToStep } from "../../priceStep.js";
 import {
   LEGACY_TPO_PRICE_VIEW,
+  anyTpoMarkerEnabled,
+  resolveTpoMarkerSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
   type ChartViewConfig,
+  type TpoMarkerSettings,
   type TpoPriceView,
 } from "../../settings.js";
 import type { VolumeProfileSettings } from "../../analysis/volumeProfile.js";
@@ -23,6 +27,8 @@ import {
 } from "../../analysis/tpoOrderFlowProfile.js";
 import { profileHistogramParts } from "../orderFlowProfile.js";
 import { getTpoCacheBracket, getTpoCacheBracketCount, updateTpoProfileCache } from "./tpoProfileCache.js";
+import { loadedTpoMarkerPainter } from "./tpoMarkerPaintLoader.js";
+import type { TpoMarkerPainter } from "./tpoMarkerPaint.js";
 import { tOr, trText } from "../../chartLocaleFallbacks.js";
 import { tpoPalette, uiColor } from "../../ui/seriesPalette.js";
 import { isPerformanceTelemetryEnabled, recordPerformanceDuration } from "../../performanceTelemetry.js";
@@ -149,7 +155,10 @@ export function drawTpo(
   const cfg = host.getProfileSettings?.();
   const vaPercent = cfg?.valueAreaPercent ?? 0.7;
   const step = series.config.priceStep;
-  host.tpoCache = updateTpoProfileCache(host.tpoCache, series, [from, to], chartCfg, vaPercent, host.tpoMergeLeftSessionStarts);
+  const sessionWindows = chartCfg.tpoProfilePeriod === "session" ? host.chartConfig?.sessionWindows ?? [] : undefined;
+  host.tpoCache = updateTpoProfileCache(
+    host.tpoCache, series, [from, to], chartCfg, vaPercent, host.tpoMergeLeftSessionStarts, sessionWindows,
+  );
 
   const priceView = resolveTpoPriceView(chartCfg.tpoPriceView, LEGACY_TPO_PRICE_VIEW);
   const ofpSettings = resolveTpoOrderFlowProfileSettings(chartCfg.tpoOrderFlowProfile);
@@ -166,6 +175,7 @@ export function drawTpo(
         chartCfg.tpoProfilePeriod,
         ofpSettings,
         vaPercent,
+        sessionWindows,
       )
     : null;
 
@@ -185,12 +195,23 @@ export function drawTpo(
     }
   }
 
+  // Markers (CE #535) paint only once their on-demand module has loaded; the overlay asks for a
+  // repaint when it arrives.
+  const panelMarkers = host.chartConfig?.tpoMarkers;
+  const markerSettings = anyTpoMarkerEnabled(panelMarkers) ? resolveTpoMarkerSettings(panelMarkers) : null;
+  const markerPainter = markerSettings ? loadedTpoMarkerPainter() : null;
+  const markerKey = !markerSettings ? "0"
+    : !markerPainter ? "pending"
+    : `${markerSettings.singlePrints ? 1 : 0}${markerSettings.poorHighLow ? 1 : 0}${markerSettings.initialBalance ? 1 : 0}${markerSettings.ibExtension15x ? 1 : 0}${markerSettings.ibExtension2x ? 1 : 0}:${markerSettings.poorThreshold}:${markerSettings.ibPeriods}`;
+
   const paintOptions: PaintTpoOptions = {
     priceView,
     orderFlowEnabled: ofpSettings.enabled,
     ofpCache: host.tpoOrderFlowCache ?? null,
     effectiveBracketLabel,
     bars: series.listReadonly(),
+    markers: markerPainter ? markerSettings : null,
+    markerPainter,
   };
 
   try {
@@ -215,7 +236,7 @@ export function drawTpo(
       const ofpKey = ofpSettings.enabled
         ? `1:${ofpSettings.metric}:${ofpSettings.side}:${ofpSettings.allowOhlcvEstimate ? 1 : 0}`
         : "0";
-      const key = `${closedEnd}|${vaPercent}|${series.config.intervalMs}|${chartCfg.tpoProfilePeriod}|${chartCfg.tpoBracketSize}|${mergeKey}|${settings.profilePoc ? 1 : 0}${settings.profileVah ? 1 : 0}${settings.profileVal ? 1 : 0}|${partialLabel}|${priceView}|${ofpKey}|${effectiveBracketLabel ?? ""}`;
+      const key = `${closedEnd}|${vaPercent}|${series.config.intervalMs}|${chartCfg.tpoProfilePeriod}|${chartCfg.tpoBracketSize}|${mergeKey}|${settings.profilePoc ? 1 : 0}${settings.profileVah ? 1 : 0}${settings.profileVal ? 1 : 0}|${partialLabel}|${priceView}|${ofpKey}|${effectiveBracketLabel ?? ""}|${markerKey}|${sessionWindows ? sessionWindowsKey(sessionWindows) : ""}`;
       let closedRan = false;
       const closedMeta: TpoSessionRenderMeta[] = [];
       retainHistory(key, () => {
@@ -329,6 +350,8 @@ interface PaintTpoOptions {
   ofpCache: TpoOrderFlowCacheState | null;
   effectiveBracketLabel: string | null;
   bars: readonly import("../../types.js").FootprintBar[];
+  markers: Required<TpoMarkerSettings> | null;
+  markerPainter: TpoMarkerPainter | null;
 }
 
 function paintTpoGroups(
@@ -620,6 +643,10 @@ function paintTpoGroups(
         }
         ctx.globalAlpha = 1;
       }
+    }
+
+    if (options.markers && options.markerPainter) {
+      options.markerPainter(ctx, view, result, step, options.markers, tpoLeft, tpoLeft + tpoMaxW, plotTop, plotBottom);
     }
 
     if (options.priceView !== "chart-candles") {

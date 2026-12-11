@@ -387,6 +387,8 @@ test("ChartHeatmapGpuCoordinator: caches prepared GPU frames across unchanged re
 
   try {
     coordinator.setHeatmapTexturePrototypeEnabled(true);
+    // CE #542: linear WebGL2 draws from per-chunk data textures; this test covers the run path that log axes and fallbacks still use.
+    coordinator.setWebGl2TextureSceneDisabledForTest(true);
     await coordinator.whenHeatmapGpuRendererReady();
     const gpuRenderer = coordinator.heatmapGpuRenderer;
     let throwBudget = false;

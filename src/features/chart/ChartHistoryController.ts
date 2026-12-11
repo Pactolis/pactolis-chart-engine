@@ -40,6 +40,14 @@ const LIVE_OHLC_REFRESH_MS = 20_000;
 const RECENT_FOOTPRINT_RETRY_LOOKBACK_MS = 36 * 60 * 60 * 1000;
 const RECENT_FOOTPRINT_RETRY_MAX_WINDOW_MS = 31 * DAY_MS;
 
+/**
+ * Inclusive end of a recent-coverage repair window: the last millisecond of the last closed
+ * bar at `now`. The open bar belongs to the live stream and the live repair path.
+ */
+export function recentCoverageRepairTo(now: number, intervalMs: number): number {
+  return bucketStart(now, intervalMs) - 1;
+}
+
 /** One pending attempt to seed the open bucket the history snapshot excludes. */
 interface LiveBarSeedJob {
   readonly token: number;
@@ -85,6 +93,11 @@ export interface ChartHistoryControllerHost {
   /** Report whether the settled load supplied any footprint, for the status badge. */
   setFootprintAvailable(available: boolean): void;
   notifyHistorySettled(market: string, timeframe: string): void;
+  /**
+   * Indicator warm-up wanted now (CE #541): the largest warm-up of the loaded, visible indicators
+   * and the bar budget. Null or absent when warm-up is off.
+   */
+  getIndicatorWarmup?(): { bars: number; maxBars?: number } | null;
 }
 
 /** Backoff for re-requesting a range whose candle source failed. */
@@ -211,6 +224,17 @@ export class ChartHistoryController {
     void load.then(settle, settle);
   }
 
+  /**
+   * Loads OHLC-only warm-up bars when the visible indicators want more history than is on the
+   * chart (CE #541). It waits for running history loads, which carry their own warm-up.
+   */
+  ensureIndicatorWarmup(): Promise<boolean> {
+    if (this.host.isDisposed() || this.loadInFlight > 0) return Promise.resolve(false);
+    const warmup = this.host.getIndicatorWarmup?.() ?? null;
+    if (!warmup || !(warmup.bars > 0)) return Promise.resolve(false);
+    return this.host.pipeline.loadIndicatorWarmup(warmup.bars, warmup.maxBars);
+  }
+
   async loadHistory(
     intervalMs?: number,
     options: {
@@ -249,6 +273,7 @@ export class ChartHistoryController {
       );
 
       this.host.svc.notifyActiveMarket(this.host.getState().market, this.host.pipeline.series.config.priceStep);
+      const warmup = this.host.getIndicatorWarmup?.() ?? null;
       const historyPromise = this.host.pipeline.loadHistory({
         from,
         to,
@@ -258,6 +283,8 @@ export class ChartHistoryController {
         maxVisibleBarEnd: options.maxVisibleBarEnd,
         onHistoryBars: options.onHistoryBars,
         initialCandles: options.initialCandles,
+        indicatorWarmupBars: warmup && warmup.bars > 0 ? warmup.bars : undefined,
+        indicatorWarmupMaxBars: warmup?.maxBars,
       });
       this.scheduleLiveBarOHLCSeed(requestedMarket, requestedTimeframe, resolvedIntervalMs);
       logLoadTrace(this.host.pipeline.activeHistoryTraceId, "live_ohlc_seed.started", { market: requestedMarket, intervalMs: resolvedIntervalMs });
@@ -330,6 +357,8 @@ export class ChartHistoryController {
       if (settledForNpoc && this.loadInFlight === 0 && this.selectionRefreshInFlight === 0) {
         this.host.notifyHistorySettled(requestedMarket, requestedTimeframe);
       }
+      // A single-phase load, or indicators whose definitions loaded meanwhile, may still want more.
+      if (settledForNpoc && this.loadInFlight === 0 && !this.host.isDisposed()) this.ensureIndicatorWarmup();
     }
   }
 
@@ -587,8 +616,12 @@ export class ChartHistoryController {
     const cutoff = Date.now();
     const from = Math.max(0, bucketStart(Math.max(0, cutoff - RECENT_FOOTPRINT_RETRY_LOOKBACK_MS), intervalMs));
     if (cutoff - from > RECENT_FOOTPRINT_RETRY_MAX_WINDOW_MS) return "stop";
+    // The repair only rewrites closed bars, so it asks for proof through the last closed bar's
+    // end (inclusive). Coverage of "now" can only reach the last processed trade, so a window
+    // ending inside the open bar would read `pending` forever and the ladder would never finish.
+    const to = recentCoverageRepairTo(cutoff, intervalMs);
 
-    const outcome = await this.host.pipeline.repairRecentFootprintCoverage(from, cutoff);
+    const outcome = await this.host.pipeline.repairRecentFootprintCoverage(from, to);
     if (token !== this.recentCoverageRetryToken || this.host.isDisposed()) return "stop";
     const current = this.host.getState();
     if (current.market !== market || current.timeframe !== timeframe || this.host.pipeline.intervalMs !== intervalMs) return "stop";

@@ -5,6 +5,12 @@ import { uiColor, macdHistogramColorDefault } from "../../../core/ui/seriesPalet
 import { incrementPerformanceCounter, measurePerformance } from "../../../core/performanceTelemetry.js";
 import { indicatorPriceSeriesMutation } from "../seriesMutationSummary.js";
 import { createIndicatorSeriesStateStore } from "./stateRegistry.js";
+import { attachWarmupMeta, maskUnwarmedPoints, warmupDrawFloor } from "../warmup.js";
+
+/** MACD needs three slow-EMA periods to settle, then the signal EMA on top of them. */
+function macdWarmupBars(fast: number, slow: number, signal: number): number {
+  return Math.max(fast, slow) * 3 + signal;
+}
 
 export interface MacdSettings extends IndicatorSettings { fast: number; slow: number; signal: number; macdColor: string; signalColor: string; histogramColor: string; lineWidth: number; showLastValueLabel: boolean; showReadout: boolean; showAxisTicks: boolean; showPlotLabel: boolean; }
 
@@ -20,6 +26,8 @@ interface MacdIncrementalState {
   macdColor: string;
   signalColor: string;
   histogramColor: string;
+  /** First index drawn (warm-up floor, CE #541). */
+  floor: number;
   fastValues: Array<number | null>;
   slowValues: Array<number | null>;
   macdValues: Array<number | null>;
@@ -54,12 +62,26 @@ function rebuildMacdGeometry(
   cached.start = start;
   cached.end = end;
   cached.plotSeries = [
-    { key: "hist", label: "Hist", color: cached.histogramColor, style: "histogram", points: makeSeriesPoints(cached.histogramValues, bars, start, end) },
-    { key: "macd", label: "MACD", color: cached.macdColor, points: makeSeriesPoints(cached.macdValues, bars, start, end) },
-    { key: "signal", label: "Signal", color: cached.signalColor, points: makeSeriesPoints(cached.signalValues, bars, start, end) },
+    { key: "hist", label: "Hist", color: cached.histogramColor, style: "histogram", points: maskUnwarmedPoints(makeSeriesPoints(cached.histogramValues, bars, start, end), cached.floor) },
+    { key: "macd", label: "MACD", color: cached.macdColor, points: maskUnwarmedPoints(makeSeriesPoints(cached.macdValues, bars, start, end), cached.floor) },
+    { key: "signal", label: "Signal", color: cached.signalColor, points: maskUnwarmedPoints(makeSeriesPoints(cached.signalValues, bars, start, end), cached.floor) },
   ];
-  cached.prepared = prepareMultiSeries(ctx, cached.plotSeries, { scaleMode: "signed-zero", baseline: 0 });
+  cached.prepared = macdPrepared(ctx, cached.plotSeries, cached, start);
   return cached.prepared;
+}
+
+function macdPrepared(
+  ctx: IndicatorDrawContext<MacdSettings>,
+  plotSeries: PlotSeries[],
+  config: Pick<MacdIncrementalState, "fastPeriod" | "slowPeriod" | "signalPeriod" | "floor">,
+  start: number,
+): ReturnType<typeof prepareMultiSeries> {
+  return attachWarmupMeta(
+    prepareMultiSeries(ctx, plotSeries, { scaleMode: "signed-zero", baseline: 0 }),
+    macdWarmupBars(config.fastPeriod, config.slowPeriod, config.signalPeriod),
+    config.floor,
+    start,
+  );
 }
 
 function prepareMacd(ctx: IndicatorDrawContext<MacdSettings>) {
@@ -68,6 +90,7 @@ function prepareMacd(ctx: IndicatorDrawContext<MacdSettings>) {
   const fastPeriod = numericSetting(ctx.settings, "fast", 12, 1, 200);
   const slowPeriod = numericSetting(ctx.settings, "slow", 26, 1, 300);
   const signalPeriod = numericSetting(ctx.settings, "signal", 9, 1, 100);
+  const floor = warmupDrawFloor(ctx, macdWarmupBars(fastPeriod, slowPeriod, signalPeriod));
   const macdColor = stringSetting(ctx.settings, "macdColor", uiColor.info);
   const signalColor = stringSetting(ctx.settings, "signalColor", uiColor.warn);
   const histogramColor = stringSetting(ctx.settings, "histogramColor", macdHistogramColorDefault);
@@ -75,6 +98,7 @@ function prepareMacd(ctx: IndicatorDrawContext<MacdSettings>) {
   const cached = macdIncrementalStates.get(ctx.series, ctx.instance.id);
   const sameConfig = Boolean(cached)
     && cached!.instance === ctx.instance
+    && cached!.floor === floor
     && cached!.fastPeriod === fastPeriod
     && cached!.slowPeriod === slowPeriod
     && cached!.signalPeriod === signalPeriod
@@ -128,11 +152,12 @@ function prepareMacd(ctx: IndicatorDrawContext<MacdSettings>) {
           if (cached!.start !== start || cached!.end !== end) {
             rebuildMacdGeometry(ctx, cached!, bars, start, end);
           } else {
-            updateVisibleTail(cached!.plotSeries[0], tailIndex, tail.startTime, histogram);
-            updateVisibleTail(cached!.plotSeries[1], tailIndex, tail.startTime, macdValue);
-            updateVisibleTail(cached!.plotSeries[2], tailIndex, tail.startTime, signal);
+            const warmed = tailIndex >= cached!.floor;
+            updateVisibleTail(cached!.plotSeries[0], tailIndex, tail.startTime, warmed ? histogram : null);
+            updateVisibleTail(cached!.plotSeries[1], tailIndex, tail.startTime, warmed ? macdValue : null);
+            updateVisibleTail(cached!.plotSeries[2], tailIndex, tail.startTime, warmed ? signal : null);
             if (tailIndex >= start && tailIndex < end) {
-              cached!.prepared = prepareMultiSeries(ctx, cached!.plotSeries, { scaleMode: "signed-zero", baseline: 0 });
+              cached!.prepared = macdPrepared(ctx, cached!.plotSeries, cached!, start);
             }
           }
           incrementPerformanceCounter("indicator.incremental.hit.macd");
@@ -161,11 +186,11 @@ function prepareMacd(ctx: IndicatorDrawContext<MacdSettings>) {
     const signalValues = exponentialMovingAverage(macdValues.map((value) => value ?? NaN), signalPeriod);
     const histogramValues = macdValues.map((value, index) => value !== null && signalValues[index] !== null ? value - signalValues[index]! : null);
     const plotSeries: PlotSeries[] = [
-      { key: "hist", label: "Hist", color: histogramColor, style: "histogram", points: makeSeriesPoints(histogramValues, bars, start, end) },
-      { key: "macd", label: "MACD", color: macdColor, points: makeSeriesPoints(macdValues, bars, start, end) },
-      { key: "signal", label: "Signal", color: signalColor, points: makeSeriesPoints(signalValues, bars, start, end) },
+      { key: "hist", label: "Hist", color: histogramColor, style: "histogram", points: maskUnwarmedPoints(makeSeriesPoints(histogramValues, bars, start, end), floor) },
+      { key: "macd", label: "MACD", color: macdColor, points: maskUnwarmedPoints(makeSeriesPoints(macdValues, bars, start, end), floor) },
+      { key: "signal", label: "Signal", color: signalColor, points: maskUnwarmedPoints(makeSeriesPoints(signalValues, bars, start, end), floor) },
     ];
-    const prepared = prepareMultiSeries(ctx, plotSeries, { scaleMode: "signed-zero", baseline: 0 });
+    const prepared = macdPrepared(ctx, plotSeries, { fastPeriod, slowPeriod, signalPeriod, floor }, start);
     macdIncrementalStates.set(ctx.series, ctx.instance.id, {
       instance: ctx.instance,
       seriesRevision: ctx.series.revision,
@@ -178,6 +203,7 @@ function prepareMacd(ctx: IndicatorDrawContext<MacdSettings>) {
       macdColor,
       signalColor,
       histogramColor,
+      floor,
       fastValues,
       slowValues,
       macdValues,
@@ -195,5 +221,10 @@ export const macdIndicatorDefinition: IndicatorDefinition<MacdSettings> = {
   type: "macd", name: "MACD", category: "custom", defaultPane: "separate", canOverlay: false, defaultPlacement: "separate-pane", supportedPlacements: ["separate-pane"], paneHeight: 124,
   defaultSettings: () => defaultPaneSettings({ fast: 12, slow: 26, signal: 9, macdColor: uiColor.info, signalColor: uiColor.warn, histogramColor: macdHistogramColorDefault }) as MacdSettings,
   settingsSchema: { sections: [{ title: "Calculation", titleKey: "indicator.common.section.calculation", fields: [{ kind: "number", key: "fast", label: "Fast EMA", labelKey: "indicator.macd.fast", min: 1, max: 200, step: 1, requiresRecalc: true }, { kind: "number", key: "slow", label: "Slow EMA", labelKey: "indicator.macd.slow", min: 1, max: 300, step: 1, requiresRecalc: true }, { kind: "number", key: "signal", label: "Signal EMA", labelKey: "indicator.macd.signal", min: 1, max: 100, step: 1, requiresRecalc: true }] }, { title: "Style", titleKey: "indicator.common.section.style", fields: [{ kind: "color", key: "macdColor", label: "MACD Color", labelKey: "indicator.macd.macdColor" }, { kind: "color", key: "signalColor", label: "Signal Color", labelKey: "indicator.macd.signalColor" }, { kind: "color", key: "histogramColor", label: "Histogram Color", labelKey: "indicator.common.histogramColor" }, ...standardAppearanceFields()] }] },
+  warmupBars: (settings) => macdWarmupBars(
+    numericSetting(settings, "fast", 12, 1, 200),
+    numericSetting(settings, "slow", 26, 1, 300),
+    numericSetting(settings, "signal", 9, 1, 100),
+  ),
   getHeaderLabel: simpleHeader("MACD"), prepareCache: "series-range", prepareData: prepareMacd, drawSubPane: drawMultiSeries,
 };

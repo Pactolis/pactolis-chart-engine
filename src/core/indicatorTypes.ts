@@ -1,5 +1,6 @@
 import type { View } from "./engine/view.js";
 import type { FootprintSeries } from "./model/footprint.js";
+import type { SessionWindow } from "./settings.js";
 import type { AnalysisIndicatorSeries, AnalysisScope } from "./analysisSnapshot.js";
 import { t } from "./chartLocale.js";
 
@@ -92,6 +93,14 @@ export interface IndicatorChartContext {
   market: string;
   timeframe: string;
   intervalMs: number;
+  /**
+   * Indicator warm-up mode (CE #541). When true, values computed from fewer bars than the
+   * definition's `warmupBars(settings)` are not drawn and the header says the line is warming up.
+   * Absent or false keeps the old drawing.
+   */
+  indicatorWarmup?: boolean;
+  /** User session windows for session-mode profiles; absent keeps UTC-day sessions. */
+  sessionWindows?: readonly SessionWindow[];
 }
 
 export interface IndicatorCrosshair {
@@ -194,12 +203,29 @@ export interface IndicatorDefinition<S extends IndicatorSettings = IndicatorSett
   defaultPane: IndicatorPaneMode;
   canOverlay: boolean;
   paneHeight: number;
+  /**
+   * Optional pane height that follows the settings (for example a table whose height depends on
+   * its row count). When a settings change moves this value, the pane is resized to it; a new
+   * instance starts at it. Without it, `paneHeight` is used and settings never resize the pane.
+   */
+  paneHeightForSettings?(settings: Partial<S>): number;
   defaultPlacement?: IndicatorPlacement;
   supportedPlacements?: IndicatorPlacement[];
   defaultSettings(): S;
   settingsSchema: IndicatorSettingsSchema;
   /** Internal raw/view input contract; definition-level, never settings or persistence. */
   inputSource?: "raw" | "view";
+  /**
+   * Bars of history this indicator needs before its first value is trusted (CE #541). The chart
+   * loads up to this many extra OHLC-only bars to the left, within the history budget.
+   */
+  warmupBars?(settings: S): number;
+  /**
+   * Higher-timeframe candles this indicator reads (CE #541). The host fetches them through the
+   * optional `IndicatorDataSource.fetchHigherTimeframeOhlc`; without it the indicator derives
+   * them from the chart's own bars.
+   */
+  higherTimeframeRequests?(settings: S): ReadonlyArray<{ timeframe: "daily" | "weekly"; warmupBars: number }>;
   getPaneUi?(ctx: IndicatorDrawContext<S>): IndicatorPaneUiModel;
   getHeaderLabel?(ctx: IndicatorHeaderContext<S>): string;
   /** Opt-in only for preparation that is pure for series revision + visible range + instance/chart identity. */

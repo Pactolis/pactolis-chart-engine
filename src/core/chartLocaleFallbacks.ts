@@ -1,6 +1,22 @@
 import { chartLocale } from "./chartLocale.js";
 
 const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }>> = {
+  "draw.polyline": {
+    tr: "Çoklu Çizgi",
+    en: "Polyline",
+  },
+  "draw.fibonacciTimeZones": {
+    tr: "Fibonacci Zaman Bölgeleri",
+    en: "Fibonacci Time Zones",
+  },
+  "draw.fibonacciChannel": {
+    tr: "Fibonacci Kanalı",
+    en: "Fibonacci Channel",
+  },
+  "draw.barsPattern": {
+    tr: "Bar Deseni",
+    en: "Bars Pattern",
+  },
   "analysis.tpo.partial": {
     tr: "Kısmi",
     en: "Partial",
@@ -52,6 +68,10 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
   "indicator.volumeProfile.estimatedMetricUnsupported": {
     tr: "Kullanılamıyor: gerçek footprint verisi gerekir",
     en: "Unavailable: exact footprint data required",
+  },
+  "indicator.common.warmingUp": {
+    tr: "ısınıyor",
+    en: "warming up",
   },
   "indicator.whaleVsCrowd.warmingBadge": {
     tr: "{venue}: ısınıyor ({days}/{target} gün)",

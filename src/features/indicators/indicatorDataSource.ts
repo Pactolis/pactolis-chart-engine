@@ -19,8 +19,10 @@ import type {
 } from "./metricContracts.js";
 import type { GexWallSurface } from "./gexWall.js";
 import type { OptionsVolTermPoint, OptionsVolTermSnapshot } from "../../core/analysis/expectedMove.js";
+import type { HigherTimeframeCandle, HigherTimeframeOhlcRequest } from "./higherTimeframeOhlc.js";
 
 export type { OptionsVolTermPoint, OptionsVolTermSnapshot };
+export type { HigherTimeframeCandle, HigherTimeframeOhlcRequest };
 
 export interface OptionsGexSurfaceRequest {
   base: "BTC" | "ETH" | "SOL" | "HYPE" | "XRP";
@@ -51,7 +53,13 @@ export interface IndicatorDataSource {
   requestLiquidationModel?(input: LiquidationModelRequestInput): LiquidationModelSeriesState;
   subscribeLiveTradeEvents?(input: LiveTradeEventsRequest): () => void;
   evaluateLiveTradeThresholds?(request: LiveTradeThresholdRequest): readonly LiveTradeThresholdEvaluation[] | null;
+  /**
+   * Closed daily or weekly OHLC candles for higher-timeframe moving averages (CE #541), oldest
+   * first. Optional: without it those lines are derived from the chart's own bars as before.
+   */
+  fetchHigherTimeframeOhlc?(request: HigherTimeframeOhlcRequest, signal?: AbortSignal): Promise<readonly HigherTimeframeCandle[]>;
 }
+
 
 let configured: IndicatorDataSource | null = null;
 
@@ -63,5 +71,10 @@ export function indicatorDataSource(): IndicatorDataSource {
   if (configured === null) {
     throw new Error("indicator data source is not configured; call configureIndicatorDataSource() before mounting a chart");
   }
+  return configured;
+}
+
+/** The configured source, or null when the host has not configured one (e.g. a worker chart). */
+export function tryIndicatorDataSource(): IndicatorDataSource | null {
   return configured;
 }

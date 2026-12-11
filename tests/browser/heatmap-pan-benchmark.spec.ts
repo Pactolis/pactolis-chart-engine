@@ -69,6 +69,7 @@ type RuntimeProbe = {
     } | null;
     reservedRasterBytes(): number;
     releaseRasterCache(): void;
+    setCellRasterDisabledForTest(disabled: boolean): void;
   };
 };
 
@@ -320,6 +321,8 @@ test("#260/#256 BTC Single / $25 / 10 BTC / Auto P96 preset benchmark, motion re
       harness.setOrderbookHeatmapModeFor(cfg.market, cond.mode);
       for (const r of charts) {
         r.heatmapTexturePrototypeEnabled = false;
+        // CE #545: a linear Canvas2D view draws from the cell raster; this spec measures the device-pixel raster (still the log-axis and fallback path), so the cell raster is held off.
+        r.orderbookHeatmap.setCellRasterDisabledForTest(true);
         r.orderbookHeatmap.releaseRasterCache();
         r.invalidate();
       }

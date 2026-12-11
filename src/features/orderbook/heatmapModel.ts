@@ -3,14 +3,16 @@
 import {
   DEFAULT_HEATMAP_PALETTE,
   normalizeOrderbookHeatmapSources,
-  resolveOrderbookHeatmapPalette,
   type OrderbookHeatmapContrast,
-  type OrderbookHeatmapPalette,
   type OrderbookHeatmapScaleMode,
 } from "../../core/orderbookHeatmap/settings.js";
 import {
-  HEATMAP_PALETTE_STOPS_BY_ID,
-} from "../../core/orderbookHeatmap/paletteWgsl.js";
+  heatmapPaletteColorStops,
+  heatmapPaletteKey,
+  heatmapPaletteSample,
+  heatmapQuantizedAlpha,
+  type HeatmapPaletteSpec,
+} from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type {
   CanonicalHeatmapTailBar,
   OrderbookHeatmapBar,
@@ -27,6 +29,26 @@ export {
   heatmapPaletteIndex,
   type HeatmapColorStop,
 } from "../../core/orderbookHeatmap/paletteWgsl.js";
+
+export {
+  HEATMAP_BUILTIN_PALETTES,
+  HEATMAP_LIVE_ALPHA_SCALE,
+  HEATMAP_PALETTE_LUT_SIZE,
+  HEATMAP_PALETTE_MAX_STOPS,
+  HEATMAP_PALETTE_MIN_STOPS,
+  buildHeatmapPaletteLutTexels,
+  heatmapPaletteKey,
+  heatmapPaletteLutKey,
+  heatmapQuantizedAlpha,
+  resolveHeatmapPalette,
+  resolveHeatmapPaletteUpdate,
+  validateHeatmapPaletteInput,
+  type HeatmapPaletteDefinition,
+  type HeatmapPaletteInput,
+  type HeatmapPaletteSpec,
+  type HeatmapPaletteStop,
+  type HeatmapPaletteValidation,
+} from "../../core/orderbookHeatmap/heatmapPalette.js";
 
 export {
   computeRelativeHeatmapBucketStep,
@@ -682,27 +704,11 @@ export function heatmapCellRgba(
   intensity: number,
   alphaScale = 1,
   opacity = 1,
-  palette: OrderbookHeatmapPalette = DEFAULT_HEATMAP_PALETTE,
+  palette: HeatmapPaletteSpec = DEFAULT_HEATMAP_PALETTE,
 ): HeatmapRgba {
   const k = Math.min(1, Math.max(0, Number.isFinite(intensity) ? intensity : 0));
-  const clampedOpacity = Math.min(1, Math.max(0, Number.isFinite(opacity) ? opacity : 1));
-  const stops = HEATMAP_PALETTE_STOPS_BY_ID[resolveOrderbookHeatmapPalette(palette)];
-  let s0 = stops[0];
-  let s1 = stops[1];
-  for (let i = 1; i < stops.length; i++) {
-    if (k <= stops[i].k || i === stops.length - 1) {
-      s0 = stops[i - 1];
-      s1 = stops[i];
-      break;
-    }
-  }
-  const t = (k - s0.k) / (s1.k - s0.k);
-  const r = Math.floor(s0.r + (s1.r - s0.r) * t + 0.5);
-  const g = Math.floor(s0.g + (s1.g - s0.g) * t + 0.5);
-  const b = Math.floor(s0.b + (s1.b - s0.b) * t + 0.5);
-  const rawAlpha = (s0.a + (s1.a - s0.a) * t) * alphaScale * clampedOpacity;
-  const a = Math.floor(Math.min(1, Math.max(0, rawAlpha)) * 1000 + 0.5) / 1000;
-  return { r, g, b, a };
+  const sample = heatmapPaletteSample(heatmapPaletteColorStops(palette), k);
+  return { r: sample.r, g: sample.g, b: sample.b, a: heatmapQuantizedAlpha(sample.baseAlpha, alphaScale, opacity) };
 }
 
 function formatHeatmapRgba(rgba: HeatmapRgba): string {
@@ -733,13 +739,13 @@ const heatmapColorLutCache = new Map<string, readonly string[]>();
 export function getHeatmapColorLut(
   alphaScale = 1,
   opacity = 1,
-  palette: OrderbookHeatmapPalette = DEFAULT_HEATMAP_PALETTE,
+  palette: HeatmapPaletteSpec = DEFAULT_HEATMAP_PALETTE,
 ): readonly string[] {
   const safeAlphaScale = Number.isFinite(alphaScale) ? (alphaScale <= 0 ? 0 : alphaScale) : 1;
   const rawClampedOpacity = Math.min(1, Math.max(0, Number.isFinite(opacity) ? opacity : 1));
   const clampedOpacity = rawClampedOpacity === 0 ? 0 : rawClampedOpacity;
-  const resolvedPalette = resolveOrderbookHeatmapPalette(palette);
-  if (resolvedPalette === "pactolis") {
+  const resolvedPalette = heatmapPaletteKey(palette);
+  if (resolvedPalette === DEFAULT_HEATMAP_PALETTE) {
     if (clampedOpacity === 1) {
       if (safeAlphaScale === 1) return HEATMAP_COLOR_LUT_FULL;
       if (safeAlphaScale === 0.45) return HEATMAP_COLOR_LUT_LIVE;
@@ -756,7 +762,7 @@ export function getHeatmapColorLut(
     if (oldestKey !== undefined) heatmapColorLutCache.delete(oldestKey);
   }
   const lut: readonly string[] = Array.from({ length: 1001 }, (_, q) =>
-    formatHeatmapRgba(heatmapCellRgba(q / 1000, safeAlphaScale, clampedOpacity, resolvedPalette)),
+    formatHeatmapRgba(heatmapCellRgba(q / 1000, safeAlphaScale, clampedOpacity, palette)),
   );
   heatmapColorLutCache.set(key, lut);
   return lut;
@@ -822,12 +828,12 @@ export function blendPackedRgbaOver(dstPacked: number, srcPacked: number): numbe
 export function getHeatmapPackedRgbaLut(
   alphaScale = 1,
   opacity = 1,
-  palette: OrderbookHeatmapPalette = DEFAULT_HEATMAP_PALETTE,
+  palette: HeatmapPaletteSpec = DEFAULT_HEATMAP_PALETTE,
 ): Uint32Array {
   const safeAlphaScale = Number.isFinite(alphaScale) ? (alphaScale <= 0 ? 0 : alphaScale) : 1;
   const rawClampedOpacity = Math.min(1, Math.max(0, Number.isFinite(opacity) ? opacity : 1));
   const clampedOpacity = rawClampedOpacity === 0 ? 0 : rawClampedOpacity;
-  const resolvedPalette = resolveOrderbookHeatmapPalette(palette);
+  const resolvedPalette = heatmapPaletteKey(palette);
   const key = `${resolvedPalette}|${safeAlphaScale}|${clampedOpacity}`;
   const cached = heatmapPackedRgbaLutCache.get(key);
   if (cached) return cached;
@@ -837,7 +843,7 @@ export function getHeatmapPackedRgbaLut(
   }
   const lut = new Uint32Array(1001);
   for (let q = 0; q <= 1000; q++) {
-    const rgba = heatmapCellRgba(q / 1000, safeAlphaScale, clampedOpacity, resolvedPalette);
+    const rgba = heatmapCellRgba(q / 1000, safeAlphaScale, clampedOpacity, palette);
     lut[q] = packRgbaToUint32(rgba.r, rgba.g, rgba.b, Math.round(rgba.a * 255));
   }
   heatmapPackedRgbaLutCache.set(key, lut);
@@ -849,7 +855,7 @@ export function heatmapCellColor(
   intensity: number,
   alphaScale = 1,
   opacity = 1,
-  palette: OrderbookHeatmapPalette = DEFAULT_HEATMAP_PALETTE,
+  palette: HeatmapPaletteSpec = DEFAULT_HEATMAP_PALETTE,
 ): string {
   const k = Math.min(1, Math.max(0, Number.isFinite(intensity) ? intensity : 0));
   const q = Math.round(k * 1000);

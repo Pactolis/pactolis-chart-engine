@@ -215,7 +215,9 @@ export class RecentCoverageRepairCoordinator {
       && typeof coverage.authorityToken === "string"
       && coverage.authorityToken.trim().length > 0;
     const watermark = decimalTradeId(coverage?.projectionThroughId);
-    const safeToExclusive = bucketStart(to, intervalMs);
+    // `to` is inclusive (the backend echoes it as `requestedTo` and proves `coveredThrough` up
+    // to it), so a window ending on a bar's last millisecond covers that bar.
+    const safeToExclusive = bucketStart(to + 1, intervalMs);
     const safeBars = bars.filter((bar) => bar.startTime >= from && bar.startTime < safeToExclusive);
     const hasRepairCells = safeBars.some((bar) => bar.cells.size > 0);
     if (!usable || watermark === null || safeToExclusive <= from || !hasRepairCells) {
