@@ -370,8 +370,12 @@ export class ChartDataPipeline {
   deferredCellRanges(): ReadonlyArray<{ from: number; to: number }> { return this.historyCoordinator.deferredCellRanges(); }
   /** Loads the deferred cells of `[from, to]`, newest window first (CE #549). */
   loadDeferredCells(from: number, to: number): Promise<boolean> { return this.historyCoordinator.loadDeferredCells(from, to); }
-  /** Drops the deferred cell state and stops its load; replay calls it once it owns the series (CE #549). */
+  /** Drops the deferred cell state and stops its load (CE #549). */
   clearDeferredCells(): void { this.historyCoordinator.clearDeferredCells(); }
+  /** Replay: loads every deferred cell into `sink` instead of the series (CE #549). */
+  loadDeferredCellsInto(sink: (bars: readonly FootprintBar[]) => void): Promise<boolean> {
+    return this.historyCoordinator.loadDeferredCellsInto(sink);
+  }
   cancelPatchDay(): void { this.historyCoordinator.cancelPatchDay(); }
   async loadHistory(opts: LoadHistoryOpts): Promise<void> {
     const market = this._market;

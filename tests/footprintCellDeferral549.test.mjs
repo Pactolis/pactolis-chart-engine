@@ -346,24 +346,34 @@ test("CE #549 consumer host-analysis: the host's own cell analysis keeps cells l
   assertVisibleCellsMatch(mounted);
 });
 
-test("CE #549 consumer replay: replay waits for the deferred cells and replays them", async (t) => {
+test("CE #549 consumer replay: replay starts at once and takes the deferred cells into its bars", async (t) => {
   const mounted = await mountChart(t, { chartType: "candlestick" });
   await settleFully(mounted);
   assert.equal(cellRequests(mounted).length, 0);
   mounted.runtime.startReplay();
+  // The start stays synchronous: hosts read the replay state right after the call.
+  assert.ok(mounted.runtime.getReplaySnapshot(), "replay started without waiting for cells");
+  assert.equal(mounted.runtime.getFootprintCellConsumers().includes("replay"), true);
   await settleFully(mounted, 12);
-  assert.ok(mounted.runtime.getReplaySnapshot(), "replay started once the cells were in");
   assert.equal(mounted.runtime.pipeline.footprintCellsDeferred, false);
   assertNewestWindowFirst(cellRequests(mounted));
-  // Every bar replay copied carries the full-load cells.
-  const replayed = mounted.runtime.pipeline.series.listReadonly();
-  const sample = replayed.slice(0, 50);
-  assert.ok(sample.length > 0);
   const byStart = new Map(mounted.bars.map((bar) => [bar.startTime, bar]));
-  for (const bar of sample) {
-    const fixture = byStart.get(bar.startTime);
-    if (fixture) assert.deepEqual(cellSignature([bar], bar.startTime, bar.startTime), cellSignature([fixture], bar.startTime, bar.startTime));
-  }
+  const assertCellsMatch = (bars) => {
+    assert.ok(bars.length > 0);
+    for (const bar of bars) {
+      const fixture = byStart.get(bar.startTime);
+      if (fixture) assert.deepEqual(cellSignature([bar], bar.startTime, bar.startTime), cellSignature([fixture], bar.startTime, bar.startTime));
+    }
+  };
+  // The bars on the chart while the replay start is picked carry the full-load cells.
+  assertCellsMatch(mounted.runtime.pipeline.series.listReadonly().slice(0, 50));
+  // So do the bars replay releases after a seek: they come from the replay's own copies.
+  const snapshot = mounted.runtime.getReplaySnapshot();
+  mounted.runtime.replaySeek(snapshot.rangeStart + Math.floor((snapshot.rangeEnd - snapshot.rangeStart) / 2));
+  await mounted.settle();
+  const released = mounted.runtime.pipeline.series.listReadonly();
+  assert.ok(released.length < mounted.bars.length, "the seek released only part of the bars");
+  assertCellsMatch(released);
   mounted.runtime.exitReplay();
 });
 

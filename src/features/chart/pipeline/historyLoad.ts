@@ -1446,7 +1446,32 @@ export class HistoryLoadCoordinator {
     return promise;
   }
 
-  private async runDeferredCells(state: DeferredCellState, from: number, to: number): Promise<boolean> {
+  /**
+   * Replay (CE #549): loads every deferred cell, newest window first, and hands each window's
+   * bars to `sink` instead of the series, which replay owns now. A deferred load already running
+   * for a reader stops; the cells replay gets are no longer deferred.
+   */
+  loadDeferredCellsInto(sink: (bars: readonly FootprintBar[]) => void): Promise<boolean> {
+    const state = this.deferredCells;
+    if (this.host.isDisposed() || state === null || state.generation !== this.host.getGeneration() || state.pending.length === 0) {
+      return Promise.resolve(false);
+    }
+    this.deferredCellsController?.abort();
+    this.deferredCellsController = null;
+    this.deferredCellsWanted = null;
+    state.retryAfter = 0;
+    const promise: Promise<boolean> = this.runDeferredCells(state, state.pending[0].from, state.pending[state.pending.length - 1].to, sink)
+      .finally(() => { if (this.deferredCellsPromise === promise) this.deferredCellsPromise = null; });
+    this.deferredCellsPromise = promise;
+    return promise;
+  }
+
+  private async runDeferredCells(
+    state: DeferredCellState,
+    from: number,
+    to: number,
+    sink?: (bars: readonly FootprintBar[]) => void,
+  ): Promise<boolean> {
     const intervalMs = state.intervalMs;
     const lo = bucketStart(from, intervalMs);
     const hi = bucketEnd(bucketStart(to, intervalMs), intervalMs) - 1;
@@ -1516,7 +1541,10 @@ export class HistoryLoadCoordinator {
           this.noteDeferredCellCoverage(state, windowMeta);
           const bars = state.isAggregated ? dedupeAndAggregateFootprintBars(receivedBars, intervalMs) : receivedBars;
           if (receivedCells > 0) this.activeHistoryFootprintReceived = true;
-          if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars)) return applied;
+          if (sink) {
+            const incoming = this.deferredCellWindowBars(state, chunk.from, chunk.to, bars);
+            if (incoming.length > 0) sink(incoming);
+          } else if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars)) return applied;
           applied = true;
           state.pending = subtractRange(state.pending, chunk.from, chunk.to);
           logLoadTrace(state.traceId, "pipeline.footprint.deferred_applied", {
@@ -1569,12 +1597,17 @@ export class HistoryLoadCoordinator {
    * bucket, so no live trade waits for it: the response's bars replace the phase-1 candles and a
    * bucket the response left out keeps its candle.
    */
-  private applyDeferredCellBars(state: DeferredCellState, from: number, to: number, bars: readonly FootprintBar[]): boolean {
-    const intervalMs = state.intervalMs;
+  /** The bars of a deferred cell window that belong to `[from, to]`, older than the load's open bucket. */
+  private deferredCellWindowBars(state: DeferredCellState, from: number, to: number, bars: readonly FootprintBar[]): FootprintBar[] {
     const toExclusive = Math.min(to + 1, state.bootstrapFrom);
-    if (!(toExclusive > from)) return true;
-    const incoming = bars.filter((bar) => bar.startTime >= from && bar.startTime < toExclusive
-      && (state.maxVisibleBarEnd === undefined || bar.startTime + intervalMs <= state.maxVisibleBarEnd));
+    if (!(toExclusive > from)) return [];
+    return bars.filter((bar) => bar.startTime >= from && bar.startTime < toExclusive
+      && (state.maxVisibleBarEnd === undefined || bar.startTime + state.intervalMs <= state.maxVisibleBarEnd));
+  }
+
+  private applyDeferredCellBars(state: DeferredCellState, from: number, to: number, bars: readonly FootprintBar[]): boolean {
+    const toExclusive = Math.min(to + 1, state.bootstrapFrom);
+    const incoming = this.deferredCellWindowBars(state, from, to, bars);
     if (incoming.length === 0) return true;
     if (!this.host.beforeUpdateKeepsPlan("history-patched", state.generation)) return false;
     if (this.host.isDisposed() || this.deferredCells !== state || state.generation !== this.host.getGeneration()) return false;

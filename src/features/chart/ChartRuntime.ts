@@ -1052,7 +1052,6 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       updateHook: () => this._updateHook(),
       loadHistory: () => this.historyController.loadHistory(),
       onReplaySettled: () => this.historyController.flushDeferredDayRefreshes(),
-      prepareReplayData: () => this.pipeline.footprintCellsDeferred ? this.loadAllDeferredFootprintCells() : null,
     });
 
     this.syncController = new ChartSyncController({
@@ -1271,7 +1270,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       activeDrawingTool: drawings?.activeTool ?? null,
       drawingSelected: drawings?.hasSelectedDrawing() ?? false,
       magnetEnabled: Boolean(settings.magnet) || this.temporaryMagnetUsed,
-      replayActive: this.replayCoordinator.isActive() || this.replayCoordinator.isStarting(),
+      replayActive: this.replayCoordinator.isActive(),
       analysisSnapshotRequested: this.analysisSnapshotRequested,
       hostAnalysisReadsCells: this.svc.analysisReadsFootprintCells?.(market) === true,
     });
@@ -1308,8 +1307,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
    */
   private checkFootprintCellDemand(): void {
     if (this.disposed || !this.pipeline.footprintCellsDeferred) return;
-    // A replay start loads every deferred cell itself before it copies the bars.
-    if (this.replayCoordinator.isStarting() || this.replayCoordinator.isActive()) return;
+    // Replay loads every deferred cell into its own bars; the series is replay's until exit.
+    if (this.replayCoordinator.isActive()) return;
     if (!this.deferFootprintCellsEnabled) {
       void this.loadAllDeferredFootprintCells();
       return;
