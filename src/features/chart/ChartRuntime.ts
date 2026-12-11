@@ -633,6 +633,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         intervalMs: this.pipeline.intervalMs,
         ...(this.indicatorWarmupEnabled ? { indicatorWarmup: true } : {}),
         ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
+        ...(this.pipeline.tradeBarMode ? { barType: formatBarType(this.pipeline.tradeBarMode) } : {}),
       }),
       queuePriceLabel: (price, text, color, priority) => this.overlay.queuePriceAxisLabel(price, text, color, priority),
       headers: surface.indicatorHeaders,
@@ -665,7 +666,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
     const self = this;
     this.heatmapGpuCoordinator = new ChartHeatmapGpuCoordinator({
-      get orderbookHeatmap() { return self.orderbookHeatmap; },
+      get orderbookHeatmap() { return self.drawnOrderbookHeatmap; },
       get backendKind() { return self.currentGpuSurface?.kind ?? (gl ? "webgl2" : "canvas2d"); },
       get renderCoordinator() { return self.renderCoordinator; },
       renderer: this.renderer,
@@ -791,14 +792,15 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
           this.orderbookHeatmap?.releaseRasterCache();
           return false;
         }
-        if (!this.orderbookHeatmap) return false;
+        const heatmap = this.drawnOrderbookHeatmap;
+        if (!heatmap) return false;
         incrementPerformanceCounter("chart.cpu.heatmap.annotation.fallback");
-        this.orderbookHeatmap.draw(ctx, activeView, activeSeries, range);
+        heatmap.draw(ctx, activeView, activeSeries, range);
         return this.state.chartType !== "tpo" || (isOrderbookHeatmapMarket(this.state.market)
           && orderbookHeatmapSettingsSource().settingsFor(this.state.market, this.panelId).mode !== "off");
       },
       (ctx, activeView, activeSeries, activeCrosshair) =>
-        this.orderbookHeatmap?.drawHover(ctx, activeView, activeSeries, activeCrosshair),
+        this.drawnOrderbookHeatmap?.drawHover(ctx, activeView, activeSeries, activeCrosshair),
       () => this.displayOptions,
       () => this.analysisContextForChart().drawings?.hasLiveSeriesDrawings?.(this.state.market) ?? false,
       (bar) => !this.replayCoordinator?.isActive()
@@ -838,7 +840,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
             heatmapFrame = this.prepareHeatmapGpuCells(v, s);
             this.renderer.setShowNotional(this.overlay.showNotional);
             const isOrderbookHeatmapActive =
-              this.orderbookHeatmap !== null
+              this.drawnOrderbookHeatmap !== null
               && isOrderbookHeatmapMarket(this.state.market)
               && orderbookHeatmapSettingsSource().settingsFor(this.state.market, this.panelId).mode !== "off";
             this.renderer.setAllowNativeFootprintText(!isOrderbookHeatmapActive);
@@ -1303,6 +1305,14 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   private emitStateChange(): void {
     this.onStateChange?.(this.getPersistableState());
+  }
+
+  /**
+   * The orderbook heatmap that draws this frame: none on tick, volume or range bars
+   * (CE #533), where its time buckets do not line up with the bars.
+   */
+  private get drawnOrderbookHeatmap(): OrderbookHeatmapOverlay | null {
+    return this.pipeline.series.tradeBarType ? null : this.orderbookHeatmap;
   }
 
   private ensureOrderbookHeatmap(): void {

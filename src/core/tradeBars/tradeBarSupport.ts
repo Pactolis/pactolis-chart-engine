@@ -47,9 +47,30 @@ export const TRADE_BAR_UNSUPPORTED_OVERLAYS: Readonly<Record<TradeBarOverlay, Tr
   "orderbook-heatmap": "time-alignment",
 });
 
-export function tradeBarIndicatorSupport(type: string): { supported: true } | { supported: false; reason: TradeBarUnsupportedReason } {
+/**
+ * Whether an indicator runs on trade bars. `settings` lets a setting that needs clock
+ * time switch it off: a moving average with a daily or weekly line reads candles of that
+ * timeframe by time, so it is off while any line uses one.
+ */
+export function tradeBarIndicatorSupport(
+  type: string,
+  settings?: unknown,
+): { supported: true } | { supported: false; reason: TradeBarUnsupportedReason } {
   const reason = Object.hasOwn(TRADE_BAR_UNSUPPORTED_INDICATORS, type) ? TRADE_BAR_UNSUPPORTED_INDICATORS[type] : undefined;
-  return reason === undefined ? { supported: true } : { supported: false, reason };
+  if (reason !== undefined) return { supported: false, reason };
+  if (type === "moving-average" && hasHigherTimeframeLine(settings)) return { supported: false, reason: "time-alignment" };
+  return { supported: true };
+}
+
+function hasHigherTimeframeLine(settings: unknown): boolean {
+  const value = settings as { lines?: unknown; sourceTimeframe?: unknown } | null | undefined;
+  if (!value) return false;
+  // Older saved settings keep one source timeframe for every line.
+  if (!Array.isArray(value.lines)) return value.sourceTimeframe === "daily" || value.sourceTimeframe === "weekly";
+  return value.lines.some((line) => {
+    const entry = line as { timeframe?: unknown; enabled?: unknown } | null;
+    return entry?.enabled !== false && (entry?.timeframe === "daily" || entry?.timeframe === "weekly");
+  });
 }
 
 /** The message an unsupported indicator shows in its header. */

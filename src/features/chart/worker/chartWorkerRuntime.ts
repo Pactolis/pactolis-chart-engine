@@ -6,6 +6,7 @@
  * with zero main-thread tick/history relay.
  */
 
+import { formatBarType } from "../../../core/tradeBars/barType.js";
 import {
   resolveHeatmapPaletteUpdate,
   type HeatmapPaletteDefinition,
@@ -482,6 +483,7 @@ export class ChartWorkerPanelRuntime {
         intervalMs: this.series.config.intervalMs,
         ...(this.indicatorWarmup ? { indicatorWarmup: true } : {}),
         ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
+        ...(this.series.tradeBarType ? { barType: formatBarType(this.series.tradeBarType) } : {}),
       }),
       queuePriceLabel: (price, text, color, priority) => {
         this.overlay?.queuePriceAxisLabel(price, text, color, priority);
@@ -509,7 +511,7 @@ export class ChartWorkerPanelRuntime {
     const self = this;
     this.heatmapGpuCoordinator = new ChartHeatmapGpuCoordinator({
       get backendKind() { return self.gpuSurface?.kind ?? "canvas2d"; },
-      get orderbookHeatmap() { return self.orderbookHeatmap; },
+      get orderbookHeatmap() { return self.drawnOrderbookHeatmap; },
       get renderCoordinator() {
         return {
           getAnnotationLayerOrder: () => resolveBuiltInLayerPreset(self.chartType).annotation,
@@ -630,7 +632,7 @@ export class ChartWorkerPanelRuntime {
       try {
         heatmapFrame = this.heatmapGpuCoordinator?.prepareHeatmapGpuCells(this.view, this.series) ?? null;
         const isOrderbookHeatmapActive =
-          this.orderbookHeatmap !== null
+          this.drawnOrderbookHeatmap !== null
           && isOrderbookHeatmapMarket(this.marketId)
           && this.orderbookHeatmapMode !== "off";
         this.renderer.setAllowNativeFootprintText(!isOrderbookHeatmapActive);
@@ -1027,16 +1029,17 @@ export class ChartWorkerPanelRuntime {
               this.orderbookHeatmap?.releaseRasterCache();
               return false;
             }
-            if (!this.orderbookHeatmap) return false;
+            const heatmap = this.drawnOrderbookHeatmap;
+            if (!heatmap) return false;
             incrementPerformanceCounter("chart.cpu.heatmap.annotation.fallback");
-            this.orderbookHeatmap.draw(ctx, activeView, activeSeries, range);
+            heatmap.draw(ctx, activeView, activeSeries, range);
             return this.chartType !== "tpo" || (
               isOrderbookHeatmapMarket(this.marketId)
               && this.orderbookHeatmapMode !== "off"
             );
           },
           (ctx, activeView, activeSeries, activeCrosshair) => {
-            this.orderbookHeatmap?.drawHover(ctx, activeView, activeSeries, activeCrosshair);
+            this.drawnOrderbookHeatmap?.drawHover(ctx, activeView, activeSeries, activeCrosshair);
           },
         );
       } else {
@@ -1251,6 +1254,14 @@ export class ChartWorkerPanelRuntime {
       this.invalidate(ChartChange.Style | ChartChange.All);
     }
     if (indicatorsReady) await indicatorsReady;
+  }
+
+  /**
+   * The orderbook heatmap that draws this frame: none on tick, volume or range bars
+   * (CE #533), where its time buckets do not line up with the bars.
+   */
+  private get drawnOrderbookHeatmap(): OrderbookHeatmapOverlay | null {
+    return this.series.tradeBarType ? null : this.orderbookHeatmap;
   }
 
   private async ensureOrderbookHeatmap(): Promise<OrderbookHeatmapOverlay | null> {

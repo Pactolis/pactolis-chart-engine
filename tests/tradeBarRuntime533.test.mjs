@@ -228,3 +228,84 @@ test("CE#533 time stays the default; setBarType switches modes, rejects invalid 
   const streamsAfter = dataSource.queriesOf("stream").length + dataSource.queriesOf("collect").length + dataSource.queriesOf("fetch").length;
   assert.ok(streamsAfter > streamsBefore, "returning to time bars loads time history again");
 });
+
+const MA_LINE = { method: "ema", period: 5, color: "#fff", enabled: true };
+function indicatorSet() {
+  return [
+    { id: "vwap-533", type: "vwap", title: "VWAP", visible: true, paneId: "price", order: 0, placement: "price-overlay", settings: {} },
+    { id: "oi-533", type: "cross-exchange-open-interest", title: "OI", visible: true, paneId: "oi", order: 1, placement: "separate-pane", settings: {} },
+    { id: "ema-533", type: "moving-average", title: "EMA", visible: true, paneId: "price", order: 2, placement: "price-overlay", settings: { lines: [{ ...MA_LINE, id: "c", timeframe: "chart" }] } },
+    { id: "daily-533", type: "moving-average", title: "D EMA", visible: true, paneId: "price", order: 3, placement: "price-overlay", settings: { lines: [{ ...MA_LINE, id: "d", timeframe: "daily" }] } },
+    { id: "rsi-533", type: "rsi", title: "RSI", visible: true, paneId: "rsi", order: 4, placement: "separate-pane", settings: {} },
+  ];
+}
+
+test("CE#533 indicators that need clock time say unsupported on trade bars; index-based ones keep running; time mode is untouched", async (t) => {
+  const { TRADE_BAR_UNSUPPORTED_MESSAGE } = await import("../dist/core/tradeBars/tradeBarSupport.js");
+  const { configureIndicatorDataSource, tryIndicatorDataSource } = await import("../dist/features/indicators/indicatorDataSource.js");
+  const previousIndicatorSource = tryIndicatorDataSource();
+  t.after(() => configureIndicatorDataSource(previousIndicatorSource));
+  configureIndicatorDataSource({
+    requestLiquidationSeries: () => ({ status: "idle" }),
+    requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
+    requestFuturesPositioningSeries: () => ({ status: "idle" }),
+  });
+  const start = Date.now() - 30 * 60_000;
+  const history = referenceBars({ kind: "tick", count: 2 }, makeTrades(30, start));
+  const mounted = await mountRuntimeForTest(t, {
+    market: MARKET,
+    priceStep: STEP,
+    bars: [],
+    panelState: { market: MARKET, timeframe: "1m", chartType: "candlestick", barType: "tick:2", indicators: indicatorSet() },
+    tradeBars: (query) => pageAnswer("tick:2", history, query),
+  });
+  const { runtime } = mounted;
+  await mounted.settle();
+  const byId = (snapshot) => Object.fromEntries(snapshot.indicators.map((item) => [item.instanceId, item]));
+  const unsupportedOnTradeBars = (item) => item.status === "unsupported" && item.warnings.includes(TRADE_BAR_UNSUPPORTED_MESSAGE);
+
+  const trade = byId(runtime.getAnalysisSnapshot());
+  for (const id of ["vwap-533", "oi-533", "daily-533"]) {
+    assert.ok(unsupportedOnTradeBars(trade[id]), `${id} is marked unsupported on tick bars`);
+    assert.deepEqual(trade[id].series, []);
+  }
+  for (const id of ["ema-533", "rsi-533"]) {
+    assert.equal(unsupportedOnTradeBars(trade[id]), false, `${id} runs on bar index`);
+  }
+
+  // The orderbook heatmap buckets by time, so it does not draw on trade bars.
+  const fakeHeatmap = { draw() {}, drawHover() {}, releaseRasterCache() {}, currentBucketStep: () => 0 };
+  const realHeatmap = runtime.orderbookHeatmap;
+  runtime.orderbookHeatmap = fakeHeatmap;
+  assert.equal(runtime.drawnOrderbookHeatmap, null, "no heatmap draws on tick bars");
+
+  // Same indicators on time bars: nothing is switched off for the trade-bar reason.
+  runtime.setBarType("time");
+  await mounted.settle();
+  assert.equal(runtime.drawnOrderbookHeatmap, fakeHeatmap, "the heatmap draws again on time bars");
+  runtime.orderbookHeatmap = realHeatmap;
+  const time = byId(runtime.getAnalysisSnapshot());
+  for (const item of Object.values(time)) {
+    assert.equal(unsupportedOnTradeBars(item), false, `${item.instanceId} keeps its time-mode behaviour`);
+  }
+});
+
+test("CE#533 the indicator gate: only trade-bar charts switch indicators off, and only the listed ones", async () => {
+  const { tradeBarUnsupportedPrepared, isTradeBarUnsupportedPrepared } = await import("../dist/features/indicators/tradeBarIndicatorGate.js");
+  const { TRADE_BAR_UNSUPPORTED_INDICATORS, tradeBarIndicatorSupport } = await import("../dist/core/tradeBars/tradeBarSupport.js");
+  const chart = { market: MARKET, timeframe: "1m", intervalMs: 60_000 };
+  for (const type of Object.keys(TRADE_BAR_UNSUPPORTED_INDICATORS)) {
+    assert.equal(tradeBarUnsupportedPrepared(type, chart), null, `${type} runs on time bars`);
+    assert.equal(tradeBarUnsupportedPrepared(type, { ...chart, barType: "time" }), null);
+    const prepared = tradeBarUnsupportedPrepared(type, { ...chart, barType: "volume:10" });
+    assert.ok(isTradeBarUnsupportedPrepared(prepared), `${type} is off on volume bars`);
+    assert.equal(prepared.status, "unsupported");
+  }
+  for (const type of ["rsi", "macd", "delta", "cvd", "volume", "bollinger-bands", "trade-count"]) {
+    assert.equal(tradeBarUnsupportedPrepared(type, { ...chart, barType: "range:5" }), null, `${type} runs on bar index`);
+  }
+  assert.equal(tradeBarIndicatorSupport("moving-average", { lines: [{ timeframe: "chart" }, { timeframe: "weekly", enabled: false }] }).supported, true);
+  assert.equal(tradeBarIndicatorSupport("moving-average", { lines: [{ timeframe: "weekly" }] }).supported, false);
+  assert.equal(tradeBarIndicatorSupport("moving-average", { sourceTimeframe: "daily" }).supported, false, "older saved settings with a daily source");
+  assert.equal(isTradeBarUnsupportedPrepared({ status: "unsupported", message: "other" }), false, "an indicator's own unsupported state is left alone");
+});

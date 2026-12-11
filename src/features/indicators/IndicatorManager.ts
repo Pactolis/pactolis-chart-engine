@@ -23,6 +23,7 @@ import {
 } from "./prepareScheduler.js";
 import { purgeIndicatorBuiltinState, runIndicatorCleanup } from "./builtins/stateRegistry.js";
 import { drawMultiSeries, drawMultiSeriesInteraction } from "./builtins/taShared.js";
+import { isTradeBarUnsupportedPrepared, tradeBarUnsupportedPrepared } from "./tradeBarIndicatorGate.js";
 import { indicatorPaneScaleMode } from "./scale/indicatorScale.js";
 import { buildIndicatorAnalysisSnapshot } from "./analysisSnapshot.js";
 import { maxIndicatorWarmupBars, readWarmupMeta, warmingUpLabel } from "./warmup.js";
@@ -582,7 +583,7 @@ export class IndicatorManager {
 
   getAnalysisSnapshots(
     series: FootprintSeries,
-    chart: { market: string; timeframe: string; intervalMs: number },
+    chart: IndicatorChartContext,
     range: [number, number],
     maxSamples = 20,
   ): AnalysisIndicatorSnapshot[] {
@@ -808,6 +809,8 @@ export class IndicatorManager {
           const prepared = this.prepareData(instance, definition, drawContext);
           incrementPerformanceCounter(`indicator.draw.${instance.type}`);
           this.updateHeaderLabel(instance, definition, prepared);
+          // CE #533: an indicator that needs clock time is not drawn on tick, volume or range bars.
+          if (isTradeBarUnsupportedPrepared(prepared)) return;
           measurePerformance(`indicator.draw.${instance.type}`, () => drawSubPane(drawContext, prepared));
         },
       } satisfies IndicatorPaneRender;
@@ -970,6 +973,7 @@ export class IndicatorManager {
           };
           const prepared = this.prepareData(instance, definition, drawContext);
           incrementPerformanceCounter(`indicator.draw.${instance.type}`);
+          if (isTradeBarUnsupportedPrepared(prepared)) return;
           measurePerformance(`indicator.draw.${instance.type}`, () => drawPriceOverlay(drawContext, prepared));
         },
       } satisfies IndicatorPaneRender;
@@ -1203,6 +1207,8 @@ export class IndicatorManager {
     definition: IndicatorDefinition,
     drawContext: IndicatorDrawContext,
   ): IndicatorPreparedData | undefined {
+    const tradeBarUnsupported = tradeBarUnsupportedPrepared(instance.type, drawContext.chart, instance.settings);
+    if (tradeBarUnsupported) return tradeBarUnsupported;
     if (!definition.prepareData || definition.inputSource === "view") return undefined;
     const compute = () => measurePerformance(
       `indicator.prepare.${instance.type}`,
@@ -1272,6 +1278,8 @@ export class IndicatorManager {
     definition: IndicatorDefinition,
     drawContext: IndicatorDrawContext,
   ): IndicatorPreparedData | undefined {
+    const tradeBarUnsupported = tradeBarUnsupportedPrepared(instance.type, drawContext.chart, instance.settings);
+    if (tradeBarUnsupported) return tradeBarUnsupported;
     if (!definition.prepareData || definition.inputSource === "view") return undefined;
     if (definition.prepareCache) {
       return this.prepareData(instance, definition, drawContext);
@@ -1314,6 +1322,7 @@ export class IndicatorManager {
     definition: IndicatorDefinition | undefined,
     prepared?: IndicatorPreparedData,
   ): string {
+    if (isTradeBarUnsupportedPrepared(prepared)) return `${instance.title} · ${prepared.message}`;
     if (!definition?.getHeaderLabel) return instance.title;
     if (definition.inputSource === "view") return instance.title;
     try {

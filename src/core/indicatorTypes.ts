@@ -101,6 +101,12 @@ export interface IndicatorChartContext {
   indicatorWarmup?: boolean;
   /** User session windows for session-mode profiles; absent keeps UTC-day sessions. */
   sessionWindows?: readonly SessionWindow[];
+  /**
+   * Bar type (CE #533): `"tick:N"`, `"volume:V"` or `"range:R"` while the chart draws trade
+   * bars; absent for time bars. Indicators that line data up by clock time are then
+   * reported as unsupported and not drawn.
+   */
+  barType?: string;
 }
 
 export interface IndicatorCrosshair {
