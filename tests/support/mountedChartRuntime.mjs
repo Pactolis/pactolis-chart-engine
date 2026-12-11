@@ -222,7 +222,7 @@ async function flushMicrotasks(n = 6) {
 /**
  * Mount a ChartRuntime on `panelState` with `bars` as its history.
  * @param {import("node:test").TestContext} t
- * @param {{ market: string, priceStep: number, bars: any[], panelState: Record<string, any>, panelId?: string }} options
+ * @param {{ market: string, priceStep: number, bars: any[], panelState: Record<string, any>, panelId?: string, tradeBars?: (query: Record<string, any>) => any }} options
  */
 export async function mountRuntimeForTest(t, { market, priceStep, bars, panelState, panelId = "mounted-runtime-test", tradeBars }) {
   let prevHost = null;

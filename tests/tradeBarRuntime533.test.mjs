@@ -8,17 +8,23 @@ import { readFileSync } from "node:fs";
 import { TradeBarBuilder, tradeBarInputFromAggTrade } from "../dist/core/tradeBars/tradeBarBuilder.js";
 import { tradeBarToWire } from "../dist/core/tradeBars/tradeBarContract.js";
 import { mountRuntimeForTest } from "./support/mountedChartRuntime.mjs";
-import { configureOrderbookHeatmapSettingsSource } from "../dist/features/orderbook/heatmapSettingsSource.js";
+import { configureOrderbookHeatmapSettingsSource, orderbookHeatmapSettingsSource } from "../dist/features/orderbook/heatmapSettingsSource.js";
 import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
 import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
 
 const MARKET = "BINANCE_FUTURES:btcusdt";
 
-// A mounted chart reads the host's heatmap settings; these tests keep the heatmap off.
-configureOrderbookHeatmapSettingsSource({
-  settingsFor: () => ({ mode: "off", unit: "usd", bucketStep: 0, single: { usd: 1, btc: 1 }, aggregated: { usd: 1, btc: 1 } }),
-  onChange: () => () => {},
-});
+// A mounted chart reads the host's heatmap settings; these tests keep the heatmap off and
+// put the previous source back, since test files share one process.
+function withHeatmapOff(t) {
+  let previous = null;
+  try { previous = orderbookHeatmapSettingsSource(); } catch { previous = null; }
+  configureOrderbookHeatmapSettingsSource({
+    settingsFor: () => ({ mode: "off", unit: "usd", bucketStep: 0, single: { usd: 1, btc: 1 }, aggregated: { usd: 1, btc: 1 } }),
+    onChange: () => () => {},
+  });
+  t.after(() => { if (previous) configureOrderbookHeatmapSettingsSource(previous); });
+}
 const STEP = 0.5;
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/tradeBars/backendHttpTradeBars.json", import.meta.url), "utf8"));
 const disabledCase = fixture.cases.find((entry) => entry.id === "history-trade-bars-disabled");
@@ -96,6 +102,7 @@ function seriesOf(runtime) {
 }
 
 test("CE#533 a saved tick panel loads trade-bar history, not time history, and live trades continue it with the same boundaries", async (t) => {
+  withHeatmapOff(t);
   const start = Date.now() - 30 * 60_000;
   const trades = makeTrades(40, start);
   const historyTrades = trades.slice(0, 25);
@@ -139,6 +146,7 @@ test("CE#533 a saved tick panel loads trade-bar history, not time history, and l
 });
 
 test("CE#533 a disabled backend endpoint reports unsupported once and bars build from live trades", async (t) => {
+  withHeatmapOff(t);
   const start = Date.now() - 10 * 60_000;
   const trades = makeTrades(9, start);
   let calls = 0;
@@ -170,6 +178,7 @@ test("CE#533 a disabled backend endpoint reports unsupported once and bars build
 });
 
 test("CE#533 without the data port, trade bars build from live trades and history reports unsupported", async (t) => {
+  withHeatmapOff(t);
   const mounted = await mountRuntimeForTest(t, {
     market: MARKET,
     priceStep: STEP,
@@ -182,6 +191,7 @@ test("CE#533 without the data port, trade bars build from live trades and histor
 });
 
 test("CE#533 time stays the default; setBarType switches modes, rejects invalid values and TPO keeps time bars", async (t) => {
+  withHeatmapOff(t);
   const start = Date.now() - 30 * 60_000;
   const history = referenceBars({ kind: "tick", count: 3 }, makeTrades(12, start));
   const mounted = await mountRuntimeForTest(t, {
@@ -241,6 +251,7 @@ function indicatorSet() {
 }
 
 test("CE#533 indicators that need clock time say unsupported on trade bars; index-based ones keep running; time mode is untouched", async (t) => {
+  withHeatmapOff(t);
   const { TRADE_BAR_UNSUPPORTED_MESSAGE } = await import("../dist/core/tradeBars/tradeBarSupport.js");
   const { configureIndicatorDataSource, tryIndicatorDataSource } = await import("../dist/features/indicators/indicatorDataSource.js");
   const previousIndicatorSource = tryIndicatorDataSource();
@@ -385,6 +396,7 @@ async function mountWorker(panelId) {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test("CE#533 worker parity: the same trade-bar history and live trades give the same bars as the main thread", async (t) => {
+  withHeatmapOff(t);
   const start = Date.now() - 30 * 60_000;
   // The worker's tick message carries no aggregated-trade count, so one trade per message.
   const trades = makeTrades(40, start).map((trade) => ({ ...trade, tradeCount: 1 }));
