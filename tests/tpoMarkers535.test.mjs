@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { buildTpoProfileGroups, calculateTpoProfile } from "../dist/core/analysis/tpoProfile.js";
+import { normalizeSessionWindows } from "../dist/core/analysis/sessionWindows.js";
 import * as settingsMod from "../dist/core/settings.js";
 import * as chartPanelStateMod from "../dist/core/chartPanelState.js";
 import { View } from "../dist/core/engine/view.js";
@@ -194,6 +195,63 @@ test("CE#535 merged sessions compute markers on the merged profile", () => {
   // 113 is touched only by day 2's last bracket: a top tail, so the merged high is not poor.
   assert.equal(result.poorHigh, false);
   assert.equal(result.poorLow, true);
+});
+
+test("CE#535 with CE#536 session windows: markers come from each window's own bars", () => {
+  const options = { poorThreshold: 2, ibPeriods: 2 };
+  const windows = normalizeSessionWindows([
+    { id: "first", start: D0, end: D0 + 4 * HOUR },
+    { id: "second", start: D0 + 6 * HOUR, end: D0 + 10 * HOUR },
+  ]);
+  const firstBars = fixtureBars(D0);
+  // Two bars between the windows span the whole range; a window profile must not see them.
+  const between = [makeBar(D0 + 4 * HOUR, 90, 135), makeBar(D0 + 5 * HOUR, 90, 135)];
+  const secondBars = fixtureBars(D0 + 6 * HOUR, FIXTURE_RANGES.map(([low, high]) => [low + 20, high + 20]));
+  const bars = [...firstBars, ...between, ...secondBars];
+
+  const set = buildTpoProfileGroups(bars, 0, bars.length, "session", HOUR, HOUR, 1, 0.7, new Set(), windows, options);
+  assert.equal(set.groups.length, 2);
+  assert.deepEqual(set.groups[0].result, calculateTpoProfile(firstBars, 1, 0.7, options));
+  assert.deepEqual(set.groups[1].result, calculateTpoProfile(secondBars, 1, 0.7, options));
+  assert.deepEqual(set.groups[0].result.singlePrints, [
+    { startPrice: 104, endPrice: 104, count: 1 },
+    { startPrice: 107, endPrice: 109, count: 1 },
+  ]);
+  assert.deepEqual(set.groups[1].result.singlePrints, [
+    { startPrice: 124, endPrice: 124, count: 1 },
+    { startPrice: 127, endPrice: 129, count: 1 },
+  ]);
+  for (const group of set.groups) {
+    assert.equal(group.result.poorHigh, true);
+    assert.equal(group.result.poorLow, true);
+  }
+  assert.deepEqual(set.groups[0].result.ib, { high: 106, low: 100, brackets: 2 });
+  assert.deepEqual(set.groups[1].result.ib, { high: 126, low: 120, brackets: 2 }, "IB opens at the window start");
+
+  // The UTC day over the same bars includes the bars between the windows.
+  const daily = buildTpoProfileGroups(bars, 0, bars.length, "daily", HOUR, HOUR, 1, 0.7, new Set(), windows, options);
+  assert.equal(daily.groups.length, 1);
+  assert.notDeepEqual(daily.groups[0].result.singlePrints, set.groups[0].result.singlePrints);
+
+  // Cache: session windows and marker settings both key the cached results.
+  const series = new FootprintSeries({ intervalMs: HOUR, priceStep: 1, pricePrecision: 0 });
+  series.loadBars(bars);
+  const cfg = { tpoProfilePeriod: "session", tpoBracketSize: "1h", tpoMarkers: options };
+  const first = updateTpoProfileCache(null, series, [0, series.length], cfg, 0.7, new Set(), windows);
+  assert.deepEqual(first.groups.map((g) => g.result), set.groups.map((g) => g.result));
+
+  const stricter = updateTpoProfileCache(first, series, [0, series.length], {
+    ...cfg,
+    tpoMarkers: { poorThreshold: 3, ibPeriods: 3 },
+  }, 0.7, new Set(), windows);
+  assert.equal(stricter.groups.length, 2);
+  for (let i = 0; i < 2; i++) assert.notStrictEqual(stricter.groups[i].result, first.groups[i].result);
+  assert.deepEqual(stricter.groups[0].result.ib, { high: 112, low: 100, brackets: 3 });
+  assert.equal(stricter.groups[1].result.poorHigh, false);
+
+  const oneWindow = updateTpoProfileCache(first, series, [0, series.length], cfg, 0.7, new Set(), windows.slice(0, 1));
+  assert.equal(oneWindow.groups.length, 1);
+  assert.deepEqual(oneWindow.groups[0].result, first.groups[0].result);
 });
 
 test("CE#535 live: only the active session recomputes and its single prints close as brackets fill them", () => {
