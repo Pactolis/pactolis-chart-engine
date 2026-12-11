@@ -12,7 +12,8 @@ import {
 import type { View } from "../engine/view.js";
 import type { FootprintBar } from "../types.js";
 import type { FootprintSeries } from "../model/footprint.js";
-import { settings, type ChartViewConfig } from "../settings.js";
+import { anyTpoMarkerEnabled, settings, usesHeikinAshiCandles, type ChartViewConfig } from "../settings.js";
+import { loadTpoMarkerPainter, loadedTpoMarkerPainter } from "./overlay/tpoMarkerPaintLoader.js";
 import type { IndicatorPaneRender, IndicatorPaneScaleMode } from "../indicatorTypes.js";
 import {
   type IndicatorScaleControlId,
@@ -112,6 +113,8 @@ export class Overlay {
   private interactionQualityController: InteractionQualityController | null = null;
   /** Per-chart görünüm config'i (runtime set eder); null ise global settings. */
   private chartConfig: ChartViewConfig | null = null;
+  private asyncPaintReady: (() => void) | null = null;
+  private disposed = false;
   private readonly axisCache = new AxisLayerCache();
   private readonly annotationPassCache = new AnnotationPassCache<{
     price: PriceMarker[]; time: TimeMarker[]; labels: LineLabelEntry[]; tpoHits: TpoProfileHitZone[];
@@ -269,6 +272,7 @@ export class Overlay {
       get getSyncCrosshairTime() { return self.getSyncCrosshairTime; },
       get onHudText() { return self.onHudText; },
       get isOpenBarLiveOnly() { return self.isOpenBarLiveOnly; },
+      get heikinAshi() { return usesHeikinAshiCandles(self.chartConfig); },
     };
     this.tpoHost = {
       get ctx() { return self.ctx; },
@@ -290,6 +294,7 @@ export class Overlay {
       get getSyncCrosshairTime() { return self.getSyncCrosshairTime; },
       get onHudText() { return self.onHudText; },
       get isOpenBarLiveOnly() { return self.isOpenBarLiveOnly; },
+      get heikinAshi() { return usesHeikinAshiCandles(self.chartConfig); },
       get isMainChartSuppressed() { return self.isMainChartSuppressed; },
       get getIndicatorPanes() { return self.getIndicatorPanes; },
       get drawInteractionForeground() { return self.drawInteractionForeground; },
@@ -412,6 +417,8 @@ export class Overlay {
 
   /** Release offscreen axis canvases and transient overlay buffers. */
   dispose(): void {
+    this.disposed = true;
+    this.asyncPaintReady = null;
     this.axisCache.dispose();
     this.footprintTextStripCache?.clear();
     this.annotationPassCache.clear();
@@ -805,6 +812,20 @@ export class Overlay {
   /** ChartRuntime her state değişiminde effective config'i buraya iter. */
   setChartConfig(config: ChartViewConfig): void {
     this.chartConfig = config;
+    if (config.chartType === "tpo" && anyTpoMarkerEnabled(config.tpoMarkers) && !loadedTpoMarkerPainter()) {
+      void loadTpoMarkerPainter().then(
+        () => { if (!this.disposed) this.asyncPaintReady?.(); },
+        () => { /* Markers stay off; the profile itself is unaffected. */ },
+      );
+    }
+  }
+
+  /**
+   * Called when content that loads on demand (the TPO marker painter, CE #535) becomes ready, so
+   * the owner can repaint. Main-thread and worker runtimes both set it.
+   */
+  setAsyncPaintReadyListener(listener: (() => void) | null): void {
+    this.asyncPaintReady = listener;
   }
 
   queueLineObject(price: number, text: string, color: string, priority = lineLabelPriority(text)): void {

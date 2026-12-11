@@ -9,8 +9,10 @@ import type { HeatmapPaletteInput } from "../../../core/orderbookHeatmap/heatmap
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
 import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
 import type {
+  CandlestickStyle,
   ImbalanceRatio,
   TpoBracketSize,
+  TpoMarkerSettings,
   TpoOrderFlowProfileSettings,
   TpoPriceView,
   TpoProfilePeriod,
@@ -94,6 +96,10 @@ export interface WorkerChartStatePatch {
   tpoBracketSize?: TpoBracketSize;
   tpoPriceView?: TpoPriceView;
   tpoOrderFlowProfile?: Partial<TpoOrderFlowProfileSettings>;
+  /** Candlestick sub-mode (CE #534); absent leaves the current style. */
+  candleStyle?: CandlestickStyle;
+  /** Per-panel TPO markers (CE #535); merged into the worker's current markers. */
+  tpoMarkers?: Partial<TpoMarkerSettings>;
   /** User session windows (UTC ms) for session profiles; `null` clears them. */
   sessionWindows?: readonly SessionWindow[] | null;
   scaleMode?: "linear" | "log";
