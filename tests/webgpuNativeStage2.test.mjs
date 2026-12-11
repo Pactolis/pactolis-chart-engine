@@ -156,7 +156,9 @@ function makeStage2FakeWebGpuDevice({
         finish() { return { ok: true }; },
       };
     },
+    createTexture(desc) { return { label: desc?.label, format: desc?.format, size: desc?.size, createView() { return {}; }, destroy() {} }; },
     queue: {
+      writeTexture() {},
       writeBuffer(buffer, dstOffset, data, dataOffset = 0, byteLength) {
         const srcBytes = data instanceof ArrayBuffer
           ? new Uint8Array(data, dataOffset, byteLength ?? (data.byteLength - dataOffset))

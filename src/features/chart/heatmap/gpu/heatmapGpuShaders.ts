@@ -2,8 +2,11 @@
 // prototype. The fragment stage reproduces the CPU canvas cell color contract
 // (heatmapModel.ts): log-scale intensity, rounded palette channels and the
 // 3-decimal alpha quantization, so GPU density matches the annotation oracle.
+// The palette is data: a 1001x1 RGBA32F lookup texture (heatmapPalette.ts)
+// holding the CPU LUT's rounded channels and base alpha, read with texelFetch
+// at q = round(k * 1000), the same index the CPU LUT uses. A palette change
+// re-uploads that texture and never recompiles this program.
 // No extension, no dependency and no public API surface; see heatmapGpuRenderer.ts.
-import { buildHeatmapPaletteGlslBranch } from "../../../orderbook/heatmapModel.js";
 
 export const HEATMAP_GPU_VERT_SRC = `#version 300 es
 in vec4 a_rect; // per run (repeated on its 6 vertices): x, y, w, h in CSS pixels (top-left origin)
@@ -38,7 +41,7 @@ uniform sampler2D u_validity; // R8: present-cell mask (absent buckets discard)
 uniform float u_floor;
 uniform float u_logSpan; // log10(max(ceiling, 2 * floor) / floor) when u_floor > 0; ceiling when u_floor <= 0
 uniform float u_opacity;
-uniform int u_palette;
+uniform sampler2D u_paletteLut; // RGBA32F 1001x1 per q = round(k * 1000): packed rgb, alpha at scale 1, alpha at live scale, base alpha
 in float v_row;
 flat in vec3 v_run;
 out vec4 fragColor;
@@ -66,13 +69,19 @@ void main() {
   } else {
     k = clamp(log2(1.0 + value) * 0.30102999566398120 / 8.0, 0.0, 1.0);
   }
-  vec3 c0;
-  vec3 c1;
-  float a0;
-  float a1;
-  float t;
-${buildHeatmapPaletteGlslBranch()}
-  vec3 rgb = floor(c0 + (c1 - c0) * t + 0.5) / 255.0;
-  float alpha = (a0 + (a1 - a0) * t) * v_run.z * clamp(u_opacity, 0.0, 1.0);
-  fragColor = vec4(rgb, floor(alpha * 1000.0 + 0.5) / 1000.0);
+  int q = clamp(int(floor(k * 1000.0 + 0.5)), 0, 1000);
+  vec4 lut = texelFetch(u_paletteLut, ivec2(q, 0), 0);
+  uint rgbPacked = uint(lut.r); // an exact integer below 2^24
+  vec3 rgb = vec3(float((rgbPacked >> 16u) & 255u), float((rgbPacked >> 8u) & 255u), float(rgbPacked & 255u)) / 255.0;
+  // The LUT holds the CPU's final alpha for both alpha scales the renderer
+  // uses, opacity included, so CPU and GPU store the same value.
+  float alpha;
+  if (abs(v_run.z - 1.0) < 1e-4) {
+    alpha = lut.g;
+  } else if (abs(v_run.z - 0.45) < 1e-4) {
+    alpha = lut.b;
+  } else {
+    alpha = floor(clamp(lut.a * v_run.z * clamp(u_opacity, 0.0, 1.0), 0.0, 1.0) * 1000.0 + 0.5) / 1000.0;
+  }
+  fragColor = vec4(rgb, alpha);
 }`;

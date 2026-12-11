@@ -101,6 +101,7 @@ function makeGlMock() {
 
 function makeWebGpuDevice() {
   const cellWrites = [];
+  const lutWrites = [];
   const device = {
     limits: { maxBufferSize: 128 * 1024 * 1024 },
     createShaderModule: () => ({}),
@@ -109,6 +110,7 @@ function makeWebGpuDevice() {
     createRenderPipeline: () => ({}),
     createBindGroup: () => ({}),
     createBuffer: (desc) => ({ label: desc.label, size: desc.size, destroy() {} }),
+    createTexture: (desc) => ({ label: desc.label, createView: () => ({}), destroy() {} }),
     createCommandEncoder: () => ({
       beginRenderPass: () => ({
         setScissorRect() {},
@@ -123,10 +125,13 @@ function makeWebGpuDevice() {
       writeBuffer(buf, offset, _src, _dOff, size) {
         if (buf.label === "NativeHeatmapCellStorage") cellWrites.push({ offset, size });
       },
+      writeTexture(dest, data) {
+        lutWrites.push({ label: dest.texture.label, bytes: data.byteLength });
+      },
       submit() {},
     },
   };
-  return { device, cellWrites };
+  return { device, cellWrites, lutWrites };
 }
 
 test("#298: palette/opacity change skips cell reads (contentRevision) and single-cell change uploads partial range", () => {

@@ -5,6 +5,7 @@
  * Strictly DOM-free: must never reference browser global DOM or window objects.
  */
 
+import type { HeatmapPaletteInput } from "../../../core/orderbookHeatmap/heatmapPalette.js";
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
 import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
 import type {
@@ -94,6 +95,8 @@ export interface WorkerChartStatePatch {
   scaleMode?: "linear" | "log";
   orderbookHeatmapMode?: "off" | "single" | "aggregated" | "custom";
   orderbookHeatmapSettings?: Partial<OrderbookHeatmapSettings>;
+  /** Custom heatmap palette as data (CE #540); null returns to the settings palette. The worker re-validates it. */
+  heatmapPalette?: HeatmapPaletteInput | null;
   residentHeatmap?: boolean;
   residentHeatmapExplicit?: boolean;
   indicators?: ReadonlyArray<IndicatorInstance>;

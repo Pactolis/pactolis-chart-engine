@@ -10,9 +10,12 @@ import {
   recordPerformanceDuration,
 } from "../../performanceTelemetry.js";
 import {
-  buildHeatmapPaletteWgslBranch,
-  heatmapPaletteIndex,
-} from "../../orderbookHeatmap/paletteWgsl.js";
+  HEATMAP_PALETTE_LUT_BYTES,
+  HEATMAP_PALETTE_LUT_SIZE,
+  buildHeatmapPaletteLutTexels,
+  heatmapPaletteLutKey,
+  type HeatmapPaletteSpec,
+} from "../../orderbookHeatmap/heatmapPalette.js";
 import {
   acquireSharedWebGpuResourceAsync,
   acquireSharedWebGpuResourceSync,
@@ -69,7 +72,7 @@ struct HeatmapUniform {
   opacity: f32,
   threshold: f32,
   cellCount: u32,
-  paletteIndex: u32,
+  reserved0: u32,
   pad1: vec4<f32>,
 };
 
@@ -86,6 +89,8 @@ struct HeatmapCellRecord {
 
 @group(0) @binding(0) var<uniform> u_heatmap: HeatmapUniform;
 @group(0) @binding(1) var<storage, read> cells: array<HeatmapCellRecord>;
+// Palette as data (CE #540): 1001x1 rgba32float, rounded r,g,b (0..255) and base alpha per q = round(k * 1000).
+@group(0) @binding(2) var u_paletteLut: texture_2d<f32>;
 
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
@@ -127,16 +132,19 @@ fn vs_main(
     k = clamp(log2(1.0 + value) * 0.30102999566398120 / 8.0, 0.0, 1.0);
   }
 
-  var c0: vec3<f32>;
-  var c1: vec3<f32>;
-  var a0: f32;
-  var a1: f32;
-  var t: f32;
-${buildHeatmapPaletteWgslBranch("u_heatmap.paletteIndex")}
-
-  let rgb = floor(c0 + (c1 - c0) * t + 0.5) / 255.0;
-  let raw_a = (a0 + (a1 - a0) * t) * cell.alphaScale * clamp(u_heatmap.opacity, 0.0, 1.0);
-  let alpha = floor(clamp(raw_a, 0.0, 1.0) * 1000.0 + 0.5) / 1000.0;
+  let q = clamp(i32(floor(k * 1000.0 + 0.5)), 0, 1000);
+  let lut = textureLoad(u_paletteLut, vec2<i32>(q, 0), 0);
+  let rgbPacked = u32(lut.r); // an exact integer below 2^24
+  let rgb = vec3<f32>(f32((rgbPacked >> 16u) & 255u), f32((rgbPacked >> 8u) & 255u), f32(rgbPacked & 255u)) / 255.0;
+  // The LUT holds the CPU's final alpha for both alpha scales, opacity included.
+  var alpha: f32;
+  if (abs(cell.alphaScale - 1.0) < 1e-4) {
+    alpha = lut.g;
+  } else if (abs(cell.alphaScale - 0.45) < 1e-4) {
+    alpha = lut.b;
+  } else {
+    alpha = floor(clamp(lut.a * cell.alphaScale * clamp(u_heatmap.opacity, 0.0, 1.0), 0.0, 1.0) * 1000.0 + 0.5) / 1000.0;
+  }
 
   let unit = UNIT_QUAD[vertex_idx % 6u];
   let pos = vec2<f32>(cell.x, cell.yTop) + unit * vec2<f32>(cell.width, cell.height);
@@ -170,7 +178,7 @@ struct ResidentHeatmapUniforms {
   priceTopRel: f32,
   pricePerPx: f32,
   bucketStep: f32,
-  packedOffsetPalette: u32,
+  cellOffset: u32,
 };
 
 struct ResidentHeatmapCell {
@@ -182,6 +190,7 @@ struct ResidentHeatmapCell {
 
 @group(0) @binding(0) var<uniform> u_resident: ResidentHeatmapUniforms;
 @group(0) @binding(1) var<storage, read> residentCells: array<ResidentHeatmapCell>;
+@group(0) @binding(2) var u_paletteLut: texture_2d<f32>;
 
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
@@ -203,8 +212,7 @@ fn vs_main(
   @builtin(instance_index) instance_idx: u32,
 ) -> VertexOutput {
   var out: VertexOutput;
-  let baseCellOffset = u_resident.packedOffsetPalette & 0x00ffffffu;
-  let paletteIndex = (u_resident.packedOffsetPalette >> 24u) & 0xffu;
+  let baseCellOffset = u_resident.cellOffset;
   let cellIndex = baseCellOffset + instance_idx;
   if (cellIndex >= arrayLength(&residentCells)) {
     out.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
@@ -248,16 +256,19 @@ fn vs_main(
     k = clamp(log2(1.0 + value) * 0.30102999566398120 / 8.0, 0.0, 1.0);
   }
 
-  var c0: vec3<f32>;
-  var c1: vec3<f32>;
-  var a0: f32;
-  var a1: f32;
-  var t: f32;
-${buildHeatmapPaletteWgslBranch("paletteIndex")}
-
-  let rgb = floor(c0 + (c1 - c0) * t + 0.5) / 255.0;
-  let raw_a = (a0 + (a1 - a0) * t) * alphaScale * clamp(u_resident.opacity, 0.0, 1.0);
-  let alpha = floor(clamp(raw_a, 0.0, 1.0) * 1000.0 + 0.5) / 1000.0;
+  let q = clamp(i32(floor(k * 1000.0 + 0.5)), 0, 1000);
+  let lut = textureLoad(u_paletteLut, vec2<i32>(q, 0), 0);
+  let rgbPacked = u32(lut.r); // an exact integer below 2^24
+  let rgb = vec3<f32>(f32((rgbPacked >> 16u) & 255u), f32((rgbPacked >> 8u) & 255u), f32(rgbPacked & 255u)) / 255.0;
+  // The LUT holds the CPU's final alpha for both alpha scales, opacity included.
+  var alpha: f32;
+  if (abs(alphaScale - 1.0) < 1e-4) {
+    alpha = lut.g;
+  } else if (abs(alphaScale - 0.45) < 1e-4) {
+    alpha = lut.b;
+  } else {
+    alpha = floor(clamp(lut.a * alphaScale * clamp(u_resident.opacity, 0.0, 1.0), 0.0, 1.0) * 1000.0 + 0.5) / 1000.0;
+  }
 
   let unit = RESIDENT_UNIT_QUAD[vertex_idx % 6u];
   let pos = vec2<f32>(rectX, yTop) + unit * vec2<f32>(rectW, height);
@@ -278,7 +289,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 /**
  * WebGPU resident heatmap (CPU-projected rects; static-frame upload skip, pan/zoom re-uploads).
  * Cell screen rects `(x, yTop, width, height)` are projected on CPU each frame via `prepareReservedGpuCells`;
- * log-scale intensity, 4-stop palette ramp, RGB rounding and 3-decimal alpha quantization run in WGSL.
+ * log-scale intensity, palette LUT texel (CE #540), RGB rounding and 3-decimal alpha quantization run in WGSL.
  */
 export class WebGpuNativeHeatmapPipeline {
   private renderPipeline: any = null;
@@ -355,6 +366,64 @@ export class WebGpuNativeHeatmapPipeline {
   private readonly residentUploadedUniformU32 = new Uint32Array(RESIDENT_HEATMAP_UNIFORM_WORDS);
   private hasUploadedResidentUniform = false;
 
+  /** Palette LUT (CE #540): one 1001x1 rgba32float texture shared by the immediate and resident bind groups. */
+  private paletteLutTexture: any = null;
+  private paletteLutView: any = null;
+  private paletteLutKey = "";
+  private paletteUploads = 0;
+
+  /** Number of palette LUT uploads; a palette change is one writeTexture and no shader or pipeline work. */
+  public getPaletteUploadCount(): number {
+    return this.paletteUploads;
+  }
+
+  private ensurePaletteLutView(): any {
+    if (this.paletteLutView) return this.paletteLutView;
+    this.reserve(HEATMAP_PALETTE_LUT_BYTES);
+    let texture: any = null;
+    try {
+      texture = this.device.createTexture({
+        label: "NativeHeatmapPaletteLut",
+        size: { width: HEATMAP_PALETTE_LUT_SIZE, height: 1, depthOrArrayLayers: 1 },
+        format: "rgba32float",
+        usage: 0x04 | 0x02, // TEXTURE_BINDING | COPY_DST
+      });
+      const view = texture.createView({ label: "NativeHeatmapPaletteLutView" });
+      this.paletteLutTexture = texture;
+      this.paletteLutView = view;
+      this.paletteLutKey = "";
+      return view;
+    } catch (error) {
+      try {
+        texture?.destroy?.();
+      } catch {
+        // Mock safety
+      }
+      this.releaseBytes(HEATMAP_PALETTE_LUT_BYTES);
+      throw error;
+    }
+  }
+
+  /** Uploads the palette's LUT texels only when the palette or opacity changed. */
+  private syncPaletteLut(palette: HeatmapPaletteSpec | undefined, opacity: number): void {
+    this.ensurePaletteLutView();
+    const spec = palette ?? "pactolis";
+    const key = heatmapPaletteLutKey(spec, opacity);
+    if (key === this.paletteLutKey) return;
+    const texels = buildHeatmapPaletteLutTexels(spec, opacity);
+    this.device.queue.writeTexture(
+      { texture: this.paletteLutTexture },
+      texels,
+      { offset: 0, bytesPerRow: HEATMAP_PALETTE_LUT_BYTES, rowsPerImage: 1 },
+      { width: HEATMAP_PALETTE_LUT_SIZE, height: 1, depthOrArrayLayers: 1 },
+    );
+    this.paletteLutKey = key;
+    this.paletteUploads += 1;
+    incrementPerformanceCounter("gpu.upload.bytes", texels.byteLength);
+    incrementPerformanceCounter("gpu.native.heatmap.palette.upload");
+    incrementPerformanceCounter("gpu.native.heatmap.palette.upload.bytes", texels.byteLength);
+  }
+
   private static createImmediateDescriptors(
     device: any,
     format: string,
@@ -369,6 +438,8 @@ export class WebGpuNativeHeatmapPipeline {
       entries: [
         { binding: 0, visibility: 0x1, buffer: { type: "uniform" } },
         { binding: 1, visibility: 0x1, buffer: { type: "read-only-storage" } },
+        // Palette LUT (CE #540): read with textureLoad in the vertex stage, never filtered.
+        { binding: 2, visibility: 0x1, texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
       ],
     });
 
@@ -553,6 +624,7 @@ export class WebGpuNativeHeatmapPipeline {
       entries: [
         { binding: 0, resource: { buffer: this.uniformBuffer } },
         { binding: 1, resource: { buffer: this.cellBuffer } },
+        { binding: 2, resource: this.ensurePaletteLutView() },
       ],
     });
   }
@@ -820,7 +892,8 @@ export class WebGpuNativeHeatmapPipeline {
       this.uniformF32[8] = opacity;
       this.uniformF32[9] = frame.threshold;
       this.uniformU32[10] = cells;
-      this.uniformU32[11] = heatmapPaletteIndex(frame.palette) >>> 0;
+      this.uniformU32[11] = 0; // reserved (the palette is the LUT texture, CE #540)
+      this.syncPaletteLut(frame.palette, opacity);
       this.uniformF32[12] = 0;
       this.uniformF32[13] = 0;
       this.uniformF32[14] = 0;
@@ -954,6 +1027,8 @@ export class WebGpuNativeHeatmapPipeline {
       entries: [
         { binding: 0, visibility: 0x1, buffer: { type: "uniform" } },
         { binding: 1, visibility: 0x1, buffer: { type: "read-only-storage" } },
+        // Palette LUT (CE #540): read with textureLoad in the vertex stage, never filtered.
+        { binding: 2, visibility: 0x1, texture: { sampleType: "unfilterable-float", viewDimension: "2d" } },
       ],
     });
 
@@ -1271,6 +1346,7 @@ export class WebGpuNativeHeatmapPipeline {
         entries: [
           { binding: 0, resource: { buffer: this.residentUniformBuffer } },
           { binding: 1, resource: { buffer: nextBuffer } },
+          { binding: 2, resource: this.ensurePaletteLutView() },
         ],
       });
     } catch (error) {
@@ -1562,7 +1638,8 @@ export class WebGpuNativeHeatmapPipeline {
       this.residentUniformF32[12] = frame.view.priceTop - frame.priceOrigin;
       this.residentUniformF32[13] = frame.view.pricePerPx;
       this.residentUniformF32[14] = frame.bucketStep;
-      this.residentUniformU32[15] = ((heatmapPaletteIndex(frame.palette) & 0xff) << 24) | (visibleCellOffset & 0x00ffffff);
+      this.residentUniformU32[15] = visibleCellOffset >>> 0;
+      this.syncPaletteLut(frame.palette, frame.opacity);
 
       let needsUniformUpload = !this.hasUploadedResidentUniform;
       if (!needsUniformUpload) {
@@ -1735,6 +1812,7 @@ export class WebGpuNativeHeatmapPipeline {
           entries: [
             { binding: 0, resource: { buffer: this.uniformBuffer } },
             { binding: 1, resource: { buffer: nextBuffer } },
+            { binding: 2, resource: this.ensurePaletteLutView() },
           ],
         });
       } catch (error) {
@@ -1768,9 +1846,13 @@ export class WebGpuNativeHeatmapPipeline {
       this.cellBuffer?.destroy?.();
       this.residentUniformBuffer?.destroy?.();
       this.residentCellBuffer?.destroy?.();
+      this.paletteLutTexture?.destroy?.();
     } catch {
       // Mock safety
     }
+    this.paletteLutTexture = null;
+    this.paletteLutView = null;
+    this.paletteLutKey = "";
     this.stagingData = null;
     this.stagingCapacityBytes = 0;
     this.uploadedData = null;

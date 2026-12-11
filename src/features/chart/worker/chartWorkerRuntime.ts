@@ -6,6 +6,10 @@
  * with zero main-thread tick/history relay.
  */
 
+import {
+  resolveHeatmapPaletteUpdate,
+  type HeatmapPaletteDefinition,
+} from "../../../core/orderbookHeatmap/heatmapPalette.js";
 import { ChartChange, ChartSurfaceDirty, surfaceDirtyForChanges } from "../../../core/render/scene/chartScene.js";
 import { resolveBuiltInLayerPreset, type BuiltInChartType } from "../../../core/render/scene/chartLayerPreset.js";
 import { View } from "../../../core/engine/view.js";
@@ -321,6 +325,8 @@ export class ChartWorkerPanelRuntime {
   private indicatorManager: IndicatorManager | null = null;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
+  /** Validated custom heatmap palette (CE #540), mirrored from the main thread. */
+  private heatmapCustomPalette: HeatmapPaletteDefinition | null = null;
   private readonly pendingHeatmapChunks: Array<{
     resolution?: "1m" | "5m" | "15m" | "1h";
     bucketStep?: number;
@@ -1047,6 +1053,15 @@ export class ChartWorkerPanelRuntime {
         listener();
       }
     }
+    if (patch.heatmapPalette !== undefined) {
+      // The worker is its own trust boundary: re-validate and keep the
+      // current palette on invalid input, exactly like ChartRuntime.
+      const result = resolveHeatmapPaletteUpdate(patch.heatmapPalette);
+      if (result.ok) {
+        this.heatmapCustomPalette = result.palette;
+        this.orderbookHeatmap?.setCustomPalette(result.palette);
+      }
+    }
     if (patch.orderbookHeatmapMode !== undefined) {
       const heatmapKey = `${this.panelId}:${this.marketId}`;
       this.orderbookHeatmapMode = patch.orderbookHeatmapMode;
@@ -1143,6 +1158,7 @@ export class ChartWorkerPanelRuntime {
           getIntervalMs: () => this.series.config.intervalMs,
           isReplayActive: () => false,
         });
+        this.orderbookHeatmap.setCustomPalette(this.heatmapCustomPalette);
         for (const chunk of this.pendingHeatmapChunks.splice(0)) {
           this.orderbookHeatmap.ingestWorkerHeatmapChunk(chunk);
         }

@@ -97,6 +97,11 @@ import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook
 import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
 import { orderbookHeatmapSettingsSource } from "../orderbook/heatmapSettingsSource.js";
 import { isOrderbookHeatmapMarket } from "../../core/orderbookHeatmap/settings.js";
+import {
+  resolveHeatmapPaletteUpdate,
+  type HeatmapPaletteDefinition,
+  type HeatmapPaletteInput,
+} from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type { HeatmapGpuCellFrame } from "./heatmap/gpu/heatmapGpuRenderer.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { FootprintBar } from "../../core/types.js";
@@ -117,6 +122,14 @@ export interface ChartRuntime {
   getOrderbookHeatmapStatus?(): OrderbookHeatmapRuntimeStatus;
   /** Subscribe to orderbook heatmap status transitions for this chart panel. */
   subscribeOrderbookHeatmapStatus?(listener: (status: OrderbookHeatmapRuntimeStatus) => void): () => void;
+  /**
+   * Draws the orderbook heatmap with a custom palette given as data: 2-16
+   * stops `[position, r, g, b, alpha]` with strictly increasing positions from
+   * 0 to 1. Returns false and keeps the current palette when the input is
+   * invalid; `null` returns to the settings palette. GPU paths re-upload one
+   * LUT texture and compile no shader (CE #540).
+   */
+  setHeatmapPalette?(input: HeatmapPaletteInput | null): boolean;
   activate(): void;
   deactivate(): void;
   setPanelPriority(priority: ChartRenderPriority): void;
@@ -230,6 +243,8 @@ export interface ChartMountHandle {
   setPanelPriority?(priority: ChartRenderPriority): void;
   setPartialTailRedrawEnabled?(enabled: boolean): void;
   setInteractionQuality?(option: ChartInteractionQualityOption): void;
+  /** Same contract as `ChartRuntime.setHeatmapPalette`; a palette set before the chart is ready applies when it mounts. */
+  setHeatmapPalette?(input: HeatmapPaletteInput | null): boolean;
 }
 
 class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
@@ -274,6 +289,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   private orderbookHeatmapFactory: (() => Promise<OrderbookHeatmapOverlay | null>) | null = null;
+  /** Validated custom heatmap palette (CE #540); applied to the overlay when it loads. */
+  private heatmapCustomPalette: HeatmapPaletteDefinition | null = null;
   private readonly pendingHeatmapTailEvents: Array<LiveHeatmapTailEvent | undefined> = [];
   private readonly heatmapStatusListeners = new Map<(status: OrderbookHeatmapRuntimeStatus) => void, () => void>();
   private heatmapSettingsUnsub: (() => void) | null = null;
@@ -1108,6 +1125,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         return null;
       }
       this.orderbookHeatmap = overlay;
+      overlay.setCustomPalette(this.heatmapCustomPalette);
       for (const [listener, attached] of this.heatmapStatusListeners.entries()) {
         attached();
         this.heatmapStatusListeners.set(listener, overlay.subscribeStatus(listener));
@@ -1142,6 +1160,16 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.pendingHeatmapTailEvents.push(event);
       this.ensureOrderbookHeatmap();
     }
+  }
+
+  setHeatmapPalette(input: HeatmapPaletteInput | null): boolean {
+    if (this.disposed) return false;
+    const result = resolveHeatmapPaletteUpdate(input);
+    if (!result.ok) return false;
+    const next = result.palette;
+    this.heatmapCustomPalette = next;
+    this.orderbookHeatmap?.setCustomPalette(next);
+    return true;
   }
 
   getOrderbookHeatmapStatus(): OrderbookHeatmapRuntimeStatus {
@@ -2819,6 +2847,7 @@ export function mountChartRuntime(
   let pendingPanelPriority: ChartRenderPriority | undefined;
   let pendingPartialTailRedrawEnabled: boolean | undefined;
   let pendingInteractionQuality: ChartInteractionQualityOption | undefined;
+  let pendingHeatmapPalette: HeatmapPaletteInput | null | undefined;
   surface.status = "loading";
 
   void buildChartRuntime(panelRoot, initialState, services, panelId, surface, onStateChange, options).then((built) => {
@@ -2843,6 +2872,11 @@ export function mountChartRuntime(
       pendingInteractionQuality = undefined;
       runtime.setInteractionQuality(quality);
     }
+    if (pendingHeatmapPalette !== undefined) {
+      const palette = pendingHeatmapPalette;
+      pendingHeatmapPalette = undefined;
+      runtime.setHeatmapPalette(palette);
+    }
     if (pendingState) {
       const toApply = pendingState;
       pendingState = null;
@@ -2860,6 +2894,7 @@ export function mountChartRuntime(
       pendingPanelPriority = undefined;
       pendingPartialTailRedrawEnabled = undefined;
       pendingInteractionQuality = undefined;
+      pendingHeatmapPalette = undefined;
       runtime?.dispose();
       runtime = null;
     },
@@ -2878,6 +2913,13 @@ export function mountChartRuntime(
     setInteractionQuality: (option: ChartInteractionQualityOption) => {
       if (runtime) runtime.setInteractionQuality(option);
       else pendingInteractionQuality = option;
+    },
+    setHeatmapPalette: (input: HeatmapPaletteInput | null) => {
+      if (disposed) return false;
+      if (runtime) return runtime.setHeatmapPalette(input);
+      if (!resolveHeatmapPaletteUpdate(input).ok) return false;
+      pendingHeatmapPalette = input;
+      return true;
     },
   };
 }
