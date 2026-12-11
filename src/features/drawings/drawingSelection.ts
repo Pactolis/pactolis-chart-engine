@@ -2,7 +2,7 @@
 import type { View } from "../../core/engine/view.js";
 import { uiColor, axisMajorLabelColor, drawingAnchorPrimaryFill, drawingAnchorOutline } from "../../core/ui/seriesPalette.js";
 import { drawingIsAvailableAsOf, type Drawing, type DrawingContext, type DrawingPoint } from "../../core/drawingTypes.js";
-import { hasThreeAnchors, isSinglePointTool, isTextEditableTool, lastOf, screenPoint } from "./drawingPrimitives.js";
+import { hasThreeAnchors, isMultiVertexTool, isSinglePointTool, isTextEditableTool, lastOf, screenPoint } from "./drawingPrimitives.js";
 import { DRAWING_HANDLE_RADIUS_PX, TOUCH_DRAWING_HANDLE_RADIUS_PX, drawingHitTest, type DrawingHitContext } from "./drawingHitTest.js";
 import { DrawingState } from "./drawingState.js";
 
@@ -163,6 +163,8 @@ export class DrawingSelection extends DrawingState {
     ctx.strokeStyle = drawingAnchorOutline;
     const anchors = isSinglePointTool(drawing.type)
       ? [a]
+      : isMultiVertexTool(drawing.type)
+        ? drawing.points.map((point) => screenPoint(point, view, time))
       : hasThreeAnchors(drawing.type) && drawing.points[2]
         ? [a, b, screenPoint(drawing.points[2], view, time)]
         : [a, b];

@@ -22,6 +22,8 @@ export abstract class DrawingState extends DrawingNotifications {
   protected placementPointerDown = false;
   protected placementMoved = false;
   protected placementCommitted = false;
+  /** Set when a click finished a multi-vertex draft, so the double-click that follows opens no dialog. */
+  protected multiVertexFinished = false;
   protected selectedId: string | null = null;
   protected selectedIds = new Set<string>();
   protected editingPoint: number | null = null;
