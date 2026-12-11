@@ -13,7 +13,11 @@ import { bucketStart } from "../dist/core/time.js";
 import { resetWebGpuSessionDecisionForTest } from "../dist/core/gpu/selectBackend.js";
 import { resetSharedWebGpuDevice } from "../dist/core/gpu/webgpu/webgpuDevice.js";
 import { historyBar, useFakeChartDataSource } from "./support/fakeChartDataSource.mjs";
-import { makeFakeDomEnv } from "./support/fakeChartDom.mjs";
+import { makeFake2dContext, makeFakeDomEnv } from "./support/fakeChartDom.mjs";
+import { preloadIndicatorDefinition } from "../dist/features/indicators/registry.js";
+import { movingAverageIndicatorDefinition } from "../dist/features/indicators/builtins/movingAverage.js";
+import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
+import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
 
 // #547: a chart's first price step (/symbolinfo) and first candle (/history) requests do
 // not need the GPU surface. They used to start only after the WebGPU adapter, device and
@@ -69,7 +73,7 @@ function installPendingWebGpu(t, log) {
   };
 }
 
-function installHost(t) {
+function installHost(t, { onRegister } = {}) {
   let prevHost = null;
   try { prevHost = chartHost(); } catch { prevHost = null; }
   t.after(() => configureChartHost(prevHost));
@@ -85,7 +89,10 @@ function installHost(t) {
   });
   const host = { runtime: null };
   configureChartHost({
-    registerRuntime(_id, rt) { host.runtime = rt; },
+    registerRuntime(_id, rt) {
+      host.runtime = rt;
+      onRegister?.(rt);
+    },
     unregisterRuntime(_id, rt) { if (host.runtime === rt) host.runtime = null; },
     indicatorsChanged() {},
     setDataDegraded() {},
@@ -291,3 +298,207 @@ test("a failed GPU surface setup cancels the opening candle request and leaves n
   assert.deepEqual(rejections, []);
   handle.dispose();
 });
+
+// #547 with indicator warm-up (#541): the opening candle request starts once, before the GPU
+// surface. With warm-up on, the warm-up bars are asked for after that request's answer, only for
+// the range in front of it; the opening range is not asked for again.
+
+/** One OHLC bar per bucket of the query's range, up to the last closed bar. */
+function barsForQuery(q, lastClosedBar) {
+  if (!Number.isFinite(q.from) || !Number.isFinite(q.to)) return [];
+  const bars = [];
+  for (let start = bucketStart(q.from, INTERVAL); start <= Math.min(q.to, lastClosedBar); start += INTERVAL) {
+    if (start < q.from) continue;
+    const close = 100 + (start / INTERVAL) % 7;
+    bars.push(historyBar(start, { open: close, high: close + 2, low: close - 2, close, volume: 3 }));
+  }
+  return bars;
+}
+
+const MA_INSTANCE = {
+  id: "ma-547",
+  type: "moving-average",
+  title: "MA",
+  visible: true,
+  paneId: "price",
+  order: 0,
+  placement: "price-overlay",
+  settings: {
+    ...movingAverageIndicatorDefinition.defaultSettings(),
+    lines: [{ id: "ema-50", method: "ema", period: 50, timeframe: "chart", color: "#ffaa44", enabled: true }],
+  },
+};
+
+for (const warmup of [false, true]) {
+  test(`mount asks for the opening candle range exactly once, before the GPU surface (warm-up ${warmup ? "on" : "off"})`, async (t) => {
+    const log = [];
+    const rejections = collectUnhandledRejections(t);
+    const gpu = installPendingWebGpu(t, log);
+    // The definition is loaded, so its warm-up (3 x EMA 50 = 150 bars) is known when the load starts.
+    await preloadIndicatorDefinition("moving-average");
+    const host = installHost(t, { onRegister: warmup ? (rt) => rt.setIndicatorWarmup(true) : undefined });
+    const lastClosedBar = bucketStart(Date.now(), INTERVAL) - INTERVAL;
+    const opening = deferred();
+    let openingQuery = null;
+    const candleReads = [];
+    const source = useFakeChartDataSource(t, {
+      initialHistoryBars: 100,
+      history: (q) => {
+        if (q.kind === "fetch" && q.includeFootprint === false) {
+          candleReads.push(q);
+          log.push(`history:candles#${candleReads.length}`);
+          if (!openingQuery) {
+            openingQuery = q;
+            // The opening answer waits until the test releases it, after the GPU answered.
+            return opening.promise.then(() => barsForQuery(q, lastClosedBar));
+          }
+        }
+        return barsForQuery(q, lastClosedBar);
+      },
+    });
+    const env = makeFakeDomEnv(1, "?gpu=auto");
+    const surface = makeSurface();
+    const handle = mountChartRuntime(
+      env.makeContainer(),
+      { ...STATE, indicators: [MA_INSTANCE] },
+      makeServices(log),
+      `mount-547-warmup-${warmup ? "on" : "off"}`,
+      surface,
+    );
+    try {
+      await flush();
+      assert.ok(!log.includes("gpu:adapter-answered"));
+      assert.ok(log.includes("symbolinfo:step"), "/symbolinfo started before the GPU answered");
+      assert.equal(candleReads.length, 1, "the opening candle request started before the GPU answered");
+      assert.ok(log.includes("gpu:adapter-requested"), "the WebGPU adapter request is open");
+
+      gpu.answer();
+      for (let i = 0; i < 10 && surface.status === "loading"; i++) await flush();
+      assert.equal(surface.status, "ready");
+      await flush(40);
+      assert.equal(host.runtime.getIndicatorWarmup(), warmup);
+      assert.equal(candleReads.length, 1, "nothing else is asked for while the opening answer is pending");
+
+      opening.resolve();
+      if (warmup) {
+        for (let i = 0; i < 20 && candleReads.length < 2; i++) await flush();
+      }
+      await flush(60);
+
+      const overlapsOpening = (q) => q.from <= openingQuery.to && q.to >= openingQuery.from;
+      assert.equal(candleReads.filter(overlapsOpening).length, 1, "the opening candle range is asked for exactly once");
+      const firstBar = host.runtime.pipeline.series.at(0).startTime;
+      if (warmup) {
+        assert.equal(candleReads.length, 2, "one warm-up request after the opening one");
+        const warmupRead = candleReads[1];
+        assert.ok(log.indexOf("history:candles#2") > log.indexOf("gpu:adapter-answered"));
+        assert.ok(warmupRead.to < openingQuery.from, "the warm-up range ends before the opening range");
+        assert.ok(warmupRead.from < warmupRead.to);
+        assert.equal(warmupRead.includeFootprint, false, "warm-up is OHLC only");
+        assert.equal(warmupRead.to - warmupRead.from + 1, 150 * INTERVAL, "sized by 3 x EMA 50");
+        assert.equal(firstBar, warmupRead.from, "the warm-up bars are in front of the opening bars");
+      } else {
+        assert.equal(candleReads.length, 1, "warm-up off: no further candle request");
+        assert.equal(firstBar, bucketStart(openingQuery.from, INTERVAL));
+      }
+      assert.deepEqual(rejections, []);
+      // Every history request of the panel came from the data source the test owns.
+      assert.ok(source.queries.length >= candleReads.length);
+    } finally {
+      handle.dispose();
+    }
+  });
+}
+
+// The worker panel runtime makes no /symbolinfo or /history request of its own: the host's
+// history worker sends bars through the history port. Bars it receives while its GPU surface is
+// still being set up are applied at once, so the worker does not hold the first data behind the
+// GPU either (warm-up on and off).
+for (const warmup of [false, true]) {
+  test(`worker: history bars sent while the GPU surface is pending are applied, and the worker asks for nothing itself (warm-up ${warmup ? "on" : "off"})`, async (t) => {
+    const log = [];
+    const gpu = installPendingWebGpu(t, log);
+    installHost(t);
+    const source = useFakeChartDataSource(t, { initialHistoryBars: 100, history: () => [] });
+    const mainPorts = makePortPair();
+    const historyPorts = makePortPair();
+    const makeCanvas = () => {
+      const canvas = { width: 640, height: 480 };
+      canvas.getContext = (kind) => (kind === "2d" ? makeFake2dContext(canvas) : null);
+      return canvas;
+    };
+    const panelId = `worker-547-${warmup ? "on" : "off"}`;
+    const runtime = new ChartWorkerPanelRuntime({
+      panelId,
+      marketId: MARKET,
+      timeframe: "15m",
+      intervalMs: INTERVAL,
+      priceStep: 10,
+      pricePrecision: 1,
+      backendPreference: "auto",
+      createScratchCanvas: makeCanvas,
+    });
+    runtime.attachPorts({ mainPort: mainPorts.portB, historyPort: historyPorts.portB });
+    const bridge = new WorkerChartHostBridge({ panelId, marketId: MARKET });
+    bridge.attachPorts({ mainPort: mainPorts.portA });
+    t.after(() => { runtime.dispose(); bridge.dispose(); });
+
+    if (warmup) bridge.sendIndicatorWarmup(true);
+    bridge.sendInit(
+      [
+        { role: "gpu-scene", zIndex: 0, width: 640, height: 480, dpr: 1 },
+        { role: "annotation", zIndex: 1, width: 640, height: 480, dpr: 1 },
+        { role: "interaction", zIndex: 2, width: 640, height: 480, dpr: 1 },
+      ],
+      { width: 640, height: 480, dpr: 1 },
+      { backendPreference: "auto" },
+    );
+    await flush();
+    assert.ok(log.includes("gpu:adapter-requested"), "the worker is setting up a WebGPU surface");
+    assert.ok(!log.includes("gpu:adapter-answered"));
+    assert.equal(runtime.indicatorWarmup, warmup);
+
+    const lastClosedBar = bucketStart(Date.now(), INTERVAL) - INTERVAL;
+    const bars = barsForQuery({ from: lastClosedBar - 9 * INTERVAL, to: lastClosedBar }, lastClosedBar);
+    historyPorts.portA.postMessage({
+      channel: "history",
+      kind: "history:chunk",
+      panelId,
+      marketId: MARKET,
+      generation: 0,
+      seq: 1,
+      revision: 1,
+      payload: {
+        timeframe: "15m",
+        hasMore: false,
+        chunkIndex: 0,
+        bars: bars.map((bar) => ({
+          time: bar.startTime, open: bar.open, high: bar.high, low: bar.low, close: bar.close,
+          volume: bar.volume, delta: bar.delta, count: bar.count,
+        })),
+      },
+    });
+    await flush();
+    assert.ok(!log.includes("gpu:adapter-answered"), "the GPU surface is still pending");
+    assert.equal(runtime.series.length, bars.length, "the bars are on the worker's series before the GPU answered");
+
+    gpu.answer();
+    await runtime.waitUntilReady();
+    await flush();
+    assert.equal(runtime.series.length, bars.length);
+    assert.equal(source.queries.length, 0, "the worker panel sends no history request of its own");
+  });
+}
+
+function makePortPair() {
+  const listenersA = new Set();
+  const listenersB = new Set();
+  const port = (own, other) => ({
+    postMessage(data) { for (const fn of [...other]) fn({ data }); },
+    addEventListener(_type, fn) { own.add(fn); },
+    removeEventListener(_type, fn) { own.delete(fn); },
+    start() {},
+    close() { own.clear(); },
+  });
+  return { portA: port(listenersA, listenersB), portB: port(listenersB, listenersA) };
+}
