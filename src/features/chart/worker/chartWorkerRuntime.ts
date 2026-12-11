@@ -41,11 +41,13 @@ import {
   LEGACY_TPO_PRICE_VIEW,
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
+  resolveTpoMarkerSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
   type ChartViewConfig,
   type ImbalanceRatio,
+  type TpoMarkerSettings,
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
 } from "../../../core/settings.js";
@@ -160,6 +162,7 @@ export interface ChartWorkerDiagnostics {
   readonly tpoBracketSize: ChartViewConfig["tpoBracketSize"];
   readonly tpoPriceView: TpoPriceView;
   readonly tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+  readonly tpoMarkers: Required<TpoMarkerSettings>;
   readonly scaleMode: "linear" | "log";
   readonly width: number;
   readonly height: number;
@@ -347,6 +350,7 @@ export class ChartWorkerPanelRuntime {
   private tpoBracketSize: ChartViewConfig["tpoBracketSize"] = settings.tpoBracketSize;
   private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
   private tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings> = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
+  private tpoMarkers: Required<TpoMarkerSettings> = resolveTpoMarkerSettings(undefined);
   private scaleMode: "linear" | "log" = "linear";
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
   private residentHeatmapEnabled: boolean = readGpuSettings().residentHeatmap;
@@ -662,6 +666,7 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: { ...this.tpoOrderFlowProfile },
+      tpoMarkers: { ...this.tpoMarkers },
       scaleMode: this.scaleMode,
       width: this.width,
       height: this.height,
@@ -777,6 +782,7 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: this.tpoOrderFlowProfile,
+      tpoMarkers: this.tpoMarkers,
       clusterCellData: this.cellData,
       profileCellData: this.cellData,
       candles: this.candlesVisible,
@@ -952,6 +958,10 @@ export class ChartWorkerPanelRuntime {
       }
       this.overlay.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
       this.overlay.setInteractionQualityController(this.interactionQualityController);
+      // TPO markers (CE #535) load on demand; repaint once their painter arrives.
+      this.overlay.setAsyncPaintReadyListener(() => {
+        if (!this.disposed) this.invalidate(ChartChange.Style);
+      });
     }
 
     this.applyChartConfig();
@@ -999,6 +1009,9 @@ export class ChartWorkerPanelRuntime {
         ...this.tpoOrderFlowProfile,
         ...patch.tpoOrderFlowProfile,
       });
+    }
+    if (patch.tpoMarkers !== undefined) {
+      this.tpoMarkers = resolveTpoMarkerSettings({ ...this.tpoMarkers, ...patch.tpoMarkers });
     }
     if (patch.scaleMode !== undefined) {
       this.scaleMode = patch.scaleMode;

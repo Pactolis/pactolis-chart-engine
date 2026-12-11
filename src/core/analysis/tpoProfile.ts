@@ -75,7 +75,38 @@ export interface TpoProfileResult {
   runs?: readonly TpoProfileRun[];
   /** True when total bracket-bin entries exceed the dense level-table budget. */
   truncated?: boolean;
+  /**
+   * Single-print ranges (CE #535): consecutive rows with exactly one TPO inside the profile. A
+   * one-TPO run that touches the profile's top or bottom row is a tail, not a single print.
+   * Ascending by price. `calculateTpoProfile` always fills it.
+   */
+  singlePrints?: readonly TpoProfileRun[];
+  /** Top row holds at least the poor threshold of TPOs (no excess at the high). */
+  poorHigh?: boolean;
+  /** Bottom row holds at least the poor threshold of TPOs (no excess at the low). */
+  poorLow?: boolean;
+  /** Initial Balance: price-bin range of the first `ibPeriods` brackets; null without brackets. */
+  ib?: TpoInitialBalance | null;
 }
+
+export interface TpoInitialBalance {
+  /** Highest price bin touched by the Initial Balance brackets. */
+  high: number;
+  /** Lowest price bin touched by the Initial Balance brackets. */
+  low: number;
+  /** Brackets that formed it; below the configured period count while the session is still opening. */
+  brackets: number;
+}
+
+export interface TpoProfileMarkerOptions {
+  /** Top/bottom TPO count from which an extreme is poor. Default 2. */
+  poorThreshold?: number;
+  /** Opening brackets that form the Initial Balance. Default 2. */
+  ibPeriods?: number;
+}
+
+const DEFAULT_MARKER_POOR_THRESHOLD = 2;
+const DEFAULT_MARKER_IB_PERIODS = 2;
 
 export interface TpoSessionSpan {
   sessionStart: number;
@@ -409,6 +440,7 @@ export function buildTpoProfileGroups(
   priceStep: number,
   valueAreaPercent = 0.7,
   mergeLeftSessionStarts: ReadonlySet<number> = new Set(),
+  markerOptions?: TpoProfileMarkerOptions,
 ): TpoProfileGroupSet {
   const [sessionFrom, sessionTo] = tpoSessionRange(bars, from, to, period, mergeLeftSessionStarts);
   const brackets = aggregateTpoBrackets(bars, sessionFrom, sessionTo, bracketMs);
@@ -420,10 +452,18 @@ export function buildTpoProfileGroups(
       brackets.slice(group.firstBracketIndex, group.lastBracketIndex + 1).map((bracket) => bracket.bar),
       priceStep,
       valueAreaPercent,
+      markerOptions,
     ),
   }));
   return { from: sessionFrom, to: sessionTo, brackets, groups };
 }
+
+const EMPTY_MARKERS: Pick<TpoProfileResult, "singlePrints" | "poorHigh" | "poorLow" | "ib"> = Object.freeze({
+  singlePrints: Object.freeze([]) as readonly TpoProfileRun[],
+  poorHigh: false,
+  poorLow: false,
+  ib: null,
+});
 
 function binAtOffset(refBin: number, priceStep: number, offset: number): number {
   return offset === 0 ? refBin : quantizeToStep(refBin + offset * priceStep, priceStep);
@@ -432,13 +472,14 @@ function binAtOffset(refBin: number, priceStep: number, offset: number): number 
 export function calculateTpoProfile(
   bars: readonly FootprintBar[],
   priceStep: number,
-  valueAreaPercent = 0.7
+  valueAreaPercent = 0.7,
+  markerOptions?: TpoProfileMarkerOptions,
 ): TpoProfileResult {
   let fromTime: number | null = null;
   let toTime: number | null = null;
 
   if (!(priceStep > 0) || !Number.isFinite(priceStep) || bars.length === 0) {
-    return { levels: [], totalCount: 0, poc: null, vah: null, val: null, fromTime, toTime, truncated: false };
+    return { levels: [], totalCount: 0, poc: null, vah: null, val: null, fromTime, toTime, truncated: false, ...EMPTY_MARKERS };
   }
 
   let refBin: number | null = null;
@@ -465,7 +506,7 @@ export function calculateTpoProfile(
   }
 
   if (refBin === null || events.length === 0) {
-    return { levels: [], totalCount: 0, poc: null, vah: null, val: null, fromTime, toTime, truncated: false };
+    return { levels: [], totalCount: 0, poc: null, vah: null, val: null, fromTime, toTime, truncated: false, ...EMPTY_MARKERS };
   }
 
   events.sort((a, b) => a.pos - b.pos);
@@ -493,7 +534,7 @@ export function calculateTpoProfile(
   }
 
   if (!runsInternal.length || totalCount <= 0) {
-    return { levels: [], totalCount: 0, poc: null, vah: null, val: null, fromTime, toTime, truncated: false };
+    return { levels: [], totalCount: 0, poc: null, vah: null, val: null, fromTime, toTime, truncated: false, ...EMPTY_MARKERS };
   }
 
   let pocRunIdx = 0;
@@ -547,6 +588,36 @@ export function calculateTpoProfile(
   const val = binAtOffset(refBin, priceStep, runsInternal[lowRun].startIdx + lowOffset);
   const vah = binAtOffset(refBin, priceStep, runsInternal[highRun].startIdx + highOffset);
 
+  // Markers (CE #535): one pass over the run table, no extra data.
+  const poorThreshold = markerOptions?.poorThreshold ?? DEFAULT_MARKER_POOR_THRESHOLD;
+  const lowestIdx = runsInternal[0].startIdx;
+  const highestIdx = runsInternal[runsInternal.length - 1].endIdx;
+  const singlePrints: TpoProfileRun[] = [];
+  for (const run of runsInternal) {
+    if (run.count !== 1 || run.startIdx === lowestIdx || run.endIdx === highestIdx) continue;
+    singlePrints.push({
+      startPrice: binAtOffset(refBin, priceStep, run.startIdx),
+      endPrice: binAtOffset(refBin, priceStep, run.endIdx),
+      count: 1,
+    });
+  }
+  const poorLow = runsInternal[0].count >= poorThreshold;
+  const poorHigh = runsInternal[runsInternal.length - 1].count >= poorThreshold;
+  const ibPeriods = Math.max(1, Math.floor(markerOptions?.ibPeriods ?? DEFAULT_MARKER_IB_PERIODS));
+  let ibLoIdx = Infinity;
+  let ibHiIdx = -Infinity;
+  let ibBrackets = 0;
+  for (const bracket of validBrackets) {
+    if (bracket.bracketIndex >= ibPeriods) break;
+    ibLoIdx = Math.min(ibLoIdx, bracket.loIdx);
+    ibHiIdx = Math.max(ibHiIdx, bracket.hiIdx);
+    ibBrackets++;
+  }
+  const ib: TpoInitialBalance | null = ibBrackets > 0
+    ? { high: binAtOffset(refBin, priceStep, ibHiIdx), low: binAtOffset(refBin, priceStep, ibLoIdx), brackets: ibBrackets }
+    : null;
+  const markers = { singlePrints, poorHigh, poorLow, ib };
+
   const runs: TpoProfileRun[] = runsInternal.map((run) => ({
     startPrice: binAtOffset(refBin, priceStep, run.startIdx),
     endPrice: binAtOffset(refBin, priceStep, run.endIdx),
@@ -555,7 +626,7 @@ export function calculateTpoProfile(
 
   const truncated = totalCount > MAX_TPO_LEVEL_ENTRIES;
   if (truncated) {
-    return { levels: [], totalCount, poc, vah, val, fromTime, toTime, runs, truncated: true };
+    return { levels: [], totalCount, poc, vah, val, fromTime, toTime, runs, truncated: true, ...markers };
   }
 
   const levels = new Array<TpoProfileLevel>(totalBins);
@@ -597,6 +668,7 @@ export function calculateTpoProfile(
     toTime,
     runs,
     truncated: false,
+    ...markers,
   };
 }
 
