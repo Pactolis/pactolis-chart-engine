@@ -61,12 +61,14 @@ import { footprintVisiblePriceRange } from "../../core/model/footprintAutoscale.
 import { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
 import {
   LEGACY_TPO_PRICE_VIEW,
+  resolveCandlestickStyle,
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
   resolveTpoMarkerSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
+  type CandlestickStyle,
   type ChartViewConfig,
   type FootprintCellData,
   type TpoBracketSize,
@@ -244,6 +246,9 @@ export interface ChartRuntime {
   getTpoPriceView(): TpoPriceView;
   setTpoOrderFlowProfile(profile: Partial<TpoOrderFlowProfileSettings>): void;
   getTpoOrderFlowProfile(): Required<TpoOrderFlowProfileSettings>;
+  /** Candlestick sub-mode (CE #534). Saved per panel; only a candlestick chart draws it. */
+  setCandleStyle(style: CandlestickStyle): void;
+  getCandleStyle(): CandlestickStyle;
   /** TPO single print / poor high-low / Initial Balance markers (CE #535); partial updates merge. */
   setTpoMarkers(markers: Partial<TpoMarkerSettings>): void;
   getTpoMarkers(): Required<TpoMarkerSettings>;
@@ -1515,6 +1520,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       tpoBracketSize: s.tpoBracketSize ?? settings.tpoBracketSize,
       tpoPriceView: resolveTpoPriceView(s.tpoPriceView ?? settings.tpoPriceView, LEGACY_TPO_PRICE_VIEW),
       tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(s.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile),
+      candleStyle: resolveCandlestickStyle(s.candleStyle),
       tpoMarkers: resolveTpoMarkerSettings(s.tpoMarkers),
       ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: s.clusterCellData ?? settings.clusterCellData,
@@ -1616,6 +1622,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       return;
     }
     this.applyViewState({ tpoOrderFlowProfile: next });
+  }
+  getCandleStyle(): CandlestickStyle {
+    return resolveCandlestickStyle(this.state.candleStyle);
+  }
+  setCandleStyle(style: CandlestickStyle): void {
+    const next = resolveCandlestickStyle(style);
+    if (this.getCandleStyle() !== next) this.applyViewState({ candleStyle: next });
   }
   getTpoMarkers(): Required<TpoMarkerSettings> {
     return resolveTpoMarkerSettings(this.state.tpoMarkers);

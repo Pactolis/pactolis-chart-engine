@@ -12,7 +12,7 @@ import {
 import type { View } from "../engine/view.js";
 import type { FootprintBar } from "../types.js";
 import type { FootprintSeries } from "../model/footprint.js";
-import { anyTpoMarkerEnabled, settings, type ChartViewConfig } from "../settings.js";
+import { anyTpoMarkerEnabled, settings, usesHeikinAshiCandles, type ChartViewConfig } from "../settings.js";
 import { loadTpoMarkerPainter, loadedTpoMarkerPainter } from "./overlay/tpoMarkerPaintLoader.js";
 import type { IndicatorPaneRender, IndicatorPaneScaleMode } from "../indicatorTypes.js";
 import {
@@ -272,6 +272,7 @@ export class Overlay {
       get getSyncCrosshairTime() { return self.getSyncCrosshairTime; },
       get onHudText() { return self.onHudText; },
       get isOpenBarLiveOnly() { return self.isOpenBarLiveOnly; },
+      get heikinAshi() { return usesHeikinAshiCandles(self.chartConfig); },
     };
     this.tpoHost = {
       get ctx() { return self.ctx; },
@@ -293,6 +294,7 @@ export class Overlay {
       get getSyncCrosshairTime() { return self.getSyncCrosshairTime; },
       get onHudText() { return self.onHudText; },
       get isOpenBarLiveOnly() { return self.isOpenBarLiveOnly; },
+      get heikinAshi() { return usesHeikinAshiCandles(self.chartConfig); },
       get isMainChartSuppressed() { return self.isMainChartSuppressed; },
       get getIndicatorPanes() { return self.getIndicatorPanes; },
       get drawInteractionForeground() { return self.drawInteractionForeground; },
