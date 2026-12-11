@@ -151,6 +151,8 @@ async function createWarmOverlay(overlays, { cells = [[100, 1000, 1000], [150, 2
     getMarket: () => market,
     now: () => 60_000,
   });
+  // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+  overlay.setCellRasterDisabledForTest(true);
   overlays.push(overlay);
   return overlay;
 }
