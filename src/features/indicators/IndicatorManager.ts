@@ -546,6 +546,17 @@ export class IndicatorManager {
     this.emit(true, ChartChange.Visibility);
   }
 
+  /** Drop prepared data so every indicator prepares again, e.g. after the chart context changed. */
+  invalidatePreparedData(): void {
+    this.managerGeneration++;
+    this.prepareScheduler.cancelAll();
+    this.preparedDataCache.clear();
+    this.lastPreparedByInstance.clear();
+    this.renderRevision++;
+    this.clearInteractionCache();
+    this.onInvalidate(ChartChange.Style);
+  }
+
   handleMarketChange(market?: string): void {
     void market;
     this.managerGeneration++;

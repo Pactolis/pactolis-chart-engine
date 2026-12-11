@@ -52,7 +52,9 @@ import {
   type ImbalanceRatio,
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
+  type SessionWindow,
 } from "../../../core/settings.js";
+import { normalizeSessionWindows, sessionWindowsKey } from "../../../core/analysis/sessionWindows.js";
 import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.js";
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
@@ -164,6 +166,8 @@ export interface ChartWorkerDiagnostics {
   readonly tpoBracketSize: ChartViewConfig["tpoBracketSize"];
   readonly tpoPriceView: TpoPriceView;
   readonly tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+  /** Number of session windows in use; `null` when the host passed none. */
+  readonly sessionWindowCount: number | null;
   readonly scaleMode: "linear" | "log";
   readonly width: number;
   readonly height: number;
@@ -353,6 +357,7 @@ export class ChartWorkerPanelRuntime {
   private tpoBracketSize: ChartViewConfig["tpoBracketSize"] = settings.tpoBracketSize;
   private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
   private tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings> = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
+  private sessionWindows: readonly SessionWindow[] | null = null;
   private scaleMode: "linear" | "log" = "linear";
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
   private residentHeatmapEnabled: boolean = readGpuSettings().residentHeatmap;
@@ -440,6 +445,7 @@ export class ChartWorkerPanelRuntime {
         market: this.marketId,
         timeframe: this.timeframe,
         intervalMs: this.series.config.intervalMs,
+        ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       }),
       queuePriceLabel: (price, text, color, priority) => {
         this.overlay?.queuePriceAxisLabel(price, text, color, priority);
@@ -668,6 +674,7 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: { ...this.tpoOrderFlowProfile },
+      sessionWindowCount: this.sessionWindows?.length ?? null,
       scaleMode: this.scaleMode,
       width: this.width,
       height: this.height,
@@ -783,6 +790,7 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: this.tpoOrderFlowProfile,
+      ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: this.cellData,
       profileCellData: this.cellData,
       candles: this.candlesVisible,
@@ -993,6 +1001,13 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.tpoProfilePeriod !== undefined) {
       this.tpoProfilePeriod = patch.tpoProfilePeriod;
+    }
+    if (patch.sessionWindows !== undefined) {
+      const next = patch.sessionWindows === null ? null : normalizeSessionWindows(patch.sessionWindows);
+      if ((next === null) !== (this.sessionWindows === null) || sessionWindowsKey(next) !== sessionWindowsKey(this.sessionWindows)) {
+        this.sessionWindows = next;
+        this.indicatorManager?.invalidatePreparedData();
+      }
     }
     if (patch.tpoBracketSize !== undefined) {
       this.tpoBracketSize = patch.tpoBracketSize;

@@ -1,5 +1,6 @@
 import type { View } from "./engine/view.js";
 import type { FootprintSeries } from "./model/footprint.js";
+import type { SessionWindow } from "./settings.js";
 import type { AnalysisIndicatorSeries, AnalysisScope } from "./analysisSnapshot.js";
 import { t } from "./chartLocale.js";
 
@@ -92,6 +93,8 @@ export interface IndicatorChartContext {
   market: string;
   timeframe: string;
   intervalMs: number;
+  /** User session windows for session-mode profiles; absent keeps UTC-day sessions. */
+  sessionWindows?: readonly SessionWindow[];
 }
 
 export interface IndicatorCrosshair {

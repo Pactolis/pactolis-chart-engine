@@ -18,6 +18,7 @@ import {
 } from "../settings.js";
 import { quantizeToStep } from "../priceStep.js";
 import { chartLocale } from "../chartLocale.js";
+import { sessionWindowIndexAt, sessionWindowIndexAtOrBefore, type SessionWindow } from "./sessionWindows.js";
 import { trText } from "../chartLocaleFallbacks.js";
 
 export {
@@ -233,9 +234,11 @@ function lowerBoundStartTime(bars: readonly FootprintBar[], lo: number, hi: numb
 export function tpoSessionRange(
   bars: readonly FootprintBar[], from: number, to: number, period: TpoProfilePeriod,
   mergeLeft: ReadonlySet<number> = new Set(),
+  sessionWindows?: readonly SessionWindow[],
 ): [number, number] {
   let first = Math.max(0, Math.min(bars.length, Math.floor(from)));
   let end = Math.max(first, Math.min(bars.length, Math.ceil(to)));
+  if (period === "session") return sessionWindowRange(bars, first, end, sessionWindows ?? [], mergeLeft);
   const sessionMs = tpoProfilePeriodMs(period);
   if (sessionMs === null || first === end) return [first, end];
 
@@ -263,9 +266,53 @@ export function tpoSessionRange(
   return [first, end];
 }
 
+/**
+ * Session-window variant of `tpoSessionRange`: widen `[first, end)` to the whole windows
+ * at its edges and to windows merged into them. Bars between windows stay in the range;
+ * span building skips them.
+ */
+function sessionWindowRange(
+  bars: readonly FootprintBar[], first: number, end: number, windows: readonly SessionWindow[],
+  mergeLeft: ReadonlySet<number>,
+): [number, number] {
+  if (first === end || windows.length === 0) return [first, end];
+  let w = sessionWindowIndexAt(windows, bars[first].startTime);
+  if (w >= 0) {
+    first = lowerBoundStartTime(bars, 0, first, windows[w].start);
+    while (first > 0 && mergeLeft.has(windows[w].start)) {
+      // The span to the left is the closest earlier window that has loaded bars.
+      let prev = sessionWindowIndexAtOrBefore(windows, bars[first - 1].startTime);
+      while (prev >= 0 && bars[lowerBoundStartTime(bars, 0, first, windows[prev].start)]?.startTime >= windows[prev].end) prev--;
+      if (prev < 0) break;
+      w = prev;
+      first = lowerBoundStartTime(bars, 0, first, windows[w].start);
+    }
+  }
+
+  if (end < bars.length) {
+    const lastWindow = sessionWindowIndexAt(windows, bars[end - 1].startTime);
+    if (lastWindow >= 0) end = lowerBoundStartTime(bars, end, bars.length, windows[lastWindow].end);
+    let next = sessionWindowIndexAtOrBefore(windows, bars[end - 1].startTime) + 1;
+    while (end < bars.length && next < windows.length) {
+      const at = lowerBoundStartTime(bars, end, bars.length, windows[next].start);
+      if (at >= bars.length) break;
+      if (bars[at].startTime >= windows[next].end) {
+        next++;
+        continue;
+      }
+      if (!mergeLeft.has(windows[next].start)) break;
+      end = lowerBoundStartTime(bars, at, bars.length, windows[next].end);
+      next++;
+    }
+  }
+  return [first, end];
+}
+
 export function tpoSessionPartial(
   bars: readonly FootprintBar[], first: number, last: number, period: TpoProfilePeriod, intervalMs: number,
+  sessionWindows?: readonly SessionWindow[],
 ): boolean {
+  if (period === "session") return sessionWindowPartial(bars, first, last, intervalMs, sessionWindows ?? []);
   const sessionMs = tpoProfilePeriodMs(period);
   if (sessionMs === null || !bars[first] || !bars[last]) return false;
   const sessionStart = bucketStart(bars[first].startTime, sessionMs);
@@ -277,11 +324,36 @@ export function tpoSessionPartial(
   return false;
 }
 
+/** True when a window of the group misses loaded bars at its start, its end or in between. */
+function sessionWindowPartial(
+  bars: readonly FootprintBar[], first: number, last: number, intervalMs: number, windows: readonly SessionWindow[],
+): boolean {
+  if (!bars[first] || !bars[last]) return false;
+  let window = -1;
+  let prevStart = 0;
+  for (let i = first; i <= last; i++) {
+    const w = sessionWindowIndexAt(windows, bars[i].startTime);
+    if (w < 0) continue;
+    if (w !== window) {
+      if (window >= 0 && bucketEnd(prevStart, intervalMs) < windows[window].end) return true;
+      // The first slot that starts inside the window.
+      const firstSlot = bucketStart(windows[w].start + intervalMs - 1, intervalMs);
+      if (bars[i].startTime > firstSlot) return true;
+      window = w;
+    } else if (bars[i].startTime > bucketEnd(prevStart, intervalMs)) {
+      return true;
+    }
+    prevStart = bars[i].startTime;
+  }
+  return window >= 0 && bucketEnd(prevStart, intervalMs) < windows[window].end;
+}
+
 export function aggregateTpoBrackets(
   bars: readonly FootprintBar[],
   from: number,
   to: number,
-  bracketMs: number
+  bracketMs: number,
+  sessionWindows?: readonly SessionWindow[],
 ): TpoBracketBar[] {
   const brackets: TpoBracketBar[] = [];
   const start = Math.max(0, Math.floor(from));
@@ -291,7 +363,14 @@ export function aggregateTpoBrackets(
   for (let i = start; i < end; i++) {
     const bar = bars[i];
     if (!bar) continue;
-    const startTime = bucketStart(bar.startTime, bracketMs);
+    let startTime = bucketStart(bar.startTime, bracketMs);
+    if (sessionWindows) {
+      // Session windows: bars outside every window are left out, and a bracket
+      // never reaches back before the start of its window.
+      const w = sessionWindowIndexAt(sessionWindows, bar.startTime);
+      if (w < 0) continue;
+      if (startTime < sessionWindows[w].start) startTime = sessionWindows[w].start;
+    }
     if (!current || current.bar.startTime !== startTime) {
       current = {
         firstIdx: i,
@@ -335,9 +414,11 @@ export function aggregateTpoBrackets(
 
 export function buildTpoBracketSpans(
   brackets: readonly TpoBracketBar[],
-  profilePeriod: TpoProfilePeriod
+  profilePeriod: TpoProfilePeriod,
+  sessionWindows?: readonly SessionWindow[],
 ): TpoBracketSpan[] {
   if (!brackets.length) return [];
+  if (profilePeriod === "session") return sessionWindowBracketSpans(brackets, sessionWindows ?? []);
   if (profilePeriod === "visible") {
     return [{
       sessionStart: brackets[0].bar.startTime,
@@ -354,6 +435,34 @@ export function buildTpoBracketSpans(
   for (let i = 0; i < brackets.length; i++) {
     const bracket = brackets[i];
     const sessionStart = bucketStart(bracket.bar.startTime, sessionMs);
+    if (!cur || cur.sessionStart !== sessionStart) {
+      cur = {
+        sessionStart,
+        firstBracketIndex: i,
+        lastBracketIndex: i,
+        firstIdx: bracket.firstIdx,
+        lastIdx: bracket.lastIdx,
+      };
+      spans.push(cur);
+    } else {
+      cur.lastBracketIndex = i;
+      cur.lastIdx = bracket.lastIdx;
+    }
+  }
+  return spans;
+}
+
+function sessionWindowBracketSpans(brackets: readonly TpoBracketBar[], windows: readonly SessionWindow[]): TpoBracketSpan[] {
+  const spans: TpoBracketSpan[] = [];
+  let cur: TpoBracketSpan | null = null;
+  for (let i = 0; i < brackets.length; i++) {
+    const bracket = brackets[i];
+    const w = sessionWindowIndexAt(windows, bracket.bar.startTime);
+    if (w < 0) {
+      cur = null;
+      continue;
+    }
+    const sessionStart = windows[w].start;
     if (!cur || cur.sessionStart !== sessionStart) {
       cur = {
         sessionStart,
@@ -409,13 +518,15 @@ export function buildTpoProfileGroups(
   priceStep: number,
   valueAreaPercent = 0.7,
   mergeLeftSessionStarts: ReadonlySet<number> = new Set(),
+  sessionWindows?: readonly SessionWindow[],
 ): TpoProfileGroupSet {
-  const [sessionFrom, sessionTo] = tpoSessionRange(bars, from, to, period, mergeLeftSessionStarts);
-  const brackets = aggregateTpoBrackets(bars, sessionFrom, sessionTo, bracketMs);
-  const spans = buildTpoBracketSpans(brackets, period);
+  const windows = period === "session" ? sessionWindows ?? [] : undefined;
+  const [sessionFrom, sessionTo] = tpoSessionRange(bars, from, to, period, mergeLeftSessionStarts, windows);
+  const brackets = aggregateTpoBrackets(bars, sessionFrom, sessionTo, bracketMs, windows);
+  const spans = buildTpoBracketSpans(brackets, period, windows);
   const groups = mergeTpoSessionSpans(spans, mergeLeftSessionStarts).map((group) => ({
     ...group,
-    partial: tpoSessionPartial(bars, group.firstIdx, group.lastIdx, period, intervalMs),
+    partial: tpoSessionPartial(bars, group.firstIdx, group.lastIdx, period, intervalMs, windows),
     result: calculateTpoProfile(
       brackets.slice(group.firstBracketIndex, group.lastBracketIndex + 1).map((bracket) => bracket.bar),
       priceStep,
