@@ -2591,6 +2591,23 @@ async function buildChartRuntime(
     throw new Error("ChartRuntime: canvas contexts unavailable");
   }
 
+  // Price step and precision do not depend on the GPU surface. Start them before the surface is
+  // created so their requests run while a WebGPU adapter and device are requested, not after.
+  let priceStepPromise: Promise<{ step: number; resolved: boolean }>;
+  let pricePrecisionPromise: Promise<number | undefined>;
+  try {
+    priceStepPromise = services.fetchPriceStepResult
+      ? services.fetchPriceStepResult(initialState.market)
+      : services.fetchPriceStep(initialState.market).then((step) => ({ step, resolved: true }));
+    // Nothing awaits these if the surface setup below throws: keep their rejections handled.
+    void priceStepPromise.catch(() => undefined);
+    pricePrecisionPromise = services.fetchPricePrecision(initialState.market);
+    void pricePrecisionPromise.catch(() => undefined);
+  } catch (err) {
+    cleanupMountDom();
+    throw err;
+  }
+
   let gpuSurface: GpuSurface;
   let gl: WebGL2RenderingContext | null = null;
 
@@ -2639,10 +2656,6 @@ async function buildChartRuntime(
   }
   hook.setAttribute("data-gpu-backend", gpuSurface.kind);
 
-  const priceStepPromise = services.fetchPriceStepResult
-    ? services.fetchPriceStepResult(initialState.market)
-    : services.fetchPriceStep(initialState.market).then((step) => ({ step, resolved: true }));
-  const pricePrecisionPromise = services.fetchPricePrecision(initialState.market);
   const [stepResult, pricePrecision] = await Promise.all([
     withMetadataFallback(
       priceStepPromise,
