@@ -35,6 +35,7 @@ type RuntimeProbe = {
     reservedRasterBytes(): number;
     releaseRasterCache(): void;
     setRasterCacheDisabledForTest(disabled: boolean): void;
+    setCellRasterDisabledForTest(disabled: boolean): void;
   };
 };
 
@@ -214,6 +215,8 @@ test("LUT 0.65/0.85 pixel parity, motion reuse + post-settle zoom parity, live-t
 
     const maxDiff = (a: number[], b: number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
 
+    // CE #545: a linear Canvas2D view draws from the cell raster; this spec measures the device-pixel raster (still the log-axis and fallback path), so the cell raster is held off.
+    r.orderbookHeatmap.setCellRasterDisabledForTest(true);
     // 1. 0.65 and 0.85 opacity pixel parity (normal cell + live extension 0.45)
     const parityChecks: Array<{ opacity: number; normalDiff: number; liveDiff: number }> = [];
     for (const opacity of [0.65, 0.85]) {

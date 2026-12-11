@@ -72,6 +72,12 @@ import {
   type LineLabelEntry,
   type VolumeProfileCacheState,
 } from "./overlay/annotationRenderer.js";
+import {
+  FootprintTextStripCache,
+  footprintTextStripCanvasAvailable,
+  type FootprintTextStripCacheOptions,
+  type FootprintTextStripCacheStats,
+} from "./overlay/footprintTextStripCache.js";
 
 export type { Crosshair } from "./overlay/interactionOverlayRenderer.js";
 export type { TpoProfileHit, TpoRenderMeta, TpoSessionRenderMeta } from "./overlay/tpoPaintHelpers.js";
@@ -122,6 +128,8 @@ export class Overlay {
     price: PriceMarker[]; time: TimeMarker[]; labels: LineLabelEntry[]; tpoHits: TpoProfileHitZone[];
   }>();
   private readonly cellTextCache = new WeakMap<FootprintBar, BarCellTextCacheEntry>();
+  /** #546: per-bar footprint text strips; null keeps the direct fillText path (default). */
+  private footprintTextStripCache: FootprintTextStripCache | null = null;
   private readonly hudDeps: HudRendererDeps;
   private readonly tpoHost: TpoRenderHost;
   private readonly interactionHost: InteractionOverlayHost;
@@ -314,6 +322,7 @@ export class Overlay {
       get profileCache() { return self.profileCache; },
       set profileCache(value) { self.profileCache = value; },
       get cellTextCache() { return self.cellTextCache; },
+      get footprintTextStripCache() { return self.footprintTextStripCache; },
       get lineLabels() { return self.lineLabels; },
       get getProfileSettings() { return self.getProfileSettings; },
       get getPreviousWeekStrategySettings() { return self.getPreviousWeekStrategySettings; },
@@ -347,6 +356,33 @@ export class Overlay {
     this.partialTailRedrawEnabled = Boolean(enabled);
   }
 
+  /**
+   * #546: enables the per-bar footprint text strip cache. Off by default; the
+   * runtimes turn it on for the WebGL2 backend only. Returns whether it is on
+   * (false when no strip canvas can be created and no factory is given).
+   */
+  setFootprintTextStripCacheEnabled(enabled: boolean, options?: FootprintTextStripCacheOptions): boolean {
+    if (!enabled || (options?.createCanvas === undefined && !footprintTextStripCanvasAvailable())) {
+      this.footprintTextStripCache?.clear();
+      this.footprintTextStripCache = null;
+      return false;
+    }
+    if (this.footprintTextStripCache === null || options !== undefined) {
+      this.footprintTextStripCache?.clear();
+      this.footprintTextStripCache = new FootprintTextStripCache(options);
+    }
+    return true;
+  }
+
+  isFootprintTextStripCacheEnabled(): boolean {
+    return this.footprintTextStripCache !== null;
+  }
+
+  /** Strip cache counters and byte use, or null when the cache is off. */
+  getFootprintTextStripCacheStats(): FootprintTextStripCacheStats | null {
+    return this.footprintTextStripCache?.stats() ?? null;
+  }
+
   /** Whether opt-in dirty-region partial tail redraw is enabled. */
   isPartialTailRedrawEnabled(): boolean {
     return this.partialTailRedrawEnabled;
@@ -371,6 +407,7 @@ export class Overlay {
   /** Invalidate all warm retained annotation/profile/TPO/axis caches after context restoration. */
   invalidateWarmCaches(): void {
     this.axisCache.invalidate();
+    this.footprintTextStripCache?.clear();
     this.annotationPassCache.clear();
     this.profileCache = null;
     this.tpoCache = null;
@@ -392,6 +429,7 @@ export class Overlay {
   /** Release offscreen axis canvases and transient overlay buffers. */
   dispose(): void {
     this.axisCache.dispose();
+    this.footprintTextStripCache?.clear();
     this.annotationPassCache.clear();
     this.profileCache = null;
     this.tpoCache = null;
@@ -438,6 +476,7 @@ export class Overlay {
     const lastBarStart = series.at(series.length - 1)?.startTime ?? -1;
     const passKey = `${ctx.canvas.width}|${ctx.canvas.height}|${transform?.a ?? 1}|${transform?.d ?? 1}|${view.area.left},${view.area.top},${view.area.width},${view.area.height}|${view.offsetX}|${view.colWidth}|${view.priceTop}|${view.pricePerPx}|${range[0]}:${range[1]}|${series.length}|${lastBarStart}|${series.config.priceStep}|${series.nonTailRevision}|${orderedLayers.join(",")}|${asOfTime ?? ""}|${skipFootprintText ? 1 : 0}`;
     this.annotationPassCache.begin(changes, passKey);
+    this.footprintTextStripCache?.beginFrame();
     const telemetryEnabled = isPerformanceTelemetryEnabled();
     const setupStartedAt = telemetryEnabled ? performance.now() : null;
     const empty = series.length === 0;

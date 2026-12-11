@@ -56,7 +56,9 @@ test("#301: raising threshold within loaded coverage uploads 0 cell bytes in Web
       }),
       finish: () => ({}),
     }),
+    createTexture(desc) { return { label: desc?.label, format: desc?.format, size: desc?.size, createView() { return {}; }, destroy() {} }; },
     queue: {
+      writeTexture() {},
       writeBuffer(buf, _off, _src, _dOff, size) {
         if (buf.label === "NativeResidentHeatmapCellStorage") cellWrites.push(size);
       },

@@ -1,15 +1,30 @@
 /** Owns draft placement and pointer editing, including one-history-step gesture commits. Depends on selection/hit testing and the shared state/notification base; no dependency points back to DrawingManager. The facade delegates through inheritance to preserve method and field identity without a second mutable graph. */
 import { getDrawingTool } from "./toolRegistry.js";
-import type { DrawingPoint, DrawingType } from "../../core/drawingTypes.js";
-import { applyStylePreset, constrainDraftPoint, constrainPointEdit, defaultFibonacciExtensionPoint, defaultParallelChannelPoint, defaultPitchforkPoint, isPositionTool, isSinglePointTool, isTextEditableTool, isThreePointTool, lastOf, normalizeDrawingPointsInPlace, normalizeDrawingStyleInPlace, pointDistance, simplifyBrushPoints } from "./drawingPrimitives.js";
+import type { Drawing, DrawingPoint, DrawingType } from "../../core/drawingTypes.js";
+import { POLYLINE_MAX_VERTICES, applyStylePreset, constrainDraftPoint, constrainPointEdit, defaultBarsPatternPoint, defaultFibonacciExtensionPoint, defaultParallelChannelPoint, defaultPitchforkPoint, distance, isExtendedDrawingTool, isMultiVertexTool, isPositionTool, isSinglePointTool, isTextEditableTool, isThreePointTool, lastOf, normalizeDrawingPointsInPlace, normalizeDrawingStyleInPlace, pointDistance, screenPoint, simplifyBrushPoints } from "./drawingPrimitives.js";
+import { requestExtendedDrawingTools } from "./extendedDrawingToolsLoader.js";
 import { positionLevelHitIndex } from "./drawingHitTest.js";
 import { DrawingSelection } from "./drawingSelection.js";
+
+/** Screen distance under which a click on the last placed vertex finishes a polyline (a double-click does this). */
+const MULTI_VERTEX_FINISH_PX = 6;
+
+/** Third anchor a three-anchor tool shows while its second anchor is being placed. */
+function seedThirdPoint(draft: Drawing): void {
+  const [a, b] = draft.points;
+  if (!a || !b) return;
+  if (draft.type === "parallel-channel" || draft.type === "regression-channel" || draft.type === "fibonacci-channel") draft.points[2] = defaultParallelChannelPoint(a, b);
+  if (draft.type === "pitchfork") draft.points[2] = defaultPitchforkPoint(a, b);
+  if (draft.type === "fibonacci-extension") draft.points[2] = defaultFibonacciExtensionPoint(a, b);
+  if (draft.type === "bars-pattern") draft.points[2] = defaultBarsPatternPoint(a, b);
+}
 
 export class DrawingGestures extends DrawingSelection {
 
   setTool(tool: DrawingType | null): void {
     if (this.draft && tool !== this.tool) this.cancelDraft();
     if (tool === null) this.cancelDraft();
+    if (tool !== null && isExtendedDrawingTool(tool)) requestExtendedDrawingTools();
     this.tool = tool;
     this.onToolChange?.(this.tool);
   }
@@ -18,6 +33,11 @@ export class DrawingGestures extends DrawingSelection {
 
   getPlacementStatus(): { state: "placing"; remainingAnchors: number; requiredAnchors: number } | null {
     if (!this.draft || this.draft.type === "brush") return null;
+    if (isMultiVertexTool(this.draft.type)) {
+      // The last point of a multi-vertex draft follows the pointer; the others are placed.
+      const placed = this.draft.points.length - 1;
+      return { state: "placing", remainingAnchors: Math.max(1, 2 - placed), requiredAnchors: 2 };
+    }
     const requiredAnchors = getDrawingTool(this.draft.type).pointsRequired;
     if (requiredAnchors <= 1) return null;
     const lockedAnchors = this.draftStage === 2 ? 2 : 1;
@@ -54,16 +74,66 @@ export class DrawingGestures extends DrawingSelection {
     return this.tool;
   }
 
+  /**
+   * Ends a multi-vertex draft (polyline) with the vertices placed so far, dropping the point that
+   * follows the pointer. Fewer than two placed vertices cancel it. Returns true when a drawing was added.
+   */
+  finishDraft(): boolean {
+    if (!this.draft || !isMultiVertexTool(this.draft.type)) return false;
+    this.draft.points = this.draft.points.slice(0, -1);
+    if (this.draft.points.length < 2) {
+      this.cancelDraft();
+      return false;
+    }
+    this.multiVertexFinished = true;
+    this.commitDraft();
+    return true;
+  }
+
+  /** True once after a click finished a multi-vertex draft; the double-click that caused it should do nothing else. */
+  consumeFinishedPlacement(): boolean {
+    const finished = this.multiVertexFinished;
+    this.multiVertexFinished = false;
+    return finished;
+  }
+
+  private placeMultiVertex(draft: Drawing, point: DrawingPoint, screen?: { x: number; y: number }): void {
+    const placed = draft.points.slice(0, -1);
+    const previous = lastOf(placed);
+    if (previous && this.isFinishingClick(previous, point, screen)) {
+      this.finishDraft();
+      return;
+    }
+    draft.points[draft.points.length - 1] = point;
+    if (draft.points.length >= POLYLINE_MAX_VERTICES) {
+      this.multiVertexFinished = true;
+      this.commitDraft();
+      return;
+    }
+    draft.points.push({ ...point });
+    this.onToolChange?.(this.tool);
+  }
+
+  private isFinishingClick(previous: DrawingPoint, point: DrawingPoint, screen?: { x: number; y: number }): boolean {
+    if (screen && this.lastView && this.lastTime) {
+      return distance(screenPoint(previous, this.lastView, this.lastTime), screen) <= MULTI_VERTEX_FINISH_PX;
+    }
+    return previous.time === point.time && previous.price === point.price;
+  }
+
   pointerDown(point: DrawingPoint, screen?: { x: number; y: number }, options: { additive?: boolean; touch?: boolean } = {}): boolean {
     this.placementCommitted = false;
+    this.multiVertexFinished = false;
     this.touchTargets = options.touch === true;
+    if (this.draft && isMultiVertexTool(this.draft.type)) {
+      this.placeMultiVertex(this.draft, point, screen);
+      return true;
+    }
     if (this.draft && this.draft.type !== "brush") {
       const tool = getDrawingTool(this.draft.type);
       if (tool.pointsRequired === 3 && this.draftStage === 1) {
         this.draft.points[1] = constrainDraftPoint(this.draft, point, 1);
-        if (this.draft.type === "parallel-channel" || this.draft.type === "regression-channel") this.draft.points[2] = defaultParallelChannelPoint(this.draft.points[0], this.draft.points[1]);
-        if (this.draft.type === "pitchfork") this.draft.points[2] = defaultPitchforkPoint(this.draft.points[0], this.draft.points[1]);
-        if (this.draft.type === "fibonacci-extension") this.draft.points[2] = defaultFibonacciExtensionPoint(this.draft.points[0], this.draft.points[1]);
+        seedThirdPoint(this.draft);
         normalizeDrawingPointsInPlace(this.draft, 1);
         this.draftStage = 2;
         this.onToolChange?.(this.tool);
@@ -138,7 +208,7 @@ export class DrawingGestures extends DrawingSelection {
       return true;
     }
     const tool = getDrawingTool(this.tool);
-    const draftPoints = (tool.pointsRequired === 1 || this.tool === "brush") ? [point, point] : [point];
+    const draftPoints = (tool.pointsRequired === 1 || this.tool === "brush" || isMultiVertexTool(this.tool)) ? [point, { ...point }] : [point];
     this.draft = {
       schemaVersion: 2,
       id: crypto.randomUUID(),
@@ -203,6 +273,10 @@ export class DrawingGestures extends DrawingSelection {
       this.draft.points.push(point);
       return true;
     }
+    if (isMultiVertexTool(this.draft.type)) {
+      this.draft.points[this.draft.points.length - 1] = point;
+      return true;
+    }
     if (isSinglePointTool(this.draft.type)) {
       this.draft.points[0] = point;
       this.draft.points[1] = point;
@@ -211,9 +285,7 @@ export class DrawingGestures extends DrawingSelection {
       normalizeDrawingPointsInPlace(this.draft, 2);
     } else {
       this.draft.points[1] = constrainDraftPoint(this.draft, point, 1);
-      if (this.draft.type === "parallel-channel" || this.draft.type === "regression-channel") this.draft.points[2] = defaultParallelChannelPoint(this.draft.points[0], this.draft.points[1]);
-      if (this.draft.type === "pitchfork") this.draft.points[2] = defaultPitchforkPoint(this.draft.points[0], this.draft.points[1]);
-      if (this.draft.type === "fibonacci-extension") this.draft.points[2] = defaultFibonacciExtensionPoint(this.draft.points[0], this.draft.points[1]);
+      seedThirdPoint(this.draft);
       if (isThreePointTool(this.draft.type)) normalizeDrawingPointsInPlace(this.draft, 1);
     }
     return true;
@@ -233,6 +305,12 @@ export class DrawingGestures extends DrawingSelection {
       return true;
     }
     if (!this.draft) return false;
+    if (isMultiVertexTool(this.draft.type)) {
+      // Vertices are placed by clicks; releasing the pointer adds none.
+      this.placementPointerDown = false;
+      this.placementMoved = false;
+      return true;
+    }
     if (this.draft.type !== "brush") {
       const wasPressed = this.placementPointerDown;
       const moved = this.placementMoved;

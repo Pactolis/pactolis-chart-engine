@@ -364,6 +364,8 @@ test("CPU raster cache skips cell fillRect loop when data and viewport stay unch
     getMarket: () => "BINANCE_FUTURES:btcusdt",
     now: () => 60_000,
   });
+  // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+  overlay.setCellRasterDisabledForTest(true);
 
   const view = makeTestView();
   view.priceTop = 250;

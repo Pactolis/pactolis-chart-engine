@@ -1,5 +1,6 @@
 import type { FootprintBar } from "../types.js";
 import { calculateOrderFlowProfile, type ProfileSourceProvenance } from "./orderFlowProfile.js";
+import { sessionWindowBarRange, type SessionWindow } from "./sessionWindows.js";
 
 export type VolumeProfileMode = "visible" | "session";
 
@@ -83,7 +84,20 @@ export function calculateVolumeProfile(
   };
 }
 
-export function sessionBars(bars: readonly FootprintBar[], anchorTime: number): FootprintBar[] {
+/**
+ * Bars of the session used for `anchorTime`. Without `sessionWindows` the session is the
+ * UTC day. With them it is the window holding `anchorTime`, or the latest window that
+ * started before it; bars outside that window are left out.
+ */
+export function sessionBars(
+  bars: readonly FootprintBar[],
+  anchorTime: number,
+  sessionWindows?: readonly SessionWindow[],
+): FootprintBar[] {
+  if (sessionWindows) {
+    const [from, to] = sessionWindowBarRange(bars, sessionWindows, anchorTime);
+    return bars.slice(from, to);
+  }
   const dayStart = Math.floor(anchorTime / 86_400_000) * 86_400_000;
   const dayEnd = dayStart + 86_400_000;
   return bars.filter((bar) => bar.startTime >= dayStart && bar.startTime < dayEnd);
