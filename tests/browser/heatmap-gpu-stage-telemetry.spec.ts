@@ -62,11 +62,8 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
     return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, data: { bars }, meta }) });
   });
   let acknowledgements = 0;
-  // DIAGNOSTIC (temporary): when heatmap requests arrive, to line them up with the frames.
-  const diagHeatmapRequests: Array<{ at: number; from: number; to: number }> = [];
   await page.route(/\/api\/orderbook\/heatmap(?:\?.*)?$/, async (route) => {
     const q = new URL(route.request().url()).searchParams;
-    diagHeatmapRequests.push({ at: Date.now(), from: Number(q.get("from")), to: Number(q.get("to")) });
     const from = Number(q.get("from")), to = Number(q.get("to"));
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({
       ok: true, data: {
@@ -114,34 +111,12 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
     const counts = () => Object.fromEntries(
       metrics.map((metric) => [metric, telemetry.snapshotPerformanceTelemetry().metrics[metric]?.count ?? 0]),
     );
-    // DIAGNOSTIC (temporary): who asks for a frame the test did not request, and which
-    // frame prepares.
-    const diagSession = r.session as unknown as { invalidate(changes?: number): void };
-    const diagOriginal = diagSession.invalidate.bind(diagSession);
-    let diagOwn = false;
-    let diagLabel = "setup";
-    const diagForeign: Array<{ label: string; at: number; changes: number | undefined; stack: string }> = [];
-    const diagFrames: Array<{ label: string; at0: number; at1: number; prepares: number; gpuOwned: boolean }> = [];
-    const diagNow = () => performance.timeOrigin + performance.now();
-    diagSession.invalidate = (changes?: number) => {
-      if (!diagOwn) diagForeign.push({ label: diagLabel, at: diagNow(), changes, stack: String(new Error().stack).split("\n").slice(1, 10).join(" | ") });
-      diagOriginal(changes);
-    };
-    let diagPhase = "";
     // Each capture renders one frame of all three surfaces.
     const frames = async (n: number, pan = false) => {
       for (let i = 0; i < n; i++) {
-        diagLabel = `${diagPhase}#${i}`;
-        const at0 = diagNow();
-        const before = telemetry.snapshotPerformanceTelemetry().metrics["chart.gpu.heatmap.prepare.ms"]?.count ?? 0;
         if (pan) r.view.offsetX += Math.max(1, Math.ceil(r.view.colWidth) + 2);
-        diagOwn = true;
         r.invalidate();
-        diagOwn = false;
         await r.session.captureCompositePng();
-        const after = telemetry.snapshotPerformanceTelemetry().metrics["chart.gpu.heatmap.prepare.ms"]?.count ?? 0;
-        diagFrames.push({ label: diagLabel, at0, at1: diagNow(), prepares: after - before, gpuOwned: r.heatmapGpuFrame !== null });
-        diagLabel = `${diagPhase}#${i}:after`;
       }
     };
     // Counts since `base`, so the second storage starts from zero.
@@ -152,14 +127,11 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
     const run = async () => {
       telemetry.configurePerformanceTelemetry({ enabled: false });
       const base = counts();
-      diagPhase = `${r.heatmapGpuCoordinator.getDiagnostics().webgl2Storage ?? "?"}:off`;
       await frames(2);
       const whileOff = since(base);
       telemetry.configurePerformanceTelemetry({ enabled: true });
-      diagPhase = diagPhase.replace(":off", ":cached");
       await frames(3);
       const whileOnCached = since(base);
-      diagPhase = diagPhase.replace(":cached", ":panned");
       await frames(3, true);
       const whileOnPanned = since(base);
       return {
@@ -200,7 +172,6 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
         ...runPath,
         texturePath,
         liveTicksHeld,
-        diag: { foreign: diagForeign, frames: diagFrames },
         snapshot: Object.fromEntries(metrics.map((metric) => [metric, snapshot[metric]])),
       };
     } finally {
@@ -208,12 +179,10 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
       r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
       r.heatmapTexturePrototypeEnabled = false;
       telemetry.configurePerformanceTelemetry({ enabled: wasEnabled });
-      diagSession.invalidate = diagOriginal;
     }
   }, { id, metrics: METRICS });
 
   console.log("heatmap-gpu-stage-telemetry " + JSON.stringify(result));
-  console.log("heatmap-gpu-stage-telemetry-diag-requests " + JSON.stringify(diagHeatmapRequests));
   expect(result.gpuOwned, "the density must really be GPU-owned").toBe(true);
   expect(result.storage, "the first part runs on the run path").toBe("runs");
   for (const metric of METRICS) {
