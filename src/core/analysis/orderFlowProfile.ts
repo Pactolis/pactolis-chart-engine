@@ -44,6 +44,12 @@ export interface OrderFlowProfileOptions {
   priceStep?: number;
   /** When true, an all-OHLCV window can fall back to OHLCV distribution (`volume`/`total` and `oi-delta`). */
   allowOhlcvEstimate?: boolean;
+  /**
+   * Keeps an OHLCV volume spread beside the histogram while the window has no exact footprint
+   * bar, so `calculateOrderFlowProfileVolumeLevels` can still place estimated levels (CE #571).
+   * Never changes the profile result.
+   */
+  trackLevelVolume?: boolean;
 }
 
 export interface OrderFlowProfileLevel {
@@ -154,6 +160,7 @@ interface ResolvedProfileOptions {
   developing: boolean;
   priceStep: number | undefined;
   allowOhlcvEstimate: boolean;
+  trackLevelVolume: boolean;
 }
 
 /**
@@ -171,6 +178,8 @@ export interface OrderFlowProfileAccumulator {
   exactBarCount: number;
   estimatedBarCount: number;
   hasUnsupportedEstimate: boolean;
+  /** OHLCV volume per price bin kept by `trackLevelVolume` until the first exact footprint bar. */
+  levelVolumeFallback?: Map<number, number>;
 }
 
 function resolveProfileOptions(options: OrderFlowProfileOptions): ResolvedProfileOptions {
@@ -187,6 +196,7 @@ function resolveProfileOptions(options: OrderFlowProfileOptions): ResolvedProfil
     developing: options.developing === true,
     priceStep,
     allowOhlcvEstimate: options.allowOhlcvEstimate === true,
+    trackLevelVolume: options.trackLevelVolume === true,
   };
 }
 
@@ -213,6 +223,7 @@ export function cloneOrderFlowProfileAccumulator(acc: OrderFlowProfileAccumulato
     exactBarCount: acc.exactBarCount,
     estimatedBarCount: acc.estimatedBarCount,
     hasUnsupportedEstimate: acc.hasUnsupportedEstimate,
+    ...(acc.levelVolumeFallback ? { levelVolumeFallback: new Map(acc.levelVolumeFallback) } : {}),
   };
 }
 
@@ -226,6 +237,7 @@ export function accumulateOrderFlowProfileBar(
   acc.fromTime = acc.fromTime === null ? bar.startTime : Math.min(acc.fromTime, bar.startTime);
   acc.toTime = acc.toTime === null ? bar.startTime : Math.max(acc.toTime, bar.startTime);
   if (bar.cells.size > 0) {
+    if (acc.exactBarCount === 0) acc.levelVolumeFallback?.clear();
     if (acc.exactBarCount === 0 && acc.estimatedBarCount > 0) {
       // OHLCV is a window-level fallback. Once any exact footprint bar appears,
       // preserve the historical exact behavior for the whole window: discard
@@ -268,6 +280,21 @@ export function accumulateOrderFlowProfileBar(
       } else {
         acc.hasUnsupportedEstimate = true;
       }
+    }
+    if (
+      acc.exactBarCount === 0
+      && resolved.trackLevelVolume
+      && resolved.priceStep !== undefined
+      && isValidVolume(bar.volume)
+      && bar.volume > 0
+      && isValidPriceRange(bar.low, bar.high)
+    ) {
+      const fallback = acc.levelVolumeFallback ??= new Map();
+      const volume = bar.volume;
+      distributeUniformOhlcvBins(bar.low, bar.high, resolved.priceStep, (priceBin, fraction) => {
+        const add = volume * fraction;
+        if (add > 0 && Number.isFinite(add)) fallback.set(priceBin, (fallback.get(priceBin) ?? 0) + add);
+      });
     }
   }
   if (resolved.developing) {
@@ -349,6 +376,48 @@ export function finishOrderFlowProfile(
     toTime: acc.toTime,
     developing: acc.developing,
   };
+}
+
+/** Volume-based POC/VAH/VAL of an accumulated window, whatever metric its histogram shows (CE #571). */
+export interface OrderFlowProfileVolumeLevels {
+  poc: number | null;
+  vah: number | null;
+  val: number | null;
+  /** Some price level had invalid cell volume; levels come from the volume that was valid. */
+  partial: boolean;
+  /** Levels come from an OHLCV spread because the window has no exact footprint bar. */
+  estimated: boolean;
+}
+
+/**
+ * Places volume POC/VAH/VAL from an accumulator without the `dataComplete` gate of the
+ * profile result: exact cell volume first, then the profile's own OHLCV estimate, then the
+ * `trackLevelVolume` spread. Callers mark `partial`/`estimated` levels instead of hiding them.
+ */
+export function calculateOrderFlowProfileVolumeLevels(
+  acc: OrderFlowProfileAccumulator,
+  valueAreaPercent = 0.7,
+): OrderFlowProfileVolumeLevels {
+  const va = clamp(valueAreaPercent, 0.01, 0.99);
+  const weighted: Array<{ priceBin: number; value: number }> = [];
+  let partial = false;
+  let estimated = false;
+  if (acc.exactBarCount > 0 || acc.estimatedBarCount > 0) {
+    estimated = acc.exactBarCount === 0;
+    for (const level of acc.byPrice.values()) {
+      if (!level.volumeComplete) partial = true;
+      const value = level.buyVol + level.sellVol + level.estimatedVol;
+      if (value > 0) weighted.push({ priceBin: level.priceBin, value });
+    }
+  }
+  if (weighted.length === 0 && acc.exactBarCount === 0 && acc.levelVolumeFallback && acc.levelVolumeFallback.size > 0) {
+    estimated = true;
+    partial = false;
+    for (const [priceBin, value] of acc.levelVolumeFallback) weighted.push({ priceBin, value });
+  }
+  if (weighted.length === 0) return { poc: null, vah: null, val: null, partial, estimated };
+  weighted.sort((a, b) => a.priceBin - b.priceBin);
+  return { ...calculateValueArea(weighted, va), partial, estimated };
 }
 
 export function calculateOrderFlowProfile(
@@ -785,7 +854,7 @@ function calculateSummary(
 }
 
 function calculateValueArea(
-  levels: readonly OrderFlowProfileLevel[],
+  levels: readonly { priceBin: number; value: number | null }[],
   valueAreaPercent: number,
 ): { poc: number | null; vah: number | null; val: number | null } {
   const len = levels.length;

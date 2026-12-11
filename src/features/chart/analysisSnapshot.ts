@@ -493,6 +493,15 @@ export function countClosedBars(bars: readonly FootprintBar[], intervalMs: numbe
   return low;
 }
 
+/** Copies a TPO profile entry so a cached snapshot never shares arrays or objects with a caller. */
+export function cloneTpoProfileSnapshot(profile: AnalysisTpoProfileSnapshot): AnalysisTpoProfileSnapshot {
+  return {
+    ...profile,
+    sessionStarts: [...profile.sessionStarts],
+    ...(profile.orderFlowLevels ? { orderFlowLevels: { ...profile.orderFlowLevels } } : {}),
+  };
+}
+
 export function buildChartAnalysisSnapshot(args: {
   panelId: string;
   market: string;
@@ -621,7 +630,7 @@ export function buildChartAnalysisSnapshot(args: {
     levels,
     drawings,
     indicators,
-    ...(args.tpoProfiles?.length ? { tpoProfiles: args.tpoProfiles.map((profile) => ({ ...profile, sessionStarts: [...profile.sessionStarts] })) } : {}),
+    ...(args.tpoProfiles?.length ? { tpoProfiles: args.tpoProfiles.map(cloneTpoProfileSnapshot) } : {}),
     warnings,
   };
   const maxBytes = args.options?.maxBytes ?? AI_ANALYSIS_POLICY.snapshotTargetBytes;

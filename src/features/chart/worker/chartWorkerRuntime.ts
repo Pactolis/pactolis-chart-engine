@@ -48,6 +48,7 @@ import {
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
   resolveTpoMarkerSettings,
+  mergeTpoOrderFlowProfileSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
@@ -55,7 +56,7 @@ import {
   type ChartViewConfig,
   type ImbalanceRatio,
   type TpoMarkerSettings,
-  type TpoOrderFlowProfileSettings,
+  type ResolvedTpoOrderFlowProfileSettings,
   type TpoPriceView,
   type SessionWindow,
 } from "../../../core/settings.js";
@@ -180,7 +181,7 @@ export interface ChartWorkerDiagnostics {
   readonly tpoProfilePeriod: ChartViewConfig["tpoProfilePeriod"];
   readonly tpoBracketSize: ChartViewConfig["tpoBracketSize"];
   readonly tpoPriceView: TpoPriceView;
-  readonly tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+  readonly tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings;
   readonly candleStyle: CandlestickStyle;
   readonly tpoMarkers: Required<TpoMarkerSettings>;
   /** Number of session windows in use; `null` when the host passed none. */
@@ -378,7 +379,7 @@ export class ChartWorkerPanelRuntime {
   private tpoProfilePeriod: ChartViewConfig["tpoProfilePeriod"] = settings.tpoProfilePeriod;
   private tpoBracketSize: ChartViewConfig["tpoBracketSize"] = settings.tpoBracketSize;
   private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
-  private tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings> = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
+  private tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
   private candleStyle: CandlestickStyle = DEFAULT_CANDLESTICK_STYLE;
   private tpoMarkers: Required<TpoMarkerSettings> = resolveTpoMarkerSettings(undefined);
   private sessionWindows: readonly SessionWindow[] | null = null;
@@ -1104,10 +1105,7 @@ export class ChartWorkerPanelRuntime {
       this.tpoPriceView = resolveTpoPriceView(patch.tpoPriceView, LEGACY_TPO_PRICE_VIEW);
     }
     if (patch.tpoOrderFlowProfile !== undefined) {
-      this.tpoOrderFlowProfile = resolveTpoOrderFlowProfileSettings({
-        ...this.tpoOrderFlowProfile,
-        ...patch.tpoOrderFlowProfile,
-      });
+      this.tpoOrderFlowProfile = mergeTpoOrderFlowProfileSettings(this.tpoOrderFlowProfile, patch.tpoOrderFlowProfile);
     }
     if (patch.candleStyle !== undefined) {
       this.candleStyle = resolveCandlestickStyle(patch.candleStyle);

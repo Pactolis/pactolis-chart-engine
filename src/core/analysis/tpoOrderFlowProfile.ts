@@ -1,5 +1,6 @@
 import {
   accumulateOrderFlowProfileBar,
+  calculateOrderFlowProfileVolumeLevels,
   cloneOrderFlowProfileAccumulator,
   createOrderFlowProfileAccumulator,
   finishOrderFlowProfile,
@@ -58,6 +59,20 @@ export interface TpoOrderFlowGroupLike {
   readonly lastIdx: number;
 }
 
+/**
+ * Volume POC/VAH/VAL of one TPO session's order-flow profile (CE #571). Drawn for every
+ * metric; the selected metric only changes the histogram.
+ */
+export interface TpoOrderFlowVolumeLevels {
+  readonly poc: number | null;
+  readonly vah: number | null;
+  readonly val: number | null;
+  /** Levels come from the footprint data that exists; some brackets or cells are missing. */
+  readonly missingData: boolean;
+  /** Levels come from an OHLCV spread (no exact footprint in the session). */
+  readonly estimated: boolean;
+}
+
 export interface TpoSessionOrderFlowProfile {
   readonly sessionId: string;
   readonly firstIdx: number;
@@ -74,6 +89,8 @@ export interface TpoSessionOrderFlowProfile {
   readonly peakPriceBin: number | null;
   readonly peakValue: number | null;
   readonly label: string;
+  /** Volume-based levels, independent of `metric` (CE #571). */
+  readonly volumeLevels: TpoOrderFlowVolumeLevels;
 }
 
 interface TailBarSnap {
@@ -198,7 +215,17 @@ function summarizeProfileResult(
   side: TpoOrderFlowProfileSide,
   result: OrderFlowProfileResult,
   missingBracketIndices: readonly number[],
+  acc: OrderFlowProfileAccumulator,
+  valueAreaPercent: number,
 ): TpoSessionOrderFlowProfile {
+  const rawLevels = calculateOrderFlowProfileVolumeLevels(acc, valueAreaPercent);
+  const volumeLevels: TpoOrderFlowVolumeLevels = {
+    poc: rawLevels.poc,
+    vah: rawLevels.vah,
+    val: rawLevels.val,
+    estimated: rawLevels.estimated,
+    missingData: !rawLevels.estimated && (rawLevels.partial || missingBracketIndices.length > 0),
+  };
   let hasAnyFiniteValue = false;
   let maxMagnitude = 0;
   let bestLevel: OrderFlowProfileLevel | null = null;
@@ -270,6 +297,7 @@ function summarizeProfileResult(
     peakPriceBin,
     peakValue,
     label,
+    volumeLevels,
   };
 }
 
@@ -298,6 +326,7 @@ export function calculateTpoSessionOrderFlowProfile(
     priceStep: options.priceStep,
     valueAreaPercent: options.valueAreaPercent ?? 0.7,
     allowOhlcvEstimate: options.allowOhlcvEstimate === true,
+    trackLevelVolume: true,
   };
 
   const acc = createOrderFlowProfileAccumulator();
@@ -322,6 +351,8 @@ export function calculateTpoSessionOrderFlowProfile(
     effectiveSide,
     finishOrderFlowProfile(acc, profileOptions),
     missingBracketIndices,
+    acc,
+    profileOptions.valueAreaPercent ?? 0.7,
   );
 }
 
@@ -380,6 +411,7 @@ export function updateTpoOrderFlowProfileCache(
     priceStep,
     valueAreaPercent: vaPercent,
     allowOhlcvEstimate: resolved.allowOhlcvEstimate,
+    trackLevelVolume: true,
   };
 
   const nextEntries = new Map<string, CachedOrderFlowSession>();
@@ -482,6 +514,8 @@ export function updateTpoOrderFlowProfileCache(
           resolved.side,
           finishOrderFlowProfile(finalAcc, profileOptions),
           missingIndices,
+          finalAcc,
+          vaPercent,
         );
         entry = {
           cacheId,
@@ -562,6 +596,8 @@ export function updateTpoOrderFlowProfileCache(
         resolved.side,
         finishOrderFlowProfile(finalAcc, profileOptions),
         missingIndices,
+        finalAcc,
+        vaPercent,
       );
       entry = {
         cacheId,
