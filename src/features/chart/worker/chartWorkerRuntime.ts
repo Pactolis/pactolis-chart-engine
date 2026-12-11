@@ -1005,6 +1005,8 @@ export class ChartWorkerPanelRuntime {
       }
       this.overlay.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
       this.overlay.setInteractionQualityController(this.interactionQualityController);
+      // #546: footprint text strips only on the WebGL2 backend (main thread does the same).
+      this.overlay.setFootprintTextStripCacheEnabled(nextSurface.kind === "webgl2");
     }
 
     this.applyChartConfig();

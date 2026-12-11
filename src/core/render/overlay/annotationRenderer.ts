@@ -43,6 +43,8 @@ import {
   type BarCellTextCacheEntry,
   type FormattedCellText,
 } from "./footprintCellText.js";
+import { footprintTextFont, type FootprintTextStripCache } from "./footprintTextStripCache.js";
+import { incrementPerformanceCounter } from "../../performanceTelemetry.js";
 
 export type { BarCellTextCacheEntry, FormattedCellText };
 
@@ -82,6 +84,8 @@ export interface AnnotationRendererHost {
   readonly chartConfig: ChartViewConfig | null;
   profileCache: VolumeProfileCacheState | null;
   readonly cellTextCache: WeakMap<FootprintBar, BarCellTextCacheEntry>;
+  /** Per-bar footprint text strip cache (#546); absent/null keeps the direct fillText path. */
+  readonly footprintTextStripCache?: FootprintTextStripCache | null;
   readonly lineLabels: readonly LineLabelEntry[];
   readonly getProfileSettings?: () => VolumeProfileSettings;
   readonly getPreviousWeekStrategySettings?: () => PreviousWeekStrategySettings;
@@ -402,10 +406,17 @@ export function drawCells(host: AnnotationRendererHost, view: View, series: Foot
   const maxVisPrice = Math.max(pTop, pBot) + step;
   const showNotional = host.showNotional;
 
-  ctx.font = `${Math.min(12, cellH - 2)}px ui-monospace, Menlo, monospace`;
+  const fontSize = Math.min(12, cellH - 2);
+  ctx.font = footprintTextFont(fontSize);
   ctx.textBaseline = "middle";
 
   const cacheKey = cellTextCacheKey(mode, compact, showNotional, step);
+  const strip = host.footprintTextStripCache ?? null;
+  const useStrip = strip !== null && strip.begin(ctx, view);
+  const stripParams = useStrip
+    ? { cacheKey, mode, compact, step, showNotional, fontSize, minVisPrice, maxVisPrice }
+    : null;
+  let fillTextCalls = 0;
 
   for (let i = from; i < to; i++) {
     const bar = series.at(i);
@@ -414,6 +425,7 @@ export function drawCells(host: AnnotationRendererHost, view: View, series: Foot
     const half = fpW / 2;
 
     const barCache = getOrCreateBarCellTextCache(host.cellTextCache, bar, cacheKey);
+    if (stripParams !== null && strip!.drawBar(ctx, view, bar, barCache, fpLeft + half, stripParams)) continue;
     const slice = getVisibleFootprintCellSlice(bar, minVisPrice, maxVisPrice, step);
     const iterCells = slice !== null ? slice.cells : null;
     const drawCell = (cell: FootprintBar["cells"] extends Map<number, infer C> ? C : never) => {
@@ -427,6 +439,7 @@ export function drawCells(host: AnnotationRendererHost, view: View, series: Foot
         ctx.fillStyle = entry.centerColor!;
         ctx.textAlign = "center";
         ctx.fillText(entry.centerText, fpLeft + half, yMid);
+        fillTextCalls++;
       } else {
         ctx.fillStyle = entry.leftColor!;
         ctx.textAlign = "right";
@@ -435,6 +448,7 @@ export function drawCells(host: AnnotationRendererHost, view: View, series: Foot
         ctx.fillStyle = entry.rightColor!;
         ctx.textAlign = "left";
         ctx.fillText(entry.rightText!, fpLeft + half + 4, yMid);
+        fillTextCalls += 2;
       }
     };
     if (iterCells !== null && slice !== null) {
@@ -447,6 +461,8 @@ export function drawCells(host: AnnotationRendererHost, view: View, series: Foot
       }
     }
   }
+  if (useStrip) strip!.flush(ctx);
+  if (fillTextCalls > 0) incrementPerformanceCounter("chart.annotation.footprint-text.fillText", fillTextCalls);
 }
 
 /** Indicator sub-panes in the band below the plot, above the time axis. */
