@@ -8,13 +8,14 @@ import {
   tpoSessionRange,
   type TpoBracketBar,
   type TpoProfileGroup,
+  type TpoProfileMarkerOptions,
   type TpoSessionSpan,
 } from "../../analysis/tpoProfile.js";
 import { sessionWindowIndexAt, sessionWindowsKey, type SessionWindow } from "../../analysis/sessionWindows.js";
 import type { FootprintSeries } from "../../model/footprint.js";
 import { incrementPerformanceCounter, isPerformanceTelemetryEnabled, recordPerformanceDuration } from "../../performanceTelemetry.js";
 import { quantizeToStep } from "../../priceStep.js";
-import type { ChartViewConfig } from "../../settings.js";
+import { resolveTpoMarkerSettings, type ChartViewConfig } from "../../settings.js";
 import { bucketEnd, bucketStart } from "../../time.js";
 import type { FootprintBar } from "../../types.js";
 import type { TpoCacheGroup, TpoCacheState } from "./tpoPaintHelpers.js";
@@ -240,7 +241,11 @@ function collectBracketBars(closedBrackets: readonly TpoBracketBar[], tailBracke
 
 export function updateTpoProfileCache(
   previous: TpoCacheState | null, series: FootprintSeries, [from, to]: [number, number],
-  { tpoProfilePeriod: period, tpoBracketSize: bracketSize }: Pick<ChartViewConfig, "tpoProfilePeriod" | "tpoBracketSize">,
+  {
+    tpoProfilePeriod: period,
+    tpoBracketSize: bracketSize,
+    tpoMarkers,
+  }: Pick<ChartViewConfig, "tpoProfilePeriod" | "tpoBracketSize"> & Partial<Pick<ChartViewConfig, "tpoMarkers">>,
   vaPercent: number, mergeLeft: ReadonlySet<number>,
   sessionWindows?: readonly SessionWindow[],
 ): TpoCacheState {
@@ -248,7 +253,10 @@ export function updateTpoProfileCache(
   const { intervalMs, priceStep } = series.config;
   const bracketMs = effectiveTpoBracketMs(bracketSize, intervalMs);
   const { structureRevision, nonTailRevision } = series;
-  const settingsKey = `${vaPercent}|${priceStep}|${period}|${bracketSize}|${bracketMs}|${intervalMs}`;
+  // Marker thresholds feed every profile result, so a change recomputes all groups once.
+  const { poorThreshold, ibPeriods } = resolveTpoMarkerSettings(tpoMarkers);
+  const markerOptions: TpoProfileMarkerOptions = { poorThreshold, ibPeriods };
+  const settingsKey = `${vaPercent}|${priceStep}|${period}|${bracketSize}|${bracketMs}|${intervalMs}|${poorThreshold}|${ibPeriods}`;
   // Session windows are part of the bounds, not of the group results: a group is cached
   // under its window id and range, so adding or moving one window leaves the others cached.
   const windows = period === "session" ? sessionWindows ?? [] : undefined;
@@ -427,7 +435,7 @@ export function updateTpoProfileCache(
         : [tailBrackets[tailBrackets.length - 1]];
 
       const result = recompute
-        ? calculateTpoProfile(collectBracketBars(nextClosedBrackets, nextTailBrackets), priceStep, vaPercent)
+        ? calculateTpoProfile(collectBracketBars(nextClosedBrackets, nextTailBrackets), priceStep, vaPercent, markerOptions)
         : cachedTail.result;
       if (startedAt !== null && recompute) computedGroups++;
 
@@ -517,7 +525,7 @@ export function updateTpoProfileCache(
         closedBrackets,
         tailBrackets,
         partial: recompute ? tpoSessionPartial(bars, firstIdx, lastIdx, period, intervalMs, windows) : cached.partial,
-        result: recompute ? calculateTpoProfile(brackets.map(({ bar }) => bar), priceStep, vaPercent) : cached.result,
+        result: recompute ? calculateTpoProfile(brackets.map(({ bar }) => bar), priceStep, vaPercent, markerOptions) : cached.result,
       };
       if (startedAt !== null && recompute) computedGroups++;
     } else if (structureChanged) {

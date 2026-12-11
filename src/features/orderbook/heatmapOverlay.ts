@@ -568,6 +568,17 @@ export class OrderbookHeatmapOverlay {
     }
   }
 
+  /**
+   * Price bucket step the heatmap groups levels into for this series, or 0 when no heatmap
+   * settings are available. Used by the order book profile so both share one grid.
+   */
+  currentBucketStep(series?: FootprintSeries): number {
+    const settings = this.trySettings();
+    if (!settings) return 0;
+    const step = this.resolveBucketStep(settings, series);
+    return Number.isFinite(step) && step > 0 ? step : 0;
+  }
+
   private isCurrentlyActive(): boolean {
     const settings = this.trySettings();
     return settings !== null && this.activeFor(settings);

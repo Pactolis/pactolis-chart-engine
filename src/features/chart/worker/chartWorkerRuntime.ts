@@ -42,14 +42,19 @@ import {
 } from "../../../core/render/interactionQuality.js";
 import { Overlay, type Crosshair } from "../../../core/render/overlay.js";
 import {
+  DEFAULT_CANDLESTICK_STYLE,
   LEGACY_TPO_PRICE_VIEW,
+  resolveCandlestickStyle,
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
+  resolveTpoMarkerSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
+  type CandlestickStyle,
   type ChartViewConfig,
   type ImbalanceRatio,
+  type TpoMarkerSettings,
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
   type SessionWindow,
@@ -65,6 +70,7 @@ import type {
   OrderbookHeatmapResponse,
 } from "../../orderbook/heatmapContracts.js";
 import type { OrderbookHeatmapOverlay } from "../../orderbook/heatmapOverlay.js";
+import { BookProfileController, resolveBookProfileStep } from "../../orderbook/bookProfileController.js";
 import {
   ChartMemoryPeakTracker,
   countFootprintSeries,
@@ -173,6 +179,8 @@ export interface ChartWorkerDiagnostics {
   readonly tpoBracketSize: ChartViewConfig["tpoBracketSize"];
   readonly tpoPriceView: TpoPriceView;
   readonly tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+  readonly candleStyle: CandlestickStyle;
+  readonly tpoMarkers: Required<TpoMarkerSettings>;
   /** Number of session windows in use; `null` when the host passed none. */
   readonly sessionWindowCount: number | null;
   readonly scaleMode: "linear" | "log";
@@ -369,6 +377,8 @@ export class ChartWorkerPanelRuntime {
   private tpoBracketSize: ChartViewConfig["tpoBracketSize"] = settings.tpoBracketSize;
   private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
   private tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings> = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
+  private candleStyle: CandlestickStyle = DEFAULT_CANDLESTICK_STYLE;
+  private tpoMarkers: Required<TpoMarkerSettings> = resolveTpoMarkerSettings(undefined);
   private sessionWindows: readonly SessionWindow[] | null = null;
   private scaleMode: "linear" | "log" = "linear";
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
@@ -389,6 +399,16 @@ export class ChartWorkerPanelRuntime {
   private paused = false;
   private disposed = false;
   private pendingChanges: number = ChartChange.None;
+  /** Surfaces to redraw without a semantic change (mirrors `ChartSession.invalidateSurface`). */
+  private pendingSurfaces: number = ChartSurfaceDirty.None;
+  private readonly bookProfile = new BookProfileController({
+    invalidate: () => this.invalidateSurface(ChartSurfaceDirty.Annotation),
+    resolveStep: (series) => resolveBookProfileStep(
+      this.orderbookHeatmap?.currentBucketStep(series) ?? 0,
+      this.heatmapBucketStepSetting(),
+      series,
+    ),
+  });
   private scheduledFrame: { cancel: () => void } | null = null;
   private initPromise: Promise<void> = Promise.resolve();
   private hasInitialFit = false;
@@ -566,8 +586,13 @@ export class ChartWorkerPanelRuntime {
     const frameStartedAt = performance.now();
     this.endpoint.flushInputs();
 
-    const changes = this.pendingChanges === ChartChange.None ? ChartChange.All : this.pendingChanges;
+    const surfaceOnly = this.pendingChanges === ChartChange.None && this.pendingSurfaces !== ChartSurfaceDirty.None;
+    const changes = surfaceOnly
+      ? ChartChange.None
+      : this.pendingChanges === ChartChange.None ? ChartChange.All : this.pendingChanges;
+    const pendingSurfaces = this.pendingSurfaces;
     this.pendingChanges = ChartChange.None;
+    this.pendingSurfaces = ChartSurfaceDirty.None;
 
     const preset = resolveBuiltInLayerPreset(this.chartType);
     let dirty = surfaceDirtyForChanges(changes, {
@@ -589,6 +614,7 @@ export class ChartWorkerPanelRuntime {
     ) {
       dirty |= ChartSurfaceDirty.Annotation;
     }
+    dirty |= pendingSurfaces;
 
     if (dirty & ChartSurfaceDirty.GpuScene) {
       this.heatmapGpuCoordinator?.beginFrameAttempt();
@@ -716,6 +742,8 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: { ...this.tpoOrderFlowProfile },
+      candleStyle: this.candleStyle,
+      tpoMarkers: { ...this.tpoMarkers },
       sessionWindowCount: this.sessionWindows?.length ?? null,
       scaleMode: this.scaleMode,
       width: this.width,
@@ -811,6 +839,7 @@ export class ChartWorkerPanelRuntime {
     this.pendingHeatmapTails.length = 0;
     this.orderbookHeatmap?.dispose();
     this.orderbookHeatmap = null;
+    this.bookProfile.dispose();
     this.overlay?.dispose();
     this.overlay = null;
     this.renderer?.dispose();
@@ -833,6 +862,8 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: this.tpoOrderFlowProfile,
+      candleStyle: this.candleStyle,
+      tpoMarkers: this.tpoMarkers,
       ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: this.cellData,
       profileCellData: this.cellData,
@@ -1009,6 +1040,11 @@ export class ChartWorkerPanelRuntime {
       }
       this.overlay.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
       this.overlay.setInteractionQualityController(this.interactionQualityController);
+      this.overlay.setBookProfileLayer(this.bookProfile);
+      // TPO markers (CE #535) load on demand; repaint once their painter arrives.
+      this.overlay.setAsyncPaintReadyListener(() => {
+        if (!this.disposed) this.invalidate(ChartChange.Style);
+      });
       // #546: footprint text strips only on the WebGL2 backend (main thread does the same).
       this.overlay.setFootprintTextStripCacheEnabled(nextSurface.kind === "webgl2");
     }
@@ -1065,6 +1101,12 @@ export class ChartWorkerPanelRuntime {
         ...this.tpoOrderFlowProfile,
         ...patch.tpoOrderFlowProfile,
       });
+    }
+    if (patch.candleStyle !== undefined) {
+      this.candleStyle = resolveCandlestickStyle(patch.candleStyle);
+    }
+    if (patch.tpoMarkers !== undefined) {
+      this.tpoMarkers = resolveTpoMarkerSettings({ ...this.tpoMarkers, ...patch.tpoMarkers });
     }
     if (patch.scaleMode !== undefined) {
       this.scaleMode = patch.scaleMode;
@@ -1175,6 +1217,12 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.interactionQuality !== undefined) {
       this.setInteractionQuality(patch.interactionQuality);
+    }
+    if (patch.bookProfileSettings !== undefined) {
+      this.bookProfile.setSettings(patch.bookProfileSettings);
+    }
+    if (patch.bookProfile !== undefined) {
+      this.bookProfile.setSnapshot(patch.bookProfile);
     }
 
     this.applyChartConfig();
@@ -1844,6 +1892,24 @@ export class ChartWorkerPanelRuntime {
         this.crosshair.visible = false;
         break;
     }
+  }
+
+  private heatmapBucketStepSetting(): number | undefined {
+    try {
+      return orderbookHeatmapSettingsSource().settingsFor(this.marketId, this.panelId).bucketStep;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private invalidateSurface(surfaces: number): void {
+    if (this.disposed) return;
+    this.pendingSurfaces |= surfaces;
+    if (this.paused || this.scheduledFrame) return;
+    this.scheduledFrame = scheduleWorkerFrame(() => {
+      this.scheduledFrame = null;
+      this.renderNow();
+    });
   }
 
   private invalidate(changes: number): void {
