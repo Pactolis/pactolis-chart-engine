@@ -486,33 +486,15 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
     const cellReservedDuringCell = r.orderbookHeatmap.reservedCellRasterBytes();
     const cellWarmHeatmapMs: number[] = [];
     const cellWarm: Record<string, number> = {};
-    // DIAGNOSTIC (temporary): who asks for a frame the loop did not request?
-    const diagSession = r.session as unknown as { invalidate(changes?: number): void };
-    const diagOriginal = diagSession.invalidate.bind(diagSession);
-    let diagOwn = false;
-    const diagForeign: Array<{ i: number; t: number; changes: number | undefined; stack: string }> = [];
-    const diagPerIteration: Array<{ i: number; frames: number; held: number; t0: number; t1: number }> = [];
-    let diagIteration = -1;
-    diagSession.invalidate = (changes?: number) => {
-      if (!diagOwn) diagForeign.push({ i: diagIteration, t: performance.now(), changes, stack: String(new Error().stack).split("\n").slice(1, 9).join(" | ") });
-      diagOriginal(changes);
-    };
     for (let i = 0; i < 20; i++) {
-      diagIteration = i;
-      const t0 = performance.now();
       const b = telemetry.snapshotPerformanceTelemetry();
-      diagOwn = true;
       r.invalidate();
-      diagOwn = false;
       await r.session.captureCompositePng();
       const a = telemetry.snapshotPerformanceTelemetry();
       const hm = metricDelta(b, a, "chart.cpu.heatmap.draw.ms");
       if (hm.count > 0) cellWarmHeatmapMs.push(hm.totalMs / hm.count);
       addCell(cellWarm, cellDelta(b, a));
-      diagPerIteration.push({ i, frames: counterDelta(b, a, "chart.cpu.heatmap.cellRaster.frames"), held: counterDelta(b, a, "chart.cpu.heatmap.liveTick.heldForTest"), t0, t1: performance.now() });
     }
-    diagIteration = 99;
-    diagSession.invalidate = diagOriginal;
     // Build each zoom level once, then measure the moving frames.
     const cellZooms = [1, 0.5, 0.25, 2];
     for (const zoom of cellZooms) {
@@ -553,7 +535,6 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
     const cellRaster = {
       cold: { ...cellCold, heatmapMs: summarize(cellColdHeatmapMs) },
       warm: { ...cellWarm, heatmapMs: summarize(cellWarmHeatmapMs) },
-      warmDiag: { foreign: diagForeign, perIteration: diagPerIteration },
       pan: { ...cellPan, heatmapMs: summarize(cellPanHeatmapMs) },
       reservedRasterBytesDuringCell: reservedDuringCell,
       reservedCellRasterBytes: cellReservedDuringCell,
