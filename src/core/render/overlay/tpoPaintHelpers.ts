@@ -6,11 +6,14 @@ import {
   LEGACY_TPO_PRICE_VIEW,
   anyTpoMarkerEnabled,
   resolveTpoMarkerSettings,
+  resolveTpoLayoutSettings,
+  DEFAULT_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO,
   resolveTpoOrderFlowProfileLevels,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
   type ChartViewConfig,
+  type TpoLayoutSettings,
   type TpoMarkerSettings,
   type TpoOrderFlowProfileLevelSettings,
   type TpoPriceView,
@@ -155,6 +158,51 @@ function toHexByte(value: number): string {
   return Math.round(value).toString(16).padStart(2, "0");
 }
 
+/** Smallest price-row height, in CSS px, at which a TPO frame draws letters (CE #531 letter LOD). */
+export const TPO_LETTER_MIN_CELL_PX = 9;
+/** Smallest bracket width, in CSS px, at which a TPO frame draws letters (CE #531 letter LOD). */
+export const TPO_LETTER_MIN_BRACKET_PX = 8;
+
+/**
+ * Letter level of detail: in letters mode a frame whose rows or brackets are too small to read
+ * draws blocks instead; zooming back in brings the letters back. The saved `tpoMode` never
+ * changes, and nothing computed (POC/VAH/VAL, TPO counts, OFP values) depends on it.
+ */
+export function tpoLettersReadable(cellHeightPx: number, narrowestBracketPx: number): boolean {
+  return cellHeightPx >= TPO_LETTER_MIN_CELL_PX && narrowestBracketPx >= TPO_LETTER_MIN_BRACKET_PX;
+}
+
+export interface TpoSessionLayout {
+  /** Order flow profile lane; `null` when the order flow profile is off. */
+  profile: { left: number; right: number } | null;
+  tpoLeft: number;
+  tpoMaxWidth: number;
+}
+
+/**
+ * Split one session's width between the order flow profile and the TPO profile (CE #531).
+ * The default gap and ratio reproduce the layout from before the settings existed.
+ */
+export function layoutTpoSession(
+  left: number,
+  right: number,
+  colWidth: number,
+  orderFlowEnabled: boolean,
+  layout: { profileGapPx: number; orderFlowProfileWidthRatio: number },
+): TpoSessionLayout {
+  const sessionPx = Math.max(colWidth, right - left);
+  if (!orderFlowEnabled) return { profile: null, tpoLeft: left, tpoMaxWidth: Math.max(8, sessionPx) };
+  const ratio = layout.orderFlowProfileWidthRatio;
+  const rawRight = Math.max(right, left + sessionPx);
+  // Narrow sessions have always used a slightly wider share (0.35 against 0.34) without flooring.
+  const narrowRatio = ratio === DEFAULT_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO ? 0.35 : ratio + 0.01;
+  const profileW = sessionPx >= 12 ? Math.max(4, Math.floor(sessionPx * ratio)) : Math.max(2, sessionPx * narrowRatio);
+  const profileRight = left + profileW;
+  const gap = Math.min(layout.profileGapPx, Math.max(0, rawRight - profileRight));
+  const tpoLeft = profileRight + gap;
+  return { profile: { left, right: profileRight }, tpoLeft, tpoMaxWidth: Math.max(4, rawRight - tpoLeft) };
+}
+
 const retainedClosedSessionsMeta = new WeakMap<TpoRenderHost, { key: string; sessions: TpoSessionRenderMeta[] }>();
 
 /**
@@ -182,6 +230,7 @@ export function drawTpo(
 
   const priceView = resolveTpoPriceView(chartCfg.tpoPriceView, LEGACY_TPO_PRICE_VIEW);
   const ofpSettings = resolveTpoOrderFlowProfileSettings(chartCfg.tpoOrderFlowProfile);
+  const tpoLayout = resolveTpoLayoutSettings(host.chartConfig?.tpoLayout);
   const effectiveBracketLabel = formatEffectiveTpoBracketLabel(chartCfg.tpoBracketSize, series.config.intervalMs);
 
   const cache = host.tpoCache;
@@ -203,12 +252,12 @@ export function drawTpo(
   const midPrice = view.priceOfY(view.area.top + view.area.height / 2);
   const cellH = Math.abs(view.yOfPrice(midPrice) - view.yOfPrice(midPrice + step));
   // Letters need room in both dimensions. Blocks never need the bracket scan.
-  let lettersMode = chartCfg.tpoMode === "letters" && cellH >= 9;
+  let lettersMode = chartCfg.tpoMode === "letters" && tpoLettersReadable(cellH, Infinity);
   if (lettersMode) {
     const bracketCount = getTpoCacheBracketCount(cache);
     for (let i = 0; i < bracketCount; i++) {
       const bracket = getTpoCacheBracket(cache, i);
-      if (bracket && view.xOfIndex(bracket.lastIdx + 1) - view.xOfIndex(bracket.firstIdx) < 8) {
+      if (bracket && !tpoLettersReadable(cellH, view.xOfIndex(bracket.lastIdx + 1) - view.xOfIndex(bracket.firstIdx))) {
         lettersMode = false;
         break;
       }
@@ -229,6 +278,7 @@ export function drawTpo(
     orderFlowEnabled: ofpSettings.enabled,
     ofpCache: host.tpoOrderFlowCache ?? null,
     ofpLevels: resolveTpoOrderFlowProfileLevels(ofpSettings.levels),
+    layout: tpoLayout,
     effectiveBracketLabel,
     bars: series.listReadonly(),
     markers: markerPainter ? markerSettings : null,
@@ -255,7 +305,7 @@ export function drawTpo(
       }
       const partialLabel = hasPartial ? tOr("analysis.tpo.partial") : "";
       const ofpKey = ofpSettings.enabled
-        ? `1:${ofpSettings.metric}:${ofpSettings.side}:${ofpSettings.allowOhlcvEstimate ? 1 : 0}:${orderFlowLevelKey(ofpSettings.levels)}`
+        ? `1:${ofpSettings.metric}:${ofpSettings.side}:${ofpSettings.allowOhlcvEstimate ? 1 : 0}:${orderFlowLevelKey(ofpSettings.levels)}:${tpoLayout.profileGapPx}:${tpoLayout.orderFlowProfileWidthRatio}`
         : "0";
       const key = `${closedEnd}|${vaPercent}|${series.config.intervalMs}|${chartCfg.tpoProfilePeriod}|${chartCfg.tpoBracketSize}|${mergeKey}|${settings.profilePoc ? 1 : 0}${settings.profileVah ? 1 : 0}${settings.profileVal ? 1 : 0}|${partialLabel}|${priceView}|${ofpKey}|${effectiveBracketLabel ?? ""}|${markerKey}|${sessionWindows ? sessionWindowsKey(sessionWindows) : ""}`;
       let closedRan = false;
@@ -370,6 +420,7 @@ interface PaintTpoOptions {
   orderFlowEnabled: boolean;
   ofpCache: TpoOrderFlowCacheState | null;
   ofpLevels: Required<TpoOrderFlowProfileLevelSettings>;
+  layout: Required<TpoLayoutSettings>;
   effectiveBracketLabel: string | null;
   bars: readonly import("../../types.js").FootprintBar[];
   markers: Required<TpoMarkerSettings> | null;
@@ -429,20 +480,10 @@ function paintTpoGroups(
       canUndoMerges,
     });
 
-    const sessionPx = Math.max(view.colWidth, right - left);
-    let profileRect: { left: number; right: number } | null = null;
-    let tpoLeft = left;
-    let tpoMaxW = Math.max(8, sessionPx);
-
-    if (options.orderFlowEnabled) {
-      const rawRight = Math.max(right, left + sessionPx);
-      const profileW = sessionPx >= 12 ? Math.max(4, Math.floor(sessionPx * 0.34)) : Math.max(2, sessionPx * 0.35);
-      const profileRight = left + profileW;
-      const gap = Math.min(4, Math.max(0, rawRight - profileRight));
-      profileRect = { left, right: profileRight };
-      tpoLeft = profileRight + gap;
-      tpoMaxW = Math.max(4, rawRight - tpoLeft);
-    }
+    const sessionLayout = layoutTpoSession(left, right, view.colWidth, options.orderFlowEnabled, options.layout);
+    const profileRect = sessionLayout.profile;
+    const tpoLeft = sessionLayout.tpoLeft;
+    const tpoMaxW = sessionLayout.tpoMaxWidth;
 
     const sessionLabels: string[] = [];
     const ofpEntry = options.orderFlowEnabled ? options.ofpCache?.profilesBySessionId.get(sessionId) : undefined;

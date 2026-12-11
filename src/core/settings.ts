@@ -205,6 +205,46 @@ export function resolveTpoMarkerSettings(
   };
 }
 
+/**
+ * Per-panel TPO layout (CE #531): how the order flow profile and the TPO profile share a
+ * session's width. A panel without the field lays out exactly as before.
+ */
+export interface TpoLayoutSettings {
+  /** Gap between the order flow profile and the TPO profile, in CSS px. */
+  profileGapPx?: number;
+  /** Share of the session width the order flow profile takes. */
+  orderFlowProfileWidthRatio?: number;
+}
+
+export const DEFAULT_TPO_PROFILE_GAP_PX = 4;
+export const MIN_TPO_PROFILE_GAP_PX = 0;
+export const MAX_TPO_PROFILE_GAP_PX = 16;
+export const DEFAULT_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO = 0.34;
+export const MIN_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO = 0.2;
+export const MAX_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO = 0.5;
+
+export const DEFAULT_TPO_LAYOUT_SETTINGS: Readonly<Required<TpoLayoutSettings>> = Object.freeze({
+  profileGapPx: DEFAULT_TPO_PROFILE_GAP_PX,
+  orderFlowProfileWidthRatio: DEFAULT_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO,
+});
+
+function resolveBoundedNumber(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+export function resolveTpoLayoutSettings(input: Partial<TpoLayoutSettings> | null | undefined): Required<TpoLayoutSettings> {
+  return {
+    profileGapPx: resolveBoundedNumber(input?.profileGapPx, DEFAULT_TPO_PROFILE_GAP_PX, MIN_TPO_PROFILE_GAP_PX, MAX_TPO_PROFILE_GAP_PX),
+    orderFlowProfileWidthRatio: resolveBoundedNumber(
+      input?.orderFlowProfileWidthRatio,
+      DEFAULT_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO,
+      MIN_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO,
+      MAX_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO,
+    ),
+  };
+}
+
 /** True when at least one TPO marker is switched on. */
 export function anyTpoMarkerEnabled(markers: TpoMarkerSettings | null | undefined): boolean {
   return markers?.singlePrints === true
@@ -255,6 +295,8 @@ export interface ChartViewConfig {
   candleStyle?: CandlestickStyle;
   /** Per-panel TPO markers (CE #535); absent means every marker is off. */
   tpoMarkers?: TpoMarkerSettings;
+  /** Per-panel TPO layout (CE #531); absent means the default gap and order flow profile width. */
+  tpoLayout?: TpoLayoutSettings;
   /**
    * User session windows for TPO `"session"` profiles and session-mode volume
    * profiles. Absent: volume profile sessions stay UTC days and TPO `"session"`

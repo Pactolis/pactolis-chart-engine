@@ -72,6 +72,7 @@ import {
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
   resolveTpoMarkerSettings,
+  resolveTpoLayoutSettings,
   mergeTpoOrderFlowProfileSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
@@ -81,6 +82,7 @@ import {
   type FootprintCellData,
   type TpoBracketSize,
   type TpoMarkerSettings,
+  type TpoLayoutSettings,
   type ResolvedTpoOrderFlowProfileSettings,
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
@@ -113,7 +115,18 @@ import { ChartHeatmapGpuCoordinator, type HeatmapGpuRenderFrame } from "./ChartH
 import { ChartLevelContextController } from "./ChartLevelContextController.js";
 import { buildChartAnalysisSnapshot, cloneTpoProfileSnapshot, countClosedBars } from "./analysisSnapshot.js";
 import { decideLiveSameBarAutoFit, type LiveAutoFitSnapshot } from "./liveAutoFit.js";
-import { buildTpoProfileGroups, effectiveTpoBracketMs } from "../../core/analysis/tpoProfile.js";
+import { buildTpoProfileGroups, effectiveTpoBracketMs, tpoRecentProfilesStartIndex } from "../../core/analysis/tpoProfile.js";
+import {
+  HorizontalViewMemory,
+  applyBarSpacingAt,
+  chooseHorizontalAnchor,
+  horizontalViewModeOf,
+  latestRightOffsetBars,
+  recentRangeBarSpacing,
+  tpoFirstEntryProfileCount,
+  type ChartHorizontalViews,
+  type HorizontalViewMode,
+} from "../../core/engine/horizontalViewModes.js";
 import { calculateTpoSessionOrderFlowProfile } from "../../core/analysis/tpoOrderFlowProfile.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook/heatmapOverlay.js";
@@ -281,6 +294,11 @@ export interface ChartRuntime {
   /** TPO single print / poor high-low / Initial Balance markers (CE #535); partial updates merge. */
   setTpoMarkers(markers: Partial<TpoMarkerSettings>): void;
   getTpoMarkers(): Required<TpoMarkerSettings>;
+  /** OFP/TPO gap and OFP width share (CE #531). Saved per panel; partial updates merge. */
+  setTpoLayout(layout: Partial<TpoLayoutSettings>): void;
+  getTpoLayout(): Required<TpoLayoutSettings>;
+  /** Saved horizontal zoom per view, the current view included (CE #531). */
+  getHorizontalViews(): ChartHorizontalViews;
   mergeTpoProfileLeft(sessionStart: number): boolean;
   undoTpoProfileMerges(sessionStarts: readonly number[]): boolean;
   listIndicators(): IndicatorInstance[];
@@ -370,6 +388,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private readonly heatmapStatusListeners = new Map<(status: OrderbookHeatmapRuntimeStatus) => void, () => void>();
   private heatmapSettingsUnsub: (() => void) | null = null;
   private readonly tpoMergeLeftSessionStarts = new Set<number>();
+  /** Candle-family and TPO bar spacing, kept apart (CE #531). */
+  private readonly horizontalViews = new HorizontalViewMemory();
   private sessionWindows: readonly SessionWindow[] | null = null;
   private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
   private lastAutoFitCache: {
@@ -518,8 +538,56 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   private setPanelState(next: ChartPanelState): void {
-    this.state = next;
+    const prev = this.state;
+    // A host that hands in saved zoom (a layout being applied) replaces the memory; a state
+    // without the field leaves it alone.
+    if (next.horizontalViews !== undefined && next.horizontalViews !== prev.horizontalViews) {
+      this.horizontalViews.load(next.horizontalViews);
+    }
+    const fromMode = horizontalViewModeOf(prev.chartType ?? settings.chartType);
+    const toMode = horizontalViewModeOf(next.chartType ?? settings.chartType);
+    const switched = fromMode !== toMode && this.switchHorizontalMode(fromMode, toMode, next);
+    this.state = switched ? { ...next, horizontalViews: this.horizontalViews.snapshot() } : next;
+    if (switched) {
+      // The price axis follows the new view with the state already in place.
+      this._autoFit();
+      this.session?.invalidate(ChartChange.Viewport);
+    }
     syncInteractionCanvasAriaLabel(this.interactionCanvas, this.state);
+  }
+
+  /**
+   * Candle-family <-> TPO switch (CE #531): keep the outgoing view's bar spacing, restore the
+   * incoming one's around the time anchor, and fit the latest profiles on the first TPO entry.
+   * The price axis and its autoscale state carry over unchanged.
+   */
+  private switchHorizontalMode(from: HorizontalViewMode, to: HorizontalViewMode, next: ChartPanelState): boolean {
+    const series = this.pipeline.series;
+    const total = series.length;
+    if (total <= 0 || !(this.view.area.width > 1)) return false;
+    const followLatest = this.timeViewport.followsLatest();
+    const anchor = chooseHorizontalAnchor(this.view, {
+      cursorX: this.crosshair.visible ? this.crosshair.x : null,
+      followLatest,
+    });
+    const intervalMs = this.pipeline.intervalMs;
+    const restored = this.horizontalViews.switchMode(this.view, from, to, anchor.x, intervalMs);
+    if (!restored && to === "tpo") {
+      const period = next.tpoProfilePeriod ?? settings.tpoProfilePeriod;
+      const count = tpoFirstEntryProfileCount(period);
+      const first = count === null ? null : tpoRecentProfilesStartIndex(
+        series.listReadonly(), period, count, this.tpoMergeLeftSessionStarts, this.sessionWindows ?? undefined,
+      );
+      if (first !== null) {
+        const rightPad = followLatest
+          ? latestRightOffsetBars(this.view, total)
+          : this.view.timeScaleOptions.latestBarRightPaddingBars;
+        const spacing = recentRangeBarSpacing(this.view, first, total, rightPad);
+        if (spacing !== null) applyBarSpacingAt(this.view, spacing, anchor.x);
+      }
+    }
+    this.timeViewport.syncAfterViewModeSwitch(total);
+    return true;
   }
 
   private syncFocusStyle(): void {
@@ -593,6 +661,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.view = new View(display.timeScale, display.layout);
     this.view.setScaleMode(initialState.scaleMode);
     this.timeViewport = new TimeScaleViewportController(this.view);
+    this.horizontalViews.load(initialState.horizontalViews);
     this.renderer = new FootprintRenderer(gpuSurface);
 
     const series = this.pipeline.series;
@@ -1679,6 +1748,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(s.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile),
       candleStyle: resolveCandlestickStyle(s.candleStyle),
       tpoMarkers: resolveTpoMarkerSettings(s.tpoMarkers),
+      tpoLayout: resolveTpoLayoutSettings(s.tpoLayout),
       ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: s.clusterCellData ?? settings.clusterCellData,
       profileCellData: s.profileCellData ?? settings.profileCellData,
@@ -1798,6 +1868,25 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     const next = resolveTpoMarkerSettings({ ...current, ...markers });
     if ((Object.keys(next) as (keyof TpoMarkerSettings)[]).every((key) => current[key] === next[key])) return;
     this.applyViewState({ tpoMarkers: next });
+  }
+  getTpoLayout(): Required<TpoLayoutSettings> {
+    return resolveTpoLayoutSettings(this.state.tpoLayout);
+  }
+  setTpoLayout(layout: Partial<TpoLayoutSettings>): void {
+    const current = this.getTpoLayout();
+    const next = resolveTpoLayoutSettings({ ...current, ...layout });
+    if (next.profileGapPx === current.profileGapPx && next.orderFlowProfileWidthRatio === current.orderFlowProfileWidthRatio) return;
+    this.applyViewState({ tpoLayout: next });
+  }
+  getHorizontalViews(): ChartHorizontalViews {
+    const views = this.horizontalViews.snapshot();
+    if (this.view.colWidth > 0) {
+      const intervalMs = this.pipeline.intervalMs;
+      views[horizontalViewModeOf(this.state.chartType ?? settings.chartType)] = intervalMs > 0
+        ? { barSpacing: this.view.colWidth, intervalMs }
+        : { barSpacing: this.view.colWidth };
+    }
+    return views;
   }
   mergeTpoProfileLeft(sessionStart: number): boolean {
     if (this.disposed || !Number.isFinite(sessionStart)) return false;
