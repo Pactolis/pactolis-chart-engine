@@ -10,6 +10,7 @@ import {
   getIndicatorDefinition,
   isIndicatorPlacementSupported,
   listIndicatorDefinitions,
+  listTradeBarIndicatorDefinitions,
   preloadIndicatorDefinition,
 } from "./registry.js";
 import { chartLocale } from "../../core/chartLocale.js";
@@ -58,7 +59,7 @@ const COLLAPSED_PANE_H = 28;
 const MIN_PANE_H = 60;
 const MIN_MAIN_CHART_H = 80;
 const LEGACY_CROSSHAIR_PANE_TYPES = new Set<string>();
-const builtinIndicatorTypes = new Set(listIndicatorDefinitions().map(({ type }) => type));
+const builtinIndicatorTypes = new Set([...listIndicatorDefinitions(), ...listTradeBarIndicatorDefinitions()].map(({ type }) => type));
 const failedDefinitionLoads = new Set<string>();
 
 interface IndicatorManagerOptions {

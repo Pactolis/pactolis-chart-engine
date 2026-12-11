@@ -42,7 +42,16 @@ const indicatorCatalog = [
   { type: "whale-vs-crowd", name: "Whale vs Crowd", category: "derivatives", defaultPane: "separate" },
 ] as const satisfies readonly IndicatorCatalogEntry[];
 
-type BuiltinIndicatorType = (typeof indicatorCatalog)[number]["type"];
+/**
+ * Indicators made for tick, volume and range bars (CE #533). They load and restore like
+ * the built-ins but stay out of the main catalog, so the time-bar indicator list is
+ * unchanged; a host lists them next to the catalog when a panel draws trade bars.
+ */
+const tradeBarIndicatorCatalog = [
+  { type: "bar-duration", name: "Bar Duration", category: "flow", defaultPane: "separate" },
+] as const satisfies readonly IndicatorCatalogEntry[];
+
+type BuiltinIndicatorType = (typeof indicatorCatalog)[number]["type"] | (typeof tradeBarIndicatorCatalog)[number]["type"];
 type IndicatorLoader = () => Promise<IndicatorDefinition>;
 
 const indicatorLoaders: Record<BuiltinIndicatorType, IndicatorLoader> = {
@@ -77,6 +86,7 @@ const indicatorLoaders: Record<BuiltinIndicatorType, IndicatorLoader> = {
   "options-expected-move": () => import("./builtins/optionsExpectedMove.js").then((module) => module.optionsExpectedMoveIndicatorDefinition as IndicatorDefinition),
   "options-gex-wall": () => import("./builtins/optionsGexWall.js").then((module) => module.optionsGexWallIndicatorDefinition as IndicatorDefinition),
   "whale-vs-crowd": () => import("./builtins/whaleVsCrowd.js").then((module) => module.whaleVsCrowdIndicatorDefinition as IndicatorDefinition),
+  "bar-duration": () => import("./builtins/barDuration.js").then((module) => module.barDurationIndicatorDefinition as IndicatorDefinition),
 };
 
 export const indicatorRegistry: Record<string, IndicatorDefinition> = {};
@@ -88,6 +98,11 @@ function isBuiltinIndicatorType(type: string): type is BuiltinIndicatorType {
 
 export function listIndicatorDefinitions(): IndicatorCatalogEntry[] {
   return indicatorCatalog.map((entry) => ({ ...entry }));
+}
+
+/** Indicators for tick, volume and range bars (CE #533), kept apart from the time-bar catalog. */
+export function listTradeBarIndicatorDefinitions(): IndicatorCatalogEntry[] {
+  return tradeBarIndicatorCatalog.map((entry) => ({ ...entry }));
 }
 
 /** Returns the loaded definition, or undefined for an unknown or not-yet-loaded type. */
