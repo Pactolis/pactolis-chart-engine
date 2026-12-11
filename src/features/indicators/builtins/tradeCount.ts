@@ -82,6 +82,7 @@ function prepareTradeCount(ctx: IndicatorDrawContext<TradeCountSettings>) {
 
 export const tradeCountIndicatorDefinition: IndicatorDefinition<TradeCountSettings> = {
   type: "trade-count", name: "Trade Count / Avg Size", category: "volume", defaultPane: "separate", canOverlay: false, defaultPlacement: "separate-pane", supportedPlacements: ["separate-pane"], paneHeight: 104,
+  readsFootprintCells: true,
   defaultSettings: () => defaultPaneSettings({ mode: "count", directional: false, color: tradeCountColorDefault }) as TradeCountSettings,
   settingsSchema: { sections: [{ title: "Calculation", titleKey: "indicator.common.section.calculation", fields: [{ kind: "select", key: "mode", label: "Mode", labelKey: "indicator.common.mode", options: [{ label: "Trade Count", value: "count", labelKey: "indicator.tradeCount.mode.count" }, { label: "Average Trade Size", value: "avg-size", labelKey: "indicator.tradeCount.mode.avgSize" }], requiresRecalc: true }, { kind: "boolean", key: "directional", label: "Directional (Buy/Sell)", labelKey: "indicator.tradeCount.directional", requiresRecalc: true }] }, { title: "Style", titleKey: "indicator.common.section.style", fields: [{ kind: "color", key: "color", label: "Histogram Color", labelKey: "indicator.common.histogramColor" }, ...standardAppearanceFields()] }] },
   getHeaderLabel: ({ settings }) => {

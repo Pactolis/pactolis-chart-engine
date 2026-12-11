@@ -360,6 +360,7 @@ export class ChartDataPipeline {
       footprintHistoryDegraded: this.historyCoordinator.activeHistoryFootprintDegraded,
       footprintDetail,
       recentFootprintRepairActive: this.recentRepairCoordinator.state !== null,
+      footprintDeferred: this.historyCoordinator.footprintCellsDeferred,
       lastTradeTime: Number.isFinite(this.lastAppliedTradeTime) ? this.lastAppliedTradeTime : null,
     };
   }
@@ -371,6 +372,18 @@ export class ChartDataPipeline {
   }
   /** Warm-up bars already loaded for the current generation (CE #541). */
   indicatorWarmupLoadedBars(): number { return this.historyCoordinator.indicatorWarmupLoadedBars(); }
+  /** True while the loaded history's footprint cells wait for a consumer (CE #549). */
+  get footprintCellsDeferred(): boolean { return this.historyCoordinator.footprintCellsDeferred; }
+  /** Inclusive ranges whose cells are still deferred, oldest first (CE #549). */
+  deferredCellRanges(): ReadonlyArray<{ from: number; to: number }> { return this.historyCoordinator.deferredCellRanges(); }
+  /** Loads the deferred cells of `[from, to]`, newest window first (CE #549). */
+  loadDeferredCells(from: number, to: number): Promise<boolean> { return this.historyCoordinator.loadDeferredCells(from, to); }
+  /** Drops the deferred cell state and stops its load (CE #549). */
+  clearDeferredCells(): void { this.historyCoordinator.clearDeferredCells(); }
+  /** Replay: loads every deferred cell into `sink` instead of the series (CE #549). */
+  loadDeferredCellsInto(sink: (bars: readonly FootprintBar[]) => void): Promise<boolean> {
+    return this.historyCoordinator.loadDeferredCellsInto(sink);
+  }
   cancelPatchDay(): void { this.historyCoordinator.cancelPatchDay(); }
   async loadHistory(opts: LoadHistoryOpts): Promise<void> {
     const market = this._market;

@@ -16,7 +16,9 @@ test.use({
  * with telemetry on, `chart.gpu.heatmap.prepare.ms` one for each frame that
  * really prepares (the first pan frame prepares the WebGL2 motion window,
  * later pan frames reuse it), none before, and the density was really GPU-owned.
- * The run path is held with its test seam for that part. On the linear-axis
+ * The run path is held with its test seam for that part. Measurement starts once
+ * the lazily loaded GPU renderer owns the density, and the quiet-chart live tick
+ * is held while it runs (CE #570). On the linear-axis
  * data texture path (CE #542) the same frames record `render.ms` every frame
  * and no `prepare.ms` at all: pan reads no cells.
  */
@@ -29,6 +31,7 @@ type RuntimeProbe = {
     bars: Map<number, { t: number; cells: number[][] }>;
     chunks: Map<number, { status: string }>;
     inFlight: Set<AbortController>;
+    setLiveTickHeldForTest(held: boolean): void;
   };
   pipeline: { series: { length: number; timeOfIndex(index: number): number } };
   heatmapGpuCoordinator: {
@@ -140,20 +143,39 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
       };
     };
     const wasEnabled = telemetry.isPerformanceTelemetryEnabled();
+    const liveTicksHeldBefore = telemetry.snapshotPerformanceTelemetry().counters["chart.cpu.heatmap.liveTick.heldForTest"] ?? 0;
+    // The quiet-chart live tick redraws every few seconds; it must not add frames to the
+    // measured ones (CE #570). Held ticks are counted and reported.
+    r.orderbookHeatmap.setLiveTickHeldForTest(true);
     try {
       r.heatmapTexturePrototypeEnabled = true;
       // The run path: the storage of the log axis and of every texture fallback.
       r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(true);
+      // CE #570: the opt-in loads the GPU heatmap renderer module lazily. Until it arrives
+      // the density draws on the CPU, and its first GPU prepare would land in whichever
+      // measured frame comes next. Measurement starts once the renderer owns the density.
+      telemetry.configurePerformanceTelemetry({ enabled: false });
+      const rendererDeadline = performance.now() + 10_000;
+      while (r.heatmapGpuFrame === null) {
+        if (performance.now() > rendererDeadline) throw new Error("the GPU heatmap renderer never took the density");
+        r.invalidate();
+        await r.session.captureCompositePng();
+        if (r.heatmapGpuFrame === null) await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       const runPath = await run();
       r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
       const texturePath = await run();
       const snapshot = telemetry.snapshotPerformanceTelemetry().metrics;
+      const liveTicksHeld = (telemetry.snapshotPerformanceTelemetry().counters["chart.cpu.heatmap.liveTick.heldForTest"] ?? 0)
+        - liveTicksHeldBefore;
       return {
         ...runPath,
         texturePath,
+        liveTicksHeld,
         snapshot: Object.fromEntries(metrics.map((metric) => [metric, snapshot[metric]])),
       };
     } finally {
+      r.orderbookHeatmap.setLiveTickHeldForTest(false);
       r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
       r.heatmapTexturePrototypeEnabled = false;
       telemetry.configurePerformanceTelemetry({ enabled: wasEnabled });

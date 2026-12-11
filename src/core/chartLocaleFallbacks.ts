@@ -37,6 +37,26 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Eksik footprint",
     en: "Missing footprint",
   },
+  "analysis.tpo.profile.level.poc": {
+    tr: "VPOC",
+    en: "VPOC",
+  },
+  "analysis.tpo.profile.level.vah": {
+    tr: "VAH (V)",
+    en: "VAH (V)",
+  },
+  "analysis.tpo.profile.level.val": {
+    tr: "VAL (V)",
+    en: "VAL (V)",
+  },
+  "analysis.tpo.profile.level.missing": {
+    tr: "eksik",
+    en: "missing",
+  },
+  "analysis.tpo.profile.level.estimated": {
+    tr: "tahmini",
+    en: "estimated",
+  },
   "analysis.tpo.profile.metric.volume": {
     tr: "Hacim",
     en: "Volume",

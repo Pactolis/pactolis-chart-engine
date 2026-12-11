@@ -178,3 +178,36 @@ hiçbir istek değişmez.
   portuna `history:trade-bars` (`{ barType, placement: "latest" | "older" | "none", bars, priceStep }`,
   `bars` backend tel biçiminde) olarak gönderir. Başka bar tipi için gelen sayfa atılır; `none`
   barları yalnız canlı işlemlerden kurar. Tanılamada `barType` alanı vardır.
+- Footprint hücre ertelemesi (CE #549) iki aşamalı zaman geçmişi yüklemesine aittir. Trade bar modunda bu
+  yükleme çalışmaz: hiçbir hücre ertelenmez, 2. aşama hücre isteği yapılmaz ve footprint grafiği
+  hücrelerini trade bar sayfalarından alır. Trade bar moduna geçiş, zaman yüklemesinin ertelediği hücreleri
+  bırakır; zaman barlarına dönünce yeni yükleme CE #549 kuralını yeniden uygular.
+
+## Hücre okuyan yokken footprint hücrelerini erteleme (CE #549)
+
+Varsayılan olarak açıktır (`deferFootprintCells: true`). İki aşamalı geçmiş yüklemesinde 1. aşama
+(mumlar, HUD'un `d`/`n` alanları) her zaman yüklenir. Grafikte footprint hücresi okuyan hiçbir şey yoksa
+2. aşama (hücre parçaları) istenmez ve yükleyici "hücreler yüklenmedi" durumunu kaydeder. Canlı trade'ler
+açık bara hücre yazmaya devam eder.
+
+- Hücre okuyanlar ([footprintCellDemand.ts](../src/core/footprintCellDemand.ts)): footprint ve footprint
+  profili grafik tipleri, TPO grafiğinde açık order flow profili, hücre okuyan görünür göstergeler
+  (`volume-profile`, `trade-count` ya da tanımında `readsFootprintCells: true` olan), sabit aralıklı hacim
+  profili çizimi ve aracı, mıknatıs (bir çizim aracı ya da seçili çizim varken), replay, analiz anlık
+  görüntüsü isteği ve `ChartHistoryServices.analysisReadsFootprintCells(market)` true dönen host analizi.
+- `runtime.needsFootprintCells()` ve `getFootprintCellConsumers()` kuralı okur. Bir okuyan sonradan
+  gelince 2. aşama yalnız görünür aralık ve tamponu için, en yeni parçadan başlayarak çalışır; sola
+  kaydırınca devam eder.
+- Kapatmak için mount seçeneği `deferFootprintCells: false` ya da `runtime.setDeferFootprintCells(false)`;
+  kapatınca ertelenmiş hücrelerin hepsi yüklenir.
+- Replay hemen başlar; ertelenmiş hücreler arka planda yüklenir ve replay barlarına eklenir. Replay'den
+  çıkınca hücreler yeniden ertelenir. Veri durumunda ertelenmiş hücreler
+  `footprint.reason = "CELLS_DEFERRED"` ile görünür ve grafik sağlıklı sayılır.
+- Sonradan gelen hücreler mum değiştirmez. Bu yüzden `updateAnalysisFromSeries` yalnız host analizi hücre
+  okuyorsa (`analysisReadsFootprintCells(market) === true`) yeniden çalışır; böylece yakalama ve analiz
+  anlık görüntüsü okudukları analiz revizyonunu korur.
+- Telemetri sayaçları: `history.cells.deferred` (erteleme sayısı), `history.cells.deferred.chunk` ve
+  `history.cells.deferred.error`.
+- Worker'da geçmişi host yükler. Worker aynı kuralı uygular ve sonuç değişince
+  `main:diagnostic` ile `{ type: "footprint-cell-demand", needed, consumers, deferCells }` bildirir;
+  `WorkerChartStatePatch.deferFootprintCells` ayarı köprüler. Bildirime göre hücre yüklemek hostun işidir.

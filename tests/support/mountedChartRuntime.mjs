@@ -221,18 +221,25 @@ async function flushMicrotasks(n = 6) {
 
 /**
  * Mount a ChartRuntime on `panelState` with `bars` as its history.
+ * `history` replaces the default answer (every read gets `bars`), `tradeBars` answers trade-bar
+ * history reads (CE #533), `mountOptions` goes to `mountChartRuntime`, and `services` overrides
+ * or adds service methods.
  * @param {import("node:test").TestContext} t
- * @param {{ market: string, priceStep: number, bars: any[], panelState: Record<string, any>, panelId?: string, tradeBars?: (query: Record<string, any>) => any }} options
+ * @param {{ market: string, priceStep: number, bars: any[], panelState: Record<string, any>, panelId?: string,
+ *   history?: (query: Record<string, any>) => any, tradeBars?: (query: Record<string, any>) => any,
+ *   mountOptions?: Record<string, any>, services?: Record<string, any> }} options
  */
-export async function mountRuntimeForTest(t, { market, priceStep, bars, panelState, panelId = "mounted-runtime-test", tradeBars }) {
+export async function mountRuntimeForTest(t, {
+  market, priceStep, bars, panelState, panelId = "mounted-runtime-test", history, tradeBars, mountOptions, services: serviceOverrides,
+}) {
   let prevHost = null;
   try { prevHost = chartHost(); } catch { prevHost = null; }
 
   const dataSource = useFakeChartDataSource(t, {
-    history: () => ({
+    history: history ?? (() => ({
       bars: bars.map((bar) => ({ ...bar, cells: new Map(bar.cells) })),
       meta: { schemaVersion: 2, footprint: { allowed: true, available: true } },
-    }),
+    })),
     tradeBars,
   });
 
@@ -307,7 +314,8 @@ export async function mountRuntimeForTest(t, { market, priceStep, bars, panelSta
     indicatorHeaders: createIndicatorPaneHeadersModel(),
   };
 
-  const handle = mountChartRuntime(env.panelRoot, { type: "chart", ...panelState }, services, panelId, surface, (next) => stateChanges.push(next));
+  if (serviceOverrides) Object.assign(services, serviceOverrides);
+  const handle = mountChartRuntime(env.panelRoot, { type: "chart", ...panelState }, services, panelId, surface, (next) => stateChanges.push(next), mountOptions);
   // Hooks run in registration order: dispose while the host is still configured, then restore it.
   t.after(() => {
     try {
@@ -333,6 +341,8 @@ export async function mountRuntimeForTest(t, { market, priceStep, bars, panelSta
   return {
     env,
     hook,
+    dataSource,
+    drawings,
     runtime: registeredRuntime,
     dataSource,
     handle,

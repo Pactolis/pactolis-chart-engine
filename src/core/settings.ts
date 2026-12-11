@@ -32,12 +32,28 @@ export type TpoPriceView = "open-close" | "session-candle" | "chart-candles";
 export type TpoOrderFlowProfileMetric = "volume" | "delta" | "trade-count" | "average-trade-size";
 export type TpoOrderFlowProfileSide = "total" | "buy" | "sell";
 
+/**
+ * The order-flow profile's own volume POC/VAH/VAL lines (CE #571). A missing switch is on.
+ * TPO's `profilePoc/Vah/Val` settings keep governing only the TPO levels.
+ */
+export interface TpoOrderFlowProfileLevelSettings {
+  poc?: boolean;
+  vah?: boolean;
+  val?: boolean;
+}
+
 export interface TpoOrderFlowProfileSettings {
   enabled: boolean;
   metric: TpoOrderFlowProfileMetric;
   side: TpoOrderFlowProfileSide;
   allowOhlcvEstimate?: boolean;
+  /** CE #571: absent (old layouts) means every order-flow level line is on. */
+  levels?: TpoOrderFlowProfileLevelSettings;
 }
+
+/** Resolved settings: `levels` stays absent when it was absent, so old layouts round-trip unchanged. */
+export type ResolvedTpoOrderFlowProfileSettings =
+  Required<Omit<TpoOrderFlowProfileSettings, "levels">> & { levels?: Required<TpoOrderFlowProfileLevelSettings> };
 
 export const TPO_PRICE_VIEWS: readonly TpoPriceView[] = ["open-close", "session-candle", "chart-candles"];
 export const DEFAULT_NEW_TPO_PRICE_VIEW: TpoPriceView = "open-close";
@@ -51,7 +67,7 @@ export const TPO_ORDER_FLOW_PROFILE_METRICS: readonly TpoOrderFlowProfileMetric[
 ];
 export const TPO_ORDER_FLOW_PROFILE_SIDES: readonly TpoOrderFlowProfileSide[] = ["total", "buy", "sell"];
 
-export const DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS: Readonly<Required<TpoOrderFlowProfileSettings>> = {
+export const DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS: Readonly<ResolvedTpoOrderFlowProfileSettings> = {
   enabled: false,
   metric: "volume",
   side: "total",
@@ -67,9 +83,32 @@ export function resolveTpoPriceView(
     : fallback;
 }
 
+/** Every order-flow level switch resolved; a missing or non-boolean-false switch is on. */
+export function resolveTpoOrderFlowProfileLevels(
+  input: TpoOrderFlowProfileLevelSettings | null | undefined,
+): Required<TpoOrderFlowProfileLevelSettings> {
+  return {
+    poc: input?.poc !== false,
+    vah: input?.vah !== false,
+    val: input?.val !== false,
+  };
+}
+
+/** Applies a settings patch; a `levels` patch only changes the switches it names. */
+export function mergeTpoOrderFlowProfileSettings(
+  current: Partial<TpoOrderFlowProfileSettings> | null | undefined,
+  patch: Partial<TpoOrderFlowProfileSettings> | null | undefined,
+): ResolvedTpoOrderFlowProfileSettings {
+  const merged: Partial<TpoOrderFlowProfileSettings> = { ...(current ?? {}), ...(patch ?? {}) };
+  if (patch?.levels && typeof patch.levels === "object") {
+    merged.levels = { ...(current?.levels ?? {}), ...patch.levels };
+  }
+  return resolveTpoOrderFlowProfileSettings(merged);
+}
+
 export function resolveTpoOrderFlowProfileSettings(
   input: Partial<TpoOrderFlowProfileSettings> | null | undefined,
-): Required<TpoOrderFlowProfileSettings> {
+): ResolvedTpoOrderFlowProfileSettings {
   const metric: TpoOrderFlowProfileMetric =
     input?.metric === "delta"
     || input?.metric === "trade-count"
@@ -86,6 +125,7 @@ export function resolveTpoOrderFlowProfileSettings(
     metric,
     side: metric === "delta" ? "total" : rawSide,
     allowOhlcvEstimate: input?.allowOhlcvEstimate === true,
+    ...(input?.levels && typeof input.levels === "object" ? { levels: resolveTpoOrderFlowProfileLevels(input.levels) } : {}),
   };
 }
 /**
@@ -165,6 +205,46 @@ export function resolveTpoMarkerSettings(
   };
 }
 
+/**
+ * Per-panel TPO layout (CE #531): how the order flow profile and the TPO profile share a
+ * session's width. A panel without the field lays out exactly as before.
+ */
+export interface TpoLayoutSettings {
+  /** Gap between the order flow profile and the TPO profile, in CSS px. */
+  profileGapPx?: number;
+  /** Share of the session width the order flow profile takes. */
+  orderFlowProfileWidthRatio?: number;
+}
+
+export const DEFAULT_TPO_PROFILE_GAP_PX = 4;
+export const MIN_TPO_PROFILE_GAP_PX = 0;
+export const MAX_TPO_PROFILE_GAP_PX = 16;
+export const DEFAULT_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO = 0.34;
+export const MIN_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO = 0.2;
+export const MAX_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO = 0.5;
+
+export const DEFAULT_TPO_LAYOUT_SETTINGS: Readonly<Required<TpoLayoutSettings>> = Object.freeze({
+  profileGapPx: DEFAULT_TPO_PROFILE_GAP_PX,
+  orderFlowProfileWidthRatio: DEFAULT_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO,
+});
+
+function resolveBoundedNumber(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+export function resolveTpoLayoutSettings(input: Partial<TpoLayoutSettings> | null | undefined): Required<TpoLayoutSettings> {
+  return {
+    profileGapPx: resolveBoundedNumber(input?.profileGapPx, DEFAULT_TPO_PROFILE_GAP_PX, MIN_TPO_PROFILE_GAP_PX, MAX_TPO_PROFILE_GAP_PX),
+    orderFlowProfileWidthRatio: resolveBoundedNumber(
+      input?.orderFlowProfileWidthRatio,
+      DEFAULT_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO,
+      MIN_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO,
+      MAX_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO,
+    ),
+  };
+}
+
 /** True when at least one TPO marker is switched on. */
 export function anyTpoMarkerEnabled(markers: TpoMarkerSettings | null | undefined): boolean {
   return markers?.singlePrints === true
@@ -215,6 +295,8 @@ export interface ChartViewConfig {
   candleStyle?: CandlestickStyle;
   /** Per-panel TPO markers (CE #535); absent means every marker is off. */
   tpoMarkers?: TpoMarkerSettings;
+  /** Per-panel TPO layout (CE #531); absent means the default gap and order flow profile width. */
+  tpoLayout?: TpoLayoutSettings;
   /**
    * User session windows for TPO `"session"` profiles and session-mode volume
    * profiles. Absent: volume profile sessions stay UTC days and TPO `"session"`

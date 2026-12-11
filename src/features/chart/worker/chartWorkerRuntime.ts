@@ -51,6 +51,8 @@ import {
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
   resolveTpoMarkerSettings,
+  resolveTpoLayoutSettings,
+  mergeTpoOrderFlowProfileSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
@@ -58,16 +60,31 @@ import {
   type ChartViewConfig,
   type ImbalanceRatio,
   type TpoMarkerSettings,
-  type TpoOrderFlowProfileSettings,
+  type TpoLayoutSettings,
+  type ResolvedTpoOrderFlowProfileSettings,
   type TpoPriceView,
   type SessionWindow,
 } from "../../../core/settings.js";
 import { normalizeSessionWindows, sessionWindowsKey } from "../../../core/analysis/sessionWindows.js";
+import { tpoRecentProfilesStartIndex } from "../../../core/analysis/tpoProfile.js";
+import {
+  HorizontalViewMemory,
+  applyBarSpacingAt,
+  chooseHorizontalAnchor,
+  horizontalViewModeOf,
+  latestRightOffsetBars,
+  recentRangeBarSpacing,
+  tpoFirstEntryProfileCount,
+  type ChartHorizontalViews,
+  type HorizontalViewMode,
+} from "../../../core/engine/horizontalViewModes.js";
 import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.js";
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
 import { seedHigherTimeframeCandles } from "../../indicators/higherTimeframeOhlc.js";
+import { indicatorReadsFootprintCells } from "../../indicators/registry.js";
+import { footprintCellConsumers, type FootprintCellConsumer } from "../../../core/footprintCellDemand.js";
 import type {
   OrderbookHeatmapRequest,
   OrderbookHeatmapResponse,
@@ -166,6 +183,8 @@ export interface ChartWorkerPanelOptions {
   residentHeatmapExplicit?: boolean;
   /** WebGL2 heatmap storage (CE #566); same meaning as `GpuSettings.heatmapStorage`. */
   heatmapStorage?: HeatmapStorageMode;
+  /** Footprint cell deferral (CE #549), default `true`; same meaning as the main-thread mount option. */
+  deferFootprintCells?: boolean;
   partialTailRedrawEnabled?: boolean;
   interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
   initialGeneration?: number;
@@ -184,11 +203,16 @@ export interface ChartWorkerDiagnostics {
   readonly tpoProfilePeriod: ChartViewConfig["tpoProfilePeriod"];
   readonly tpoBracketSize: ChartViewConfig["tpoBracketSize"];
   readonly tpoPriceView: TpoPriceView;
-  readonly tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+  readonly tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings;
   readonly candleStyle: CandlestickStyle;
   /** Bar type the series draws (CE #533): `"time"`, or `"tick:N"`, `"volume:V"`, `"range:R"`. */
   readonly barType: string;
   readonly tpoMarkers: Required<TpoMarkerSettings>;
+  readonly tpoLayout: Required<TpoLayoutSettings>;
+  /** Current bar spacing in CSS px. */
+  readonly barSpacing: number;
+  /** Saved per-view horizontal zoom (CE #531), the current view included. */
+  readonly horizontalViews: ChartHorizontalViews;
   /** Number of session windows in use; `null` when the host passed none. */
   readonly sessionWindowCount: number | null;
   readonly scaleMode: "linear" | "log";
@@ -354,6 +378,9 @@ export class ChartWorkerPanelRuntime {
   private indicatorManager: IndicatorManager | null = null;
   /** Indicator warm-up mode (CE #541), mirrored from the host. */
   private indicatorWarmup = false;
+  /** Footprint cell deferral (CE #549); on by default. */
+  private deferFootprintCellsEnabled = true;
+  private lastFootprintDemandKey: string | null = null;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
   private readonly memoryPeaks = new ChartMemoryPeakTracker();
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
@@ -384,11 +411,14 @@ export class ChartWorkerPanelRuntime {
   private tpoProfilePeriod: ChartViewConfig["tpoProfilePeriod"] = settings.tpoProfilePeriod;
   private tpoBracketSize: ChartViewConfig["tpoBracketSize"] = settings.tpoBracketSize;
   private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
-  private tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings> = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
+  private tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
   private candleStyle: CandlestickStyle = DEFAULT_CANDLESTICK_STYLE;
   /** The panel's saved bar type (CE #533); absent means time. */
   private barTypeSetting: string | undefined = undefined;
   private tpoMarkers: Required<TpoMarkerSettings> = resolveTpoMarkerSettings(undefined);
+  private tpoLayout: Required<TpoLayoutSettings> = resolveTpoLayoutSettings(undefined);
+  /** Candle-family and TPO bar spacing, kept apart like the main-thread runtime (CE #531). */
+  private readonly horizontalViews = new HorizontalViewMemory();
   private sessionWindows: readonly SessionWindow[] | null = null;
   private scaleMode: "linear" | "log" = "linear";
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
@@ -507,6 +537,9 @@ export class ChartWorkerPanelRuntime {
     }
     if (options.heatmapStorage !== undefined) {
       this.heatmapStorage = normalizeHeatmapStorage(options.heatmapStorage);
+    }
+    if (options.deferFootprintCells !== undefined) {
+      this.deferFootprintCellsEnabled = options.deferFootprintCells !== false;
     }
     if (options.partialTailRedrawEnabled !== undefined) {
       this.partialTailRedrawEnabled = Boolean(options.partialTailRedrawEnabled);
@@ -764,6 +797,9 @@ export class ChartWorkerPanelRuntime {
       candleStyle: this.candleStyle,
       barType: this.series.tradeBarType ? formatBarType(this.series.tradeBarType) : "time",
       tpoMarkers: { ...this.tpoMarkers },
+      tpoLayout: { ...this.tpoLayout },
+      barSpacing: this.view.colWidth,
+      horizontalViews: this.currentHorizontalViews(),
       sessionWindowCount: this.sessionWindows?.length ?? null,
       scaleMode: this.scaleMode,
       width: this.width,
@@ -884,6 +920,7 @@ export class ChartWorkerPanelRuntime {
       tpoOrderFlowProfile: this.tpoOrderFlowProfile,
       candleStyle: this.candleStyle,
       tpoMarkers: this.tpoMarkers,
+      tpoLayout: this.tpoLayout,
       ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: this.cellData,
       profileCellData: this.cellData,
@@ -927,6 +964,38 @@ export class ChartWorkerPanelRuntime {
       this.fitViewToSeries();
     }
     this.invalidate(ChartChange.All);
+    this.reportFootprintCellDemand();
+  }
+
+  /**
+   * The worker's cell readers (CE #549), from the same rule as `ChartRuntime.getFootprintCellConsumers`.
+   * The worker has no drawings, replay or analysis snapshot of its own; the host that loads its
+   * history adds those.
+   */
+  getFootprintCellConsumers(): FootprintCellConsumer[] {
+    return footprintCellConsumers({
+      chartType: this.chartType,
+      tpoOrderFlowProfile: this.chartType === "tpo" ? this.tpoOrderFlowProfile : null,
+      indicators: this.indicatorManager?.peekInstances() ?? [],
+      indicatorReadsCells: indicatorReadsFootprintCells,
+    });
+  }
+
+  needsFootprintCells(): boolean {
+    return this.getFootprintCellConsumers().length > 0;
+  }
+
+  getDeferFootprintCells(): boolean { return this.deferFootprintCellsEnabled; }
+
+  /** Tells the host whether this panel reads cells, once per change (CE #549). */
+  private reportFootprintCellDemand(): void {
+    if (this.disposed) return;
+    const consumers = this.getFootprintCellConsumers();
+    const deferCells = this.deferFootprintCellsEnabled && consumers.length === 0;
+    const key = `${deferCells}:${consumers.join(",")}`;
+    if (key === this.lastFootprintDemandKey) return;
+    this.lastFootprintDemandKey = key;
+    this.endpoint.emitDiagnostic({ type: "footprint-cell-demand", needed: consumers.length > 0, consumers, deferCells });
   }
 
   private async setupSurfaces(
@@ -1092,7 +1161,14 @@ export class ChartWorkerPanelRuntime {
         this.hasInitialFit = false;
       }
     }
+    if (patch.horizontalViews !== undefined) {
+      this.horizontalViews.load(patch.horizontalViews);
+    }
+    let viewModeSwitch: { from: HorizontalViewMode; to: HorizontalViewMode } | null = null;
     if (patch.chartType !== undefined) {
+      const from = horizontalViewModeOf(this.chartType);
+      const to = horizontalViewModeOf(patch.chartType);
+      if (from !== to) viewModeSwitch = { from, to };
       this.chartType = patch.chartType;
     }
     if (patch.cellData !== undefined) {
@@ -1118,10 +1194,7 @@ export class ChartWorkerPanelRuntime {
       this.tpoPriceView = resolveTpoPriceView(patch.tpoPriceView, LEGACY_TPO_PRICE_VIEW);
     }
     if (patch.tpoOrderFlowProfile !== undefined) {
-      this.tpoOrderFlowProfile = resolveTpoOrderFlowProfileSettings({
-        ...this.tpoOrderFlowProfile,
-        ...patch.tpoOrderFlowProfile,
-      });
+      this.tpoOrderFlowProfile = mergeTpoOrderFlowProfileSettings(this.tpoOrderFlowProfile, patch.tpoOrderFlowProfile);
     }
     if (patch.candleStyle !== undefined) {
       this.candleStyle = resolveCandlestickStyle(patch.candleStyle);
@@ -1134,6 +1207,9 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.tpoMarkers !== undefined) {
       this.tpoMarkers = resolveTpoMarkerSettings({ ...this.tpoMarkers, ...patch.tpoMarkers });
+    }
+    if (patch.tpoLayout !== undefined) {
+      this.tpoLayout = resolveTpoLayoutSettings({ ...this.tpoLayout, ...patch.tpoLayout });
     }
     if (patch.scaleMode !== undefined) {
       this.scaleMode = patch.scaleMode;
@@ -1236,6 +1312,9 @@ export class ChartWorkerPanelRuntime {
       seedHigherTimeframeCandles(market, timeframe, candles);
       if (market === this.marketId) this.indicatorManager?.invalidatePreparedData();
     }
+    if (patch.deferFootprintCells !== undefined) {
+      this.deferFootprintCellsEnabled = patch.deferFootprintCells !== false;
+    }
     if (patch.indicatorWarmup !== undefined && (patch.indicatorWarmup === true) !== this.indicatorWarmup) {
       this.indicatorWarmup = patch.indicatorWarmup === true;
       this.indicatorManager?.invalidatePreparedData();
@@ -1255,6 +1334,8 @@ export class ChartWorkerPanelRuntime {
     if (patch.bookProfile !== undefined) {
       this.bookProfile.setSnapshot(patch.bookProfile);
     }
+    // After the period and session windows of the same patch are in place.
+    if (viewModeSwitch) this.switchHorizontalMode(viewModeSwitch.from, viewModeSwitch.to);
 
     this.applyChartConfig();
 
@@ -1271,6 +1352,7 @@ export class ChartWorkerPanelRuntime {
       this.invalidate(ChartChange.Style | ChartChange.All);
     }
     if (indicatorsReady) await indicatorsReady;
+    this.reportFootprintCellDemand();
   }
 
   /**
@@ -1682,6 +1764,47 @@ export class ChartWorkerPanelRuntime {
     const rightEdge = this.view.area.left + this.view.area.width;
     this.view.offsetX = rightEdge - total * this.view.colWidth - this.view.colWidth * 2;
     this.autoFitVisiblePrices();
+  }
+
+  /** Same view switch as the main-thread runtime (CE #531); the worker has no live-follow flag, so a visible latest bar stands for it. */
+  private switchHorizontalMode(from: HorizontalViewMode, to: HorizontalViewMode): void {
+    const total = this.series.length;
+    if (total <= 0 || !(this.view.area.width > 1)) return;
+    const latestX = this.view.xOfIndex(total - 1);
+    const followLatest = latestX >= this.view.area.left && latestX <= this.view.area.left + this.view.area.width;
+    const anchor = chooseHorizontalAnchor(this.view, {
+      cursorX: this.crosshair.visible ? this.crosshair.x : null,
+      followLatest,
+    });
+    const intervalMs = this.series.config.intervalMs;
+    const restored = this.horizontalViews.switchMode(this.view, from, to, anchor.x, intervalMs);
+    if (!restored && to === "tpo") {
+      const count = tpoFirstEntryProfileCount(this.tpoProfilePeriod);
+      const first = count === null ? null : tpoRecentProfilesStartIndex(
+        this.series.listReadonly(), this.tpoProfilePeriod, count, new Set(), this.sessionWindows ?? undefined,
+      );
+      if (first !== null) {
+        const rightPad = followLatest
+          ? latestRightOffsetBars(this.view, total)
+          : this.view.timeScaleOptions.latestBarRightPaddingBars;
+        const spacing = recentRangeBarSpacing(this.view, first, total, rightPad);
+        if (spacing !== null) applyBarSpacingAt(this.view, spacing, anchor.x);
+      }
+    }
+    this.hasInitialFit = true;
+    if (this.view.isPriceAutoScale()) this.autoFitVisiblePrices();
+    this.invalidate(ChartChange.Viewport);
+  }
+
+  private currentHorizontalViews(): ChartHorizontalViews {
+    const views = this.horizontalViews.snapshot();
+    const intervalMs = this.series.config.intervalMs;
+    if (this.view.colWidth > 0) {
+      views[horizontalViewModeOf(this.chartType)] = intervalMs > 0
+        ? { barSpacing: this.view.colWidth, intervalMs }
+        : { barSpacing: this.view.colWidth };
+    }
+    return views;
   }
 
   private autoFitVisiblePrices(): void {

@@ -47,6 +47,7 @@ export type FootprintReason =
   | "HISTORY_DEGRADED"
   | "COVERAGE_UNREPORTED"
   | "COVERAGE_INCOMPLETE"
+  | "CELLS_DEFERRED"
   | null;
 
 export type FreshnessReason = "NO_TRADE_YET" | "TRANSPORT_OFFLINE" | "TRADE_AGE" | null;
@@ -79,6 +80,11 @@ export interface ChartDataStateInputs {
   /** Diagnostic detail for footprint degradation, gap, or dropped trades. */
   footprintDetail?: string;
   recentFootprintRepairActive: boolean;
+  /**
+   * Nothing on the chart reads footprint cells, so the history load left them unloaded (CE #549).
+   * Absent means false.
+   */
+  footprintDeferred?: boolean;
   /** Event time of the newest trade applied to the series, or null before the first one. */
   lastTradeTime: number | null;
   transportOffline: boolean;
@@ -134,6 +140,8 @@ function evaluateFootprint(input: ChartDataStateInputs): ChartDataState["footpri
   if (input.historyStatus === "idle" || input.historyStatus === "loading") return { state: "unknown", reason: "HISTORY_LOADING", detail: "" };
   if (input.footprintSupported === undefined) return { state: "unknown", reason: "SUPPORT_UNKNOWN", detail: "" };
   if (input.historyStatus === "failed") return { state: "unknown", reason: "HISTORY_FAILED", detail: input.historyErrorDetail ?? input.historyFailureDetail ?? "" };
+  // Cells nobody reads were not asked for (CE #549): neither missing nor a fault.
+  if (input.footprintDeferred === true && !input.footprintReceived) return { state: "unknown", reason: "CELLS_DEFERRED", detail: "" };
   if (!input.footprintReceived) return { state: "missing", reason: "NOT_COLLECTED", detail: input.footprintDetail ?? "" };
   if (input.liveTradesDropped) return { state: "degraded", reason: "LIVE_TRADES_DROPPED", detail: input.footprintDetail || input.integrityDetail };
   if (input.recentFootprintRepairActive) return { state: "pending", reason: "RECENT_REPAIR_PENDING", detail: input.footprintDetail ?? "" };
@@ -173,7 +181,7 @@ export function evaluateChartDataState(
   const footprint = evaluateFootprint(input);
   const freshness = evaluateFreshness(input, now, thresholds);
   const healthy = ohlc.state === "ok"
-    && footprint.state === "complete"
+    && (footprint.state === "complete" || footprint.reason === "CELLS_DEFERRED")
     && freshness.state === "live"
     && freshness.phase === "normal";
   return { ohlc, footprint, freshness, healthy };

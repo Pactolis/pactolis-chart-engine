@@ -114,6 +114,25 @@ export class TimeScaleViewportController {
     return true;
   }
 
+  /**
+   * The chart switched between the candle-family and TPO views and the view restored its own
+   * bar spacing around a time anchor (CE #531). Keep the viewport valid and, while following
+   * the live edge, remember where the latest bar now sits so the next live placement keeps it.
+   * A pending first-history fit is dropped: the switch already placed the viewport.
+   */
+  syncAfterViewModeSwitch(total: number): boolean {
+    const nextTotal = Math.max(0, total);
+    this._lastDataLength = nextTotal;
+    if (nextTotal <= 0) return false;
+    this._initialFitPending = false;
+    this._latestPlacementPending = false;
+    this._pendingPlacement = null;
+    this.view.clampOffsetX(nextTotal);
+    if (this._followLatest) this._setFollowLatest(this._isLatestVisible(nextTotal), "view-mode-switch");
+    this._followRightOffsetBars = this._followLatest ? this._latestRightOffsetBars(nextTotal) : null;
+    return true;
+  }
+
   /** Apply wheel/trackpad horizontal panning. Runtime supplies input intent; this controller owns viewport mutation. */
   applyWheelPan(deltaPx: number, total: number): boolean {
     this.view.panX(-deltaPx);

@@ -139,6 +139,10 @@
       "types": "./dist/core/envelope.d.ts",
       "default": "./dist/core/envelope.js"
     },
+    "./core/footprintCellDemand": {
+      "types": "./dist/core/footprintCellDemand.d.ts",
+      "default": "./dist/core/footprintCellDemand.js"
+    },
     "./core/footprintPolicy": {
       "types": "./dist/core/footprintPolicy.d.ts",
       "default": "./dist/core/footprintPolicy.js"

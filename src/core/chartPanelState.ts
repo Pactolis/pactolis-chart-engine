@@ -14,6 +14,10 @@ import {
   TPO_ORDER_FLOW_PROFILE_SIDES,
   TPO_PRICE_VIEWS,
   resolveTpoMarkerSettings,
+  resolveTpoLayoutSettings,
+  DEFAULT_TPO_LAYOUT_SETTINGS,
+  mergeTpoOrderFlowProfileSettings,
+  resolveTpoOrderFlowProfileLevels,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   type FootprintCellData,
@@ -22,6 +26,9 @@ import {
   type ImbalanceRatio,
   type TpoBracketSize,
   type TpoMarkerSettings,
+  type TpoLayoutSettings,
+  type ResolvedTpoOrderFlowProfileSettings,
+  type TpoOrderFlowProfileLevelSettings,
   type TpoOrderFlowProfileMetric,
   type TpoOrderFlowProfileSettings,
   type TpoOrderFlowProfileSide,
@@ -42,15 +49,25 @@ export {
   TPO_ORDER_FLOW_PROFILE_SIDES,
   TPO_PRICE_VIEWS,
   resolveTpoMarkerSettings,
+  resolveTpoLayoutSettings,
+  DEFAULT_TPO_LAYOUT_SETTINGS,
+  mergeTpoOrderFlowProfileSettings,
+  resolveTpoOrderFlowProfileLevels,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
+  type ResolvedTpoOrderFlowProfileSettings,
+  type TpoOrderFlowProfileLevelSettings,
   type TpoMarkerSettings,
+  type TpoLayoutSettings,
   type TpoOrderFlowProfileMetric,
   type TpoOrderFlowProfileSettings,
   type TpoOrderFlowProfileSide,
   type TpoPriceView,
 };
+import type { ChartHorizontalViews } from "./engine/horizontalViewModes.js";
 import type { AnalysisPeriod } from "./analysis/periods.js";
+
+export type { ChartHorizontalViews, ModeHorizontalView } from "./engine/horizontalViewModes.js";
 import type { ReferenceLevelFamily } from "./analysis/referenceLevels.js";
 import type { PreviousWeekStrategyId } from "./analysis/previousWeekStrategy.js";
 import type { MondayRangeId } from "./analysis/mondayRange.js";
@@ -83,6 +100,13 @@ export interface ChartPanelState {
   barType?: string;
   /** TPO single print / poor high-low / Initial Balance markers (CE #535); absent means all off. */
   tpoMarkers?: TpoMarkerSettings;
+  /** OFP/TPO gap and OFP width share (CE #531); absent keeps the default layout. */
+  tpoLayout?: TpoLayoutSettings;
+  /**
+   * Horizontal zoom of the views this panel has left (CE #531): candle-family and TPO keep
+   * their own bar spacing. Absent: the first TPO entry fits the latest profiles.
+   */
+  horizontalViews?: ChartHorizontalViews;
   candles?: boolean;
   heat?: boolean;
   cellNumbers?: boolean;
@@ -129,7 +153,7 @@ export function createNewTpoPanelState(
 
 export function resolveTpoPanelState(state: ChartPanelState): ChartPanelState & {
   tpoPriceView: TpoPriceView;
-  tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+  tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings;
 } {
   return {
     ...state,

@@ -84,6 +84,42 @@ export class ChartReplayCoordinator {
     );
     this.replay = controller;
     this.replay.loadForSelection(bars, this.host.pipeline.intervalMs);
+    // Cells a candle chart deferred (CE #549): replay starts with the candles at once and takes
+    // each cell window into its own bars as it arrives, never onto the series it now owns.
+    if (this.host.pipeline.footprintCellsDeferred) {
+      void this.host.pipeline.loadDeferredCellsInto?.((cellBars) => this.mergeReplayCells(controller, bars, cellBars))
+        .catch(() => undefined);
+    }
+  }
+
+  /**
+   * Puts a deferred cell window into the replay's bars (CE #549). A bar replay already released
+   * to the series is replaced there too, so the chart shows its cells; bars still ahead of the
+   * replay clock get theirs when they are released.
+   */
+  private mergeReplayCells(controller: ReplayController, bars: FootprintBar[], cellBars: readonly FootprintBar[]): void {
+    if (this.replay !== controller || this.host.isDisposed() || cellBars.length === 0) return;
+    const incoming = new Map<number, FootprintBar>();
+    for (const bar of cellBars) incoming.set(bar.startTime, bar);
+    const series = this.host.pipeline.series;
+    const released: FootprintBar[] = [];
+    for (let index = 0; index < bars.length; index++) {
+      const cellBar = incoming.get(bars[index].startTime);
+      if (!cellBar) continue;
+      const shown = series.get(bars[index].startTime);
+      const replacement = cloneFootprintBarForReplay(cellBar);
+      bars[index] = replacement;
+      // The open replay bar keeps what replay put there; a closed one takes the cells.
+      if (shown && shown.cells.size === 0) released.push(cloneFootprintBarForReplay(cellBar));
+    }
+    if (released.length === 0) return;
+    for (const bar of released) series.upsertBar(bar);
+    const market = this.host.getMarket();
+    // As outside replay: cells change no candle, so only a host analysis that reads cells runs again.
+    if (this.host.svc.analysisReadsFootprintCells?.(market) === true) {
+      this.host.svc.updateAnalysisFromSeries(market, series, series.config.priceStep);
+    }
+    this.host.session.invalidate(ChartChange.DataNonTail);
   }
 
   /** The chart left the replayed market: drop the replay without reloading; the new market loads its own history. */
@@ -128,6 +164,8 @@ export class ChartReplayCoordinator {
     this.replayMarket = null;
     this.resumeAfterTimeframeChange = null;
     replay.exit();
+    // Cells still loading for the replay (CE #549) stop; the history reload starts over.
+    this.host.pipeline.clearDeferredCells?.();
     this.emit(null);
     this.host.updateHook();
     this.host.pipeline.setPaused(false);

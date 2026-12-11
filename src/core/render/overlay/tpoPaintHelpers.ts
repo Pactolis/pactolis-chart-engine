@@ -6,11 +6,16 @@ import {
   LEGACY_TPO_PRICE_VIEW,
   anyTpoMarkerEnabled,
   resolveTpoMarkerSettings,
+  resolveTpoLayoutSettings,
+  DEFAULT_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO,
+  resolveTpoOrderFlowProfileLevels,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
   type ChartViewConfig,
+  type TpoLayoutSettings,
   type TpoMarkerSettings,
+  type TpoOrderFlowProfileLevelSettings,
   type TpoPriceView,
 } from "../../settings.js";
 import type { VolumeProfileSettings } from "../../analysis/volumeProfile.js";
@@ -76,6 +81,24 @@ export interface TpoSessionRenderMeta {
   readonly hasMissingFootprint: boolean;
   readonly missingBracketIndices: readonly number[];
   readonly hatchedSliceCount: number;
+  /** Order-flow profile volume level lines drawn for this session (CE #571). */
+  readonly orderFlowLevels: readonly TpoOrderFlowLevelDraw[];
+}
+
+/** One drawn order-flow profile level line and its label (CE #571). */
+export interface TpoOrderFlowLevelDraw {
+  readonly kind: "poc" | "vah" | "val";
+  readonly price: number;
+  readonly label: string;
+  readonly color: string;
+  readonly left: number;
+  readonly right: number;
+  readonly y: number;
+  readonly labelX: number;
+  readonly labelY: number;
+  readonly labelMaxWidth: number;
+  readonly missingData: boolean;
+  readonly estimated: boolean;
 }
 
 export interface TpoRenderMeta {
@@ -135,6 +158,51 @@ function toHexByte(value: number): string {
   return Math.round(value).toString(16).padStart(2, "0");
 }
 
+/** Smallest price-row height, in CSS px, at which a TPO frame draws letters (CE #531 letter LOD). */
+export const TPO_LETTER_MIN_CELL_PX = 9;
+/** Smallest bracket width, in CSS px, at which a TPO frame draws letters (CE #531 letter LOD). */
+export const TPO_LETTER_MIN_BRACKET_PX = 8;
+
+/**
+ * Letter level of detail: in letters mode a frame whose rows or brackets are too small to read
+ * draws blocks instead; zooming back in brings the letters back. The saved `tpoMode` never
+ * changes, and nothing computed (POC/VAH/VAL, TPO counts, OFP values) depends on it.
+ */
+export function tpoLettersReadable(cellHeightPx: number, narrowestBracketPx: number): boolean {
+  return cellHeightPx >= TPO_LETTER_MIN_CELL_PX && narrowestBracketPx >= TPO_LETTER_MIN_BRACKET_PX;
+}
+
+export interface TpoSessionLayout {
+  /** Order flow profile lane; `null` when the order flow profile is off. */
+  profile: { left: number; right: number } | null;
+  tpoLeft: number;
+  tpoMaxWidth: number;
+}
+
+/**
+ * Split one session's width between the order flow profile and the TPO profile (CE #531).
+ * The default gap and ratio reproduce the layout from before the settings existed.
+ */
+export function layoutTpoSession(
+  left: number,
+  right: number,
+  colWidth: number,
+  orderFlowEnabled: boolean,
+  layout: { profileGapPx: number; orderFlowProfileWidthRatio: number },
+): TpoSessionLayout {
+  const sessionPx = Math.max(colWidth, right - left);
+  if (!orderFlowEnabled) return { profile: null, tpoLeft: left, tpoMaxWidth: Math.max(8, sessionPx) };
+  const ratio = layout.orderFlowProfileWidthRatio;
+  const rawRight = Math.max(right, left + sessionPx);
+  // Narrow sessions have always used a slightly wider share (0.35 against 0.34) without flooring.
+  const narrowRatio = ratio === DEFAULT_TPO_ORDER_FLOW_PROFILE_WIDTH_RATIO ? 0.35 : ratio + 0.01;
+  const profileW = sessionPx >= 12 ? Math.max(4, Math.floor(sessionPx * ratio)) : Math.max(2, sessionPx * narrowRatio);
+  const profileRight = left + profileW;
+  const gap = Math.min(layout.profileGapPx, Math.max(0, rawRight - profileRight));
+  const tpoLeft = profileRight + gap;
+  return { profile: { left, right: profileRight }, tpoLeft, tpoMaxWidth: Math.max(4, rawRight - tpoLeft) };
+}
+
 const retainedClosedSessionsMeta = new WeakMap<TpoRenderHost, { key: string; sessions: TpoSessionRenderMeta[] }>();
 
 /**
@@ -162,6 +230,7 @@ export function drawTpo(
 
   const priceView = resolveTpoPriceView(chartCfg.tpoPriceView, LEGACY_TPO_PRICE_VIEW);
   const ofpSettings = resolveTpoOrderFlowProfileSettings(chartCfg.tpoOrderFlowProfile);
+  const tpoLayout = resolveTpoLayoutSettings(host.chartConfig?.tpoLayout);
   const effectiveBracketLabel = formatEffectiveTpoBracketLabel(chartCfg.tpoBracketSize, series.config.intervalMs);
 
   const cache = host.tpoCache;
@@ -183,12 +252,12 @@ export function drawTpo(
   const midPrice = view.priceOfY(view.area.top + view.area.height / 2);
   const cellH = Math.abs(view.yOfPrice(midPrice) - view.yOfPrice(midPrice + step));
   // Letters need room in both dimensions. Blocks never need the bracket scan.
-  let lettersMode = chartCfg.tpoMode === "letters" && cellH >= 9;
+  let lettersMode = chartCfg.tpoMode === "letters" && tpoLettersReadable(cellH, Infinity);
   if (lettersMode) {
     const bracketCount = getTpoCacheBracketCount(cache);
     for (let i = 0; i < bracketCount; i++) {
       const bracket = getTpoCacheBracket(cache, i);
-      if (bracket && view.xOfIndex(bracket.lastIdx + 1) - view.xOfIndex(bracket.firstIdx) < 8) {
+      if (bracket && !tpoLettersReadable(cellH, view.xOfIndex(bracket.lastIdx + 1) - view.xOfIndex(bracket.firstIdx))) {
         lettersMode = false;
         break;
       }
@@ -208,6 +277,8 @@ export function drawTpo(
     priceView,
     orderFlowEnabled: ofpSettings.enabled,
     ofpCache: host.tpoOrderFlowCache ?? null,
+    ofpLevels: resolveTpoOrderFlowProfileLevels(ofpSettings.levels),
+    layout: tpoLayout,
     effectiveBracketLabel,
     bars: series.listReadonly(),
     markers: markerPainter ? markerSettings : null,
@@ -234,7 +305,7 @@ export function drawTpo(
       }
       const partialLabel = hasPartial ? tOr("analysis.tpo.partial") : "";
       const ofpKey = ofpSettings.enabled
-        ? `1:${ofpSettings.metric}:${ofpSettings.side}:${ofpSettings.allowOhlcvEstimate ? 1 : 0}`
+        ? `1:${ofpSettings.metric}:${ofpSettings.side}:${ofpSettings.allowOhlcvEstimate ? 1 : 0}:${orderFlowLevelKey(ofpSettings.levels)}:${tpoLayout.profileGapPx}:${tpoLayout.orderFlowProfileWidthRatio}`
         : "0";
       const key = `${closedEnd}|${vaPercent}|${series.config.intervalMs}|${chartCfg.tpoProfilePeriod}|${chartCfg.tpoBracketSize}|${mergeKey}|${settings.profilePoc ? 1 : 0}${settings.profileVah ? 1 : 0}${settings.profileVal ? 1 : 0}|${partialLabel}|${priceView}|${ofpKey}|${effectiveBracketLabel ?? ""}|${markerKey}|${sessionWindows ? sessionWindowsKey(sessionWindows) : ""}`;
       let closedRan = false;
@@ -348,6 +419,8 @@ interface PaintTpoOptions {
   priceView: TpoPriceView;
   orderFlowEnabled: boolean;
   ofpCache: TpoOrderFlowCacheState | null;
+  ofpLevels: Required<TpoOrderFlowProfileLevelSettings>;
+  layout: Required<TpoLayoutSettings>;
   effectiveBracketLabel: string | null;
   bars: readonly import("../../types.js").FootprintBar[];
   markers: Required<TpoMarkerSettings> | null;
@@ -407,24 +480,15 @@ function paintTpoGroups(
       canUndoMerges,
     });
 
-    const sessionPx = Math.max(view.colWidth, right - left);
-    let profileRect: { left: number; right: number } | null = null;
-    let tpoLeft = left;
-    let tpoMaxW = Math.max(8, sessionPx);
-
-    if (options.orderFlowEnabled) {
-      const rawRight = Math.max(right, left + sessionPx);
-      const profileW = sessionPx >= 12 ? Math.max(4, Math.floor(sessionPx * 0.34)) : Math.max(2, sessionPx * 0.35);
-      const profileRight = left + profileW;
-      const gap = Math.min(4, Math.max(0, rawRight - profileRight));
-      profileRect = { left, right: profileRight };
-      tpoLeft = profileRight + gap;
-      tpoMaxW = Math.max(4, rawRight - tpoLeft);
-    }
+    const sessionLayout = layoutTpoSession(left, right, view.colWidth, options.orderFlowEnabled, options.layout);
+    const profileRect = sessionLayout.profile;
+    const tpoLeft = sessionLayout.tpoLeft;
+    const tpoMaxW = sessionLayout.tpoMaxWidth;
 
     const sessionLabels: string[] = [];
     const ofpEntry = options.orderFlowEnabled ? options.ofpCache?.profilesBySessionId.get(sessionId) : undefined;
     let hatchedSliceCount = 0;
+    const orderFlowLevels: TpoOrderFlowLevelDraw[] = [];
 
     if (profileRect && ofpEntry) {
       hatchedSliceCount = drawSideOrderFlowProfile(
@@ -682,6 +746,12 @@ function paintTpoGroups(
       }
     }
 
+    // CE #571: order-flow volume levels for every metric, painted over the TPO blocks from the
+    // OFP strip to the TPO label column; TPO leaders follow in their own colours.
+    if (profileRect && ofpEntry) {
+      drawOrderFlowVolumeLevels(ctx, view, step, ofpEntry, profileRect.left, labelX, options.ofpLevels, orderFlowLevels);
+    }
+
     // Level leaders + labels (both modes): solid white POC, dashed VA.
     const leaderLeft = profileRect ? tpoLeft : left;
     if (settings.profilePoc && result.poc !== null) drawTpoLeader(ctx, view, result.poc + step / 2, "POC", tpoPalette.leaderPoc, leaderLeft, labelX, false);
@@ -702,6 +772,7 @@ function paintTpoGroups(
       hasMissingFootprint: ofpEntry?.hasMissingFootprint ?? false,
       missingBracketIndices: ofpEntry?.missingBracketIndices ?? [],
       hatchedSliceCount,
+      orderFlowLevels,
     });
   }
   ctx.restore();
@@ -940,18 +1011,10 @@ function drawSideOrderFlowProfile(
     ctx.restore();
   }
 
-  // Unfiltered side-profile levels & labels.
+  // Metric peak lines. Volume POC/VAH/VAL are drawn for every metric by
+  // `drawOrderFlowVolumeLevels` (CE #571), so the volume metric adds no second VPOC here.
   if (entry.metric === "volume") {
     sessionLabels.push(entry.label);
-    if (settings.profilePoc && entry.result.poc !== null) {
-      drawSideProfileLeader(ctx, view, entry.result.poc + step / 2, entry.label, uiColor.warn, profileLeft, profileRight, false);
-    }
-    if (settings.profileVah && entry.result.vah !== null) {
-      drawSideProfileLeader(ctx, view, entry.result.vah + step / 2, "VAH", uiColor.info, profileLeft, profileRight, true);
-    }
-    if (settings.profileVal && entry.result.val !== null) {
-      drawSideProfileLeader(ctx, view, entry.result.val + step / 2, "VAL", uiColor.info, profileLeft, profileRight, true);
-    }
   } else if (entry.metric === "delta") {
     sessionLabels.push(entry.label);
     if (entry.peakPriceBin !== null && entry.peakValue !== null) {
@@ -963,12 +1026,6 @@ function drawSideOrderFlowProfile(
     if (entry.peakPriceBin !== null) {
       drawSideProfileLeader(ctx, view, entry.peakPriceBin + step / 2, entry.label, uiColor.special, profileLeft, profileRight, false);
     }
-    if (settings.profileVah && entry.result.vah !== null) {
-      drawSideProfileLeader(ctx, view, entry.result.vah + step / 2, "VAH", uiColor.info, profileLeft, profileRight, true);
-    }
-    if (settings.profileVal && entry.result.val !== null) {
-      drawSideProfileLeader(ctx, view, entry.result.val + step / 2, "VAL", uiColor.info, profileLeft, profileRight, true);
-    }
   } else {
     sessionLabels.push(entry.label);
     if (entry.peakPriceBin !== null) {
@@ -977,6 +1034,98 @@ function drawSideOrderFlowProfile(
   }
 
   return hatchedSliceCount;
+}
+
+function orderFlowLevelKey(levels: TpoOrderFlowProfileLevelSettings | undefined): string {
+  const resolved = resolveTpoOrderFlowProfileLevels(levels);
+  return `${resolved.poc ? 1 : 0}${resolved.vah ? 1 : 0}${resolved.val ? 1 : 0}:${orderFlowLevelText("poc")}:${orderFlowLevelText("vah")}:${orderFlowLevelText("val")}:${trText("analysis.tpo.profile.level.missing", "missing")}:${trText("analysis.tpo.profile.level.estimated", "estimated")}`;
+}
+
+function orderFlowLevelText(kind: "poc" | "vah" | "val"): string {
+  return kind === "poc"
+    ? trText("analysis.tpo.profile.level.poc", "VPOC")
+    : kind === "vah"
+      ? trText("analysis.tpo.profile.level.vah", "VAH (V)")
+      : trText("analysis.tpo.profile.level.val", "VAL (V)");
+}
+
+const ORDER_FLOW_LEVEL_LABEL_H = 10;
+
+/**
+ * Volume POC/VAH/VAL of the session's order-flow profile (CE #571), drawn whatever metric the
+ * histogram shows. The line runs from the OFP strip to the TPO label column; the label sits at
+ * the strip's left edge above the line and is capped before the TPO label column, so it never
+ * overlaps the TPO label at the same price. Labels of the three lines stack upward when close.
+ * Missing or estimated data still draws, marked `eksik`/`tahmini`.
+ */
+function drawOrderFlowVolumeLevels(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  step: number,
+  entry: TpoSessionOrderFlowProfile,
+  left: number,
+  right: number,
+  enabled: Required<TpoOrderFlowProfileLevelSettings>,
+  out: TpoOrderFlowLevelDraw[],
+): void {
+  const lv = entry.volumeLevels;
+  if (!lv) return;
+  const suffix = lv.estimated
+    ? ` · ${trText("analysis.tpo.profile.level.estimated", "estimated")}`
+    : lv.missingData
+      ? ` · ${trText("analysis.tpo.profile.level.missing", "missing")}`
+      : "";
+  const areaTop = view.area.top;
+  const areaBottom = view.area.top + view.area.height;
+  const labelX = left + 2;
+  const labelMaxWidth = Math.max(1, right - labelX - 2);
+  const usedLabelYs: number[] = [];
+  const items: Array<["poc" | "vah" | "val", number | null]> = [["poc", lv.poc], ["vah", lv.vah], ["val", lv.val]];
+  for (const [kind, price] of items) {
+    if (!enabled[kind] || price === null) continue;
+    const y = view.yOfPrice(price + step / 2);
+    if (!(y >= areaTop && y <= areaBottom)) continue;
+    const color = kind === "poc" ? tpoPalette.ofpPoc : tpoPalette.ofpVa;
+    const label = `${orderFlowLevelText(kind)}${suffix}`;
+    // textBaseline "bottom": the label occupies [labelY - H, labelY], clear of a TPO label
+    // centred on the same line.
+    let labelY = y - 5;
+    while (usedLabelYs.some((used) => Math.abs(used - labelY) < ORDER_FLOW_LEVEL_LABEL_H)) {
+      labelY -= ORDER_FLOW_LEVEL_LABEL_H;
+    }
+    usedLabelYs.push(labelY);
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = kind === "poc" ? 0.95 : 0.85;
+    ctx.lineWidth = 1;
+    ctx.setLineDash(kind === "poc" ? [] : [6, 2]);
+    ctx.beginPath();
+    ctx.moveTo(left, y);
+    ctx.lineTo(right, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+    ctx.font = "9px ui-monospace, Menlo, monospace";
+    ctx.textBaseline = "bottom";
+    ctx.textAlign = "left";
+    ctx.fillStyle = color;
+    ctx.fillText(label, labelX, labelY, labelMaxWidth);
+    ctx.restore();
+    out.push({
+      kind,
+      price,
+      label,
+      color,
+      left,
+      right,
+      y,
+      labelX,
+      labelY,
+      labelMaxWidth,
+      missingData: lv.missingData,
+      estimated: lv.estimated,
+    });
+  }
 }
 
 function findVisibleOrderFlowLevelBounds(

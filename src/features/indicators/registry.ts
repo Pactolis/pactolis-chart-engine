@@ -105,6 +105,18 @@ export function listTradeBarIndicatorDefinitions(): IndicatorCatalogEntry[] {
   return tradeBarIndicatorCatalog.map((entry) => ({ ...entry }));
 }
 
+/** Built-in indicator types that read footprint cells (CE #549), known before their definition loads. */
+const FOOTPRINT_CELL_INDICATOR_TYPES: ReadonlySet<string> = new Set<BuiltinIndicatorType>(["volume-profile", "trade-count"]);
+
+/**
+ * True when an indicator of this type reads footprint cells (CE #549), so the chart loads
+ * phase-2 cells for it. Built-in types answer before their definition loads; any loaded
+ * definition can also declare it with `readsFootprintCells`.
+ */
+export function indicatorReadsFootprintCells(type: string): boolean {
+  return FOOTPRINT_CELL_INDICATOR_TYPES.has(type) || getIndicatorDefinition(type)?.readsFootprintCells === true;
+}
+
 /** Returns the loaded definition, or undefined for an unknown or not-yet-loaded type. */
 export function getIndicatorDefinition(type: string): IndicatorDefinition | undefined {
   return Object.hasOwn(indicatorRegistry, type) ? indicatorRegistry[type] : undefined;

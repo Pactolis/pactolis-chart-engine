@@ -6,6 +6,7 @@
  */
 
 import type { TradeBarWire } from "../../../core/tradeBars/tradeBarContract.js";
+import type { FootprintCellConsumer } from "../../../core/footprintCellDemand.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../../orderbook/bookProfileContracts.js";
 import type { HeatmapPaletteInput } from "../../../core/orderbookHeatmap/heatmapPalette.js";
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
@@ -14,12 +15,14 @@ import type {
   CandlestickStyle,
   ImbalanceRatio,
   TpoBracketSize,
+  TpoLayoutSettings,
   TpoMarkerSettings,
   TpoOrderFlowProfileSettings,
   TpoPriceView,
   TpoProfilePeriod,
   SessionWindow,
 } from "../../../core/settings.js";
+import type { ChartHorizontalViews } from "../../../core/engine/horizontalViewModes.js";
 import type { IndicatorInstance } from "../../indicators/types.js";
 import type { HigherTimeframe, HigherTimeframeCandle } from "../../indicators/higherTimeframeOhlc.js";
 import type { ChartMemoryDiagnostics } from "../chartMemoryDiagnostics.js";
@@ -109,6 +112,10 @@ export interface WorkerChartStatePatch {
   barType?: string;
   /** Per-panel TPO markers (CE #535); merged into the worker's current markers. */
   tpoMarkers?: Partial<TpoMarkerSettings>;
+  /** OFP/TPO gap and OFP width share (CE #531); merged into the worker's current layout. */
+  tpoLayout?: Partial<TpoLayoutSettings>;
+  /** Saved per-view horizontal zoom (CE #531), e.g. from a loaded layout; replaces the worker's memory. */
+  horizontalViews?: ChartHorizontalViews;
   /** User session windows (UTC ms) for session profiles; `null` clears them. */
   sessionWindows?: readonly SessionWindow[] | null;
   scaleMode?: "linear" | "log";
@@ -123,6 +130,12 @@ export interface WorkerChartStatePatch {
   indicators?: ReadonlyArray<IndicatorInstance>;
   /** Indicator warm-up mode (CE #541): unwarmed values are not drawn and are labelled. */
   indicatorWarmup?: boolean;
+  /**
+   * Footprint cell deferral (CE #549), on by default. The worker does not fetch history: it
+   * reports with a `footprint-cell-demand` diagnostic whether it reads cells, and the host that
+   * feeds history decides whether to load phase 2.
+   */
+  deferFootprintCells?: boolean;
   /** Higher-timeframe candles for HTF moving averages (CE #541), fetched by the host. */
   higherTimeframeCandles?: {
     market: string;
@@ -481,11 +494,20 @@ export type MainWorkerMessage =
   | WorkerEnvelopeBase<
       "main",
       "main:diagnostic",
-      {
+      | {
         type: "ingress-gap";
         expectedSeq: number;
         receivedSeq: number;
         gap: number;
+      }
+      | {
+        /** Sent at init and whenever the answer changes (CE #549). */
+        type: "footprint-cell-demand";
+        /** Same answer as `ChartRuntime.needsFootprintCells()` for this panel's state. */
+        needed: boolean;
+        consumers: FootprintCellConsumer[];
+        /** True when the host should defer phase 2 now: deferral is on and nothing reads cells. */
+        deferCells: boolean;
       }
     >
   | WorkerEnvelopeBase<

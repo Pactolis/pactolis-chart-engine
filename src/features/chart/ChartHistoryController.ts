@@ -103,6 +103,11 @@ export interface ChartHistoryControllerHost {
    * mode; time-bucket history loads are skipped in that mode.
    */
   reloadTradeBars?(): Promise<void>;
+  /**
+   * Asked after phase 1 of a two-phase load (CE #549): true when cell deferral is on and nothing
+   * on the chart reads footprint cells, so phase 2 waits for a consumer.
+   */
+  shouldDeferFootprintCells?(): boolean;
 }
 
 /** Backoff for re-requesting a range whose candle source failed. */
@@ -304,6 +309,9 @@ export class ChartHistoryController {
         initialCandles: options.initialCandles,
         indicatorWarmupBars: warmup && warmup.bars > 0 ? warmup.bars : undefined,
         indicatorWarmupMaxBars: warmup?.maxBars,
+        deferFootprintCells: options.twoPhase && this.host.shouldDeferFootprintCells
+          ? () => this.host.shouldDeferFootprintCells?.() === true
+          : undefined,
       });
       this.scheduleLiveBarOHLCSeed(requestedMarket, requestedTimeframe, resolvedIntervalMs);
       logLoadTrace(this.host.pipeline.activeHistoryTraceId, "live_ohlc_seed.started", { market: requestedMarket, intervalMs: resolvedIntervalMs });
@@ -320,9 +328,14 @@ export class ChartHistoryController {
       const footprintReceived = this.host.pipeline.activeHistoryFootprintReceived;
       const footprintSupported = isFootprintSyncAllowed(requestedMarket);
       this.host.setFootprintAvailable(footprintReceived);
+      // Deferred cells (CE #549) were never asked for, so there is no coverage to repair yet;
+      // loadDeferredFootprintCells repairs it once the last deferred range has cells.
+      const cellsDeferred = this.host.pipeline.footprintCellsDeferred;
       if (footprintSupported && this.host.pipeline.activeHistoryFootprintAvailable && !this.host.pipeline.activeHistoryFootprintCoverageComplete) {
-        this.host.svc.triggerAutoSync(requestedMarket, this.host.pipeline.series.config.priceStep);
-        this.scheduleRecentCoverageRetry(requestedMarket, requestedTimeframe, resolvedIntervalMs);
+        if (!cellsDeferred) {
+          this.host.svc.triggerAutoSync(requestedMarket, this.host.pipeline.series.config.priceStep);
+          this.scheduleRecentCoverageRetry(requestedMarket, requestedTimeframe, resolvedIntervalMs);
+        }
       }
       this.scheduleCandleGapRetry(requestedMarket, requestedTimeframe, resolvedIntervalMs, 0);
       this.host.svc.notifyInteractiveHistorySettled(
@@ -379,6 +392,37 @@ export class ChartHistoryController {
       // A single-phase load, or indicators whose definitions loaded meanwhile, may still want more.
       if (settledForNpoc && this.loadInFlight === 0 && !this.host.isDisposed()) this.ensureIndicatorWarmup();
     }
+  }
+
+  /**
+   * Loads deferred footprint cells for `[from, to]` (CE #549), newest window first, and then
+   * reports footprint availability like a settled load does. Once the last deferred range has
+   * cells, incomplete coverage gets the same repair a full load would.
+   */
+  async loadDeferredFootprintCells(from: number, to: number): Promise<boolean> {
+    if (this.host.isDisposed() || !this.host.pipeline.footprintCellsDeferred) return false;
+    const state = this.host.getState();
+    const market = state.market;
+    const timeframe = state.timeframe;
+    const applied = await this.host.pipeline.loadDeferredCells(from, to);
+    if (!applied || this.host.isDisposed()) return applied;
+    const current = this.host.getState();
+    if (current.market !== market || current.timeframe !== timeframe) return applied;
+    const pipeline = this.host.pipeline;
+    this.host.setFootprintAvailable(pipeline.activeHistoryFootprintReceived);
+    if (!pipeline.footprintCellsDeferred && isFootprintSyncAllowed(market) && pipeline.activeHistoryFootprintAvailable
+      && !pipeline.activeHistoryFootprintCoverageComplete) {
+      const intervalMs = resolveTimeframeSpec(timeframe)?.ms ?? pipeline.intervalMs;
+      this.host.svc.triggerAutoSync(market, pipeline.series.config.priceStep);
+      this.scheduleRecentCoverageRetry(market, timeframe, intervalMs);
+    }
+    // Cells change no candle, so the host's analysis runs again only when it reads cells itself.
+    // Anything else (a captured frame, an analysis snapshot) keeps the analysis revision it read.
+    if (this.host.svc.analysisReadsFootprintCells?.(market) === true) {
+      this.host.svc.updateAnalysisFromSeries(market, pipeline.series, pipeline.series.config.priceStep);
+    }
+    this.host.session.invalidate();
+    return applied;
   }
 
   refreshHistory(rebuildKlines = true, options: { preserveViewport?: boolean } = {}): Promise<void> {

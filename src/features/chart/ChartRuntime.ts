@@ -8,7 +8,7 @@
 
 import { type ChartPanelState, type ChartType, type LinkGroupColor, type TpoMode } from "../../core/chartPanelState.js";
 import type { AnalysisContext, AutomaticLevelsAsOf } from "../../core/analysisContext.js";
-import type { ChartAnalysisSnapshot, AnalysisSnapshotOptions } from "../../core/analysisSnapshot.js";
+import type { AnalysisTpoProfileSnapshot, ChartAnalysisSnapshot, AnalysisSnapshotOptions } from "../../core/analysisSnapshot.js";
 import { createBarCloseNotifier, type ChartRuntimeServices } from "./ChartServicePorts.js";
 import {
   constrainChartTypeForMarket,
@@ -72,6 +72,8 @@ import {
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
   resolveTpoMarkerSettings,
+  resolveTpoLayoutSettings,
+  mergeTpoOrderFlowProfileSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
@@ -80,6 +82,8 @@ import {
   type FootprintCellData,
   type TpoBracketSize,
   type TpoMarkerSettings,
+  type TpoLayoutSettings,
+  type ResolvedTpoOrderFlowProfileSettings,
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
   type TpoProfilePeriod,
@@ -109,9 +113,21 @@ import { ChartIndicatorController } from "./ChartIndicatorController.js";
 import { ChartMagnetController, type MagnetSnapTarget } from "./ChartMagnetController.js";
 import { ChartHeatmapGpuCoordinator, type HeatmapGpuRenderFrame } from "./ChartHeatmapGpuCoordinator.js";
 import { ChartLevelContextController } from "./ChartLevelContextController.js";
-import { buildChartAnalysisSnapshot, countClosedBars } from "./analysisSnapshot.js";
+import { buildChartAnalysisSnapshot, cloneTpoProfileSnapshot, countClosedBars } from "./analysisSnapshot.js";
 import { decideLiveSameBarAutoFit, type LiveAutoFitSnapshot } from "./liveAutoFit.js";
-import { buildTpoProfileGroups, effectiveTpoBracketMs } from "../../core/analysis/tpoProfile.js";
+import { buildTpoProfileGroups, effectiveTpoBracketMs, tpoRecentProfilesStartIndex } from "../../core/analysis/tpoProfile.js";
+import {
+  HorizontalViewMemory,
+  applyBarSpacingAt,
+  chooseHorizontalAnchor,
+  horizontalViewModeOf,
+  latestRightOffsetBars,
+  recentRangeBarSpacing,
+  tpoFirstEntryProfileCount,
+  type ChartHorizontalViews,
+  type HorizontalViewMode,
+} from "../../core/engine/horizontalViewModes.js";
+import { calculateTpoSessionOrderFlowProfile } from "../../core/analysis/tpoOrderFlowProfile.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook/heatmapOverlay.js";
 import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
@@ -129,6 +145,8 @@ import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { FootprintBar } from "../../core/types.js";
 import { drawingIsAvailableAsOf, type Drawing } from "../../core/drawingTypes.js";
 import { normalizeFixedRangeOrderFlowProfileSettings } from "../../core/orderFlowProfileSettings.js";
+import { footprintCellConsumers, type FootprintCellConsumer } from "../../core/footprintCellDemand.js";
+import { indicatorReadsFootprintCells } from "../indicators/registry.js";
 import { abortableDelay } from "./abortableDelay.js";
 import { chartDataSource } from "./chartDataSource.js";
 import { ChartTradeBarController, type TradeBarStatus } from "./ChartTradeBarController.js";
@@ -173,6 +191,21 @@ export interface ChartRuntime {
    */
   setHeatmapStorage?(mode: HeatmapStorageMode): void;
   getHeatmapStorage?(): HeatmapStorageMode;
+  /**
+   * True when something on the chart reads footprint cells (CE #549): a footprint chart type,
+   * the TPO order flow profile, a cell-reading indicator or drawing, the drawing magnet while
+   * drawing, replay, an analysis snapshot or the host's own analysis.
+   */
+  needsFootprintCells?(): boolean;
+  /** The cell readers behind `needsFootprintCells()`, for diagnostics; empty when none. */
+  getFootprintCellConsumers?(): FootprintCellConsumer[];
+  /**
+   * Cell deferral (CE #549), on by default: when nothing reads cells, a two-phase history load
+   * stops after the candles, and cells load for the visible range once a reader appears.
+   * `false` loads all cells as before; turning it off loads the cells still deferred.
+   */
+  setDeferFootprintCells?(enabled: boolean): void;
+  getDeferFootprintCells?(): boolean;
   activate(): void;
   deactivate(): void;
   setPanelPriority(priority: ChartRenderPriority): void;
@@ -275,7 +308,7 @@ export interface ChartRuntime {
   setTpoPriceView(view: TpoPriceView): void;
   getTpoPriceView(): TpoPriceView;
   setTpoOrderFlowProfile(profile: Partial<TpoOrderFlowProfileSettings>): void;
-  getTpoOrderFlowProfile(): Required<TpoOrderFlowProfileSettings>;
+  getTpoOrderFlowProfile(): ResolvedTpoOrderFlowProfileSettings;
   /** Candlestick sub-mode (CE #534). Saved per panel; only a candlestick chart draws it. */
   setCandleStyle(style: CandlestickStyle): void;
   getCandleStyle(): CandlestickStyle;
@@ -292,6 +325,11 @@ export interface ChartRuntime {
   /** TPO single print / poor high-low / Initial Balance markers (CE #535); partial updates merge. */
   setTpoMarkers(markers: Partial<TpoMarkerSettings>): void;
   getTpoMarkers(): Required<TpoMarkerSettings>;
+  /** OFP/TPO gap and OFP width share (CE #531). Saved per panel; partial updates merge. */
+  setTpoLayout(layout: Partial<TpoLayoutSettings>): void;
+  getTpoLayout(): Required<TpoLayoutSettings>;
+  /** Saved horizontal zoom per view, the current view included (CE #531). */
+  getHorizontalViews(): ChartHorizontalViews;
   mergeTpoProfileLeft(sessionStart: number): boolean;
   undoTpoProfileMerges(sessionStarts: readonly number[]): boolean;
   listIndicators(): IndicatorInstance[];
@@ -307,6 +345,11 @@ export interface MountChartRuntimeOptions {
   readonly useGlobalScheduler?: boolean;
   readonly partialTailRedrawEnabled?: boolean;
   readonly interactionQuality?: ChartInteractionQualityOption;
+  /**
+   * Defer footprint cells while nothing on the chart reads them (CE #549). Default `true`;
+   * `false` keeps loading every cell with the candles. See `ChartRuntime.setDeferFootprintCells`.
+   */
+  readonly deferFootprintCells?: boolean;
 }
 
 export interface ChartMountHandle {
@@ -318,6 +361,9 @@ export interface ChartMountHandle {
   /** Same contract as `ChartRuntime.setHeatmapPalette`; a palette set before the chart is ready applies when it mounts. */
   setHeatmapPalette?(input: HeatmapPaletteInput | null): boolean;
 }
+
+/** Least deferred-cell buffer on each side of the visible range, in bars (CE #549). */
+const FOOTPRINT_DEMAND_MIN_BUFFER_BARS = 50;
 
 class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   state: ChartPanelState;
@@ -351,6 +397,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private disposed = false;
   /** Indicator warm-up mode (CE #541); off by default. */
   private indicatorWarmupEnabled = false;
+  /** Footprint cell deferral (CE #549); on by default. */
+  private deferFootprintCellsEnabled = true;
+  /** Set once the host asked for an analysis snapshot; the snapshot reports cell profiles. */
+  private analysisSnapshotRequested = false;
+  /** Set once the temporary modifier magnet snapped a drawing point; it reads bar cell POCs. */
+  private temporaryMagnetUsed = false;
+  private footprintDemandQueued = false;
   private indicatorDataSyncQueued = false;
   private unsubscribeHigherTimeframeCandles: (() => void) | null = null;
   /** Aborted on dispose so background waits started for this chart end with it. */
@@ -381,6 +434,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private readonly heatmapStatusListeners = new Map<(status: OrderbookHeatmapRuntimeStatus) => void, () => void>();
   private heatmapSettingsUnsub: (() => void) | null = null;
   private readonly tpoMergeLeftSessionStarts = new Set<number>();
+  /** Candle-family and TPO bar spacing, kept apart (CE #531). */
+  private readonly horizontalViews = new HorizontalViewMemory();
   private sessionWindows: readonly SessionWindow[] | null = null;
   private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
   private lastAutoFitCache: {
@@ -530,8 +585,56 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   private setPanelState(next: ChartPanelState): void {
-    this.state = next;
+    const prev = this.state;
+    // A host that hands in saved zoom (a layout being applied) replaces the memory; a state
+    // without the field leaves it alone.
+    if (next.horizontalViews !== undefined && next.horizontalViews !== prev.horizontalViews) {
+      this.horizontalViews.load(next.horizontalViews);
+    }
+    const fromMode = horizontalViewModeOf(prev.chartType ?? settings.chartType);
+    const toMode = horizontalViewModeOf(next.chartType ?? settings.chartType);
+    const switched = fromMode !== toMode && this.switchHorizontalMode(fromMode, toMode, next);
+    this.state = switched ? { ...next, horizontalViews: this.horizontalViews.snapshot() } : next;
+    if (switched) {
+      // The price axis follows the new view with the state already in place.
+      this._autoFit();
+      this.session?.invalidate(ChartChange.Viewport);
+    }
     syncInteractionCanvasAriaLabel(this.interactionCanvas, this.state);
+  }
+
+  /**
+   * Candle-family <-> TPO switch (CE #531): keep the outgoing view's bar spacing, restore the
+   * incoming one's around the time anchor, and fit the latest profiles on the first TPO entry.
+   * The price axis and its autoscale state carry over unchanged.
+   */
+  private switchHorizontalMode(from: HorizontalViewMode, to: HorizontalViewMode, next: ChartPanelState): boolean {
+    const series = this.pipeline.series;
+    const total = series.length;
+    if (total <= 0 || !(this.view.area.width > 1)) return false;
+    const followLatest = this.timeViewport.followsLatest();
+    const anchor = chooseHorizontalAnchor(this.view, {
+      cursorX: this.crosshair.visible ? this.crosshair.x : null,
+      followLatest,
+    });
+    const intervalMs = this.pipeline.intervalMs;
+    const restored = this.horizontalViews.switchMode(this.view, from, to, anchor.x, intervalMs);
+    if (!restored && to === "tpo") {
+      const period = next.tpoProfilePeriod ?? settings.tpoProfilePeriod;
+      const count = tpoFirstEntryProfileCount(period);
+      const first = count === null ? null : tpoRecentProfilesStartIndex(
+        series.listReadonly(), period, count, this.tpoMergeLeftSessionStarts, this.sessionWindows ?? undefined,
+      );
+      if (first !== null) {
+        const rightPad = followLatest
+          ? latestRightOffsetBars(this.view, total)
+          : this.view.timeScaleOptions.latestBarRightPaddingBars;
+        const spacing = recentRangeBarSpacing(this.view, first, total, rightPad);
+        if (spacing !== null) applyBarSpacingAt(this.view, spacing, anchor.x);
+      }
+    }
+    this.timeViewport.syncAfterViewModeSwitch(total);
+    return true;
   }
 
   private syncFocusStyle(): void {
@@ -605,6 +708,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.view = new View(display.timeScale, display.layout);
     this.view.setScaleMode(initialState.scaleMode);
     this.timeViewport = new TimeScaleViewportController(this.view);
+    this.horizontalViews.load(initialState.horizontalViews);
     this.renderer = new FootprintRenderer(gpuSurface);
 
     const series = this.pipeline.series;
@@ -971,6 +1075,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       },
       onInvalidate: (changes) => {
         if ((changes & ChartChange.Viewport) !== 0) this.tradeBarController?.onViewportChanged();
+        // A cell reader may have appeared (chart type, indicator, drawing tool): check once per task.
+        if (this.hookFollowsInvalidation && this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
         if (!this.isDebugHookEnabled() && changes === ChartChange.Viewport) return;
         if (this.hookFollowsInvalidation && changes !== ChartChange.Interaction) this._queueHookUpdate();
       },
@@ -1011,6 +1117,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     }
     if (mountOptions?.interactionQuality !== undefined) {
       this.setInteractionQuality(mountOptions.interactionQuality);
+    }
+    if (mountOptions?.deferFootprintCells !== undefined) {
+      this.deferFootprintCellsEnabled = mountOptions.deferFootprintCells !== false;
     }
 
     this.captureCoordinator = new ChartCaptureCoordinator({
@@ -1054,6 +1163,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       applyExternalReplay: (snapshot) => this.applyExternalReplay(snapshot),
       subscribeReplayState: (cb) => this.subscribeReplayState(cb),
       fillVisibleFootprintRange: (range) => {
+        // Deferred cells (CE #549) are missing on purpose: load them for a reader, never refill them.
+        if (this.pipeline.footprintCellsDeferred) {
+          this.queueFootprintCellDemandCheck();
+          return;
+        }
         if (chartHost().isFootprintAutoFillEnabled()) this.pipeline.fillMissingCells(range.from, range.to);
       },
     });
@@ -1118,7 +1232,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       notifyHistorySettled: (market, timeframe) => {
         this._notifyNpocHistorySettled(market, timeframe);
         this.syncHigherTimeframeCandles();
+        if (this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
       },
+      shouldDeferFootprintCells: () => this.deferFootprintCellsEnabled && !this.needsFootprintCells(),
       getIndicatorWarmup: () => this.indicatorWarmupEnabled
         ? { bars: this.indicatorController.warmupBars(), maxBars: INDICATOR_WARMUP_MAX_BARS }
         : null,
@@ -1252,6 +1368,88 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   getIndicatorWarmup(): boolean { return this.indicatorWarmupEnabled; }
+
+  getFootprintCellConsumers(): FootprintCellConsumer[] {
+    const drawings = this.analysisContextForChart().drawings;
+    const market = this.state.market;
+    return footprintCellConsumers({
+      chartType: this.state.chartType,
+      tpoOrderFlowProfile: this.state.chartType === "tpo" ? this.getTpoOrderFlowProfile() : null,
+      indicators: this.indicatorController.listInstances(),
+      indicatorReadsCells: indicatorReadsFootprintCells,
+      drawingTypes: drawings?.hasFootprintCellDrawings(market) ? ["fixed-range-volume-profile"] : [],
+      activeDrawingTool: drawings?.activeTool ?? null,
+      drawingSelected: drawings?.hasSelectedDrawing() ?? false,
+      magnetEnabled: Boolean(settings.magnet) || this.temporaryMagnetUsed,
+      replayActive: this.replayCoordinator.isActive(),
+      analysisSnapshotRequested: this.analysisSnapshotRequested,
+      hostAnalysisReadsCells: this.svc.analysisReadsFootprintCells?.(market) === true,
+    });
+  }
+
+  needsFootprintCells(): boolean {
+    return this.getFootprintCellConsumers().length > 0;
+  }
+
+  setDeferFootprintCells(enabled: boolean): void {
+    const next = enabled !== false;
+    if (this.disposed || next === this.deferFootprintCellsEnabled) return;
+    this.deferFootprintCellsEnabled = next;
+    // Off: the cells a load deferred are loaded now, as a non-deferring load would have.
+    if (!next && this.pipeline.footprintCellsDeferred) void this.loadAllDeferredFootprintCells();
+  }
+
+  getDeferFootprintCells(): boolean { return this.deferFootprintCellsEnabled; }
+
+  /** One cell demand check per task, however many invalidations asked (CE #549). */
+  private queueFootprintCellDemandCheck(): void {
+    if (this.footprintDemandQueued || this.disposed) return;
+    this.footprintDemandQueued = true;
+    queueMicrotask(() => {
+      this.footprintDemandQueued = false;
+      this.checkFootprintCellDemand();
+    });
+  }
+
+  /**
+   * While cells are deferred and a reader appeared, load the cells of the visible range and a
+   * buffer of one visible span (at least 50 bars) on each side, newest window first. Panning
+   * left asks again for the older bars.
+   */
+  private checkFootprintCellDemand(): void {
+    if (this.disposed || !this.pipeline.footprintCellsDeferred) return;
+    // Replay loads every deferred cell into its own bars; the series is replay's until exit.
+    if (this.replayCoordinator.isActive()) return;
+    if (!this.deferFootprintCellsEnabled) {
+      void this.loadAllDeferredFootprintCells();
+      return;
+    }
+    if (!this.needsFootprintCells()) return;
+    const range = this.footprintCellDemandRange();
+    if (range) void this.historyController.loadDeferredFootprintCells(range.from, range.to);
+  }
+
+  private footprintCellDemandRange(): { from: number; to: number } | null {
+    const pending = this.pipeline.deferredCellRanges();
+    if (pending.length === 0) return null;
+    const visible = this.syncController.getVisibleTimeRange();
+    // Not laid out yet: the newest deferred bars are where the chart opens.
+    if (!visible) return { from: pending[pending.length - 1].from, to: pending[pending.length - 1].to };
+    const intervalMs = Math.max(1, this.pipeline.intervalMs);
+    const buffer = Math.max(visible.to - visible.from, FOOTPRINT_DEMAND_MIN_BUFFER_BARS * intervalMs);
+    return { from: visible.from - buffer, to: visible.to + buffer };
+  }
+
+  /** Loads every deferred cell, newest window first; resolves once none is left or a load made no progress. */
+  private async loadAllDeferredFootprintCells(): Promise<void> {
+    // A load already running for a smaller range answers the first call; the next one covers the rest.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const pending = this.pipeline.deferredCellRanges();
+      if (this.disposed || pending.length === 0) return;
+      const applied = await this.historyController.loadDeferredFootprintCells(pending[0].from, pending[pending.length - 1].to);
+      if (!applied) return;
+    }
+  }
 
   /** Coalesces indicator data needs (warm-up history, HTF candles) to one pass per task. */
   private scheduleIndicatorDataSync(): void {
@@ -1420,6 +1618,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   getAnalysisSnapshot(options: AnalysisSnapshotOptions = {}): ChartAnalysisSnapshot {
     if (this.replayCoordinator.isActive()) throw new Error("AI analysis is unavailable during replay");
+    if (!this.analysisSnapshotRequested) {
+      // The snapshot reports cell profiles: from now on this chart reads cells (CE #549).
+      this.analysisSnapshotRequested = true;
+      if (this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
+    }
     const now = options.now ?? Date.now();
     const series = this.pipeline.series;
     const closedCount = countClosedBars(series.listReadonly(), this.pipeline.intervalMs, now);
@@ -1441,9 +1644,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       partialLabel: tOr("analysis.tpo.partial"),
       mergeLeftSessionStarts: [...this.tpoMergeLeftSessionStarts].sort((a, b) => a - b),
       sessionWindows: this.sessionWindows ?? undefined,
+      orderFlow: this.getTpoOrderFlowProfile(),
     } : null;
+    const tpoOrderFlowKey = tpoSnapshot?.orderFlow.enabled
+      ? `ofp:${tpoSnapshot.orderFlow.metric}:${tpoSnapshot.orderFlow.side}:${tpoSnapshot.orderFlow.allowOhlcvEstimate ? 1 : 0}`
+      : "ofp:0";
     const tpoSignature = tpoSnapshot
-      ? [tpoSnapshot.period, tpoSnapshot.bracketSize, tpoSnapshot.priceStep, tpoSnapshot.valueAreaPercent, tpoSnapshot.partialLabel, ...tpoSnapshot.mergeLeftSessionStarts].join(":")
+      ? [tpoSnapshot.period, tpoSnapshot.bracketSize, tpoSnapshot.priceStep, tpoSnapshot.valueAreaPercent, tpoSnapshot.partialLabel, tpoOrderFlowKey, ...tpoSnapshot.mergeLeftSessionStarts].join(":")
         + (tpoSnapshot.period === "session" ? `:${sessionWindowsKey(tpoSnapshot.sessionWindows)}` : "")
       : "";
 
@@ -1489,7 +1696,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         levels: cached.snapshot.levels.slice(),
         drawings: cached.snapshot.drawings.slice(),
         indicators: cached.snapshot.indicators.slice(),
-        ...(cached.snapshot.tpoProfiles ? { tpoProfiles: cached.snapshot.tpoProfiles.map((profile) => ({ ...profile, sessionStarts: [...profile.sessionStarts] })) } : {}),
+        ...(cached.snapshot.tpoProfiles ? { tpoProfiles: cached.snapshot.tpoProfiles.map(cloneTpoProfileSnapshot) } : {}),
         warnings: cached.snapshot.warnings.slice(),
       };
     }
@@ -1503,7 +1710,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       if (toIndex > fromIndex) analysisRange = [fromIndex, toIndex];
     }
     const visibleSampleCount = Math.max(1, analysisRange[1] - analysisRange[0]);
-    const tpoProfiles = tpoSnapshot
+    const tpoGroupSet = tpoSnapshot
       ? buildTpoProfileGroups(
         series.listReadonly(),
         analysisRange[0],
@@ -1515,14 +1722,38 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         tpoSnapshot.valueAreaPercent,
         new Set(tpoSnapshot.mergeLeftSessionStarts),
         tpoSnapshot.sessionWindows,
-      ).groups.map((group) => ({
-        sessionStarts: [...group.sessionStarts],
-        status: group.partial ? "partial" as const : "complete" as const,
-        ...(group.partial ? { label: tpoSnapshot.partialLabel } : {}),
-        poc: group.result.poc,
-        vah: group.result.vah,
-        val: group.result.val,
-      }))
+      )
+      : null;
+    const tpoProfiles = tpoSnapshot && tpoGroupSet
+      ? tpoGroupSet.groups.map((group): AnalysisTpoProfileSnapshot => {
+        // CE #571: the order-flow profile's own volume levels, in their own field.
+        const ofp = tpoSnapshot.orderFlow.enabled
+          ? calculateTpoSessionOrderFlowProfile(series.listReadonly(), group, (index) => tpoGroupSet.brackets[index], {
+            metric: tpoSnapshot.orderFlow.metric,
+            side: tpoSnapshot.orderFlow.side,
+            priceStep: tpoSnapshot.priceStep,
+            valueAreaPercent: tpoSnapshot.valueAreaPercent,
+            allowOhlcvEstimate: tpoSnapshot.orderFlow.allowOhlcvEstimate,
+            ...(tpoSnapshot.period === "session" ? { sessionWindows: tpoSnapshot.sessionWindows ?? [] } : {}),
+          }).volumeLevels
+          : null;
+        return {
+          sessionStarts: [...group.sessionStarts],
+          status: group.partial ? "partial" as const : "complete" as const,
+          ...(group.partial ? { label: tpoSnapshot.partialLabel } : {}),
+          poc: group.result.poc,
+          vah: group.result.vah,
+          val: group.result.val,
+          ...(ofp ? {
+            orderFlowLevels: {
+              poc: ofp.poc,
+              vah: ofp.vah,
+              val: ofp.val,
+              status: ofp.estimated ? "estimated" as const : ofp.missingData ? "missing" as const : "complete" as const,
+            },
+          } : {}),
+        };
+      })
       : undefined;
     const indicators = this.indicatorController.getAnalysisSnapshots(
       series,
@@ -1695,6 +1926,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(s.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile),
       candleStyle: resolveCandlestickStyle(s.candleStyle),
       tpoMarkers: resolveTpoMarkerSettings(s.tpoMarkers),
+      tpoLayout: resolveTpoLayoutSettings(s.tpoLayout),
       ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: s.clusterCellData ?? settings.clusterCellData,
       profileCellData: s.profileCellData ?? settings.profileCellData,
@@ -1790,17 +2022,20 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     const next = resolveTpoPriceView(view, LEGACY_TPO_PRICE_VIEW);
     if (this.getTpoPriceView() !== next) this.applyViewState({ tpoPriceView: next });
   }
-  getTpoOrderFlowProfile(): Required<TpoOrderFlowProfileSettings> {
+  getTpoOrderFlowProfile(): ResolvedTpoOrderFlowProfileSettings {
     return resolveTpoOrderFlowProfileSettings(this.state.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile);
   }
   setTpoOrderFlowProfile(profile: Partial<TpoOrderFlowProfileSettings>): void {
     const current = this.getTpoOrderFlowProfile();
-    const next = resolveTpoOrderFlowProfileSettings({ ...current, ...profile });
+    const next = mergeTpoOrderFlowProfileSettings(current, profile);
     if (
       current.enabled === next.enabled
       && current.metric === next.metric
       && current.side === next.side
       && current.allowOhlcvEstimate === next.allowOhlcvEstimate
+      && current.levels?.poc === next.levels?.poc
+      && current.levels?.vah === next.levels?.vah
+      && current.levels?.val === next.levels?.val
     ) {
       return;
     }
@@ -1837,6 +2072,25 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     const next = resolveTpoMarkerSettings({ ...current, ...markers });
     if ((Object.keys(next) as (keyof TpoMarkerSettings)[]).every((key) => current[key] === next[key])) return;
     this.applyViewState({ tpoMarkers: next });
+  }
+  getTpoLayout(): Required<TpoLayoutSettings> {
+    return resolveTpoLayoutSettings(this.state.tpoLayout);
+  }
+  setTpoLayout(layout: Partial<TpoLayoutSettings>): void {
+    const current = this.getTpoLayout();
+    const next = resolveTpoLayoutSettings({ ...current, ...layout });
+    if (next.profileGapPx === current.profileGapPx && next.orderFlowProfileWidthRatio === current.orderFlowProfileWidthRatio) return;
+    this.applyViewState({ tpoLayout: next });
+  }
+  getHorizontalViews(): ChartHorizontalViews {
+    const views = this.horizontalViews.snapshot();
+    if (this.view.colWidth > 0) {
+      const intervalMs = this.pipeline.intervalMs;
+      views[horizontalViewModeOf(this.state.chartType ?? settings.chartType)] = intervalMs > 0
+        ? { barSpacing: this.view.colWidth, intervalMs }
+        : { barSpacing: this.view.colWidth };
+    }
+    return views;
   }
   mergeTpoProfileLeft(sessionStart: number): boolean {
     if (this.disposed || !Number.isFinite(sessionStart)) return false;
@@ -1919,6 +2173,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private _screenToDrawingPoint(cx: number, cy: number, temporaryMagnet = false): { time: number; price: number } {
     const idx = this.view.indexOfX(cx);
     const magnetEnabled = isDrawingMagnetEnabled(settings.magnet, temporaryMagnet);
+    if (temporaryMagnet && !this.temporaryMagnetUsed) {
+      this.temporaryMagnetUsed = true;
+      if (this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
+    }
     let defaultTime: number;
     if (!magnetEnabled && this.analysisContextForChart().drawings?.activeTool === "brush") {
       // Brush drafts keep fractional sub-bar x; raw logical x sits on a column edge, so recenter by half a column.
