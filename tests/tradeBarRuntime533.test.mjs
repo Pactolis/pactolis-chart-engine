@@ -309,3 +309,133 @@ test("CE#533 the indicator gate: only trade-bar charts switch indicators off, an
   assert.equal(tradeBarIndicatorSupport("moving-average", { sourceTimeframe: "daily" }).supported, false, "older saved settings with a daily source");
   assert.equal(isTradeBarUnsupportedPrepared({ status: "unsupported", message: "other" }), false, "an indicator's own unsupported state is left alone");
 });
+
+function makePortPair() {
+  const listenersA = new Set();
+  const listenersB = new Set();
+  const portA = {
+    postMessage(msg) { for (const fn of listenersB) fn({ data: msg }); },
+    addEventListener(type, fn) { if (type === "message") listenersA.add(fn); },
+    removeEventListener(type, fn) { if (type === "message") listenersA.delete(fn); },
+  };
+  const portB = {
+    postMessage(msg) { for (const fn of listenersA) fn({ data: msg }); },
+    addEventListener(type, fn) { if (type === "message") listenersB.add(fn); },
+    removeEventListener(type, fn) { if (type === "message") listenersB.delete(fn); },
+  };
+  return { portA, portB };
+}
+
+function makeScratchCanvas(width = 640, height = 360) {
+  const ctx = {
+    canvas: null, font: "", globalAlpha: 1, lineWidth: 1, textAlign: "left", textBaseline: "middle", fillStyle: "", strokeStyle: "",
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    save() {}, restore() {}, setTransform() {}, clearRect() {}, rect() {}, clip() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, setLineDash() {}, stroke() {}, fill() {},
+    fillRect() {}, strokeRect() {}, fillText() {},
+    measureText(text) { return { width: String(text).length * 6 }; },
+    drawImage() {},
+  };
+  const canvas = { width, height, ownerDocument: { createElement: () => makeScratchCanvas(width, height) }, getContext: () => ctx };
+  ctx.canvas = canvas;
+  return canvas;
+}
+
+async function mountWorker(panelId) {
+  const mainPorts = makePortPair();
+  const historyPorts = makePortPair();
+  const ingressPorts = makePortPair();
+  const runtime = new ChartWorkerPanelRuntime({
+    panelId,
+    marketId: MARKET,
+    backendPreference: "canvas2d",
+    createScratchCanvas: () => makeScratchCanvas(),
+  });
+  runtime.attachPorts({ mainPort: mainPorts.portB, historyPort: historyPorts.portB, ingressPort: ingressPorts.portB });
+  const bridge = new WorkerChartHostBridge({ panelId, marketId: MARKET });
+  bridge.attachPorts({ mainPort: mainPorts.portA });
+  bridge.sendInit(
+    [
+      { role: "gpu-scene", zIndex: 0, width: 640, height: 360, dpr: 1 },
+      { role: "annotation", zIndex: 1, width: 640, height: 360, dpr: 1 },
+      { role: "interaction", zIndex: 2, width: 640, height: 360, dpr: 1 },
+    ],
+    { width: 640, height: 360, dpr: 1 },
+    { backendPreference: "canvas2d" },
+  );
+  await runtime.waitUntilReady();
+  let historySeq = 0;
+  let ingressSeq = 0;
+  const envelope = (channel, kind, payload, seq) => ({ channel, kind, panelId, marketId: MARKET, generation: 0, seq, revision: seq, payload });
+  return {
+    runtime,
+    bridge,
+    sendTradeBars: (payload) => historyPorts.portA.postMessage(envelope("history", "history:trade-bars", payload, ++historySeq)),
+    sendTrade: (trade) => ingressPorts.portA.postMessage(envelope("ingress", "ingress:tick", {
+      price: trade.price,
+      size: trade.qty,
+      timestamp: trade.time,
+      side: trade.isBuy ? "buy" : "sell",
+      tradeId: trade.id,
+    }, ++ingressSeq)),
+    dispose: () => { runtime.dispose(); bridge.dispose(); },
+  };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("CE#533 worker parity: the same trade-bar history and live trades give the same bars as the main thread", async (t) => {
+  const start = Date.now() - 30 * 60_000;
+  // The worker's tick message carries no aggregated-trade count, so one trade per message.
+  const trades = makeTrades(40, start).map((trade) => ({ ...trade, tradeCount: 1 }));
+  const history = referenceBars({ kind: "tick", count: 4 }, trades.slice(0, 25));
+
+  const mounted = await mountRuntimeForTest(t, {
+    market: MARKET,
+    priceStep: STEP,
+    bars: [],
+    panelState: { market: MARKET, timeframe: "1m", chartType: "footprint", barType: "tick:4" },
+    tradeBars: (query) => pageAnswer("tick:4", history, query),
+  });
+  await mounted.settle();
+  for (const trade of trades.slice(24)) mounted.emitTrade(trade);
+  await mounted.settle();
+  await mounted.settle();
+  const mainBars = seriesOf(mounted.runtime).listReadonly().map(shape);
+
+  const worker = await mountWorker("wp-trade-bars-533");
+  t.after(() => worker.dispose());
+  assert.equal(worker.runtime.getDiagnostics().barType, "time", "the worker starts on time bars");
+  worker.bridge.sendStateUpdate({ chartType: "footprint", barType: "tick:4", priceStep: STEP });
+  await tick();
+  assert.equal(worker.runtime.getDiagnostics().barType, "tick:4");
+
+  // A page for another bar type is dropped; then the real page and the same live trades.
+  worker.sendTradeBars({ barType: "tick:9", placement: "latest", priceStep: STEP, bars: history.map((bar) => tradeBarToWire(bar, STEP)) });
+  await tick();
+  assert.equal(worker.runtime.series.length, 0, "a page for another bar type is dropped");
+  worker.sendTradeBars({ barType: "tick:4", placement: "latest", priceStep: STEP, bars: history.map((bar) => tradeBarToWire(bar, STEP)) });
+  await tick();
+  for (const trade of trades.slice(24)) worker.sendTrade(trade);
+  await tick();
+
+  const workerBars = worker.runtime.series.listReadonly().map(shape);
+  assert.deepEqual(workerBars, mainBars, "worker and main thread close the same bars");
+  assert.deepEqual(mainBars, referenceBars({ kind: "tick", count: 4 }, trades).map(shape), "both match the backend rules");
+
+  // TPO keeps time bars in the worker too; switching back restores the saved bar type.
+  worker.bridge.sendStateUpdate({ chartType: "tpo" });
+  await tick();
+  assert.equal(worker.runtime.getDiagnostics().barType, "time");
+  worker.bridge.sendStateUpdate({ chartType: "candlestick" });
+  await tick();
+  assert.equal(worker.runtime.getDiagnostics().barType, "tick:4");
+
+  // With the endpoint off, `none` builds bars from live trades alone.
+  worker.sendTradeBars({ barType: "tick:4", placement: "none", priceStep: STEP, bars: [] });
+  await tick();
+  const fresh = makeTrades(10, Date.now() - 60_000).map((trade, i) => ({ ...trade, id: String(9000 + i), tradeCount: 1 }));
+  for (const trade of fresh) worker.sendTrade(trade);
+  await tick();
+  assert.deepEqual(worker.runtime.series.listReadonly().map(shape), referenceBars({ kind: "tick", count: 4 }, fresh).map(shape));
+});

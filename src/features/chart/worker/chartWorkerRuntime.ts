@@ -6,7 +6,9 @@
  * with zero main-thread tick/history relay.
  */
 
-import { formatBarType } from "../../../core/tradeBars/barType.js";
+import { formatBarType, parseBarType, sameBarType } from "../../../core/tradeBars/barType.js";
+import { tradeBarFromWire } from "../../../core/tradeBars/tradeBarContract.js";
+import { panelTradeBarType } from "../../../core/tradeBars/tradeBarSupport.js";
 import {
   resolveHeatmapPaletteUpdate,
   type HeatmapPaletteDefinition,
@@ -91,6 +93,7 @@ import {
   INGRESS_TICKS_STRIDE,
   type HeatmapProtocolBar,
   type HistoryPackedSchema2,
+  type HistoryWorkerMessage,
   type WorkerChartInit,
   type WorkerChartStatePatch,
   type WorkerHistoryBar,
@@ -183,6 +186,8 @@ export interface ChartWorkerDiagnostics {
   readonly tpoPriceView: TpoPriceView;
   readonly tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
   readonly candleStyle: CandlestickStyle;
+  /** Bar type the series draws (CE #533): `"time"`, or `"tick:N"`, `"volume:V"`, `"range:R"`. */
+  readonly barType: string;
   readonly tpoMarkers: Required<TpoMarkerSettings>;
   /** Number of session windows in use; `null` when the host passed none. */
   readonly sessionWindowCount: number | null;
@@ -381,6 +386,8 @@ export class ChartWorkerPanelRuntime {
   private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
   private tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings> = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
   private candleStyle: CandlestickStyle = DEFAULT_CANDLESTICK_STYLE;
+  /** The panel's saved bar type (CE #533); absent means time. */
+  private barTypeSetting: string | undefined = undefined;
   private tpoMarkers: Required<TpoMarkerSettings> = resolveTpoMarkerSettings(undefined);
   private sessionWindows: readonly SessionWindow[] | null = null;
   private scaleMode: "linear" | "log" = "linear";
@@ -559,6 +566,9 @@ export class ChartWorkerPanelRuntime {
         },
         onHeatmapChunk: (payload) => {
           this.handleHeatmapChunk(payload);
+        },
+        onTradeBarsHistory: (payload, envelope) => {
+          this.handleTradeBarsHistory(payload, envelope);
         },
         onHitTest: (payload) => this.handleHitTest(payload.x, payload.y),
         onTooltip: (payload) => this.handleTooltip(payload.x, payload.y),
@@ -752,6 +762,7 @@ export class ChartWorkerPanelRuntime {
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: { ...this.tpoOrderFlowProfile },
       candleStyle: this.candleStyle,
+      barType: this.series.tradeBarType ? formatBarType(this.series.tradeBarType) : "time",
       tpoMarkers: { ...this.tpoMarkers },
       sessionWindowCount: this.sessionWindows?.length ?? null,
       scaleMode: this.scaleMode,
@@ -1114,6 +1125,12 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.candleStyle !== undefined) {
       this.candleStyle = resolveCandlestickStyle(patch.candleStyle);
+    }
+    if (patch.barType !== undefined) {
+      this.barTypeSetting = patch.barType;
+    }
+    if (patch.barType !== undefined || patch.chartType !== undefined) {
+      this.applyTradeBarType();
     }
     if (patch.tpoMarkers !== undefined) {
       this.tpoMarkers = resolveTpoMarkerSettings({ ...this.tpoMarkers, ...patch.tpoMarkers });
@@ -1544,6 +1561,49 @@ export class ChartWorkerPanelRuntime {
       this.autoFitVisiblePrices();
     }
     this.invalidate(ChartChange.Data | ChartChange.DataTail);
+  }
+
+  /**
+   * Switches the series between time bars and the panel's trade-bar type (CE #533), as
+   * the main thread does: only candlestick and footprint draw trade bars.
+   */
+  private applyTradeBarType(): void {
+    const next = panelTradeBarType(this.chartType, this.barTypeSetting);
+    if (sameBarType(next, this.series.tradeBarType)) return;
+    this.series.setTradeBarType(next);
+    this.hasInitialFit = false;
+    this.indicatorManager?.invalidatePreparedData();
+    this.invalidate(ChartChange.All);
+  }
+
+  /**
+   * A trade-bar history page from the host (CE #533), in the backend's wire shape. Pages
+   * for another bar type than the series draws are dropped; `none` starts the bars from
+   * live trades alone (the backend endpoint is off or failed).
+   */
+  private handleTradeBarsHistory(
+    payload: Extract<HistoryWorkerMessage, { kind: "history:trade-bars" }>["payload"],
+    envelope?: { generation: number; seq: number },
+  ): void {
+    if (this.disposed) return;
+    const activeGeneration = this.endpoint.getStats().generation;
+    if (envelope && envelope.generation < activeGeneration) return;
+    const parsed = parseBarType(payload.barType);
+    const current = this.series.tradeBarType;
+    if (current === null || !parsed.ok || !sameBarType(parsed.barType, current)) return;
+    if (payload.placement === "none") {
+      this.series.startTradeBarsWithoutHistory();
+    } else {
+      const step = payload.priceStep > 0 ? payload.priceStep : this.series.config.priceStep;
+      this.series.loadTradeBars(payload.bars.map((wire) => tradeBarFromWire(wire, step)), payload.placement);
+    }
+    if (this.series.length > 0) {
+      if (!this.hasInitialFit) this.fitViewToSeries();
+      else if (this.view.isPriceAutoScale()) this.autoFitVisiblePrices();
+    }
+    this.indicatorManager?.invalidatePreparedData();
+    this.invalidate(ChartChange.Data);
+    if (envelope) this.endpoint.sendHistoryAck(envelope.seq, envelope.generation);
   }
 
   private handleHistoryChunk(
