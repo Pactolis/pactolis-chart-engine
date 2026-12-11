@@ -48,6 +48,7 @@ import {
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
   resolveTpoMarkerSettings,
+  resolveTpoLayoutSettings,
   mergeTpoOrderFlowProfileSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
@@ -56,11 +57,24 @@ import {
   type ChartViewConfig,
   type ImbalanceRatio,
   type TpoMarkerSettings,
+  type TpoLayoutSettings,
   type ResolvedTpoOrderFlowProfileSettings,
   type TpoPriceView,
   type SessionWindow,
 } from "../../../core/settings.js";
 import { normalizeSessionWindows, sessionWindowsKey } from "../../../core/analysis/sessionWindows.js";
+import { tpoRecentProfilesStartIndex } from "../../../core/analysis/tpoProfile.js";
+import {
+  HorizontalViewMemory,
+  applyBarSpacingAt,
+  chooseHorizontalAnchor,
+  horizontalViewModeOf,
+  latestRightOffsetBars,
+  recentRangeBarSpacing,
+  tpoFirstEntryProfileCount,
+  type ChartHorizontalViews,
+  type HorizontalViewMode,
+} from "../../../core/engine/horizontalViewModes.js";
 import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.js";
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
@@ -184,6 +198,11 @@ export interface ChartWorkerDiagnostics {
   readonly tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings;
   readonly candleStyle: CandlestickStyle;
   readonly tpoMarkers: Required<TpoMarkerSettings>;
+  readonly tpoLayout: Required<TpoLayoutSettings>;
+  /** Current bar spacing in CSS px. */
+  readonly barSpacing: number;
+  /** Saved per-view horizontal zoom (CE #531), the current view included. */
+  readonly horizontalViews: ChartHorizontalViews;
   /** Number of session windows in use; `null` when the host passed none. */
   readonly sessionWindowCount: number | null;
   readonly scaleMode: "linear" | "log";
@@ -382,6 +401,9 @@ export class ChartWorkerPanelRuntime {
   private tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
   private candleStyle: CandlestickStyle = DEFAULT_CANDLESTICK_STYLE;
   private tpoMarkers: Required<TpoMarkerSettings> = resolveTpoMarkerSettings(undefined);
+  private tpoLayout: Required<TpoLayoutSettings> = resolveTpoLayoutSettings(undefined);
+  /** Candle-family and TPO bar spacing, kept apart like the main-thread runtime (CE #531). */
+  private readonly horizontalViews = new HorizontalViewMemory();
   private sessionWindows: readonly SessionWindow[] | null = null;
   private scaleMode: "linear" | "log" = "linear";
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
@@ -752,6 +774,9 @@ export class ChartWorkerPanelRuntime {
       tpoOrderFlowProfile: { ...this.tpoOrderFlowProfile },
       candleStyle: this.candleStyle,
       tpoMarkers: { ...this.tpoMarkers },
+      tpoLayout: { ...this.tpoLayout },
+      barSpacing: this.view.colWidth,
+      horizontalViews: this.currentHorizontalViews(),
       sessionWindowCount: this.sessionWindows?.length ?? null,
       scaleMode: this.scaleMode,
       width: this.width,
@@ -872,6 +897,7 @@ export class ChartWorkerPanelRuntime {
       tpoOrderFlowProfile: this.tpoOrderFlowProfile,
       candleStyle: this.candleStyle,
       tpoMarkers: this.tpoMarkers,
+      tpoLayout: this.tpoLayout,
       ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: this.cellData,
       profileCellData: this.cellData,
@@ -1079,7 +1105,14 @@ export class ChartWorkerPanelRuntime {
         this.hasInitialFit = false;
       }
     }
+    if (patch.horizontalViews !== undefined) {
+      this.horizontalViews.load(patch.horizontalViews);
+    }
+    let viewModeSwitch: { from: HorizontalViewMode; to: HorizontalViewMode } | null = null;
     if (patch.chartType !== undefined) {
+      const from = horizontalViewModeOf(this.chartType);
+      const to = horizontalViewModeOf(patch.chartType);
+      if (from !== to) viewModeSwitch = { from, to };
       this.chartType = patch.chartType;
     }
     if (patch.cellData !== undefined) {
@@ -1112,6 +1145,9 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.tpoMarkers !== undefined) {
       this.tpoMarkers = resolveTpoMarkerSettings({ ...this.tpoMarkers, ...patch.tpoMarkers });
+    }
+    if (patch.tpoLayout !== undefined) {
+      this.tpoLayout = resolveTpoLayoutSettings({ ...this.tpoLayout, ...patch.tpoLayout });
     }
     if (patch.scaleMode !== undefined) {
       this.scaleMode = patch.scaleMode;
@@ -1233,6 +1269,8 @@ export class ChartWorkerPanelRuntime {
     if (patch.bookProfile !== undefined) {
       this.bookProfile.setSnapshot(patch.bookProfile);
     }
+    // After the period and session windows of the same patch are in place.
+    if (viewModeSwitch) this.switchHorizontalMode(viewModeSwitch.from, viewModeSwitch.to);
 
     this.applyChartConfig();
 
@@ -1609,6 +1647,47 @@ export class ChartWorkerPanelRuntime {
     const rightEdge = this.view.area.left + this.view.area.width;
     this.view.offsetX = rightEdge - total * this.view.colWidth - this.view.colWidth * 2;
     this.autoFitVisiblePrices();
+  }
+
+  /** Same view switch as the main-thread runtime (CE #531); the worker has no live-follow flag, so a visible latest bar stands for it. */
+  private switchHorizontalMode(from: HorizontalViewMode, to: HorizontalViewMode): void {
+    const total = this.series.length;
+    if (total <= 0 || !(this.view.area.width > 1)) return;
+    const latestX = this.view.xOfIndex(total - 1);
+    const followLatest = latestX >= this.view.area.left && latestX <= this.view.area.left + this.view.area.width;
+    const anchor = chooseHorizontalAnchor(this.view, {
+      cursorX: this.crosshair.visible ? this.crosshair.x : null,
+      followLatest,
+    });
+    const intervalMs = this.series.config.intervalMs;
+    const restored = this.horizontalViews.switchMode(this.view, from, to, anchor.x, intervalMs);
+    if (!restored && to === "tpo") {
+      const count = tpoFirstEntryProfileCount(this.tpoProfilePeriod);
+      const first = count === null ? null : tpoRecentProfilesStartIndex(
+        this.series.listReadonly(), this.tpoProfilePeriod, count, new Set(), this.sessionWindows ?? undefined,
+      );
+      if (first !== null) {
+        const rightPad = followLatest
+          ? latestRightOffsetBars(this.view, total)
+          : this.view.timeScaleOptions.latestBarRightPaddingBars;
+        const spacing = recentRangeBarSpacing(this.view, first, total, rightPad);
+        if (spacing !== null) applyBarSpacingAt(this.view, spacing, anchor.x);
+      }
+    }
+    this.hasInitialFit = true;
+    if (this.view.isPriceAutoScale()) this.autoFitVisiblePrices();
+    this.invalidate(ChartChange.Viewport);
+  }
+
+  private currentHorizontalViews(): ChartHorizontalViews {
+    const views = this.horizontalViews.snapshot();
+    const intervalMs = this.series.config.intervalMs;
+    if (this.view.colWidth > 0) {
+      views[horizontalViewModeOf(this.chartType)] = intervalMs > 0
+        ? { barSpacing: this.view.colWidth, intervalMs }
+        : { barSpacing: this.view.colWidth };
+    }
+    return views;
   }
 
   private autoFitVisiblePrices(): void {

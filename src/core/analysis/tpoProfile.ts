@@ -177,6 +177,47 @@ export function tpoProfilePeriodMs(period: TpoProfilePeriod): number | null {
   return null;
 }
 
+/**
+ * First bar index of the `count` most recent loaded profiles, the developing one included
+ * (CE #531 first TPO fit). Sessions merged into their left neighbour count as one profile.
+ * `null` for the "visible" period, a session period without windows, or no bars.
+ */
+export function tpoRecentProfilesStartIndex(
+  bars: readonly FootprintBar[],
+  period: TpoProfilePeriod,
+  count: number,
+  mergeLeft: ReadonlySet<number> = new Set(),
+  sessionWindows?: readonly SessionWindow[],
+): number | null {
+  if (period === "visible" || !(count > 0) || bars.length === 0) return null;
+  const windows = period === "session" ? sessionWindows ?? [] : undefined;
+  const sessionMs = tpoProfilePeriodMs(period);
+  if (windows ? windows.length === 0 : sessionMs === null) return null;
+  let profiles = 0;
+  let currentKey: number | null = null;
+  let start: number | null = null;
+  for (let i = bars.length - 1; i >= 0; i--) {
+    let key: number;
+    if (windows) {
+      const w = sessionWindowIndexAt(windows, bars[i].startTime);
+      if (w < 0) continue;
+      key = windows[w].start;
+    } else {
+      key = bucketStart(bars[i].startTime, sessionMs as number);
+    }
+    if (key !== currentKey) {
+      // `currentKey` merged into this older session: still the same profile.
+      if (currentKey === null || !mergeLeft.has(currentKey)) {
+        if (profiles === count) break;
+        profiles++;
+      }
+      currentKey = key;
+    }
+    start = i;
+  }
+  return start;
+}
+
 export function tpoRequestedBracketMs(size: TpoBracketSize, chartIntervalMs: number): number {
   if (size === "auto") return chartIntervalMs;
   return TPO_BRACKET_MS[size];

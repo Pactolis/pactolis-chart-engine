@@ -13,12 +13,14 @@ import type {
   CandlestickStyle,
   ImbalanceRatio,
   TpoBracketSize,
+  TpoLayoutSettings,
   TpoMarkerSettings,
   TpoOrderFlowProfileSettings,
   TpoPriceView,
   TpoProfilePeriod,
   SessionWindow,
 } from "../../../core/settings.js";
+import type { ChartHorizontalViews } from "../../../core/engine/horizontalViewModes.js";
 import type { IndicatorInstance } from "../../indicators/types.js";
 import type { HigherTimeframe, HigherTimeframeCandle } from "../../indicators/higherTimeframeOhlc.js";
 import type { ChartMemoryDiagnostics } from "../chartMemoryDiagnostics.js";
@@ -102,6 +104,10 @@ export interface WorkerChartStatePatch {
   candleStyle?: CandlestickStyle;
   /** Per-panel TPO markers (CE #535); merged into the worker's current markers. */
   tpoMarkers?: Partial<TpoMarkerSettings>;
+  /** OFP/TPO gap and OFP width share (CE #531); merged into the worker's current layout. */
+  tpoLayout?: Partial<TpoLayoutSettings>;
+  /** Saved per-view horizontal zoom (CE #531), e.g. from a loaded layout; replaces the worker's memory. */
+  horizontalViews?: ChartHorizontalViews;
   /** User session windows (UTC ms) for session profiles; `null` clears them. */
   sessionWindows?: readonly SessionWindow[] | null;
   scaleMode?: "linear" | "log";
