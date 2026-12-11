@@ -93,10 +93,12 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       const ctx = annotationCanvas?.getContext("2d");
       return ctx ? ctx.getImageData(0, 0, annotationCanvas!.width, annotationCanvas!.height) : null;
     };
-    // Pixels that differ between two captures inside a CSS-px x range of the plot.
-    const changedPixels = (a: ImageData | null, b: ImageData | null, x0: number, x1: number) => {
-      if (!a || !b) return -1;
+    // Pixels that differ between two captures inside a CSS-px x range of the plot, with the
+    // device-px box they span (for the log when the check fails).
+    const diffBox = (a: ImageData | null, b: ImageData | null, x0: number, x1: number) => {
+      if (!a || !b) return { changed: -1, box: null as null | { x0: number; x1: number; y0: number; y1: number } };
       let changed = 0;
+      let box: null | { x0: number; x1: number; y0: number; y1: number } = null;
       const px0 = Math.max(0, Math.floor(x0 * dpr));
       const px1 = Math.min(a.width, Math.ceil(x1 * dpr));
       const py0 = Math.max(0, Math.floor(area.top * dpr));
@@ -104,11 +106,15 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       for (let y = py0; y < py1; y++) {
         for (let x = px0; x < px1; x++) {
           const i = (y * a.width + x) * 4;
-          if (a.data[i] !== b.data[i] || a.data[i + 1] !== b.data[i + 1] || a.data[i + 2] !== b.data[i + 2] || a.data[i + 3] !== b.data[i + 3]) changed++;
+          if (a.data[i] !== b.data[i] || a.data[i + 1] !== b.data[i + 1] || a.data[i + 2] !== b.data[i + 2] || a.data[i + 3] !== b.data[i + 3]) {
+            changed++;
+            box = box ? { x0: Math.min(box.x0, x), x1: Math.max(box.x1, x), y0: Math.min(box.y0, y), y1: Math.max(box.y1, y) } : { x0: x, x1: x, y0: y, y1: y };
+          }
         }
       }
-      return changed;
+      return { changed, box };
     };
+    const changedPixels = (a: ImageData | null, b: ImageData | null, x0: number, x1: number) => diffBox(a, b, x0, x1).changed;
 
     // Redraws until two captures in a row are identical, so time-based settling left over from
     // the previous pan (or the lazy profile import) is not counted as a change made by the strip.
@@ -131,7 +137,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
     };
 
     const results: Array<Record<string, unknown>> = [];
-    const pixels: Record<string, { ownEdge: number; otherEdge: number }> = {};
+    const pixels: Record<string, { ownEdge: number; otherEdge: number; otherBox: unknown; area: unknown; dpr: number }> = {};
     const settledFrames: Record<string, { off: number; on: number; settled: boolean }> = {};
     const conditions = [
       { label: "önce: profil kapalı", settings: { enabled: false } },
@@ -155,7 +161,8 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
         const left = [area.left, area.left + 140] as const;
         const own = condition.settings.position === "toolbar" ? left : right;
         const other = condition.settings.position === "toolbar" ? right : left;
-        pixels[condition.label] = { ownEdge: changedPixels(off, on, own[0], own[1]), otherEdge: changedPixels(off, on, other[0], other[1]) };
+        const otherDiff = diffBox(off, on, other[0], other[1]);
+        pixels[condition.label] = { ownEdge: changedPixels(off, on, own[0], own[1]), otherEdge: otherDiff.changed, otherBox: otherDiff.box, area: { ...area }, dpr };
       }
 
       const before = readCounters();
@@ -211,7 +218,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
     expect(frames.settled, `${label}: the canvas stops changing before the pixel check`).toBe(true);
   }
   for (const [label, p] of Object.entries(report.pixels)) {
-    testInfo.annotations.push({ type: `pixels ${label}`, description: `kendi kenarı ${p.ownEdge} piksel değişti, karşı kenar ${p.otherEdge}` });
+    testInfo.annotations.push({ type: `pixels ${label}`, description: `kendi kenarı ${p.ownEdge} piksel değişti, karşı kenar ${p.otherEdge}; karşı kenar kutusu ${JSON.stringify(p.otherBox)}` });
     expect(p.ownEdge, `${label}: the strip draws on its own edge`).toBeGreaterThan(0);
     expect(p.otherEdge, `${label}: the other edge is untouched`).toBe(0);
   }
