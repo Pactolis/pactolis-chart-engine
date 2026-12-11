@@ -110,6 +110,20 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       return changed;
     };
 
+    // Redraws until two captures in a row are identical, so time-based settling left over from
+    // the previous pan (or the lazy profile import) is not counted as a change made by the strip.
+    const settle = async () => {
+      let previous = grab();
+      for (let i = 0; i < 180; i++) {
+        chart.invalidate();
+        await waitNextFrame();
+        const next = grab();
+        if (previous && next && previous.data.length === next.data.length && previous.data.every((v, j) => v === next.data[j])) return { frames: i + 1, settled: true, image: next };
+        previous = next;
+      }
+      return { frames: 180, settled: false, image: previous };
+    };
+
     const counterNames = ["group", "layout", "paint", "blit", "direct"].map((n) => `chart.bookProfile.${n}`);
     const readCounters = () => {
       const c = telemetry.snapshotPerformanceTelemetry().counters;
@@ -118,6 +132,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
 
     const results: Array<Record<string, unknown>> = [];
     const pixels: Record<string, { ownEdge: number; otherEdge: number }> = {};
+    const settledFrames: Record<string, { off: number; on: number; settled: boolean }> = {};
     const conditions = [
       { label: "önce: profil kapalı", settings: { enabled: false } },
       { label: "sonra: price-axis (sağ)", settings: { enabled: true, position: "price-axis", width: 140, unit: "usd", labelTopN: 3 } },
@@ -127,13 +142,15 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       // Pixel check: same frame with the profile off, then on.
       chart.setBookProfileSettings({ enabled: false });
       chart.setBookProfile(makeSnapshot());
-      for (let i = 0; i < 3; i++) { chart.invalidate(); await waitNextFrame(); }
-      const off = grab();
+      const offCapture = await settle();
+      const off = offCapture.image;
       chart.setBookProfileSettings(condition.settings);
       await chart.bookProfile.whenReady();
       for (let i = 0; i < warmupFrames; i++) { chart.invalidate(); await waitNextFrame(); }
       if (condition.settings.enabled) {
-        const on = grab();
+        const onCapture = await settle();
+        const on = onCapture.image;
+        settledFrames[condition.label] = { off: offCapture.frames, on: onCapture.frames, settled: offCapture.settled && onCapture.settled };
         const right = [area.left + area.width - 140, area.left + area.width] as const;
         const left = [area.left, area.left + 140] as const;
         const own = condition.settings.position === "toolbar" ? left : right;
@@ -169,7 +186,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       });
     }
     handle.dispose();
-    return { results, pixels };
+    return { results, pixels, settledFrames };
   }, { barCount: BAR_COUNT, visibleBars: VISIBLE_BARS, panFrames: PAN_FRAMES, warmupFrames: WARMUP_FRAMES, snapshotIntervalMs: SNAPSHOT_INTERVAL_MS, priceStep: PRICE_STEP });
 
   console.log(`BOOK_PROFILE_FRAME_COST ${JSON.stringify(report)}`);
@@ -189,6 +206,9 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       expect(row.counters.group).toBeLessThan(row.frame.count);
       expect(row.counters.blit + row.counters.direct, "the strip is drawn on frames").toBeGreaterThan(0);
     }
+  }
+  for (const [label, frames] of Object.entries(report.settledFrames)) {
+    expect(frames.settled, `${label}: the canvas stops changing before the pixel check`).toBe(true);
   }
   for (const [label, p] of Object.entries(report.pixels)) {
     testInfo.annotations.push({ type: `pixels ${label}`, description: `kendi kenarı ${p.ownEdge} piksel değişti, karşı kenar ${p.otherEdge}` });
