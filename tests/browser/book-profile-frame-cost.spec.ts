@@ -54,7 +54,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
     type Snapshot = { bids: Array<[number, number]>; asks: Array<[number, number]>; ts: number; unit: "base" | "usd" };
     type Runtime = {
       pipeline: { series: { length: number; timeOfIndex(index: number): number; at(index: number): { close: number } | undefined } };
-      view: { colWidth: number; pixelRatio: number | null; area: { left: number; top: number; width: number; height: number }; panX(dx: number): void };
+      view: { colWidth: number; pixelRatio: number | null; priceTop: number; pricePerPx: number; area: { left: number; top: number; width: number; height: number }; panX(dx: number): void; yOfPrice(price: number): number };
       setVisibleTimeRange(range: { from: number; to: number }): void;
       invalidate(): void;
       setBookProfile(snapshot: Snapshot | null): void;
@@ -137,7 +137,17 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
     };
 
     const results: Array<Record<string, unknown>> = [];
-    const pixels: Record<string, { ownEdge: number; otherEdge: number; otherBox: unknown; area: unknown; dpr: number }> = {};
+    const pixels: Record<string, { ownEdge: number; otherEdge: number; otherBox: unknown; area: unknown; dpr: number; probe?: unknown }> = {};
+    // Diagnostic only (logged, not asserted): RGBA of the first changed pixels before/after.
+    const sample = (img: ImageData | null, box: { x0: number; y0: number; y1: number } | null) => {
+      if (!img || !box) return null;
+      const out: number[][] = [];
+      for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x < box.x0 + 6; x++) {
+        const i = (y * img.width + x) * 4;
+        out.push([x, y, img.data[i], img.data[i + 1], img.data[i + 2], img.data[i + 3]]);
+      }
+      return out;
+    };
     const settledFrames: Record<string, { off: number; on: number; settled: boolean }> = {};
     const conditions = [
       { label: "önce: profil kapalı", settings: { enabled: false } },
@@ -149,6 +159,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       chart.setBookProfileSettings({ enabled: false });
       chart.setBookProfile(makeSnapshot());
       const offCapture = await settle();
+      const viewOff = { priceTop: chart.view.priceTop, pricePerPx: chart.view.pricePerPx, lastY: chart.view.yOfPrice(s.at(s.length - 1)!.close) };
       const off = offCapture.image;
       chart.setBookProfileSettings(condition.settings);
       await chart.bookProfile.whenReady();
@@ -162,7 +173,25 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
         const own = condition.settings.position === "toolbar" ? left : right;
         const other = condition.settings.position === "toolbar" ? right : left;
         const otherDiff = diffBox(off, on, other[0], other[1]);
-        pixels[condition.label] = { ownEdge: changedPixels(off, on, own[0], own[1]), otherEdge: otherDiff.changed, otherBox: otherDiff.box, area: { ...area }, dpr };
+        const viewOn = { priceTop: chart.view.priceTop, pricePerPx: chart.view.pricePerPx, lastY: chart.view.yOfPrice(s.at(s.length - 1)!.close) };
+        // Turn it off again: if the other edge still differs from the first capture, the
+        // change outlives the strip (state left behind), not something the strip draws.
+        chart.setBookProfileSettings({ enabled: false });
+        const off2 = (await settle()).image;
+        const viewOff2 = { priceTop: chart.view.priceTop, pricePerPx: chart.view.pricePerPx, lastY: chart.view.yOfPrice(s.at(s.length - 1)!.close) };
+        chart.setBookProfileSettings(condition.settings);
+        for (let i = 0; i < warmupFrames; i++) { chart.invalidate(); await waitNextFrame(); }
+        await settle();
+        const probe = {
+          offVsOff2: diffBox(off, off2, other[0], other[1]),
+          onVsOff2: diffBox(on, off2, other[0], other[1]),
+          viewOff,
+          viewOn,
+          viewOff2,
+          before: sample(off, otherDiff.box),
+          after: sample(on, otherDiff.box),
+        };
+        pixels[condition.label] = { ownEdge: changedPixels(off, on, own[0], own[1]), otherEdge: otherDiff.changed, otherBox: otherDiff.box, area: { ...area }, dpr, probe };
       }
 
       const before = readCounters();
@@ -218,7 +247,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
     expect(frames.settled, `${label}: the canvas stops changing before the pixel check`).toBe(true);
   }
   for (const [label, p] of Object.entries(report.pixels)) {
-    testInfo.annotations.push({ type: `pixels ${label}`, description: `kendi kenarı ${p.ownEdge} piksel değişti, karşı kenar ${p.otherEdge}; karşı kenar kutusu ${JSON.stringify(p.otherBox)}` });
+    testInfo.annotations.push({ type: `pixels ${label}`, description: `kendi kenarı ${p.ownEdge} piksel değişti, karşı kenar ${p.otherEdge}; karşı kenar kutusu ${JSON.stringify(p.otherBox)}; tanı ${JSON.stringify(p.probe)}` });
     expect(p.ownEdge, `${label}: the strip draws on its own edge`).toBeGreaterThan(0);
     expect(p.otherEdge, `${label}: the other edge is untouched`).toBe(0);
   }
