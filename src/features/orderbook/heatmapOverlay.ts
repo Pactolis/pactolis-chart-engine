@@ -3626,6 +3626,30 @@ export class OrderbookHeatmapOverlay {
     series: FootprintSeries,
     range: [number, number],
   ): GpuNativeHeatmapResidentFrame | null {
+    return this.prepareResidentScene(view, series, range, false);
+  }
+
+  /**
+   * The WebGL2 data-texture scene (CE #542): the same descriptor as
+   * `prepareResidentGpuScene`, but its cells keep present zeros exactly like
+   * the canvas path, so an empty bucket and a zero-size bucket stay distinct
+   * (CE #543). No cell is read here; the renderer reads only the bars it
+   * (re)packs.
+   */
+  prepareHeatmapTextureScene(
+    view: View,
+    series: FootprintSeries,
+    range: [number, number],
+  ): GpuNativeHeatmapResidentFrame | null {
+    return this.prepareResidentScene(view, series, range, true);
+  }
+
+  private prepareResidentScene(
+    view: View,
+    series: FootprintSeries,
+    range: [number, number],
+    keepPresentZero: boolean,
+  ): GpuNativeHeatmapResidentFrame | null {
     const preamble = this.beginFrame(series, range);
     if (!preamble) return null;
     const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
@@ -3742,6 +3766,11 @@ export class OrderbookHeatmapOverlay {
       const bars = this.bars;
       const sortedTimes = this.subBarTimesFor(series, tier);
       const uploadThreshold = this.residentCoverageThreshold;
+      // The WebGPU scene drops zero cells; the texture scene keeps them as the
+      // canvas path does (a present zero is drawn, an absent bucket is not).
+      const skipValue = keepPresentZero
+        ? (value: number): boolean => !(value >= 0) || (uploadThreshold > 0 && value < uploadThreshold)
+        : (value: number): boolean => value <= 0 || (uploadThreshold > 0 && value < uploadThreshold);
       return {
         syncGeneration: this.gpuSyncGeneration,
         tailSyncRevision: this.liveTailSyncRevision,
@@ -3773,7 +3802,7 @@ export class OrderbookHeatmapOverlay {
           for (const cell of bar.cells) {
             const priceStart = cell[0];
             const value = heatmapValueInUnit(heatmapCellUsd(cell), priceStart, step, unit);
-            if (value <= 0 || (uploadThreshold > 0 && value < uploadThreshold)) continue;
+            if (skipValue(value)) continue;
             out.push({ priceStart, value, liveEligible: isLive });
           }
           return out;
@@ -3791,7 +3820,7 @@ export class OrderbookHeatmapOverlay {
           for (const cell of bar.cells) {
             const priceStart = cell[0];
             const value = heatmapValueInUnit(heatmapCellUsd(cell), priceStart, step, unit);
-            if (value <= 0 || (uploadThreshold > 0 && value < uploadThreshold)) continue;
+            if (skipValue(value)) continue;
             visit(priceStart, value, isLive);
             count++;
           }

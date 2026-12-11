@@ -16,6 +16,9 @@ test.use({
  * with telemetry on, `chart.gpu.heatmap.prepare.ms` one for each frame that
  * really prepares (the first pan frame prepares the WebGL2 motion window,
  * later pan frames reuse it), none before, and the density was really GPU-owned.
+ * The run path is held with its test seam for that part. On the linear-axis
+ * data texture path (CE #542) the same frames record `render.ms` every frame
+ * and no `prepare.ms` at all: pan reads no cells.
  */
 type RuntimeProbe = {
   heatmapTexturePrototypeEnabled: boolean;
@@ -28,6 +31,10 @@ type RuntimeProbe = {
     inFlight: Set<AbortController>;
   };
   pipeline: { series: { length: number; timeOfIndex(index: number): number } };
+  heatmapGpuCoordinator: {
+    setWebGl2TextureSceneDisabledForTest(disabled: boolean): void;
+    getDiagnostics(): { webgl2Storage?: string };
+  };
   session: { captureCompositePng(): Promise<{ blob: Blob }> };
 };
 const hookSelector = '[data-testid="chart-hook"]:not([data-ft-synthetic="1"])';
@@ -109,26 +116,45 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
         await r.session.captureCompositePng();
       }
     };
-    const wasEnabled = telemetry.isPerformanceTelemetryEnabled();
-    try {
-      r.heatmapTexturePrototypeEnabled = true;
+    // Counts since `base`, so the second storage starts from zero.
+    const since = (base: Record<string, number>) => {
+      const now = counts();
+      return Object.fromEntries(metrics.map((metric) => [metric, now[metric] - base[metric]]));
+    };
+    const run = async () => {
       telemetry.configurePerformanceTelemetry({ enabled: false });
+      const base = counts();
       await frames(2);
-      const whileOff = counts();
+      const whileOff = since(base);
       telemetry.configurePerformanceTelemetry({ enabled: true });
       await frames(3);
-      const whileOnCached = counts();
+      const whileOnCached = since(base);
       await frames(3, true);
-      const whileOnPanned = counts();
-      const snapshot = telemetry.snapshotPerformanceTelemetry().metrics;
+      const whileOnPanned = since(base);
       return {
         whileOff,
         whileOnCached,
         whileOnPanned,
         gpuOwned: r.heatmapGpuFrame !== null,
+        storage: r.heatmapGpuCoordinator.getDiagnostics().webgl2Storage ?? null,
+      };
+    };
+    const wasEnabled = telemetry.isPerformanceTelemetryEnabled();
+    try {
+      r.heatmapTexturePrototypeEnabled = true;
+      // The run path: the storage of the log axis and of every texture fallback.
+      r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(true);
+      const runPath = await run();
+      r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
+      const texturePath = await run();
+      const snapshot = telemetry.snapshotPerformanceTelemetry().metrics;
+      return {
+        ...runPath,
+        texturePath,
         snapshot: Object.fromEntries(metrics.map((metric) => [metric, snapshot[metric]])),
       };
     } finally {
+      r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
       r.heatmapTexturePrototypeEnabled = false;
       telemetry.configurePerformanceTelemetry({ enabled: wasEnabled });
     }
@@ -136,6 +162,7 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
 
   console.log("heatmap-gpu-stage-telemetry " + JSON.stringify(result));
   expect(result.gpuOwned, "the density must really be GPU-owned").toBe(true);
+  expect(result.storage, "the first part runs on the run path").toBe("runs");
   for (const metric of METRICS) {
     expect(result.whileOff[metric], `${metric}: no sample while telemetry is off`).toBe(0);
   }
@@ -157,4 +184,25 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
   for (const metric of METRICS) {
     expect(result.snapshot[metric].p95Ms, `${metric}: p95`).toBeGreaterThanOrEqual(0);
   }
+
+  // CE #542: the data texture path.
+  const tex = result.texturePath;
+  expect(tex.gpuOwned, "texture path: the density must really be GPU-owned").toBe(true);
+  expect(tex.storage, "texture path: the linear axis draws from the data texture").toBe("texture");
+  for (const metric of METRICS) {
+    expect(tex.whileOff[metric], `texture path: ${metric}: no sample while telemetry is off`).toBe(0);
+  }
+  expect(tex.whileOnCached["chart.gpu.heatmap.prepare.ms"], "texture path: unchanged frames read no cells").toBe(0);
+  expect(
+    tex.whileOnCached["chart.gpu.heatmap.render.ms"],
+    "texture path: chart.gpu.heatmap.render.ms: a sample for every unchanged frame",
+  ).toBeGreaterThanOrEqual(3);
+  expect(
+    tex.whileOnPanned["chart.gpu.heatmap.prepare.ms"],
+    "texture path: pan frames read no cells (no prepare sample)",
+  ).toBe(0);
+  expect(
+    tex.whileOnPanned["chart.gpu.heatmap.render.ms"] - tex.whileOnCached["chart.gpu.heatmap.render.ms"],
+    "texture path: chart.gpu.heatmap.render.ms: a sample for every panned frame",
+  ).toBeGreaterThanOrEqual(3);
 });

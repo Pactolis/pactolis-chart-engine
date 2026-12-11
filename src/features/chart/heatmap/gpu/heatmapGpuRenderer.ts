@@ -32,6 +32,12 @@ import {
   type HeatmapPaletteSpec,
 } from "../../../../core/orderbookHeatmap/heatmapPalette.js";
 import { HEATMAP_GPU_FRAG_SRC, HEATMAP_GPU_VERT_SRC } from "./heatmapGpuShaders.js";
+import type { GpuNativeHeatmapResidentFrame } from "../../../../core/gpu/gpuBackend.js";
+import {
+  HeatmapGpuTextureScene,
+  type HeatmapTextureSceneResult,
+  type HeatmapTextureSceneStats,
+} from "./heatmapGpuTextureScene.js";
 
 /** One density cell rectangle in CSS pixels with its scalar value. */
 export interface HeatmapGpuRect {
@@ -184,6 +190,8 @@ export class HeatmapGpuRenderer {
    */
   private preparedLeaseBytes = 0;
   private disposed = false;
+  /** CE #542 data-texture path for the linear price axis; created on first use. */
+  private textureScene: HeatmapGpuTextureScene | null = null;
   private uploadCalls = 0;
   private texSubImageCalls = 0;
   private bufferSubDataCalls = 0;
@@ -211,6 +219,86 @@ export class HeatmapGpuRenderer {
 
   public getReservedBytes(): number {
     return this.reservedBytes;
+  }
+
+  /**
+   * Whether the data-texture path can draw this column width (CE #542): a
+   * device pixel may cover at most HEATMAP_TEXTURE_MAX_BARS_PER_PIXEL bars.
+   */
+  public supportsTextureScene(colWidth: number, pixelRatio: number): boolean {
+    return !this.disposed && this.getTextureScene().supportsView(colWidth, pixelRatio);
+  }
+
+  public getTextureSceneStats(): HeatmapTextureSceneStats | null {
+    return this.textureScene?.getStats() ?? null;
+  }
+
+  /** Test hook: the chunk texture budget of the data-texture path. */
+  public setTextureBudgetBytesForTest(bytes: number): void {
+    this.getTextureScene().setBudgetBytesForTest(bytes);
+  }
+
+  /**
+   * Draws the heatmap from per-chunk data textures (CE #542, linear price
+   * axis only). "skipped" leaves the renderer intact (the CPU path draws the
+   * frame); "failed" disposes it. Budget denials throw like renderFrame.
+   */
+  renderTextureScene(
+    gl: WebGL2RenderingContext,
+    frame: GpuNativeHeatmapResidentFrame,
+    plot: HeatmapGpuPlot,
+  ): HeatmapTextureSceneResult {
+    if (this.disposed) return "failed";
+    if (this.gl !== null && this.gl !== gl) {
+      this.dispose();
+      return "failed";
+    }
+    this.gl = gl;
+    const canvas = gl.canvas as CanvasTarget | undefined;
+    const ownerWindow = getCanvasOwnerDocument(canvas)?.defaultView;
+    const pixelRatio = plot.pixelRatio ?? (ownerWindow?.devicePixelRatio || 1);
+    // The same stage metric as renderFrame, so `chart.gpu.heatmap.render.ms`
+    // covers the WebGL2 heatmap whichever storage draws it.
+    const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
+    let result: HeatmapTextureSceneResult = "failed";
+    try {
+      result = this.getTextureScene().render(gl, frame, {
+        left: plot.left,
+        top: plot.top,
+        width: plot.width,
+        height: plot.height,
+        pixelRatio,
+      });
+    } finally {
+      if (startedAt !== null) recordPerformanceDuration("chart.gpu.heatmap.render.ms", performance.now() - startedAt);
+    }
+    if (result === "failed") this.dispose();
+    return result;
+  }
+
+  private getTextureScene(): HeatmapGpuTextureScene {
+    if (!this.textureScene) {
+      this.textureScene = new HeatmapGpuTextureScene({
+        reserve: (bytes) => this.reserve(bytes),
+        release: (bytes) => this.releaseBytes(bytes),
+        ensurePaletteLut: (gl, frame) => {
+          this.ensurePaletteLut(gl, frame.palette, frame.opacity);
+          if (!this.paletteLutTexture) throw new Error("Heatmap palette LUT missing");
+          return this.paletteLutTexture;
+        },
+        maxTextureSize: (gl) => {
+          if (this.maxTextureSize === 0) {
+            const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+            if (typeof limit !== "number" || !Number.isFinite(limit) || limit < 1) {
+              throw new Error("Heatmap GPU prototype: MAX_TEXTURE_SIZE unavailable");
+            }
+            this.maxTextureSize = limit;
+          }
+          return this.maxTextureSize;
+        },
+      });
+    }
+    return this.textureScene;
   }
 
   public clearUploadedFrameRefs(): void {
@@ -245,6 +333,8 @@ export class HeatmapGpuRenderer {
 
   /** Validates, uploads and draws one frame; `renderFrame` times it. */
   private submitFrame(gl: WebGL2RenderingContext, frame: HeatmapGpuCellFrame, plot: HeatmapGpuPlot): boolean {
+    // The run path took over (log axis): free the data-texture chunks.
+    this.textureScene?.dropChunks();
     const cells = frame.main.length + frame.extension.length;
     if (cells === 0) return true; // successful empty frame (e.g. acknowledged empty books)
     if (!Number.isFinite(cells) || cells > MAX_GRID_TEXELS) return false;
@@ -410,6 +500,8 @@ export class HeatmapGpuRenderer {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.textureScene?.dispose();
+    this.textureScene = null;
     const gl = this.gl;
     if (gl) {
       if (this.vao) gl.deleteVertexArray(this.vao);

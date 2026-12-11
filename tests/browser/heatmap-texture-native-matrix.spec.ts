@@ -26,6 +26,10 @@ type RuntimeProbe = {
   setVisibleTimeRange(range: { from: number; to: number }): void;
   invalidate(): void;
   whenHeatmapGpuRendererReady(): Promise<void>;
+  heatmapGpuCoordinator: {
+    setWebGl2TextureSceneDisabledForTest(disabled: boolean): void;
+    getDiagnostics(): { webgl2Storage?: string | null };
+  };
   orderbookHeatmap: {
     bars: Map<number, { t: number; cells: number[][] }>;
     chunks: Map<number, { status: string }>;
@@ -223,7 +227,9 @@ async function prepare(page: Page, empty: boolean, log = false): Promise<string>
  * Then native GPU owns density, annotation is empty, other layers survive.
  * C/D: Given subpixel CSS columns, Then native final image keeps WebGL2 GPU
  * ownership and matches an independent discrete pixel-center coverage oracle;
- * next CW32 frame stays on GPU without toggling.
+ * next CW32 frame stays on GPU without toggling. The run path (held with its
+ * test seam) paints every covering cell; the linear-axis data texture path
+ * (CE #542) paints the largest covering cell once (CE #532 max rule).
  * Literal fixture: 16 BTC at 75 (exact threshold floor, k=0); 32 BTC at 125; 64 BTC at 225; threshold 16; default opacity 0.85.
  * LOG(32/16)/LOG(64/16)=.5 => mid-ramp turquoise CSS alpha .350, EXT .157; zero .187, peak .578.
  * Frozen source: 0637839fc2ba1e8ee9c07f9a8d13a6ca9209464e / aa45c97d9a4f71beeb9f090a4d6d7e1edb1395d3.
@@ -284,17 +290,17 @@ async function freezeOracle(page: Page, id: string, narrow: boolean, log: boolea
         || (px + .5) / dpr >= right || (py + .5) / dpr <= v.area.top
         || (py + .5) / dpr >= v.area.top + v.area.height))
       throw new Error("HARNESS_NOTRUN: no physically valid ROI");
-    const rects: { x: number; y: number; w: number; h: number; css: string }[] = [];
+    const rects: { x: number; y: number; w: number; h: number; css: string; value: number }[] = [];
     // Independent TEST fixture painting, not a copy of the production business model.
     // Fixed literal numeric values/colors; no observed ON color feeds this oracle.
     for (let k = -4; k <= 0; k++) {
       for (const cell of [
-        { lo: 50, hi: 100, css: "rgba(18, 38, 84, 0.187)", ext: "rgba(18, 38, 84, 0.084)" },
-        { lo: 100, hi: 150, css: "rgba(27, 140, 188, 0.350)", ext: "rgba(27, 140, 188, 0.157)" },
-        { lo: 200, hi: 250, css: "rgba(254, 240, 178, 0.578)", ext: "rgba(254, 240, 178, 0.260)" },
+        { lo: 50, hi: 100, value: 600, css: "rgba(18, 38, 84, 0.187)", ext: "rgba(18, 38, 84, 0.084)" },
+        { lo: 100, hi: 150, value: 2000, css: "rgba(27, 140, 188, 0.350)", ext: "rgba(27, 140, 188, 0.157)" },
+        { lo: 200, hi: 250, value: 7200, css: "rgba(254, 240, 178, 0.578)", ext: "rgba(254, 240, 178, 0.260)" },
       ]) {
         rects.push({ x: x + k * v.colWidth, y: y(cell.hi), w: narrow ? 1 : 32,
-          h: y(cell.lo) - y(cell.hi), css: cell.css });
+          h: y(cell.lo) - y(cell.hi), css: cell.css, value: cell.value });
       }
     }
     const annotation = points.map(([px, py]) => {
@@ -412,6 +418,38 @@ async function expectedGpuPixelCenterComposite(page: Page, oracle: Oracle, basel
     return Array.from(ctx.getImageData(0, 0, 1, 1).data);
   }), { oracle, base: baseline.gpu });
 }
+// CE #532 max rule: the largest literal cell value covering the pixel center,
+// painted once over the baseline.
+async function expectedGpuPixelCenterMaxComposite(page: Page, oracle: Oracle, baseline: NativeFrame) {
+  return page.evaluate(({ oracle, base }) => oracle.points.map(([px, py], index) => {
+    const cx = (px + 0.5) / oracle.dpr;
+    const cy = (py + 0.5) / oracle.dpr;
+    const c = document.createElement("canvas"); c.width = 1; c.height = 1;
+    const ctx = c.getContext("2d")!;
+    ctx.fillStyle = "rgba(" + base[index].slice(0, 3).join(",") + ",1)"; ctx.fillRect(0, 0, 1, 1);
+    let top: { css: string; value: number } | null = null;
+    for (const rect of oracle.rects) {
+      if (cx >= rect.x && cx < rect.x + rect.w && cy >= rect.y && cy < rect.y + rect.h
+        && (top === null || rect.value > top.value)) top = rect;
+    }
+    if (top) { ctx.fillStyle = top.css; ctx.fillRect(0, 0, 1, 1); }
+    return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+  }), { oracle, base: baseline.gpu });
+}
+async function setRunPath(page: Page, id: string, held: boolean) {
+  return page.evaluate(async ({ id, held }) => {
+    const { getChartRuntime } = await import("/harness/chart.ts");
+    const r = getChartRuntime(id) as unknown as RuntimeProbe;
+    r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(held);
+  }, { id, held });
+}
+async function webgl2Storage(page: Page, id: string) {
+  return page.evaluate(async (id) => {
+    const { getChartRuntime } = await import("/harness/chart.ts");
+    const r = getChartRuntime(id) as unknown as RuntimeProbe;
+    return r.heatmapGpuCoordinator.getDiagnostics().webgl2Storage ?? null;
+  }, id);
+}
 function pixelsNear(actual: number[][], expected: number[][], tolerance: number, message: string) {
   expect(actual.length, message).toBe(expected.length);
   actual.forEach((pixel, index) => pixel.forEach((channel, c) =>
@@ -473,11 +511,21 @@ for (const scenario of scenarios) {
         const off = await read("narrow-default-off", narrow);
         const expected = await expectedComposite(page, narrow, off);
         const narrowGpuExpected = await expectedGpuPixelCenterComposite(page, narrow, off);
+        const narrowMaxExpected = await expectedGpuPixelCenterMaxComposite(page, narrow, off);
         pixelsNear(off.annotation, narrow.annotation, 2, "HARNESS_NOTRUN: literal narrow Canvas coverage control");
         pixelsNear(off.composite, expected, 3, "HARNESS_NOTRUN: literal narrow final control");
-        console.log("native-matrix-oracle " + JSON.stringify({ title: scenario.title, oracle: narrow, expected, gpuExpected: narrowGpuExpected }));
-        const on = await read("narrow-private-on", narrow, true);
-        policy = qualify(on, off, narrow, expected, true, narrowGpuExpected);
+        console.log("native-matrix-oracle " + JSON.stringify({ title: scenario.title, oracle: narrow, expected,
+          gpuExpected: narrowGpuExpected, gpuMaxExpected: narrowMaxExpected }));
+        // Run path: every covering cell is painted.
+        await setRunPath(page, id, true);
+        const onRuns = await read("narrow-private-on-run-path", narrow, true);
+        expect(await webgl2Storage(page, id), "NATIVE_ASSERT: run path held").toBe("runs");
+        qualify(onRuns, off, narrow, expected, true, narrowGpuExpected);
+        // Data texture path (CE #542): the largest covering cell, painted once.
+        await setRunPath(page, id, false);
+        const on = await read("narrow-private-on", narrow);
+        expect(await webgl2Storage(page, id), "NATIVE_ASSERT: linear axis draws from the data texture").toBe("texture");
+        policy = qualify(on, off, narrow, expected, true, narrowMaxExpected);
         await spacing(page, id, 32); // NO opt-in toggle, no private recovery mutation.
         const recovered = await read("wide-recovery-still-on", wide);
         qualify(recovered, wideOff, wide, wideExpected, true);

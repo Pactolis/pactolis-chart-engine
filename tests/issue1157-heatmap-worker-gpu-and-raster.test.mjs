@@ -148,6 +148,8 @@ test("#1157: ChartHeatmapGpuCoordinator recovers from canvas2d->webgl2 swap with
     });
 
     try {
+      // CE #542: linear WebGL2 draws from per-chunk data textures; this test covers the run path that log axes and fallbacks still use.
+      coordinator.setWebGl2TextureSceneDisabledForTest(true);
       // Simulate worker constructor initialization before WebGL2 gpuSurface exists.
       coordinator.setResidentHeatmapEnabled(true, true);
 
@@ -193,6 +195,8 @@ test("#1157: ChartHeatmapGpuCoordinator diagnostics report GPU upload stats even
 
     try {
       coordinator.setHeatmapTexturePrototypeEnabled(true);
+      // CE #542: linear WebGL2 draws from per-chunk data textures; this test covers the run path that log axes and fallbacks still use.
+      coordinator.setWebGl2TextureSceneDisabledForTest(true);
       await coordinator.whenHeatmapGpuRendererReady();
       coordinator.setGl(gl);
 

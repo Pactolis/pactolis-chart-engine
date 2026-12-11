@@ -235,6 +235,8 @@ test("#356: WebGL2 GPU heatmap pan reuses prepared frame with 0 B geometry/textu
       invalidateSession: () => {},
     });
     coordinator.setHeatmapTexturePrototypeEnabled(true);
+    // CE #542: linear WebGL2 draws from per-chunk data textures; this test covers the run path that log axes and fallbacks still use.
+    coordinator.setWebGl2TextureSceneDisabledForTest(true);
     await coordinator.whenHeatmapGpuRendererReady();
     coordinator.setGl(fake.gl);
 
