@@ -1,7 +1,7 @@
 /** History window loading, explicit reconcile barrier, day patching, cell refill, and live OHLC seed coordinator. */
 import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { dedupeAndAggregateFootprintBars } from "../../../core/model/aggregateFootprintBars.js";
-import { WEEK_MS, bucketEnd, bucketStart } from "../../../core/time.js";
+import { bucketEnd, bucketStart } from "../../../core/time.js";
 import { selectBaseTimeframe } from "../../../core/timeframes.js";
 import { FOOTPRINT_START_TIME, footprintEnabledAt } from "../../../core/footprintPolicy.js";
 import { isFootprintSyncAllowed, recordFootprintSupport } from "../../../core/syncAllowlist.js";
@@ -32,6 +32,7 @@ import { chartDataSource } from "../chartDataSource.js";
 import { abortableDelay } from "../abortableDelay.js";
 import { anySignal, cleanupAbortSignal, timeoutSignal } from "../../../core/abortSignal.js";
 import { decimalTradeId } from "./recentCoverageRepair.js";
+import { historyLoadBounds, planFastCandleWindows, type InitialCandlePrefetch } from "./initialCandlePrefetch.js";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -53,6 +54,8 @@ export interface LoadHistoryOpts {
   maxVisibleBarEnd?: number;
   /** Observe fetched bars without requiring them to be applied to the visible series. */
   onHistoryBars?: (bars: readonly FootprintBar[]) => void;
+  /** The opening candle request started while the chart mounted (#547); used when it matches. */
+  initialCandles?: InitialCandlePrefetch;
 }
 
 export interface ExplicitHistoryReconcileState {
@@ -519,19 +522,8 @@ export class HistoryLoadCoordinator {
     // Direct-candle markets have no footprint to fetch: Phase 1's candles are the whole load.
     const candlesOnly = chartDataSource().isDirectCandleMarket(market);
     this.activeHistoryCandlesOnly = candlesOnly;
-    const baseSpec = selectBaseTimeframe(intervalMs);
-    const fetchIntervalMs = baseSpec?.baseMs ?? intervalMs;
-    const aggregationFactor = baseSpec?.factor ?? 1;
-    const isAggregated = aggregationFactor > 1;
-    const effectiveFrom = isAggregated && opts.to >= opts.from
-      ? bucketStart(opts.from, intervalMs)
-      : opts.from;
-    const effectiveTo = isAggregated && opts.to >= opts.from
-      ? bucketEnd(bucketStart(opts.to, intervalMs), intervalMs) - 1
-      : opts.to;
-    const maxTargetBars = isAggregated
-      ? Math.max(1, Math.floor(HISTORY_MAX_WINDOW_BARS / aggregationFactor))
-      : HISTORY_MAX_WINDOW_BARS;
+    const bounds = historyLoadBounds(opts.from, opts.to, intervalMs);
+    const { fetchIntervalMs, aggregationFactor, isAggregated, effectiveFrom, effectiveTo, maxTargetBars } = bounds;
     const requestedToMax = isAggregated ? effectiveTo : opts.to;
     let fastPhaseComplete = false;
     let fastPhaseCoverageComplete = true;
@@ -540,24 +532,29 @@ export class HistoryLoadCoordinator {
       let fastPhaseError: unknown;
       try {
         let emittedFast = false;
-        const fastWindows = planHistoryWindows({
-          markets: [market], from: effectiveFrom, to: effectiveTo, interval: intervalMs,
-          priceStep: this.series.config.priceStep, reference: market, rebuild,
-          includeFootprint: false, preferCache: opts.preferCache ?? intervalMs < WEEK_MS,
-          candleCoverage: "required", onMeta: (meta) => onHistoryMeta(meta, false), signal, traceId,
-        }, maxTargetBars);
-        for (const fastWindow of fastWindows) {
+        const fastWindows = planFastCandleWindows({
+          market, intervalMs, bounds,
+          priceStep: this.series.config.priceStep, rebuild, preferCache: opts.preferCache,
+          onMeta: (meta) => onHistoryMeta(meta, false), signal, traceId,
+        });
+        for (const [windowIndex, fastWindow] of fastWindows.entries()) {
           this._resetExplicitHistoryWatermark(generation);
           let fastWindowMeta: EnvelopeMeta | undefined;
           this.trackRange(market, fetchIntervalMs, fastWindow.from, fastWindow.to, false);
-          const rawFastBars = await chartDataSource().fetchHistory({
-            ...fastWindow,
-            interval: fetchIntervalMs,
-            onMeta: (meta) => {
-              fastWindowMeta = meta;
-              fastWindow.onMeta?.(meta);
-            },
-          });
+          const onFastMeta = (meta: EnvelopeMeta | undefined): void => {
+            fastWindowMeta = meta;
+            fastWindow.onMeta?.(meta);
+          };
+          const prefetch = windowIndex === 0 ? opts.initialCandles : undefined;
+          const prefetched = prefetch?.matches(market, intervalMs, fetchIntervalMs, fastWindow) === true;
+          if (prefetched) logLoadTrace(traceId, "pipeline.candles.prefetched", { from: fastWindow.from, to: fastWindow.to });
+          const rawFastBars = prefetched
+            ? await prefetch!.take(signal, onFastMeta)
+            : await chartDataSource().fetchHistory({
+              ...fastWindow,
+              interval: fetchIntervalMs,
+              onMeta: onFastMeta,
+            });
           if (this.abortIfStale(generation, signal)) return;
           const fastBars = isAggregated ? dedupeAndAggregateFootprintBars(rawFastBars, intervalMs) : rawFastBars;
           opts.onHistoryBars?.(fastBars.filter((bar) => bar.startTime <= requestedToMax));
