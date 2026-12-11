@@ -108,6 +108,8 @@ import { buildTpoProfileGroups, effectiveTpoBracketMs } from "../../core/analysi
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook/heatmapOverlay.js";
 import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
+import type { BookProfileSettings, BookProfileSnapshot } from "../orderbook/bookProfileContracts.js";
+import { BookProfileController, resolveBookProfileStep } from "../orderbook/bookProfileController.js";
 import { orderbookHeatmapSettingsSource } from "../orderbook/heatmapSettingsSource.js";
 import { isOrderbookHeatmapMarket } from "../../core/orderbookHeatmap/settings.js";
 import {
@@ -135,6 +137,11 @@ export interface ChartRuntime {
   getOrderbookHeatmapStatus?(): OrderbookHeatmapRuntimeStatus;
   /** Subscribe to orderbook heatmap status transitions for this chart panel. */
   subscribeOrderbookHeatmapStatus?(listener: (status: OrderbookHeatmapRuntimeStatus) => void): () => void;
+  /** Order book profile snapshot drawn on the chart (`null` clears it). Off until enabled in settings. */
+  setBookProfile?(snapshot: BookProfileSnapshot | null): void;
+  /** Merge order book profile settings; `enabled: true` loads and shows the profile. */
+  setBookProfileSettings?(settings: Partial<BookProfileSettings>): void;
+  getBookProfileSettings?(): Partial<BookProfileSettings>;
   /**
    * Draws the orderbook heatmap with a custom palette given as data: 2-16
    * stops `[position, r, g, b, alpha]` with strictly increasing positions from
@@ -320,6 +327,14 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
    */
   private requestedChartType: ChartType;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
+  private readonly bookProfile = new BookProfileController({
+    invalidate: () => this.session?.invalidateSurface(ChartSurfaceDirty.Annotation),
+    resolveStep: (series) => resolveBookProfileStep(
+      this.orderbookHeatmap?.currentBucketStep(series) ?? 0,
+      this.heatmapBucketStepSetting(),
+      series,
+    ),
+  });
   private readonly memoryPeaks = new ChartMemoryPeakTracker();
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   private orderbookHeatmapFactory: (() => Promise<OrderbookHeatmapOverlay | null>) | null = null;
@@ -761,6 +776,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
     const view = this.view;
     this.renderer.setShowNotional(this.overlay.showNotional);
+    this.overlay.setBookProfileLayer(this.bookProfile);
     // TPO markers (CE #535) load on demand; repaint once their painter arrives.
     this.overlay.setAsyncPaintReadyListener(() => {
       if (!this.disposed) this.session?.invalidate(ChartChange.Style);
@@ -1209,6 +1225,26 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       if (this.pendingHeatmapTailEvents.length > 64) this.pendingHeatmapTailEvents.shift();
       this.pendingHeatmapTailEvents.push(event);
       this.ensureOrderbookHeatmap();
+    }
+  }
+
+  setBookProfile(snapshot: BookProfileSnapshot | null): void {
+    this.bookProfile.setSnapshot(snapshot);
+  }
+
+  setBookProfileSettings(settings: Partial<BookProfileSettings>): void {
+    this.bookProfile.setSettings(settings);
+  }
+
+  getBookProfileSettings(): Partial<BookProfileSettings> {
+    return this.bookProfile.getSettings();
+  }
+
+  private heatmapBucketStepSetting(): number | undefined {
+    try {
+      return orderbookHeatmapSettingsSource().settingsFor(this.state.market, this.panelId).bucketStep;
+    } catch {
+      return undefined;
     }
   }
 
@@ -2061,6 +2097,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     for (const unsub of this.heatmapStatusListeners.values()) unsub();
     this.heatmapStatusListeners.clear();
     this.pendingHeatmapTailEvents.length = 0;
+    this.bookProfile.dispose();
     this.orderbookHeatmap?.dispose();
     this.orderbookHeatmap = null;
     chartHost().unregisterRuntime(this.panelId, this);

@@ -21,7 +21,7 @@ export function isCachePreservingChange(changes: ChartChange): boolean {
 export function annotationPass(id: string, live = false): ChartRenderPass {
   if (live) return { id, interests: ChartChange.All };
   if (id === "closed-tpo") return { id, interests: STATIC_ANNOTATION, captureMain: true };
-  return { id, interests: ["axis", "drawings", "strategy-levels", "naked-poc", "reference-levels", "closed-footprint-text"].includes(id)
+  return { id, interests: ["axis", "drawings", "strategy-levels", "naked-poc", "reference-levels", "book-profile", "closed-footprint-text"].includes(id)
     ? STATIC_ANNOTATION : ChartChange.All };
 }
 

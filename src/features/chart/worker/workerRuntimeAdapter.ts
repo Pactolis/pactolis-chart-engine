@@ -7,6 +7,7 @@
  * main-thread relay.
  */
 
+import type { BookProfileSettings, BookProfileSnapshot } from "../../orderbook/bookProfileContracts.js";
 import {
   validateHeatmapPaletteInput,
   type HeatmapPaletteInput,
@@ -325,6 +326,16 @@ export class WorkerChartHostBridge {
       revision: ++this.revision,
       payload: patch,
     });
+  }
+
+  /** Order book profile snapshot for the worker chart (`null` clears it). */
+  sendBookProfile(snapshot: BookProfileSnapshot | null): void {
+    this.sendStateUpdate({ bookProfile: snapshot });
+  }
+
+  /** Order book profile settings for the worker chart, merged into the current ones. */
+  sendBookProfileSettings(settings: Partial<BookProfileSettings>): void {
+    this.sendStateUpdate({ bookProfileSettings: settings });
   }
 
   sendLifecycle(

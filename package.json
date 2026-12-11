@@ -387,6 +387,10 @@
       "types": "./dist/features/indicators/types.d.ts",
       "default": "./dist/features/indicators/types.js"
     },
+    "./features/orderbook/bookProfileContracts": {
+      "types": "./dist/features/orderbook/bookProfileContracts.d.ts",
+      "default": "./dist/features/orderbook/bookProfileContracts.js"
+    },
     "./features/orderbook/heatmapContracts": {
       "types": "./dist/features/orderbook/heatmapContracts.d.ts",
       "default": "./dist/features/orderbook/heatmapContracts.js"
