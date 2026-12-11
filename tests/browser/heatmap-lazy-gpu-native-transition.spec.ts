@@ -4,7 +4,12 @@ import type { View } from "../../src/core/engine/view.js";
 import type { FootprintSeries } from "../../src/core/model/footprint.js";
 import type { ChartPanelState } from "../../src/core/chartPanelState.js";
 import { buildBars, FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, openHarness } from "./support/history.js";
-import { HEATMAP_GPU_FRAG_SRC, HEATMAP_GPU_VERT_SRC } from "../../src/features/chart/heatmap/gpu/heatmapGpuShaders.js";
+import {
+  HEATMAP_GPU_FRAG_SRC,
+  HEATMAP_GPU_TEXTURE_FRAG_SRC,
+  HEATMAP_GPU_TEXTURE_VERT_SRC,
+  HEATMAP_GPU_VERT_SRC,
+} from "../../src/features/chart/heatmap/gpu/heatmapGpuShaders.js";
 
 test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
 
@@ -45,8 +50,9 @@ declare global {
       shaderSources: WeakMap<WebGLShader, string>;
       programShaders: WeakMap<WebGLProgram, WebGLShader[]>;
       currentByContext: WeakMap<WebGL2RenderingContext, WebGLProgram | null>;
-      vertex: string;
-      fragment: string;
+      // The heatmap shader pairs: the run path's and the linear-axis data
+      // texture path's (CE #542).
+      pairs: Array<[string, string]>;
     };
   }
 }
@@ -85,9 +91,9 @@ async function installFixture(page: Page): Promise<string> {
       },
     }) });
   });
-  await page.addInitScript(({ vertex, fragment }) => {
+  await page.addInitScript(({ pairs }) => {
     const state = {
-      vertex, fragment, shaderSources: new WeakMap<WebGLShader, string>(),
+      pairs, shaderSources: new WeakMap<WebGLShader, string>(),
       programShaders: new WeakMap<WebGLProgram, WebGLShader[]>(),
       currentByContext: new WeakMap<WebGL2RenderingContext, WebGLProgram | null>(),
       captureActive: false, heatmapPrograms: 0, heatmapDraws: 0, otherDraws: 0, reads: 0,
@@ -104,6 +110,7 @@ async function installFixture(page: Page): Promise<string> {
       },
     };
     Object.defineProperty(window, "__heatmapNativeProbe", { value: state, configurable: false });
+    const isHeatmapPair = (sources: string[]) => state.pairs.some(([v, f]) => sources.includes(v) && sources.includes(f));
     const proto = WebGL2RenderingContext.prototype;
     const shaderSource = proto.shaderSource, attachShader = proto.attachShader;
     const useProgram = proto.useProgram, draw = proto.drawArrays, readPixels = proto.readPixels;
@@ -119,7 +126,7 @@ async function installFixture(page: Page): Promise<string> {
     proto.useProgram = function (program) {
       state.currentByContext.set(this, program);
       const sources = program ? (state.programShaders.get(program) ?? []).map((shader) => state.shaderSources.get(shader) ?? "") : [];
-      if (state.captureActive && program && sources.includes(state.vertex) && sources.includes(state.fragment)
+      if (state.captureActive && program && isHeatmapPair(sources)
         && !state.captureHeatmapPrograms.has(program)) {
         state.captureHeatmapPrograms.add(program);
         state.heatmapPrograms++;
@@ -130,7 +137,7 @@ async function installFixture(page: Page): Promise<string> {
       const p = state.currentByContext.get(this);
       const sources = p ? (state.programShaders.get(p) ?? []).map((s) => state.shaderSources.get(s) ?? "") : [];
       if (state.captureActive) {
-        if (sources.includes(state.vertex) && sources.includes(state.fragment)) state.heatmapDraws++;
+        if (isHeatmapPair(sources)) state.heatmapDraws++;
         else state.otherDraws++;
       }
       return draw.apply(this, args);
@@ -140,7 +147,7 @@ async function installFixture(page: Page): Promise<string> {
       if (state.captureActive) state.reads++;
       return result;
     };
-  }, { vertex: HEATMAP_GPU_VERT_SRC, fragment: HEATMAP_GPU_FRAG_SRC });
+  }, { pairs: [[HEATMAP_GPU_VERT_SRC, HEATMAP_GPU_FRAG_SRC], [HEATMAP_GPU_TEXTURE_VERT_SRC, HEATMAP_GPU_TEXTURE_FRAG_SRC]] as Array<[string, string]> });
   await openHarness(page, "?chart=BINANCE_FUTURES:btcusdt&timeframe=15m&priceStep=50&priceStepResolved=0&residentHeatmap=0");
   const hook = page.locator(hookSelector);
   await expect(hook).toHaveCount(1);

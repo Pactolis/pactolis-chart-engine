@@ -9,6 +9,7 @@ import {
   gannFanHitTest,
   gannGridHitTest,
   isAnnotationTool,
+  isExtendedDrawingTool,
   isFibonacciTool,
   isMeasurementTool,
   isPositionTool,
@@ -24,6 +25,7 @@ import {
   triangleHitTest,
   zoneRenderBox,
 } from "./drawingPrimitives.js";
+import { extendedDrawingTools, requestExtendedDrawingTools } from "./extendedDrawingToolsLoader.js";
 
 /** How far a pointer may be from a drawing's line and still pick it. */
 export const DRAWING_HIT_TOLERANCE_PX = 7;
@@ -66,6 +68,13 @@ export function drawingHitTest(
   }
   if (drawing.type === "vertical") return Math.abs(p.x - a.x) <= tolerance;
   if (isAnnotationTool(drawing.type)) return annotationHitTest(drawing, a, b, p, view, tolerance);
+  if (isExtendedDrawingTool(drawing.type)) {
+    const extended = extendedDrawingTools();
+    if (extended) return extended.extendedDrawingHitTest(drawing, p, view, time, tolerance);
+    // Until the module loads, the anchors are the only part on screen.
+    requestExtendedDrawingTools();
+    return drawing.points.some((item) => distance(p, screenPoint(item, view, time)) <= tolerance);
+  }
   if (drawing.type === "trend" || drawing.type === "trend-ray" || drawing.type === "extended-trend") {
     const line = trendRenderLine(drawing, a, b, view);
     return segmentDistance(p, line.a, line.b) <= tolerance;

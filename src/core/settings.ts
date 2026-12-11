@@ -11,7 +11,22 @@ export type FootprintCellData =
   | "countBidask"
   | "avgTradeSize"
   | "avgTradeSizeBidask";
-export type TpoProfilePeriod = "daily" | "weekly" | "monthly" | "visible";
+/**
+ * Time span represented by one TPO profile. `"session"` splits profiles by the
+ * user session windows that the host passes in (`ChartViewConfig.sessionWindows`).
+ */
+export type TpoProfilePeriod = "daily" | "weekly" | "monthly" | "visible" | "session";
+
+/**
+ * One user session window, in UTC milliseconds: bars whose start time is in
+ * `[start, end)` belong to it. The host builds the windows (time zone, trading
+ * days, holidays, DST); the engine does no calendar math.
+ */
+export interface SessionWindow {
+  readonly id: string;
+  readonly start: number;
+  readonly end: number;
+}
 export type TpoBracketSize = "auto" | "5m" | "15m" | "30m" | "1h";
 export type TpoPriceView = "open-close" | "session-candle" | "chart-candles";
 export type TpoOrderFlowProfileMetric = "volume" | "delta" | "trade-count" | "average-trade-size";
@@ -178,6 +193,12 @@ export interface ChartViewConfig {
   tpoOrderFlowProfile?: TpoOrderFlowProfileSettings;
   /** Per-panel TPO markers (CE #535); absent means every marker is off. */
   tpoMarkers?: TpoMarkerSettings;
+  /**
+   * User session windows for TPO `"session"` profiles and session-mode volume
+   * profiles. Absent: volume profile sessions stay UTC days and TPO `"session"`
+   * has no profiles to draw.
+   */
+  sessionWindows?: readonly SessionWindow[];
   clusterCellData: FootprintCellData;
   profileCellData: FootprintCellData;
   // Footprint visibility toggles. These used to be read straight off the global

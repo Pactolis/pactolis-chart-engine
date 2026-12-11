@@ -268,12 +268,16 @@ test("#454: colWidth < 0.5 uses column-first bucket aggregation via ImageData wi
       getMarket: () => "BINANCE_FUTURES:btcusdt",
       now: () => totalBars * MINUTE_MS,
     });
+    // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+    overlayImg.setCellRasterDisabledForTest(true);
     const overlayFillFallback = new OrderbookHeatmapOverlay({
       fetch: fetchMock,
       invalidate: () => {},
       getMarket: () => "BINANCE_FUTURES:btcusdt",
       now: () => totalBars * MINUTE_MS,
     });
+    // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+    overlayFillFallback.setCellRasterDisabledForTest(true);
 
     try {
       const imageHarness = makeMockCanvasHarness(400, 400, true, 2);
@@ -360,6 +364,8 @@ test("#454: setSubpixelImageDataDisabledForTest toggles colWidth < 0.5 between l
       getMarket: () => "BINANCE_FUTURES:btcusdt",
       now: () => totalBars * MINUTE_MS,
     });
+    // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+    overlay.setCellRasterDisabledForTest(true);
 
     try {
       const harness = makeMockCanvasHarness(300, 400, true, 2);
@@ -425,6 +431,8 @@ test("#454: colWidth < 0.5 column-first aggregation clips out-of-bounds bars cle
       getMarket: () => "BINANCE_FUTURES:btcusdt",
       now: () => totalBars * MINUTE_MS,
     });
+    // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+    overlay.setCellRasterDisabledForTest(true);
 
     try {
       const harness = makeMockCanvasHarness(300, 300, true, 2);

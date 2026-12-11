@@ -144,6 +144,7 @@ function makeFakeWebGpuDevice(opts = {}) {
       return buf;
     },
     createBindGroupLayout(desc) { return { label: desc.label }; },
+    createTexture(desc) { return { label: desc.label, createView() { return {}; }, destroy() {} }; },
     createBindGroup(desc) { return { label: desc.label }; },
     createPipelineLayout(desc) { return { label: desc.label }; },
     createRenderPipeline(desc) {
@@ -167,6 +168,7 @@ function makeFakeWebGpuDevice(opts = {}) {
     },
     queue: {
       writeBuffer() {},
+      writeTexture() {},
       submit() {
         if (opts.submitError) throw opts.submitError;
       },

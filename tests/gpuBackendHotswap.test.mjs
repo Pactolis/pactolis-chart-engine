@@ -148,7 +148,9 @@ function makeFakeWebGpuDevice(format = "rgba8unorm") {
         },
       };
     },
+    createTexture(desc) { return { label: desc?.label, format: desc?.format, size: desc?.size, createView() { return {}; }, destroy() {} }; },
     queue: {
+      writeTexture() {},
       writeBuffer(buffer, offset, data, byteOffset, byteLength) {
         writtenBuffers.push({ buffer, offset, data, byteOffset, byteLength });
       },

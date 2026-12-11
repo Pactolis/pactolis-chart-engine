@@ -11,6 +11,7 @@ import {
   type TpoProfileMarkerOptions,
   type TpoSessionSpan,
 } from "../../analysis/tpoProfile.js";
+import { sessionWindowIndexAt, sessionWindowsKey, type SessionWindow } from "../../analysis/sessionWindows.js";
 import type { FootprintSeries } from "../../model/footprint.js";
 import { incrementPerformanceCounter, isPerformanceTelemetryEnabled, recordPerformanceDuration } from "../../performanceTelemetry.js";
 import { quantizeToStep } from "../../priceStep.js";
@@ -119,6 +120,7 @@ const groupCaches = new WeakMap<TpoCacheState, {
   floorFrom: number;
   ceilTo: number;
   mergeKey: string;
+  windowsKey: string;
   groups: Map<string, CachedGroup>;
   groupEntries: CachedGroup[];
   groupIds: string[];
@@ -147,6 +149,28 @@ function bracketSessionSpans(
     }
     spans.push({ sessionStart, firstIdx: first, lastIdx: low - 1 });
     first = low;
+  }
+  return spans;
+}
+
+/** Session-window spans: consecutive bars of one window; bars outside every window are skipped. */
+function windowSessionSpans(
+  bars: readonly FootprintBar[], from: number, to: number, windows: readonly SessionWindow[],
+): TpoSessionSpan[] {
+  const spans: TpoSessionSpan[] = [];
+  let cur: TpoSessionSpan | null = null;
+  for (let i = from; i < to; i++) {
+    const w = sessionWindowIndexAt(windows, bars[i].startTime);
+    if (w < 0) {
+      cur = null;
+      continue;
+    }
+    if (!cur || cur.sessionStart !== windows[w].start) {
+      cur = { sessionStart: windows[w].start, firstIdx: i, lastIdx: i };
+      spans.push(cur);
+    } else {
+      cur.lastIdx = i;
+    }
   }
   return spans;
 }
@@ -223,6 +247,7 @@ export function updateTpoProfileCache(
     tpoMarkers,
   }: Pick<ChartViewConfig, "tpoProfilePeriod" | "tpoBracketSize"> & Partial<Pick<ChartViewConfig, "tpoMarkers">>,
   vaPercent: number, mergeLeft: ReadonlySet<number>,
+  sessionWindows?: readonly SessionWindow[],
 ): TpoCacheState {
   const bars = series.listReadonly();
   const { intervalMs, priceStep } = series.config;
@@ -232,6 +257,10 @@ export function updateTpoProfileCache(
   const { poorThreshold, ibPeriods } = resolveTpoMarkerSettings(tpoMarkers);
   const markerOptions: TpoProfileMarkerOptions = { poorThreshold, ibPeriods };
   const settingsKey = `${vaPercent}|${priceStep}|${period}|${bracketSize}|${bracketMs}|${intervalMs}|${poorThreshold}|${ibPeriods}`;
+  // Session windows are part of the bounds, not of the group results: a group is cached
+  // under its window id and range, so adding or moving one window leaves the others cached.
+  const windows = period === "session" ? sessionWindows ?? [] : undefined;
+  const windowsKey = windows ? sessionWindowsKey(windows) : "";
   const mergeKey = mergeLeft.size === 0 ? ""
     : mergeLeft.size === 1 ? String(mergeLeft.values().next().value)
     : [...mergeLeft].sort((a, b) => a - b).join("|");
@@ -254,7 +283,8 @@ export function updateTpoProfileCache(
     && prior.barsLength === bars.length
     && prior.tailStartTime === tailStartTime
     && prior.settingsKey === settingsKey
-    && prior.mergeKey === mergeKey;
+    && prior.mergeKey === mergeKey
+    && prior.windowsKey === windowsKey;
 
   const sameSessionBounds = sameSeriesContext && (
     (prior.floorFrom === floorFrom && prior.ceilTo === ceilTo)
@@ -273,10 +303,11 @@ export function updateTpoProfileCache(
 
   const [first, end] = cachedBounds
     ? [cachedBounds.first, cachedBounds.end]
-    : tpoSessionRange(bars, from, to, period, mergeLeft);
-  const key = mergeKey
+    : tpoSessionRange(bars, from, to, period, mergeLeft, windows);
+  const baseKey = mergeKey
     ? `${settingsKey}|${series.revision}|${structureRevision}|${first}|${end}|${mergeKey}`
     : `${settingsKey}|${series.revision}|${structureRevision}|${first}|${end}`;
+  const key = windowsKey ? `${baseKey}|${windowsKey}` : baseKey;
   if (reusable && previous?.key === key) return previous;
 
   const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
@@ -365,6 +396,7 @@ export function updateTpoProfileCache(
           floorFrom,
           ceilTo,
           mergeKey,
+          windowsKey,
           groups: cachedBounds.groups,
           groupEntries: cachedBounds.groupEntries,
           groupIds: cachedBounds.groupIds,
@@ -377,7 +409,7 @@ export function updateTpoProfileCache(
         return state;
       }
 
-      const tailBrackets = aggregateTpoBrackets(bars, lastCachedBracket.firstIdx, lastBarIdx + 1, bracketMs);
+      const tailBrackets = aggregateTpoBrackets(bars, lastCachedBracket.firstIdx, lastBarIdx + 1, bracketMs, windows);
       const quantizeChanged = tailBrackets.length > 0 && (
         priceStep > 0
           ? (
@@ -444,6 +476,7 @@ export function updateTpoProfileCache(
         floorFrom,
         ceilTo,
         mergeKey,
+        windowsKey,
         groups: nextMap,
         groupEntries: nextEntries,
         groupIds: cachedBounds.groupIds,
@@ -457,7 +490,10 @@ export function updateTpoProfileCache(
     }
   }
 
-  const spans = bracketSessionSpans(bars, first, end, tpoProfilePeriodMs(period), bracketMs);
+  const spans = windows
+    ? windowSessionSpans(bars, first, end, windows)
+    : bracketSessionSpans(bars, first, end, tpoProfilePeriodMs(period), bracketMs);
+  const windowIdByStart = windows ? new Map(windows.map((w) => [w.start, `${w.id}@${w.start}-${w.end}`])) : null;
   const groups = new Map<string, CachedGroup>();
   const groupEntries: CachedGroup[] = [];
   const groupIds: string[] = [];
@@ -465,7 +501,9 @@ export function updateTpoProfileCache(
   let bracketCount = 0;
   for (const group of mergeTpoSessionSpans(spans, mergeLeft)) {
     const { firstIdx, lastIdx, sessionStarts } = group;
-    const id = sessionStarts.join("|");
+    const id = windowIdByStart
+      ? sessionStarts.map((start) => windowIdByStart.get(start) ?? String(start)).join("|")
+      : sessionStarts.join("|");
     const cached = reusable?.get(id);
     const skip = closedBarsUnchanged && lastIdx < lastBarIdx
       && cached?.firstIdx === firstIdx && cached.sourceBars.length === lastIdx - firstIdx + 1
@@ -474,7 +512,7 @@ export function updateTpoProfileCache(
     if (startedAt !== null && skip) skippedGroups++;
     let entry = cached;
     if (!entry || changes !== "none") {
-      const brackets = aggregateTpoBrackets(bars, firstIdx, lastIdx + 1, bracketMs);
+      const brackets = aggregateTpoBrackets(bars, firstIdx, lastIdx + 1, bracketMs, windows);
       // Brackets copy trade metadata too. Volume-only updates refresh that copy without recalculating the profile.
       const recompute = !cached || changes === "profile";
       const closedBrackets = brackets.length > 1 ? brackets.slice(0, -1) : [];
@@ -486,7 +524,7 @@ export function updateTpoProfileCache(
         tailInput: lastIdx >= firstIdx ? snapshotSingleInput(bars[lastIdx]) : null,
         closedBrackets,
         tailBrackets,
-        partial: recompute ? tpoSessionPartial(bars, firstIdx, lastIdx, period, intervalMs) : cached.partial,
+        partial: recompute ? tpoSessionPartial(bars, firstIdx, lastIdx, period, intervalMs, windows) : cached.partial,
         result: recompute ? calculateTpoProfile(brackets.map(({ bar }) => bar), priceStep, vaPercent, markerOptions) : cached.result,
       };
       if (startedAt !== null && recompute) computedGroups++;
@@ -521,6 +559,7 @@ export function updateTpoProfileCache(
     floorFrom,
     ceilTo,
     mergeKey,
+    windowsKey,
     groups,
     groupEntries,
     groupIds,

@@ -174,13 +174,14 @@ function referencePick(manager, p) {
 // ---------------------------------------------------------------------------
 const CLASSIFICATION = {
   // Safe by default: inside the all-anchor AABB + tolerance, only with flags off (see effectiveClass).
-  SAFE_BOUNDED: ["trend", "rectangle", "brush", "partial-price-line"],
+  SAFE_BOUNDED: ["trend", "rectangle", "brush", "partial-price-line", "polyline"],
   // Unbounded or view-dependent: no sound cheap spatial exclusion -> full scan.
   UNBOUNDED_VIEW_DEPENDENT: [
     "horizontal", "vertical", "horizontal-ray", "trend-ray", "extended-trend",
     "extended-rectangle", "session-box", "liquidity-zone", "imbalance-zone",
     "fibonacci-retracement", "fibonacci-extension", "parallel-channel",
     "regression-channel", "pitchfork", "gann-fan",
+    "fibonacci-time-zones", "fibonacci-channel",
   ],
   // Special/unknown geometry (labels, fans, channels, profiles, and unverified
   // primitives such as ellipse/triangle/measure/positions): conservative fallback.
@@ -188,7 +189,7 @@ const CLASSIFICATION = {
     "ellipse", "triangle", "text", "callout-note", "arrow-marker", "arrow-line",
     "date-marker", "event-marker", "measure", "price-range", "date-range",
     "long-position", "short-position", "gann-grid", "anchored-vwap",
-    "fixed-range-volume-profile",
+    "fixed-range-volume-profile", "bars-pattern",
   ],
 };
 // Duplicates detected BEFORE Object.fromEntries (fail loudly, never overwritten).
