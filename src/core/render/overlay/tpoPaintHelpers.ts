@@ -1,3 +1,4 @@
+import { sessionWindowsKey } from "../../analysis/sessionWindows.js";
 import type { View } from "../../engine/view.js";
 import type { FootprintSeries } from "../../model/footprint.js";
 import { neighbourBin, quantizeToStep } from "../../priceStep.js";
@@ -149,7 +150,10 @@ export function drawTpo(
   const cfg = host.getProfileSettings?.();
   const vaPercent = cfg?.valueAreaPercent ?? 0.7;
   const step = series.config.priceStep;
-  host.tpoCache = updateTpoProfileCache(host.tpoCache, series, [from, to], chartCfg, vaPercent, host.tpoMergeLeftSessionStarts);
+  const sessionWindows = chartCfg.tpoProfilePeriod === "session" ? host.chartConfig?.sessionWindows ?? [] : undefined;
+  host.tpoCache = updateTpoProfileCache(
+    host.tpoCache, series, [from, to], chartCfg, vaPercent, host.tpoMergeLeftSessionStarts, sessionWindows,
+  );
 
   const priceView = resolveTpoPriceView(chartCfg.tpoPriceView, LEGACY_TPO_PRICE_VIEW);
   const ofpSettings = resolveTpoOrderFlowProfileSettings(chartCfg.tpoOrderFlowProfile);
@@ -166,6 +170,7 @@ export function drawTpo(
         chartCfg.tpoProfilePeriod,
         ofpSettings,
         vaPercent,
+        sessionWindows,
       )
     : null;
 
@@ -215,7 +220,7 @@ export function drawTpo(
       const ofpKey = ofpSettings.enabled
         ? `1:${ofpSettings.metric}:${ofpSettings.side}:${ofpSettings.allowOhlcvEstimate ? 1 : 0}`
         : "0";
-      const key = `${closedEnd}|${vaPercent}|${series.config.intervalMs}|${chartCfg.tpoProfilePeriod}|${chartCfg.tpoBracketSize}|${mergeKey}|${settings.profilePoc ? 1 : 0}${settings.profileVah ? 1 : 0}${settings.profileVal ? 1 : 0}|${partialLabel}|${priceView}|${ofpKey}|${effectiveBracketLabel ?? ""}`;
+      const key = `${closedEnd}|${vaPercent}|${series.config.intervalMs}|${chartCfg.tpoProfilePeriod}|${chartCfg.tpoBracketSize}|${mergeKey}|${settings.profilePoc ? 1 : 0}${settings.profileVah ? 1 : 0}${settings.profileVal ? 1 : 0}|${partialLabel}|${priceView}|${ofpKey}|${effectiveBracketLabel ?? ""}|${sessionWindows ? sessionWindowsKey(sessionWindows) : ""}`;
       let closedRan = false;
       const closedMeta: TpoSessionRenderMeta[] = [];
       retainHistory(key, () => {

@@ -30,6 +30,7 @@ import { WebGpuSurface } from "../dist/core/gpu/webgpu/webgpuSurface.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { View } from "../dist/core/engine/view.js";
 import { ChartHeatmapGpuCoordinator } from "../dist/features/chart/ChartHeatmapGpuCoordinator.js";
+import { buildHeatmapPaletteLutTexels } from "../dist/core/orderbookHeatmap/heatmapPalette.js";
 import { OrderbookHeatmapOverlay } from "../dist/features/orderbook/heatmapOverlay.js";
 import {
   configureOrderbookHeatmapSettingsSource,
@@ -94,7 +95,9 @@ function makeFakeWebGpuDevice({
         finish() { return { label: desc.label, passCalls }; },
       };
     },
+    createTexture(desc) { return { label: desc?.label, format: desc?.format, size: desc?.size, createView() { return {}; }, destroy() {} }; },
     queue: {
+      writeTexture() {},
       writeBuffer(buffer, bufferOffset, source, dataOffset = 0, size) {
         const bytes = source instanceof ArrayBuffer
           ? new Uint8Array(source, dataOffset, size)
@@ -138,7 +141,7 @@ function makeFakeSurface(mock, format = "rgba8unorm") {
   return surface;
 }
 
-test("Resident heatmap constants and WGSL match 16 B/cell + 64 B uniform + 4-stop parity", () => {
+test("Resident heatmap constants and WGSL match 16 B/cell + 64 B uniform + palette LUT parity", () => {
   assert.equal(RESIDENT_HEATMAP_CELL_BYTES, 16);
   assert.equal(RESIDENT_HEATMAP_UNIFORM_BYTES, 64);
   assert.equal(RESIDENT_HEATMAP_TAIL_HEADROOM, 4096);
@@ -147,8 +150,14 @@ test("Resident heatmap constants and WGSL match 16 B/cell + 64 B uniform + 4-sto
   assert.match(NATIVE_RESIDENT_HEATMAP_WGSL, /value:\s*f32/);
   assert.match(NATIVE_RESIDENT_HEATMAP_WGSL, /flags:\s*u32/);
   assert.match(NATIVE_RESIDENT_HEATMAP_WGSL, /let\s+alphaScale\s*=\s*1\.0/);
-  assert.match(NATIVE_RESIDENT_HEATMAP_WGSL, /vec3<f32>\(18\.0,\s*38\.0,\s*84\.0\)/);
-  assert.match(NATIVE_RESIDENT_HEATMAP_WGSL, /vec3<f32>\(254\.0,\s*240\.0,\s*178\.0\)/);
+  // CE #540: the palette is data. No stop color is compiled into WGSL; the
+  // LUT texture holds the CPU LUT's channels at q = round(k * 1000).
+  assert.doesNotMatch(NATIVE_RESIDENT_HEATMAP_WGSL, /vec3<f32>\(18\.0,\s*38\.0,\s*84\.0\)/);
+  assert.match(NATIVE_RESIDENT_HEATMAP_WGSL, /@binding\(2\)\s+var\s+u_paletteLut:\s*texture_2d<f32>/);
+  assert.match(NATIVE_RESIDENT_HEATMAP_WGSL, /textureLoad\(u_paletteLut,\s*vec2<i32>\(q,\s*0\),\s*0\)/);
+  const lut = buildHeatmapPaletteLutTexels("pactolis");
+  assert.deepEqual(Array.from(lut.subarray(0, 4)), [18 * 65536 + 38 * 256 + 84, Math.fround(0.22), Math.fround(0.099), Math.fround(0.22)]);
+  assert.deepEqual(Array.from(lut.subarray(4000, 4004)), [254 * 65536 + 240 * 256 + 178, Math.fround(0.68), Math.fround(0.306), Math.fround(0.68)]);
 });
 
 test("readGpuSettings supports ?residentHeatmap=0|1 and ?heatmapGpu=0|1 while keeping default true", () => {

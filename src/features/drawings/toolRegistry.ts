@@ -46,6 +46,7 @@ export const DRAWING_TOOLS: readonly DrawingToolDefinition[] = [
   { id: "trend", type: "trend", group: "lines", icon: "╱", labelKey: "draw.trend", pointsRequired: 2, color: uiColor.warn, lineWidth: 1.5, showLabel: true, showPriceLabel: false },
   { id: "trend-ray", type: "trend-ray", group: "lines", icon: "╱›", labelKey: "draw.trendRay", pointsRequired: 2, color: uiColor.warn, lineWidth: 1.5, showLabel: true, showPriceLabel: false, extendRight: true },
   { id: "extended-trend", type: "extended-trend", group: "lines", icon: "⟍", labelKey: "draw.extendedTrend", pointsRequired: 2, color: uiColor.warn, lineWidth: 1.5, showLabel: true, showPriceLabel: false, extendLeft: true, extendRight: true },
+  { id: "polyline", type: "polyline", group: "lines", icon: "⌇", labelKey: "draw.polyline", pointsRequired: 2, color: uiColor.warn, lineWidth: 1.5, lineStyle: "solid", showLabel: false, showPriceLabel: false, showTimeLabel: false },
   { id: "partial-price-line", type: "partial-price-line", group: "lines", icon: "▔", labelKey: "draw.partialPriceLine", pointsRequired: 2, color: uiColor.warn, lineWidth: 1.5, showLabel: true, showPriceLabel: true, showTimeLabel: true },
   { id: "rectangle", type: "rectangle", group: "shapes", icon: "▭", labelKey: "draw.rectangle", pointsRequired: 2, color: drawingShapeColorDefault, lineWidth: 1.5, showLabel: true, showPriceLabel: false, showTimeLabel: false, fillOpacity: 0.18 },
   { id: "extended-rectangle", type: "extended-rectangle", group: "shapes", icon: "▱", labelKey: "draw.extendedRectangle", pointsRequired: 2, color: drawingShapeColorDefault, lineWidth: 1.5, showLabel: true, showPriceLabel: false, showTimeLabel: false, fillOpacity: 0.18, extendRight: true },
@@ -73,6 +74,9 @@ export const DRAWING_TOOLS: readonly DrawingToolDefinition[] = [
   { id: "pitchfork", type: "pitchfork", group: "advanced", icon: "Ψ", labelKey: "draw.pitchfork", pointsRequired: 3, color: drawingFibColorDefault, lineWidth: 1.5, lineStyle: "dashed", showLabel: true, showPriceLabel: false, showTimeLabel: false, extendRight: true },
   { id: "gann-fan", type: "gann-fan", group: "advanced", icon: "⌯", labelKey: "draw.gannFan", pointsRequired: 2, color: drawingFibColorDefault, lineWidth: 1.2, lineStyle: "dotted", showLabel: true, showPriceLabel: false, showTimeLabel: false, extendRight: true },
   { id: "gann-grid", type: "gann-grid", group: "advanced", icon: "▦", labelKey: "draw.gannGrid", pointsRequired: 2, color: drawingChannelColorDefault, lineWidth: 1, lineStyle: "dotted", showLabel: true, showPriceLabel: false, showTimeLabel: false, fillOpacity: 0.04, extendRight: false },
+  { id: "fibonacci-time-zones", type: "fibonacci-time-zones", group: "advanced", icon: "F|", labelKey: "draw.fibonacciTimeZones", pointsRequired: 2, color: drawingFibColorDefault, lineWidth: 1, lineStyle: "solid", showLabel: true, showPriceLabel: false, showTimeLabel: false },
+  { id: "fibonacci-channel", type: "fibonacci-channel", group: "advanced", icon: "F∥", labelKey: "draw.fibonacciChannel", pointsRequired: 3, color: drawingFibColorDefault, lineWidth: 1, lineStyle: "solid", showLabel: true, showPriceLabel: false, showTimeLabel: false, fillOpacity: 0.06, extendLeft: false, extendRight: true },
+  { id: "bars-pattern", type: "bars-pattern", group: "advanced", icon: "▯▮", labelKey: "draw.barsPattern", pointsRequired: 3, color: drawingChannelColorDefault, lineWidth: 1, lineStyle: "dashed", showLabel: true, showPriceLabel: false, showTimeLabel: false, opacity: 0.6, fillOpacity: 0.35 },
   { id: "anchored-vwap", type: "anchored-vwap", group: "orderflow", icon: "◇", labelKey: "draw.avwap", pointsRequired: 1, color: uiColor.warn, lineWidth: 1.5, showLabel: true, showPriceLabel: true },
   { id: "fixed-range-volume-profile", type: "fixed-range-volume-profile", group: "orderflow", icon: "▥", labelKey: "draw.fixedRangeVolumeProfile", pointsRequired: 2, color: uiColor.warn, lineWidth: 1.5, showLabel: true, opacity: 0.55 },
 ] as const;
@@ -82,12 +86,12 @@ export const DRAWING_TOOL_GROUPS: readonly DrawingToolGroupDefinition[] = [
     id: "lines",
     icon: "╱",
     labelKey: "draw.group.lines",
-    tools: ["horizontal", "horizontal-ray", "vertical", "trend", "trend-ray", "extended-trend", "partial-price-line"],
+    tools: ["horizontal", "horizontal-ray", "vertical", "trend", "trend-ray", "extended-trend", "partial-price-line", "polyline"],
   },
   { id: "shapes", icon: "▭", labelKey: "draw.group.shapes", tools: ["rectangle", "extended-rectangle", "session-box", "ellipse", "triangle", "brush", "liquidity-zone", "imbalance-zone"] },
   { id: "annotations", icon: "T", labelKey: "draw.group.annotations", tools: ["text", "callout-note", "arrow-marker", "arrow-line", "date-marker", "event-marker"] },
   { id: "measurement", icon: "↕", labelKey: "draw.group.measurement", tools: ["measure", "price-range", "date-range", "long-position", "short-position"] },
-  { id: "advanced", icon: "F", labelKey: "draw.group.advanced", tools: ["fibonacci-retracement", "fibonacci-extension", "parallel-channel", "regression-channel", "pitchfork", "gann-fan", "gann-grid"] },
+  { id: "advanced", icon: "F", labelKey: "draw.group.advanced", tools: ["fibonacci-retracement", "fibonacci-extension", "parallel-channel", "regression-channel", "pitchfork", "gann-fan", "gann-grid", "fibonacci-time-zones", "fibonacci-channel", "bars-pattern"] },
   { id: "orderflow", icon: "▥", labelKey: "draw.group.orderflow", tools: ["anchored-vwap", "fixed-range-volume-profile"] },
 ] as const;
 

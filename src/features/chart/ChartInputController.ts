@@ -1240,6 +1240,11 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
 
     if (target === "plot") {
       const drawings = host.svc.getAnalysisContext().drawings;
+      // The second click of this double-click already finished a polyline; open nothing over it.
+      if (drawings.consumeFinishedPlacement?.()) {
+        session.invalidate();
+        return;
+      }
       drawings.setMarket(host.state.market);
       drawings.setHitTestContext(view, {
         indexForTime: (time: number) => host.pipeline.series.indexOfTime(time),

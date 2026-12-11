@@ -58,6 +58,7 @@ function withSettings(getSettings, fn) {
 function makeWebGpuDeviceMock() {
   const buffers = [];
   const writeBufferCalls = [];
+  const writeTextureCalls = [];
   const renderPasses = [];
   const device = {
     limits: { maxStorageBufferBindingSize: 128 * 1024 * 1024, maxBufferSize: 128 * 1024 * 1024 },
@@ -92,14 +93,18 @@ function makeWebGpuDeviceMock() {
         finish: () => ({ passCalls }),
       };
     },
+    createTexture(desc) { return { label: desc?.label, format: desc?.format, size: desc?.size, createView() { return {}; }, destroy() {} }; },
     queue: {
+      writeTexture(destination, data, layout, size) {
+        writeTextureCalls.push({ texture: destination.texture, bytes: data.byteLength, layout, size });
+      },
       writeBuffer(buffer, bufferOffset, data, dataOffset = 0, size = 0) {
         writeBufferCalls.push({ buffer, bufferOffset, size: size || data.byteLength });
       },
       submit() {},
     },
   };
-  return { device, buffers, writeBufferCalls, renderPasses };
+  return { device, buffers, writeBufferCalls, writeTextureCalls, renderPasses };
 }
 
 test("#280 tail diff & WebGPU resident incremental sync avoid full rebuilds on unchanged or 15m tail responses", async () => {
@@ -417,7 +422,7 @@ test("#281 Auto P96 freezes color range during pan/zoom, settles once when quiet
   }
 });
 
-test("#1128 single-source palettes match across CPU LUT, GLSL, WGSL and trigger 0 B GPU data upload", () => {
+test("#1128/#540 single-source palettes match across CPU LUT and the GPU LUT texture and trigger 0 B GPU data upload", () => {
   assert.deepEqual(ORDERBOOK_HEATMAP_PALETTES, ["pactolis", "viridis", "cividis", "inferno"]);
   assert.equal(resolveOrderbookHeatmapPalette("unknown"), "pactolis");
   assert.equal(heatmapPaletteIndex("pactolis"), 0);
@@ -442,14 +447,20 @@ test("#1128 single-source palettes match across CPU LUT, GLSL, WGSL and trigger 
     assert.equal(lut[1000], `rgba(${last.r}, ${last.g}, ${last.b}, ${last.a.toFixed(3)})`);
   }
 
-  // GLSL and WGSL embed the generated multi-palette branches
-  assert.ok(HEATMAP_GPU_FRAG_SRC.includes("uniform int u_palette;"));
-  assert.ok(HEATMAP_GPU_FRAG_SRC.includes(buildHeatmapPaletteGlslBranch()));
-  assert.ok(NATIVE_HEATMAP_WGSL.includes(buildHeatmapPaletteWgslBranch("u_heatmap.paletteIndex")));
-  assert.ok(NATIVE_RESIDENT_HEATMAP_WGSL.includes(buildHeatmapPaletteWgslBranch("paletteIndex")));
+  // CE #540: GLSL and WGSL hold no palette branch; they read the palette LUT texture.
+  assert.ok(!HEATMAP_GPU_FRAG_SRC.includes("u_palette;"));
+  assert.ok(!HEATMAP_GPU_FRAG_SRC.includes(buildHeatmapPaletteGlslBranch()));
+  assert.ok(HEATMAP_GPU_FRAG_SRC.includes("uniform sampler2D u_paletteLut;"));
+  assert.ok(HEATMAP_GPU_FRAG_SRC.includes("texelFetch(u_paletteLut"));
+  for (const wgsl of [NATIVE_HEATMAP_WGSL, NATIVE_RESIDENT_HEATMAP_WGSL]) {
+    assert.ok(!wgsl.includes("paletteIndex"));
+    assert.ok(!wgsl.includes(buildHeatmapPaletteWgslBranch("paletteIndex")));
+    assert.ok(wgsl.includes("var u_paletteLut: texture_2d<f32>;"));
+    assert.ok(wgsl.includes("textureLoad(u_paletteLut"));
+  }
 
-  // Changing palette on WebGPU pipeline uploads only 64 B uniform, 0 B cell storage
-  const { device, writeBufferCalls } = makeWebGpuDeviceMock();
+  // Changing palette on WebGPU pipeline uploads 0 B uniform, 0 B cell storage and one 16 KB LUT texture
+  const { device, writeBufferCalls, writeTextureCalls } = makeWebGpuDeviceMock();
   const pipeline = new WebGpuNativeHeatmapPipeline(device, "rgba8unorm");
   assert.ok(pipeline);
   const targetTex = { createView: () => ({}) };
@@ -466,11 +477,17 @@ test("#1128 single-source palettes match across CPU LUT, GLSL, WGSL and trigger 
   };
   assert.equal(pipeline.renderFrame(targetTex, 400, 400, 1, frameBase, plot), true);
   const writesAfterFirst = writeBufferCalls.length;
+  const textureWritesAfterFirst = writeTextureCalls.length;
+  assert.equal(textureWritesAfterFirst, 1, "first frame uploads the palette LUT once");
   assert.equal(pipeline.renderFrame(targetTex, 400, 400, 1, { ...frameBase, palette: "inferno" }, plot), true);
   const newWrites = writeBufferCalls.slice(writesAfterFirst);
-  assert.equal(newWrites.length, 1, "only uniform buffer writes on palette change");
-  assert.equal(newWrites[0].buffer, pipeline.uniformBuffer);
-  assert.equal(newWrites[0].size, 64);
+  assert.equal(newWrites.length, 0, "palette change writes no uniform and no cell storage");
+  const newTextureWrites = writeTextureCalls.slice(textureWritesAfterFirst);
+  assert.equal(newTextureWrites.length, 1, "palette change is exactly one LUT texture write");
+  assert.equal(newTextureWrites[0].bytes, 1001 * 4 * 4);
+  // Same palette again: nothing is uploaded.
+  assert.equal(pipeline.renderFrame(targetTex, 400, 400, 1, { ...frameBase, palette: "inferno" }, plot), true);
+  assert.equal(writeTextureCalls.length, textureWritesAfterFirst + 1);
 
   // Verify HeatmapGpuRenderer exposes isDisposed() cleanly
   const glRenderer = new HeatmapGpuRenderer();

@@ -22,6 +22,8 @@ export abstract class DrawingState extends DrawingNotifications {
   protected placementPointerDown = false;
   protected placementMoved = false;
   protected placementCommitted = false;
+  /** Set when a click finished a multi-vertex draft, so the double-click that follows opens no dialog. */
+  protected multiVertexFinished = false;
   protected selectedId: string | null = null;
   protected selectedIds = new Set<string>();
   protected editingPoint: number | null = null;
@@ -84,6 +86,21 @@ export abstract class DrawingState extends DrawingNotifications {
       if (oldestKey === undefined) break;
       cache.delete(oldestKey);
     }
+  }
+
+  /** Drawings and stored points, undo/redo snapshots and clipboard included, for memory estimates. */
+  getMemoryStats(): { drawings: number; points: number } {
+    let drawings = 0;
+    let points = 0;
+    const add = (list: readonly Drawing[]): void => {
+      drawings += list.length;
+      for (const drawing of list) points += drawing.points?.length ?? 0;
+    };
+    add(this.drawings);
+    for (const snapshot of this.undoStack) add(snapshot);
+    for (const snapshot of this.redoStack) add(snapshot);
+    add(this.clipboard);
+    return { drawings, points };
   }
 
   setMarket(market: string): void {

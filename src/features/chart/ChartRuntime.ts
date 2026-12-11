@@ -36,6 +36,7 @@ import {
   type InteractionQualityPolicy,
 } from "../../core/render/interactionQuality.js";
 import { ChartChange, ChartSurfaceDirty } from "../../core/render/scene/chartScene.js";
+import { onExtendedDrawingToolsLoaded } from "../drawings/extendedDrawingToolsLoader.js";
 import { TIMEFRAMES, resolveTimeframeSpec } from "../../core/timeframes.js";
 import type { NakedPocLevel } from "../../core/analysis/nakedPoc.js";
 import type { ReplaySnapshot } from "../replay/replayController.js";
@@ -55,6 +56,12 @@ import {
   recordTelemetryMark,
 } from "../../core/performanceTelemetry.js";
 import { isLoadTraceEnabled } from "../../core/loadTrace.js";
+import {
+  ChartMemoryPeakTracker,
+  countFootprintSeries,
+  estimateChartMemory,
+  type ChartMemoryDiagnostics,
+} from "./chartMemoryDiagnostics.js";
 import type { IndicatorInstance, IndicatorPaneScaleMode } from "../indicators/types.js";
 import { footprintVisiblePriceRange } from "../../core/model/footprintAutoscale.js";
 import { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
@@ -71,7 +78,9 @@ import {
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
   type TpoProfilePeriod,
+  type SessionWindow,
 } from "../../core/settings.js";
+import { normalizeSessionWindows, sessionWindowsKey } from "../../core/analysis/sessionWindows.js";
 import { TimeScaleModel } from "../../core/model/timeScale.js";
 import type { ChartCaptureReadiness } from "./captureReadiness.js";
 import { evaluateChartDataState, type ChartDataState } from "./chartDataState.js";
@@ -103,6 +112,11 @@ import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook
 import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
 import { orderbookHeatmapSettingsSource } from "../orderbook/heatmapSettingsSource.js";
 import { isOrderbookHeatmapMarket } from "../../core/orderbookHeatmap/settings.js";
+import {
+  resolveHeatmapPaletteUpdate,
+  type HeatmapPaletteDefinition,
+  type HeatmapPaletteInput,
+} from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type { HeatmapGpuCellFrame } from "./heatmap/gpu/heatmapGpuRenderer.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { FootprintBar } from "../../core/types.js";
@@ -129,6 +143,14 @@ export interface ChartRuntime {
    */
   setIndicatorWarmup?(enabled: boolean): void;
   getIndicatorWarmup?(): boolean;
+  /**
+   * Draws the orderbook heatmap with a custom palette given as data: 2-16
+   * stops `[position, r, g, b, alpha]` with strictly increasing positions from
+   * 0 to 1. Returns false and keeps the current palette when the input is
+   * invalid; `null` returns to the settings palette. GPU paths re-upload one
+   * LUT texture and compile no shader (CE #540).
+   */
+  setHeatmapPalette?(input: HeatmapPaletteInput | null): boolean;
   activate(): void;
   deactivate(): void;
   setPanelPriority(priority: ChartRenderPriority): void;
@@ -156,13 +178,20 @@ export interface ChartRuntime {
   onReplayState?: (snap: ReplaySnapshot | null) => void;
   subscribeReplayState(cb: (snap: ReplaySnapshot | null) => void): () => void;
   applyExternalReplay(snapshot: ReplaySnapshot | null): void;
-  getDiagnostics(): {
+  /**
+   * Runtime diagnostics. With `{ memory: true }` the result also carries per-resource memory
+   * estimates and their peaks; they are computed from counters only on such a call.
+   */
+  getDiagnostics(options?: { memory?: boolean }): {
     disposed: boolean;
     replayActive: boolean;
     gpuBackend: string | null;
     heatmap: ReturnType<ChartHeatmapGpuCoordinator["getDiagnostics"]>;
     heatmapRaster: ReturnType<OrderbookHeatmapOverlay["getRasterDiagnostics"]> | null;
+    memory?: ChartMemoryDiagnostics;
   };
+  /** Forget the memory peaks reported by `getDiagnostics({ memory: true })`. */
+  resetMemoryPeaks(): void;
   invalidate(changes?: ChartChange): void;
   getNpocLevels(): readonly NakedPocLevel[];
   subscribeNpoc(listener: () => void): () => void;
@@ -214,6 +243,12 @@ export interface ChartRuntime {
   setCellData(mode: FootprintCellData): void;
   setTpoMode(mode: TpoMode): void;
   setTpoProfilePeriod(period: TpoProfilePeriod): void;
+  /**
+   * User session windows (UTC ms) for the TPO `"session"` period and session-mode volume
+   * profiles. The host builds them; `null` clears them. Runtime input, not saved in the panel state.
+   */
+  setSessionWindows(windows: readonly SessionWindow[] | null): void;
+  getSessionWindows(): readonly SessionWindow[] | null;
   setTpoBracketSize(size: TpoBracketSize): void;
   setTpoPriceView(view: TpoPriceView): void;
   getTpoPriceView(): TpoPriceView;
@@ -242,6 +277,8 @@ export interface ChartMountHandle {
   setPanelPriority?(priority: ChartRenderPriority): void;
   setPartialTailRedrawEnabled?(enabled: boolean): void;
   setInteractionQuality?(option: ChartInteractionQualityOption): void;
+  /** Same contract as `ChartRuntime.setHeatmapPalette`; a palette set before the chart is ready applies when it mounts. */
+  setHeatmapPalette?(input: HeatmapPaletteInput | null): boolean;
 }
 
 class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
@@ -268,6 +305,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   /** What `ChartHost.displayOptions()` last answered, resolved; WebGL attributes only apply at mount. */
   displayOptions: ResolvedChartDisplayOptions;
   private disposeInput: () => void = () => undefined;
+  private disposeExtendedDrawingsListener: () => void = () => undefined;
   private disposeDebugGlobals: (() => void) | null = null;
   private focusStyleDocument: Document | null = null;
   private releaseFocusStyle: () => void = () => undefined;
@@ -288,12 +326,16 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
    */
   private requestedChartType: ChartType;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
+  private readonly memoryPeaks = new ChartMemoryPeakTracker();
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   private orderbookHeatmapFactory: (() => Promise<OrderbookHeatmapOverlay | null>) | null = null;
+  /** Validated custom heatmap palette (CE #540); applied to the overlay when it loads. */
+  private heatmapCustomPalette: HeatmapPaletteDefinition | null = null;
   private readonly pendingHeatmapTailEvents: Array<LiveHeatmapTailEvent | undefined> = [];
   private readonly heatmapStatusListeners = new Map<(status: OrderbookHeatmapRuntimeStatus) => void, () => void>();
   private heatmapSettingsUnsub: (() => void) | null = null;
   private readonly tpoMergeLeftSessionStarts = new Set<number>();
+  private sessionWindows: readonly SessionWindow[] | null = null;
   private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
   private lastAutoFitCache: {
     from: number;
@@ -543,6 +585,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         timeframe: this.state.timeframe,
         intervalMs: this.pipeline.intervalMs,
         ...(this.indicatorWarmupEnabled ? { indicatorWarmup: true } : {}),
+        ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       }),
       queuePriceLabel: (price, text, color, priority) => this.overlay.queuePriceAxisLabel(price, text, color, priority),
       headers: surface.indicatorHeaders,
@@ -723,6 +766,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       },
     );
 
+    // #546: footprint text strips only on the WebGL2 backend (worker does the same).
+    this.overlay.setFootprintTextStripCacheEnabled(
+      (this.currentGpuSurface?.kind ?? (gl ? "webgl2" : "canvas2d")) === "webgl2",
+    );
+
     const view = this.view;
     this.renderer.setShowNotional(this.overlay.showNotional);
     const renderer = {
@@ -776,6 +824,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       visibleRange: (v: View, total: number) => this.renderer.visibleRange(v, total),
       setSurface: (nextSurface: GpuSurface) => {
         this.currentGpuSurface = nextSurface;
+        this.overlay.setFootprintTextStripCacheEnabled(nextSurface.kind === "webgl2");
         this.renderer.setSurface(nextSurface);
         this.renderer.setShowNotional(this.overlay.showNotional);
         this.heatmapGpuCoordinator.setGl(
@@ -1017,6 +1066,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     };
 
     this.bindInputController();
+    // Drawings of the on-demand tools appear once their module arrives.
+    this.disposeExtendedDrawingsListener = onExtendedDrawingToolsLoaded(() => {
+      if (!this.disposed) this.session.invalidateSurface(ChartSurfaceDirty.Annotation);
+    });
     chartHost().registerRuntime(panelId, this);
     this.session.activate();
     this._updateHook();
@@ -1191,6 +1244,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         return null;
       }
       this.orderbookHeatmap = overlay;
+      overlay.setCustomPalette(this.heatmapCustomPalette);
       for (const [listener, attached] of this.heatmapStatusListeners.entries()) {
         attached();
         this.heatmapStatusListeners.set(listener, overlay.subscribeStatus(listener));
@@ -1225,6 +1279,16 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.pendingHeatmapTailEvents.push(event);
       this.ensureOrderbookHeatmap();
     }
+  }
+
+  setHeatmapPalette(input: HeatmapPaletteInput | null): boolean {
+    if (this.disposed) return false;
+    const result = resolveHeatmapPaletteUpdate(input);
+    if (!result.ok) return false;
+    const next = result.palette;
+    this.heatmapCustomPalette = next;
+    this.orderbookHeatmap?.setCustomPalette(next);
+    return true;
   }
 
   getOrderbookHeatmapStatus(): OrderbookHeatmapRuntimeStatus {
@@ -1272,9 +1336,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       valueAreaPercent: analysisCtx.profileSettings.valueAreaPercent,
       partialLabel: tOr("analysis.tpo.partial"),
       mergeLeftSessionStarts: [...this.tpoMergeLeftSessionStarts].sort((a, b) => a - b),
+      sessionWindows: this.sessionWindows ?? undefined,
     } : null;
     const tpoSignature = tpoSnapshot
       ? [tpoSnapshot.period, tpoSnapshot.bracketSize, tpoSnapshot.priceStep, tpoSnapshot.valueAreaPercent, tpoSnapshot.partialLabel, ...tpoSnapshot.mergeLeftSessionStarts].join(":")
+        + (tpoSnapshot.period === "session" ? `:${sessionWindowsKey(tpoSnapshot.sessionWindows)}` : "")
       : "";
 
     const excludedIdsKey = options.excludedSourceIds ? Array.from(options.excludedSourceIds).sort().join(",") : "";
@@ -1344,6 +1410,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         tpoSnapshot.priceStep,
         tpoSnapshot.valueAreaPercent,
         new Set(tpoSnapshot.mergeLeftSessionStarts),
+        tpoSnapshot.sessionWindows,
       ).groups.map((group) => ({
         sessionStarts: [...group.sessionStarts],
         status: group.partial ? "partial" as const : "complete" as const,
@@ -1522,6 +1589,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       tpoBracketSize: s.tpoBracketSize ?? settings.tpoBracketSize,
       tpoPriceView: resolveTpoPriceView(s.tpoPriceView ?? settings.tpoPriceView, LEGACY_TPO_PRICE_VIEW),
       tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(s.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile),
+      ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: s.clusterCellData ?? settings.clusterCellData,
       profileCellData: s.profileCellData ?? settings.profileCellData,
       candles: s.candles ?? settings.candles,
@@ -1583,6 +1651,18 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
   setTpoProfilePeriod(period: TpoProfilePeriod): void {
     if ((this.state.tpoProfilePeriod ?? settings.tpoProfilePeriod) !== period) this.applyViewState({ tpoProfilePeriod: period });
+  }
+  getSessionWindows(): readonly SessionWindow[] | null {
+    return this.sessionWindows;
+  }
+  setSessionWindows(windows: readonly SessionWindow[] | null): void {
+    if (this.disposed) return;
+    const next = windows === null ? null : normalizeSessionWindows(windows);
+    if (sessionWindowsKey(next) === sessionWindowsKey(this.sessionWindows) && (next === null) === (this.sessionWindows === null)) return;
+    this.sessionWindows = next;
+    this.renderCoordinator.applyConfig(this.chartViewConfig());
+    this.indicatorController.invalidatePreparedData();
+    this.session.invalidate(ChartChange.Style);
   }
   setTpoBracketSize(size: TpoBracketSize): void {
     if ((this.state.tpoBracketSize ?? settings.tpoBracketSize) !== size) this.applyViewState({ tpoBracketSize: size });
@@ -2043,6 +2123,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.syncController.dispose();
     this.captureCoordinator.dispose();
     this.disposeInput();
+    this.disposeExtendedDrawingsListener();
     this.releaseFocusStyle();
     this.releaseFocusStyle = () => undefined;
     this.focusStyleDocument = null;
@@ -2085,12 +2166,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     return this.disposal.signal;
   }
 
-  getDiagnostics(): {
+  getDiagnostics(options?: { memory?: boolean }): {
     disposed: boolean;
     replayActive: boolean;
     gpuBackend: string | null;
     heatmap: ReturnType<ChartHeatmapGpuCoordinator["getDiagnostics"]>;
     heatmapRaster: ReturnType<OrderbookHeatmapOverlay["getRasterDiagnostics"]> | null;
+    memory?: ChartMemoryDiagnostics;
   } {
     return {
       disposed: this.disposed,
@@ -2098,7 +2180,30 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       gpuBackend: this.currentGpuSurface?.kind ?? null,
       heatmap: this.heatmapGpuCoordinator.getDiagnostics(),
       heatmapRaster: this.orderbookHeatmap?.getRasterDiagnostics() ?? null,
+      ...(options?.memory === true ? { memory: this.memoryDiagnostics() } : {}),
     };
+  }
+
+  resetMemoryPeaks(): void {
+    this.memoryPeaks.reset();
+  }
+
+  private memoryDiagnostics(): ChartMemoryDiagnostics {
+    const footprint = countFootprintSeries(this.pipeline.series);
+    const heatmap = this.orderbookHeatmap;
+    const heatmapBudget = heatmap?.getMemoryBudgetTelemetry() ?? null;
+    const drawings = this.disposed ? null : this.analysisContextForChart().drawings ?? null;
+    return this.memoryPeaks.observe(estimateChartMemory({
+      footprintBars: footprint.bars,
+      footprintCells: footprint.cells,
+      heatmap: heatmapBudget
+        ? { bars: heatmapBudget.storedBars, cells: heatmapBudget.storedCells, estimatedBytes: heatmapBudget.estimatedBytes }
+        : null,
+      heatmapRasterBytes: heatmap ? heatmap.getRasterCacheBytes() : null,
+      heatmapGpuBytes: heatmap ? this.heatmapGpuCoordinator.getGpuReservedBytes() : null,
+      indicators: this.indicatorController.getCacheStats(),
+      drawings: drawings ? drawings.getMemoryStats() : null,
+    }));
   }
 
   installDebugGlobals(): void {
@@ -2904,6 +3009,7 @@ export function mountChartRuntime(
   let pendingPanelPriority: ChartRenderPriority | undefined;
   let pendingPartialTailRedrawEnabled: boolean | undefined;
   let pendingInteractionQuality: ChartInteractionQualityOption | undefined;
+  let pendingHeatmapPalette: HeatmapPaletteInput | null | undefined;
   surface.status = "loading";
 
   void buildChartRuntime(panelRoot, initialState, services, panelId, surface, onStateChange, options).then((built) => {
@@ -2928,6 +3034,11 @@ export function mountChartRuntime(
       pendingInteractionQuality = undefined;
       runtime.setInteractionQuality(quality);
     }
+    if (pendingHeatmapPalette !== undefined) {
+      const palette = pendingHeatmapPalette;
+      pendingHeatmapPalette = undefined;
+      runtime.setHeatmapPalette(palette);
+    }
     if (pendingState) {
       const toApply = pendingState;
       pendingState = null;
@@ -2945,6 +3056,7 @@ export function mountChartRuntime(
       pendingPanelPriority = undefined;
       pendingPartialTailRedrawEnabled = undefined;
       pendingInteractionQuality = undefined;
+      pendingHeatmapPalette = undefined;
       runtime?.dispose();
       runtime = null;
     },
@@ -2963,6 +3075,13 @@ export function mountChartRuntime(
     setInteractionQuality: (option: ChartInteractionQualityOption) => {
       if (runtime) runtime.setInteractionQuality(option);
       else pendingInteractionQuality = option;
+    },
+    setHeatmapPalette: (input: HeatmapPaletteInput | null) => {
+      if (disposed) return false;
+      if (runtime) return runtime.setHeatmapPalette(input);
+      if (!resolveHeatmapPaletteUpdate(input).ok) return false;
+      pendingHeatmapPalette = input;
+      return true;
     },
   };
 }

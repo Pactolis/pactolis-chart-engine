@@ -37,7 +37,9 @@ function makeDevice() {
       }),
       finish: () => ({}),
     }),
+    createTexture(desc) { return { label: desc?.label, format: desc?.format, size: desc?.size, createView() { return {}; }, destroy() {} }; },
     queue: {
+      writeTexture() {},
       writeBuffer(buf, offset, source, dataOffset = 0, size) {
         const bytes = source instanceof ArrayBuffer
           ? new Uint8Array(source, dataOffset, size)

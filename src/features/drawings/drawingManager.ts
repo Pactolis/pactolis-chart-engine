@@ -4,10 +4,19 @@ import type { FootprintSeries } from "../../core/model/footprint.js";
 import { drawAnalysisDrawings, type AnalysisDrawingsOptions } from "../../core/render/analysisDrawings.js";
 import { t } from "../../core/chartLocale.js";
 import { drawingIsAvailableAsOf, type Drawing, type DrawingContext, type DrawingType } from "../../core/drawingTypes.js";
-import { applyLineStyle, clamp01, drawLine, drawObjectName, drawingDisplayName, isAnnotationTool, isFibonacciTool, isMeasurementTool, isZoneTool, queuePriceAxisLabel, queueTimeAxisLabel, queueTrendPriceLabels, queueZonePriceLabels, queueZoneTimeLabels, renderAnnotationTool, renderBrush, renderEllipse, renderFibonacciTool, renderGannFan, renderGannGrid, renderMeasurementTool, renderParallelChannel, renderPitchfork, renderRegressionChannel, renderTriangle, screenPoint, trendRenderLine, zoneRenderBox } from "./drawingPrimitives.js";
+import { applyLineStyle, clamp01, drawLine, drawObjectName, drawingDisplayName, isAnnotationTool, isExtendedDrawingTool, isFibonacciTool, isMeasurementTool, isZoneTool, queuePriceAxisLabel, queueTimeAxisLabel, queueTrendPriceLabels, queueZonePriceLabels, queueZoneTimeLabels, renderAnnotationTool, renderBrush, renderEllipse, renderFibonacciTool, renderGannFan, renderGannGrid, renderMeasurementTool, renderParallelChannel, renderPitchfork, renderRegressionChannel, renderTriangle, screenPoint, trendRenderLine, zoneRenderBox } from "./drawingPrimitives.js";
 import { DrawingGestures } from "./drawingGestures.js";
+import { extendedDrawingTools, requestExtendedDrawingTools } from "./extendedDrawingToolsLoader.js";
+
+export {
+  extendedDrawingTools,
+  loadExtendedDrawingTools,
+  onExtendedDrawingToolsLoaded,
+  type ExtendedDrawingToolsModule,
+} from "./extendedDrawingToolsLoader.js";
 
 export type {
+  BarsPatternScale,
   Drawing,
   DrawingContext,
   DrawingDataState,
@@ -24,8 +33,11 @@ export type {
   PositionLadderSizeBasis,
   PositionLadderSizeMode,
   PositionOrderKind,
+  PitchforkVariant,
   PositionRiskSettings,
 } from "../../core/drawingTypes.js";
+
+export { BARS_PATTERN_SCALES, PITCHFORK_VARIANTS } from "../../core/drawingTypes.js";
 
 export type {
   FormatLadderOrdersOptions,
@@ -46,10 +58,12 @@ export {
 
 export {
   DEFAULT_DRAWING_TEMPLATE_STATE,
+  DEFAULT_FIBONACCI_CHANNEL_LEVELS,
   DEFAULT_FIBONACCI_EXTENSION_LEVELS,
   DEFAULT_FIBONACCI_RETRACEMENT_LEVELS,
   DEFAULT_POSITION_RISK_SETTINGS,
   LEGACY_DRAWING_MARKET,
+  POLYLINE_MAX_VERTICES,
   normalizePositionRiskSettings,
   positionRiskMetrics,
 } from "./drawingPrimitives.js";
@@ -74,16 +88,27 @@ export class DrawingManager extends DrawingGestures {
     market?: string,
     analysisOptions?: AnalysisDrawingsOptions,
   ): void {
+    const available = time.asOfTime === undefined ? this.drawings : this.drawings.filter((drawing) => drawingIsAvailableAsOf(drawing, time.asOfTime));
+    const renderMarket = market ?? this.currentMarket;
     drawAnalysisDrawings(
       ctx,
       view,
       series,
       time,
-      time.asOfTime === undefined ? this.drawings : this.drawings.filter((drawing) => drawingIsAvailableAsOf(drawing, time.asOfTime)),
-      market ?? this.currentMarket,
+      available,
+      renderMarket,
       onLineObject,
       analysisOptions,
     );
+    for (const drawing of available) {
+      if (drawing.type !== "bars-pattern" || !drawing.visible || drawing.market !== renderMarket) continue;
+      const extended = extendedDrawingTools();
+      if (!extended) {
+        requestExtendedDrawingTools();
+        return;
+      }
+      extended.renderBarsPatternGhosts(ctx, drawing, view, series, time);
+    }
   }
 
   findDrawingById(id: string): Drawing | undefined {
@@ -135,6 +160,10 @@ export class DrawingManager extends DrawingGestures {
         drawLine(ctx, a.x, view.area.top, a.x, view.area.top + view.area.height);
         if (drawing.showLabel !== false) drawObjectName(ctx, displayName, drawing.color, a.x, view.area.top + 14);
         queueTimeAxisLabel(drawing, 0, displayName, onTimeObject);
+      } else if (isExtendedDrawingTool(drawing.type)) {
+        const extended = extendedDrawingTools();
+        if (extended) extended.renderExtendedDrawing(ctx, drawing, view, time, displayName);
+        else requestExtendedDrawingTools();
       } else if (isAnnotationTool(drawing.type)) {
         renderAnnotationTool(ctx, drawing, a, b, view, displayName, onTimeObject);
       } else if (drawing.type === "trend" || drawing.type === "trend-ray" || drawing.type === "extended-trend") {

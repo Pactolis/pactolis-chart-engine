@@ -76,7 +76,8 @@ test("#300: narrow vertical price band binary-searches sorted cells in Canvas2D 
       }),
       finish: () => ({}),
     }),
-    queue: { writeBuffer() {}, submit() {} },
+    createTexture(desc) { return { label: desc?.label, format: desc?.format, size: desc?.size, createView() { return {}; }, destroy() {} }; },
+    queue: { writeTexture() {}, writeBuffer() {}, submit() {} },
   };
 
   let overlay;

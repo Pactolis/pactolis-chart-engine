@@ -118,7 +118,7 @@ function normalizeInstance(item: IndicatorInstance): IndicatorInstance {
   const placement = isIndicatorPlacementSupported(definition, item.placement)
     ? item.placement
     : defaultIndicatorPlacement(definition);
-  const paneHeight = normalizePaneHeight(item.paneHeight, definition.paneHeight);
+  const paneHeight = normalizePaneHeight(item.paneHeight, definition.paneHeightForSettings?.(settings) ?? definition.paneHeight);
   const title = !item.title || (item.type === "volume-profile" && item.title === "Volume Profile")
     ? definition.name
     : item.title;
@@ -251,6 +251,19 @@ function instancePlacement(instance: IndicatorInstance): IndicatorPlacement {
 
 function isSeparatePane(instance: IndicatorInstance): boolean {
   return instancePlacement(instance) === "separate-pane";
+}
+
+/**
+ * New pane height when a definition sizes its pane from settings and the change moves that size;
+ * undefined when the height should stay as it is (including a height the user dragged).
+ */
+function autoPaneHeightChange(current: IndicatorInstance | undefined, nextSettings: IndicatorSettings): number | undefined {
+  if (!current) return undefined;
+  const definition = getIndicatorDefinition(current.type);
+  if (!definition?.paneHeightForSettings) return undefined;
+  const before = definition.paneHeightForSettings(current.settings);
+  const after = definition.paneHeightForSettings(nextSettings);
+  return before === after ? undefined : normalizePaneHeight(after, definition.paneHeight);
 }
 
 function paneHeightForInstance(instance: IndicatorInstance): number {
@@ -451,6 +464,21 @@ export class IndicatorManager {
     return this.instances;
   }
 
+  /**
+   * Prepared indicator data held for reuse: entries in the prepare cache and the last prepared
+   * value per instance, with the bars their ranges cover. Counters only; read on request.
+   */
+  getCacheStats(): { entries: number; samples: number } {
+    const cache = this.preparedDataCache.getStats();
+    let entries = cache.entries;
+    let samples = cache.samples;
+    for (const last of this.lastPreparedByInstance.values()) {
+      entries++;
+      samples += Math.max(0, last.rangeTo - last.rangeFrom + 1);
+    }
+    return { entries, samples };
+  }
+
   getRenderRevision(): number {
     return this.renderRevision;
   }
@@ -548,17 +576,6 @@ export class IndicatorManager {
     return [...byTimeframe].map(([timeframe, warmupBars]) => ({ timeframe, warmupBars }));
   }
 
-  /**
-   * Drops every prepared result and redraws. For inputs outside the prepare-cache key, such as
-   * the warm-up mode or newly arrived higher-timeframe candles.
-   */
-  invalidatePreparedData(): void {
-    if (this.disposed) return;
-    this.managerGeneration++;
-    this.lastPreparedByInstance.clear();
-    this.onInvalidate();
-  }
-
   listInstances(): IndicatorInstance[] {
     return this.serialize();
   }
@@ -586,6 +603,21 @@ export class IndicatorManager {
     if (!visible) runIndicatorCleanup(id);
     this.instances = this.instances.map((item) => item.id === id ? { ...item, visible } : item);
     this.emit(true, ChartChange.Visibility);
+  }
+
+  /**
+   * Drop prepared data so every indicator prepares again, e.g. after the chart context changed,
+   * the warm-up mode was toggled or higher-timeframe candles arrived (CE #541).
+   */
+  invalidatePreparedData(): void {
+    if (this.disposed) return;
+    this.managerGeneration++;
+    this.prepareScheduler.cancelAll();
+    this.preparedDataCache.clear();
+    this.lastPreparedByInstance.clear();
+    this.renderRevision++;
+    this.clearInteractionCache();
+    this.onInvalidate(ChartChange.Style);
   }
 
   handleMarketChange(market?: string): void {
@@ -1388,8 +1420,12 @@ export class IndicatorManager {
     this.dismissRemoveUndo();
     this.bumpSettingsRevision(id);
     this.prepareScheduler.cancel(id);
-    this.instances = this.instances.map((item) => item.id === id ? { ...item, settings: nextSettings } : item);
-    this.emit(visibilityChanged, visibilityChanged ? ChartChange.Style | ChartChange.Visibility : ChartChange.Style);
+    const autoHeight = autoPaneHeightChange(current, nextSettings);
+    this.instances = this.instances.map((item) => item.id === id
+      ? { ...item, settings: nextSettings, ...(autoHeight === undefined ? {} : { paneHeight: autoHeight }) }
+      : item);
+    const layoutChanged = visibilityChanged || autoHeight !== undefined;
+    this.emit(layoutChanged, visibilityChanged ? ChartChange.Style | ChartChange.Visibility : ChartChange.Style);
   }
 
   /** `changes` names what the caller changed; a layout change is added when panes were re-laid out. */
