@@ -45,6 +45,15 @@ const SIDE_GAP_CSS = 4;
 const MAX_ROW_DRIFT_DEVICE_PX = 0.5;
 const MAX_WIDTH_CACHE_ENTRIES = 4096;
 /** Font size key resolution (1/8 CSS px). */
+/**
+ * Bars loaded from history carry no `cellRevision`; the series bumps it from
+ * `undefined` to 1 on the first trade that touches the bar, so `undefined`
+ * reads as revision 0 (same convention as the POC and drawing caches).
+ */
+function barCellRevision(bar: FootprintBar): number {
+  return bar.cellRevision ?? 0;
+}
+
 const FONT_KEY_QUANTUM = 8;
 
 export const FOOTPRINT_TEXT_FONT_FAMILY = "ui-monospace, Menlo, monospace";
@@ -116,6 +125,8 @@ export interface FootprintTextStripTextParams {
 interface StripEntry {
   key: string;
   cellRevision: number;
+  /** `bar.cells.size` at build time; a cheap extra guard next to the revision. */
+  cellsSize: number;
   keysRevision: number | undefined;
   surface: FootprintTextStripSurface;
   widthPx: number;
@@ -267,7 +278,7 @@ export class FootprintTextStripCache {
     p: FootprintTextStripTextParams,
   ): boolean {
     const tx = this.tx;
-    if (tx === null || bar.cellRevision === undefined || !(p.fontSize > 0)) {
+    if (tx === null || !(p.fontSize > 0)) {
       return this.fallback();
     }
     const cells = getSortedFootprintBarCells(bar);
@@ -300,7 +311,8 @@ export class FootprintTextStripCache {
     if (
       entry !== undefined
       && entry.key === key
-      && entry.cellRevision === bar.cellRevision
+      && entry.cellRevision === barCellRevision(bar)
+      && entry.cellsSize === bar.cells.size
       && entry.keysRevision === keysRevision
       && entry.loBin <= visLoBin
       && entry.hiBin >= visHiBin
@@ -507,7 +519,8 @@ export class FootprintTextStripCache {
 
     const entry: StripEntry = {
       key,
-      cellRevision: bar.cellRevision!,
+      cellRevision: barCellRevision(bar),
+      cellsSize: bar.cells.size,
       keysRevision,
       surface,
       widthPx,

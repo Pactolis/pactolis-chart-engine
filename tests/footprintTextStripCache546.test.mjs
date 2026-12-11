@@ -21,7 +21,7 @@ import {
 const STEP = 10;
 const CHAR_W = 6;
 
-function makeSeries({ bars = 60, cellsPerBar = 40, base = 60_000 } = {}) {
+function makeSeries({ bars = 60, cellsPerBar = 40, base = 60_000, withRevision = true } = {}) {
   const intervalMs = 60_000;
   const t0 = 1_700_000_040_000;
   const series = new FootprintSeries({ intervalMs, priceStep: STEP });
@@ -49,7 +49,7 @@ function makeSeries({ bars = 60, cellsPerBar = 40, base = 60_000 } = {}) {
       count: 10,
       updatedAt: t0 + b * intervalMs + 1000,
       cells,
-      cellRevision: b + 1,
+      ...(withRevision ? { cellRevision: b + 1 } : {}),
     });
   }
   series.loadBars(list);
@@ -322,6 +322,44 @@ test("#546 live bar strip is rebuilt on every cell update, closed bars are reuse
       drawCells(makeHost(direct.ctx), view, series, [series.length - 1, series.length]);
       for (const call of direct.fillTextCalls) assert.ok(shown.includes(call.text), `live label "${call.text}" is current`);
     }
+  });
+});
+
+test("#546 history bars without cellRevision use strips; a live trade rebuilds only that bar", () => {
+  withFootprintSettings(() => {
+    const series = makeSeries({ bars: 12, cellsPerBar: 30, withRevision: false });
+    for (let i = 0; i < series.length; i++) assert.equal(series.at(i).cellRevision, undefined, "history bar has no cellRevision");
+    const view = makeView({ colWidth: 96, offsetX: 0 });
+    const { factory } = makeStripFactory();
+    const strip = new FootprintTextStripCache({ createCanvas: factory });
+    const host = makeHost(null, { strip });
+    const frame = () => {
+      const main = makeMainCtx(1);
+      host.ctx = main.ctx;
+      strip.beginFrame();
+      drawCells(host, view, series, [0, series.length]);
+      return main;
+    };
+    const first = frame();
+    assert.equal(first.fillTextCalls.length, 0, "history bars are drawn from strips");
+    assert.ok(first.drawImageCalls.length > 0);
+    assert.equal(strip.stats().fallbacks, 0, "no fallback for history bars");
+    const built = strip.stats().builds;
+    const again = frame();
+    assert.equal(strip.stats().builds, built, "unchanged history bars are reused");
+    assert.equal(again.fillTextCalls.length, 0);
+
+    const live = series.at(series.length - 1);
+    const cell = [...live.cells.values()].find((c) => view.yOfPrice(c.priceBin + STEP / 2) > view.area.top + 20);
+    series.addTrade({ price: cell.priceBin, qty: 777, isBuy: true, time: live.startTime + 30_000 });
+    assert.equal(series.at(series.length - 1), live, "trade lands in the live bar");
+    assert.equal(live.cellRevision, 1, "series bumps the revision from undefined");
+    const main = frame();
+    assert.equal(strip.stats().builds, built + 1, "only the live bar is rebuilt");
+    const shown = stripScreenOps(main.drawImageCalls).map((op) => op.text);
+    const direct = makeMainCtx(1);
+    drawCells(makeHost(direct.ctx), view, series, [series.length - 1, series.length]);
+    for (const call of direct.fillTextCalls) assert.ok(shown.includes(call.text), `live label "${call.text}" is current`);
   });
 });
 
