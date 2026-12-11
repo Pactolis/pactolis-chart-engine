@@ -1943,7 +1943,6 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.session.invalidate(ChartChange.Style);
   }
 
-  /** The trade-bar type this panel state draws (CE #533), or null for time bars. */
   /**
    * Puts the panel in `barType` mode (null for time bars); true when the mode changed.
    * The first switch to trade bars loads their modules: until then the series is already
@@ -2027,6 +2026,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.session.invalidate();
   }
 
+  /** The trade-bar type this panel state draws (CE #533), or null for time bars. */
   private panelTradeBarType(state: ChartPanelState): ReturnType<typeof panelTradeBarType> {
     return panelTradeBarType(constrainChartTypeForMarket(state.market, state.chartType ?? settings.chartType), state.barType);
   }
