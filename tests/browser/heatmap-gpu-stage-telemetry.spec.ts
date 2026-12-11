@@ -80,14 +80,6 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
     }) });
     acknowledgements++;
   });
-  // DIAGNOSTIC (temporary): a slow GPU heatmap renderer module load (1.5 s) must not reach
-  // the measured frames once the spec waits for the renderer.
-  const diagRendererRequests: number[] = [];
-  await page.route(/\/src\/features\/chart\/heatmap\/gpu\/heatmapGpuRenderer\.ts(?:\?.*)?$/, async (route) => {
-    diagRendererRequests.push(Date.now());
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
-    await route.continue();
-  });
   await openHarness(page, "?chart=BINANCE_FUTURES:btcusdt&timeframe=15m&priceStep=50&priceStepResolved=0");
   const hook = page.locator(hookSelector);
   await expect(hook).toHaveCount(1);
@@ -221,7 +213,7 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
   }, { id, metrics: METRICS });
 
   console.log("heatmap-gpu-stage-telemetry " + JSON.stringify(result));
-  console.log("heatmap-gpu-stage-telemetry-diag-requests " + JSON.stringify({ heatmap: diagHeatmapRequests, renderer: diagRendererRequests }));
+  console.log("heatmap-gpu-stage-telemetry-diag-requests " + JSON.stringify(diagHeatmapRequests));
   expect(result.gpuOwned, "the density must really be GPU-owned").toBe(true);
   expect(result.storage, "the first part runs on the run path").toBe("runs");
   for (const metric of METRICS) {
