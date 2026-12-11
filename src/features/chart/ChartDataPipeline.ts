@@ -12,6 +12,7 @@ import {
   type ChartDataUpdateEvent,
 } from "../../core/dataUpdateEvent.js";
 import { logLoadTrace } from "../../core/loadTrace.js";
+import { sameBarType, type TradeBarType } from "../../core/tradeBars/barType.js";
 import type { ChartDataPipelineServices, PipelineIntegrityReporter, TradeMarketReadiness } from "./ChartDataPipelinePorts.js";
 import { LiveTradeRepairController, type RepairReconciledSummary } from "./LiveTradeRepairController.js";
 import type { LiveRepairRetryReason } from "./recentCoverageRetryPolicy.js";
@@ -90,6 +91,8 @@ export class ChartDataPipeline {
   private readonly tradeQueueCoordinator: LiveTradeQueueCoordinator;
   private readonly historyCoordinator: HistoryLoadCoordinator;
   private readonly recentRepairCoordinator: RecentCoverageRepairCoordinator;
+  /** Tick, volume or range bars (CE #533); null for time bars. */
+  private tradeBarType: TradeBarType | null = null;
 
   onUpdate: ((event: ChartDataUpdateEvent) => void) | null = null;
   onBeforeUpdate: ((kind: ChartDataUpdateEvent["kind"]) => void) | null = null;
@@ -204,13 +207,15 @@ export class ChartDataPipeline {
       getIntervalMs: () => this._intervalMs,
       getGeneration: () => this.generation,
       isBlockingMaintenance: () => this.repair.isBlockingMaintenance(),
+      isTradeBarMode: () => this.tradeBarType !== null,
       recordRecentRepairTrade: (trade) => this.recentRepairCoordinator.recordIncomingTrade(trade),
       handleRepairTrade: (trade) => this.repair.handleTrade(trade),
       getExplicitHistoryReconcile: () => this.historyCoordinator.explicitHistoryReconcile,
       shouldDeferExplicitHistoryTrade: (state, trade) => this.historyCoordinator.shouldDeferExplicitHistoryTrade(state, trade),
       abortExplicitHistoryOverflow: () => this.historyCoordinator.abortExplicitHistoryOverflow(),
       cancelRecentFootprintCoverageRepair: () => this.cancelRecentFootprintCoverageRepair(),
-      recoverDataLoss: (dropped) => this.repair.recoverDataLoss(dropped),
+      // Trade bars have no time-bucket repair; dropped trades are reported, not re-fetched.
+      recoverDataLoss: (dropped) => (this.tradeBarType === null ? this.repair.recoverDataLoss(dropped) : false),
       markTradeAppliedForRepairs: (trade) => {
         this.recentRepairCoordinator.markAppliedTrade(trade);
         this.historyCoordinator.markExplicitTradeApplied(trade);
@@ -252,6 +257,8 @@ export class ChartDataPipeline {
     const readinessSupported = typeof this.services.subscribeToTradeMarketReadiness === "function";
     this.sessionUnsubscribe = this.services.subscribeToTradeSessions?.((session) => {
       this.cancelRecentFootprintCoverageRepair();
+      // Trade bars rebuild from their own history and live trades (CE #533), not from bucket repair.
+      if (this.tradeBarType !== null) return;
       this.repair.onSession(session, !readinessSupported && !this.priceStepCoordinator.pendingMarketMetadata);
     }) ?? null;
     this.readinessUnsubscribe = this.services.subscribeToTradeMarketReadiness?.((readiness) => {
@@ -265,6 +272,7 @@ export class ChartDataPipeline {
         return;
       }
       logLoadTrace(this.historyCoordinator.activeHistoryTraceId, "stream.market.acknowledged", { market: readiness.market, generation: readiness.generation });
+      if (this.tradeBarType !== null) return;
       this.repair.onMarketReady(readiness);
     }) ?? null;
   }
@@ -568,6 +576,7 @@ export class ChartDataPipeline {
     }
     if (tfChanged || marketChanged) this.resetForSwitch();
     this.tradeQueueCoordinator.ensureDesiredSubscription();
+    if (this.tradeBarType !== null) return;
     if (marketChanged && this.pendingDeferredReadiness?.market === this._market) {
       const readiness = this.pendingDeferredReadiness;
       this.pendingDeferredReadiness = null;
@@ -581,6 +590,59 @@ export class ChartDataPipeline {
   }
 
   setPaused(paused: boolean): void { this.tradeQueueCoordinator.setPaused(paused); }
+
+  /** Tick, volume or range bars on this chart (CE #533); null for time bars. */
+  get tradeBarMode(): TradeBarType | null { return this.tradeBarType; }
+
+  /**
+   * Switches between time bars (null) and one trade-bar type (CE #533). Any change clears
+   * the series and stops time-bucket history, patching and repair; the caller then loads
+   * the matching history (trade-bar pages, or the time history again).
+   */
+  setTradeBarType(barType: TradeBarType | null): boolean {
+    if (this.disposed) return false;
+    const previousType = this.series.tradeBarType;
+    this.tradeBarType = barType;
+    if (previousType === null && barType === null) return false;
+    if (previousType !== null && barType !== null && sameBarType(previousType, barType)) return false;
+    this.cancelRecentFootprintCoverageRepair();
+    this.repair.cancel();
+    this.generation++;
+    this.historyCoordinator.cancelHistoryLoad();
+    this.historyCoordinator.cancelPatchDay();
+    this.historyCoordinator.resetForConfigChange(true);
+    this.lastAppliedTradeTime = -Infinity;
+    this.tradeQueueCoordinator.resetBarCloseTracking();
+    this.integrityReporter?.report("healthy");
+    this.onDataDegraded?.(false, "");
+    const previous = snapshotFromSeries(this.series);
+    this.series.setTradeBarType(barType);
+    this._emitUpdate("series-cleared", "config", previous);
+    return true;
+  }
+
+  /** Applies one trade-bar history page (CE #533): the newest bars, or older bars in front. */
+  applyTradeBarPage(bars: readonly FootprintBar[], placement: "latest" | "older", generation = this.generation): boolean {
+    if (this.disposed || this.tradeBarType === null || generation !== this.generation) return false;
+    const kind = placement === "latest" ? "history-loaded" : "history-patched";
+    const previous = snapshotFromSeries(this.series);
+    this.onBeforeUpdate?.(kind);
+    this.series.loadTradeBars(bars, placement);
+    const last = this.series.at(this.series.length - 1);
+    if (last?.tradeBar) this.recordLastAppliedTradeTime(last.tradeBar.closeTime);
+    this._emitUpdate(kind, "history", previous);
+    return true;
+  }
+
+  /** Builds trade bars from live trades alone when history is unavailable (CE #533). */
+  startTradeBarsWithoutHistory(generation = this.generation): boolean {
+    if (this.disposed || this.tradeBarType === null || generation !== this.generation) return false;
+    if (!this.series.tradeBarsAwaitingHistory) return false;
+    const previous = snapshotFromSeries(this.series);
+    this.series.startTradeBarsWithoutHistory();
+    this._emitUpdate("history-loaded", "history", previous);
+    return true;
+  }
   patchDay(dayTs: number): Promise<void> { return this.historyCoordinator.patchDay(dayTs); }
   fillMissingCells(from: number, to: number): void { this.historyCoordinator.fillMissingCells(from, to); }
 

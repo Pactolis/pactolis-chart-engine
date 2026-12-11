@@ -1,0 +1,186 @@
+// Tick, volume and range bars on a chart panel (CE #533).
+//
+// Owns the trade-bar mode of one panel: switching the pipeline between time bars and
+// a trade-bar type, loading trade-bar history through the optional
+// `ChartDataSource.fetchTradeBars` port, and loading older bars as the user scrolls
+// toward the left edge. Live bars close on the client from the trade stream inside
+// `FootprintSeries`, with the same rules the backend uses, so history and live bars
+// share their boundaries.
+import { formatBarType, sameBarType, type TradeBarType } from "../../core/tradeBars/barType.js";
+import {
+  TradeBarHistoryLoader,
+  tradeBarLoadTarget,
+  type TradeBarHistoryDeps,
+  type TradeBarHistoryState,
+} from "../../core/tradeBars/tradeBarHistory.js";
+import type { TradeBarsHttpResult, TradeBarsQuery } from "../../core/tradeBars/tradeBarContract.js";
+import type { ChartDataPipeline } from "./ChartDataPipeline.js";
+
+/** What the panel reports about its trade-bar history. */
+export type TradeBarStatus =
+  | { readonly mode: "time" }
+  | {
+    readonly mode: "trade";
+    readonly barType: string;
+    /** Where the history load stands; `unsupported` when the backend endpoint is off or absent. */
+    readonly history: TradeBarHistoryState["state"];
+    readonly code?: string;
+    readonly message?: string;
+    /** No older history is left to load. */
+    readonly exhausted: boolean;
+  };
+
+export interface ChartTradeBarHost {
+  readonly pipeline: ChartDataPipeline;
+  /** The data port, or null when the host has none (history then reports unsupported). */
+  fetchTradeBars(): ((query: TradeBarsQuery) => Promise<TradeBarsHttpResult>) | null;
+  /** Bars that fit on screen now. */
+  visibleBarCount(): number;
+  /** Index of the leftmost bar on screen (may be negative when the view is past the start). */
+  firstVisibleIndex(): number;
+  isDisposed(): boolean;
+  onStatusChange(status: TradeBarStatus): void;
+  now?(): number;
+  sleep?(ms: number, signal: AbortSignal): Promise<void>;
+}
+
+/** Bars from the left edge at which older bars start loading. */
+export const TRADE_BAR_OLDER_LOAD_EDGE_BARS = 20;
+
+const UNSUPPORTED_NO_PORT = { code: "TRADE_BARS_UNAVAILABLE", message: "The data source serves no trade-bar history" };
+
+function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export class ChartTradeBarController {
+  private loader: TradeBarHistoryLoader | null = null;
+  private loaderGeneration = -1;
+  private historyState: TradeBarHistoryState = { state: "idle" };
+  private statusValue: TradeBarStatus = { mode: "time" };
+
+  constructor(private readonly host: ChartTradeBarHost) {}
+
+  get status(): TradeBarStatus { return this.statusValue; }
+  get barType(): TradeBarType | null { return this.host.pipeline.tradeBarMode; }
+
+  /**
+   * Puts the pipeline in `barType` mode (null for time bars). Returns true when the mode
+   * changed, so the series was emptied and history has to load again.
+   */
+  setMode(barType: TradeBarType | null): boolean {
+    const current = this.host.pipeline.tradeBarMode;
+    if ((current === null && barType === null) || (current !== null && barType !== null && sameBarType(current, barType))) {
+      return false;
+    }
+    this.cancel();
+    const changed = this.host.pipeline.setTradeBarType(barType);
+    this.historyState = { state: "idle" };
+    this.publish();
+    return changed;
+  }
+
+  /**
+   * Loads the newest trade bars: about the bars on screen plus a margin. Without the data
+   * port, or when the backend answers unsupported, bars build from live trades alone.
+   */
+  reload(): Promise<void> {
+    const pipeline = this.host.pipeline;
+    const barType = pipeline.tradeBarMode;
+    if (barType === null || this.host.isDisposed()) return Promise.resolve();
+    this.cancel();
+    const generation = pipeline.currentGeneration;
+    const fetch = this.host.fetchTradeBars();
+    if (fetch === null) {
+      pipeline.startTradeBarsWithoutHistory(generation);
+      this.historyState = { state: "unsupported", ...UNSUPPORTED_NO_PORT };
+      this.publish();
+      return Promise.resolve();
+    }
+    const deps: TradeBarHistoryDeps = {
+      fetch,
+      now: () => this.host.now?.() ?? Date.now(),
+      sleep: (ms, signal) => (this.host.sleep ?? defaultSleep)(ms, signal),
+    };
+    const loader = new TradeBarHistoryLoader(deps, {
+      market: pipeline.market,
+      barType: formatBarType(barType),
+      priceStep: pipeline.series.config.priceStep,
+      onPage: (bars, placement) => {
+        if (this.loader !== loader) return;
+        pipeline.applyTradeBarPage(bars, placement, generation);
+      },
+      onState: (state) => {
+        if (this.loader !== loader) return;
+        this.historyState = state;
+        // History that is off, refused or failed: keep the chart live from the trade stream.
+        // A rate limit only waits; the loader retries with backoff.
+        if (state.state === "unsupported" || state.state === "error") pipeline.startTradeBarsWithoutHistory(generation);
+        this.publish();
+      },
+    });
+    this.loader = loader;
+    this.loaderGeneration = generation;
+    return loader.loadLatest(tradeBarLoadTarget(this.host.visibleBarCount())).then(() => {
+      if (this.loader !== loader || generation !== pipeline.currentGeneration) return;
+      // A load that gave up (rate limit or errors) leaves live trades held; build from them.
+      if (pipeline.series.tradeBarsAwaitingHistory) pipeline.startTradeBarsWithoutHistory(generation);
+      this.publish();
+    });
+  }
+
+  /** Loads older bars when the view nears the oldest bar. Cheap to call on every viewport change. */
+  onViewportChanged(): void {
+    const loader = this.loader;
+    const pipeline = this.host.pipeline;
+    if (loader === null || pipeline.tradeBarMode === null || this.host.isDisposed()) return;
+    if (this.loaderGeneration !== pipeline.currentGeneration) return;
+    if (loader.isLoading || loader.isExhausted || pipeline.series.tradeBarsAwaitingHistory) return;
+    if (this.historyState.state !== "ready") return;
+    if (this.host.firstVisibleIndex() > TRADE_BAR_OLDER_LOAD_EDGE_BARS) return;
+    const oldest = pipeline.series.at(0)?.tradeBar;
+    if (!oldest) return;
+    void loader.loadOlder(oldest.openTime, tradeBarLoadTarget(this.host.visibleBarCount())).then(() => this.publish());
+  }
+
+  cancel(): void {
+    this.loader?.cancel();
+    this.loader = null;
+    this.loaderGeneration = -1;
+  }
+
+  dispose(): void {
+    this.cancel();
+  }
+
+  private publish(): void {
+    const barType = this.host.pipeline.tradeBarMode;
+    const next: TradeBarStatus = barType === null
+      ? { mode: "time" }
+      : {
+        mode: "trade",
+        barType: formatBarType(barType),
+        history: this.historyState.state,
+        code: "code" in this.historyState ? this.historyState.code : undefined,
+        message: "message" in this.historyState ? this.historyState.message : undefined,
+        exhausted: this.loader?.isExhausted ?? false,
+      };
+    const prev = this.statusValue;
+    this.statusValue = next;
+    if (JSON.stringify(prev) !== JSON.stringify(next)) this.host.onStatusChange(next);
+  }
+}

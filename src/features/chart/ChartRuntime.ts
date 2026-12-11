@@ -130,6 +130,10 @@ import type { FootprintBar } from "../../core/types.js";
 import { drawingIsAvailableAsOf, type Drawing } from "../../core/drawingTypes.js";
 import { normalizeFixedRangeOrderFlowProfileSettings } from "../../core/orderFlowProfileSettings.js";
 import { abortableDelay } from "./abortableDelay.js";
+import { chartDataSource } from "./chartDataSource.js";
+import { ChartTradeBarController, type TradeBarStatus } from "./ChartTradeBarController.js";
+import { formatBarType, parseBarType } from "../../core/tradeBars/barType.js";
+import { panelTradeBarType } from "../../core/tradeBars/tradeBarSupport.js";
 import type { ChartSurfaceModel } from "./chartSurfaceModel.js";
 
 export type { MagnetSnapTarget, HeatmapGpuRenderFrame, OrderbookHeatmapRuntimeStatus };
@@ -275,6 +279,16 @@ export interface ChartRuntime {
   /** Candlestick sub-mode (CE #534). Saved per panel; only a candlestick chart draws it. */
   setCandleStyle(style: CandlestickStyle): void;
   getCandleStyle(): CandlestickStyle;
+  /**
+   * Bar type of the panel (CE #533): `"time"` (default), `"tick:N"`, `"volume:V"` or
+   * `"range:R"`. Candlestick and footprint charts draw tick, volume and range bars; other
+   * chart types keep time bars and report `"time"` here.
+   */
+  getBarType(): string;
+  /** Sets the bar type; returns false (and changes nothing) for a value the backend would reject. */
+  setBarType(barType: string): boolean;
+  /** Trade-bar history state (CE #533): `unsupported` when the backend endpoint is off. */
+  getTradeBarStatus(): TradeBarStatus;
   /** TPO single print / poor high-low / Initial Balance markers (CE #535); partial updates merge. */
   setTpoMarkers(markers: Partial<TpoMarkerSettings>): void;
   getTpoMarkers(): Required<TpoMarkerSettings>;
@@ -412,6 +426,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private readonly captureCoordinator: ChartCaptureCoordinator;
   private readonly analysisBridge: ChartAnalysisBridge;
   private readonly historyController: ChartHistoryController;
+  private readonly tradeBarController: ChartTradeBarController;
   private readonly syncController: ChartSyncController;
   private readonly magnetController: ChartMagnetController;
   private readonly heatmapGpuCoordinator: ChartHeatmapGpuCoordinator;
@@ -953,6 +968,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this._maybeApplyNpoc();
       },
       onInvalidate: (changes) => {
+        if ((changes & ChartChange.Viewport) !== 0) this.tradeBarController?.onViewportChanged();
         if (!this.isDebugHookEnabled() && changes === ChartChange.Viewport) return;
         if (this.hookFollowsInvalidation && changes !== ChartChange.Interaction) this._queueHookUpdate();
       },
@@ -1061,6 +1077,25 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       noteAnalysisPaint: (market, revision) => this.captureCoordinator.noteAnalysisPaint(market, revision),
     });
 
+    this.tradeBarController = new ChartTradeBarController({
+      pipeline: this.pipeline,
+      fetchTradeBars: () => {
+        const source = chartDataSource();
+        return typeof source.fetchTradeBars === "function" ? (query) => source.fetchTradeBars!(query) : null;
+      },
+      visibleBarCount: () => Math.max(1, this.view.area.width / Math.max(1e-6, this.view.colWidth)),
+      firstVisibleIndex: () => Math.floor(this.view.indexOfX(this.view.area.left)),
+      isDisposed: () => this.disposed,
+      onStatusChange: (status) => {
+        this.setHookAttr("data-bar-type", status.mode === "time" ? "time" : status.barType);
+        this.setHookAttr("data-trade-bar-history", status.mode === "time" ? "off" : status.history);
+        this.indicatorController.invalidatePreparedData();
+        this.session.invalidate();
+      },
+    });
+    // A saved tick, volume or range bar panel opens in that mode, before the first history load.
+    this.tradeBarController.setMode(this.panelTradeBarType(this.state));
+
     this.historyController = new ChartHistoryController({
       pipeline: this.pipeline,
       session: this.session,
@@ -1085,6 +1120,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       getIndicatorWarmup: () => this.indicatorWarmupEnabled
         ? { bars: this.indicatorController.warmupBars(), maxBars: INDICATOR_WARMUP_MAX_BARS }
         : null,
+      reloadTradeBars: () => this.tradeBarController.reload(),
     });
     this.unsubscribeHigherTimeframeCandles = subscribeHigherTimeframeCandles((market) => {
       if (!this.disposed && market === this.state.market) this.indicatorController.invalidatePreparedData();
@@ -1197,7 +1233,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.session.invalidate(ChartChange.Viewport);
     }
 
-    this.historyController.handleSelectionChange(prev, constrainedNext);
+    const barModeChanged = this.tradeBarController.setMode(this.panelTradeBarType(constrainedNext));
+    this.historyController.handleSelectionChange(prev, constrainedNext, { force: barModeChanged });
     this.emitStateChange();
     this.syncController.emitStateChanges(prev, constrainedNext);
   }
@@ -1663,10 +1700,20 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   private applyViewState(patch: Partial<ChartPanelState>): void {
     if (this.disposed) return;
+    const prev = this.state;
     this.setPanelState({ ...this.state, ...patch } as ChartPanelState);
     this.renderCoordinator.applyConfig(this.chartViewConfig());
+    // A chart type or bar type change can enter or leave tick, volume and range bars (CE #533).
+    if (this.tradeBarController.setMode(this.panelTradeBarType(this.state))) {
+      this.historyController.handleSelectionChange(prev, this.state, { force: true });
+    }
     this.emitStateChange();
     this.session.invalidate(ChartChange.Style);
+  }
+
+  /** The trade-bar type this panel state draws (CE #533), or null for time bars. */
+  private panelTradeBarType(state: ChartPanelState): ReturnType<typeof panelTradeBarType> {
+    return panelTradeBarType(constrainChartTypeForMarket(state.market, state.chartType ?? settings.chartType), state.barType);
   }
 
   private enforceChartTypePolicy(): void {
@@ -1755,6 +1802,22 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   setCandleStyle(style: CandlestickStyle): void {
     const next = resolveCandlestickStyle(style);
     if (this.getCandleStyle() !== next) this.applyViewState({ candleStyle: next });
+  }
+  getBarType(): string {
+    const barType = this.tradeBarController.barType;
+    return barType === null ? "time" : formatBarType(barType);
+  }
+  setBarType(barType: string): boolean {
+    const parsed = parseBarType(barType);
+    if (!parsed.ok) return false;
+    const next = formatBarType(parsed.barType);
+    const current = this.state.barType === undefined ? "time" : this.state.barType;
+    if (current === next) return true;
+    this.applyViewState({ barType: next });
+    return true;
+  }
+  getTradeBarStatus(): TradeBarStatus {
+    return this.tradeBarController.status;
   }
   getTpoMarkers(): Required<TpoMarkerSettings> {
     return resolveTpoMarkerSettings(this.state.tpoMarkers);
@@ -2195,6 +2258,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     chartHost().unregisterRuntime(this.panelId, this);
     this.analysisBridge.dispose();
     this.historyController.dispose();
+    this.tradeBarController.dispose();
     this.replayCoordinator.dispose();
     this.syncController.dispose();
     this.captureCoordinator.dispose();
@@ -2901,8 +2965,13 @@ async function buildChartRuntime(
   mountAbort.signal.addEventListener("abort", () => initialCandles.current?.abort(), { once: true });
   if (mountSignal?.aborted) mountAbort.abort();
   else mountSignal?.addEventListener("abort", () => mountAbort.abort(), { once: true });
+  // A tick, volume or range bar panel (CE #533) loads trade-bar history instead of time candles.
+  const opensWithTradeBars = panelTradeBarType(
+    constrainChartTypeForMarket(initialState.market, initialState.chartType ?? settings.chartType),
+    initialState.barType,
+  ) !== null;
   void stepReady.then((result) => {
-    if (mountAbort.signal.aborted) return;
+    if (mountAbort.signal.aborted || opensWithTradeBars) return;
     initialCandles.current = InitialCandlePrefetch.start(initialState.market, timeframe.ms, result.step);
   });
 

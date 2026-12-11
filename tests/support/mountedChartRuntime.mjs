@@ -224,15 +224,16 @@ async function flushMicrotasks(n = 6) {
  * @param {import("node:test").TestContext} t
  * @param {{ market: string, priceStep: number, bars: any[], panelState: Record<string, any>, panelId?: string }} options
  */
-export async function mountRuntimeForTest(t, { market, priceStep, bars, panelState, panelId = "mounted-runtime-test" }) {
+export async function mountRuntimeForTest(t, { market, priceStep, bars, panelState, panelId = "mounted-runtime-test", tradeBars }) {
   let prevHost = null;
   try { prevHost = chartHost(); } catch { prevHost = null; }
 
-  useFakeChartDataSource(t, {
+  const dataSource = useFakeChartDataSource(t, {
     history: () => ({
       bars: bars.map((bar) => ({ ...bar, cells: new Map(bar.cells) })),
       meta: { schemaVersion: 2, footprint: { allowed: true, available: true } },
     }),
+    tradeBars,
   });
 
   const env = makeFakeDomEnv();
@@ -333,6 +334,7 @@ export async function mountRuntimeForTest(t, { market, priceStep, bars, panelSta
     env,
     hook,
     runtime: registeredRuntime,
+    dataSource,
     handle,
     stateChanges,
     async settle() {
