@@ -18,6 +18,7 @@ import {
   subscribeFootprintSupport,
 } from "../../core/syncAllowlist.js";
 import { ChartDataPipeline, PRICE_STEP_RESOLVE_TIMEOUT_MS } from "./ChartDataPipeline.js";
+import { InitialCandlePrefetch } from "./pipeline/initialCandlePrefetch.js";
 import { ChartSession } from "./ChartSession.js";
 import {
   acquireInteractionCanvasFocusStyle,
@@ -2713,7 +2714,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   loadHistory(
     intervalMs?: number,
-    opts: { rebuildKlines?: boolean; preferCache?: boolean; twoPhase?: boolean } = {},
+    opts: { rebuildKlines?: boolean; preferCache?: boolean; twoPhase?: boolean; initialCandles?: InitialCandlePrefetch } = {},
   ): Promise<void> {
     return this.historyController.loadHistory(intervalMs, opts);
   }
@@ -2815,6 +2816,7 @@ async function buildChartRuntime(
   surface: ChartSurfaceModel,
   onStateChange?: (next: ChartPanelState) => void,
   options?: MountChartRuntimeOptions,
+  mountSignal?: AbortSignal,
 ): Promise<ChartRuntimeImpl> {
   const doc = panelRoot.ownerDocument;
   const tf = resolveTimeframeSpec(initialState.timeframe);
@@ -2869,6 +2871,41 @@ async function buildChartRuntime(
     throw new Error("ChartRuntime: canvas contexts unavailable");
   }
 
+  // Price step and precision do not depend on the GPU surface. Start them before the surface is
+  // created so their requests run while a WebGPU adapter and device are requested, not after.
+  let priceStepPromise: Promise<{ step: number; resolved: boolean }>;
+  let pricePrecisionPromise: Promise<number | undefined>;
+  try {
+    priceStepPromise = services.fetchPriceStepResult
+      ? services.fetchPriceStepResult(initialState.market)
+      : services.fetchPriceStep(initialState.market).then((step) => ({ step, resolved: true }));
+    // Nothing awaits these if the surface setup below throws: keep their rejections handled.
+    void priceStepPromise.catch(() => undefined);
+    pricePrecisionPromise = services.fetchPricePrecision(initialState.market);
+    void pricePrecisionPromise.catch(() => undefined);
+  } catch (err) {
+    cleanupMountDom();
+    throw err;
+  }
+
+  // The first history request needs the price step, not the GPU surface (#547). Start the
+  // opening candle request as soon as the step is known, so it runs while a WebGPU adapter
+  // and device are requested. The mounted chart's first load takes its response.
+  const stepReady = withMetadataFallback(
+    priceStepPromise,
+    { step: PRICE_STEP_MOUNT_FALLBACK, resolved: false },
+    PRICE_STEP_RESOLVE_TIMEOUT_MS,
+  );
+  const mountAbort = new AbortController();
+  const initialCandles: { current: InitialCandlePrefetch | null } = { current: null };
+  mountAbort.signal.addEventListener("abort", () => initialCandles.current?.abort(), { once: true });
+  if (mountSignal?.aborted) mountAbort.abort();
+  else mountSignal?.addEventListener("abort", () => mountAbort.abort(), { once: true });
+  void stepReady.then((result) => {
+    if (mountAbort.signal.aborted) return;
+    initialCandles.current = InitialCandlePrefetch.start(initialState.market, timeframe.ms, result.step);
+  });
+
   let gpuSurface: GpuSurface;
   let gl: WebGL2RenderingContext | null = null;
 
@@ -2895,9 +2932,19 @@ async function buildChartRuntime(
       }
     }
   } catch (err) {
+    mountAbort.abort();
     cleanupMountDom();
     throw err;
   }
+
+  // A panel disposed while its surface was being set up starts no history load.
+  const stopIfDisposed = (): void => {
+    if (!mountAbort.signal.aborted) return;
+    try { gpuSurface.dispose(); } catch {}
+    cleanupMountDom();
+    throw new DOMException("ChartRuntime: disposed while mounting", "AbortError");
+  };
+  stopIfDisposed();
 
   if (gpuSurface.canvas !== gpuCanvas) {
     const resolvedGpuCanvas = gpuSurface.canvas as HTMLCanvasElement;
@@ -2917,18 +2964,11 @@ async function buildChartRuntime(
   }
   hook.setAttribute("data-gpu-backend", gpuSurface.kind);
 
-  const priceStepPromise = services.fetchPriceStepResult
-    ? services.fetchPriceStepResult(initialState.market)
-    : services.fetchPriceStep(initialState.market).then((step) => ({ step, resolved: true }));
-  const pricePrecisionPromise = services.fetchPricePrecision(initialState.market);
   const [stepResult, pricePrecision] = await Promise.all([
-    withMetadataFallback(
-      priceStepPromise,
-      { step: PRICE_STEP_MOUNT_FALLBACK, resolved: false },
-      PRICE_STEP_RESOLVE_TIMEOUT_MS,
-    ),
+    stepReady,
     withMetadataFallback(pricePrecisionPromise, undefined),
   ]);
+  stopIfDisposed();
   const priceStep = stepResult.step;
   const usedFallbackStep = !stepResult.resolved;
 
@@ -3038,8 +3078,15 @@ async function buildChartRuntime(
     adoption.catch(() => { /* history failures surface through the load error state */ });
     return adoption;
   };
-  const initialHistoryLoad = runtime.loadHistory(undefined, { twoPhase: true });
+  runtime.disposalSignal.addEventListener("abort", () => mountAbort.abort(), { once: true });
+  const initialHistoryLoad = runtime.loadHistory(undefined, {
+    twoPhase: true,
+    initialCandles: initialCandles.current ?? undefined,
+  });
   void initialHistoryLoad.catch(() => undefined);
+  // A prefetch the first load did not take (another step, a newer open bar) is not needed.
+  const releaseInitialCandles = (): void => initialCandles.current?.abort();
+  void initialHistoryLoad.then(releaseInitialCandles, releaseInitialCandles);
   runtime.trackInitialHistoryLoad(initialHistoryLoad);
 
   if (usedFallbackStep) {
@@ -3101,8 +3148,10 @@ export function mountChartRuntime(
   let pendingInteractionQuality: ChartInteractionQualityOption | undefined;
   let pendingHeatmapPalette: HeatmapPaletteInput | null | undefined;
   surface.status = "loading";
+  // Disposing the panel while it mounts cancels the requests the mount already started.
+  const mountAbort = new AbortController();
 
-  void buildChartRuntime(panelRoot, initialState, services, panelId, surface, onStateChange, options).then((built) => {
+  void buildChartRuntime(panelRoot, initialState, services, panelId, surface, onStateChange, options, mountAbort.signal).then((built) => {
     if (disposed) {
       built.dispose();
       return;
@@ -3135,6 +3184,9 @@ export function mountChartRuntime(
       runtime.updateState(toApply);
     }
   }).catch((error) => {
+    mountAbort.abort();
+    // A panel disposed while mounting has nothing to report.
+    if (disposed) return;
     console.error("[ChartRuntime] mount failed:", error);
     if (!disposed) surface.status = "failed";
   });
@@ -3142,6 +3194,7 @@ export function mountChartRuntime(
   return {
     dispose: () => {
       disposed = true;
+      mountAbort.abort();
       pendingState = null;
       pendingPanelPriority = undefined;
       pendingPartialTailRedrawEnabled = undefined;

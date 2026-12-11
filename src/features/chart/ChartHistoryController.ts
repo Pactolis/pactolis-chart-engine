@@ -32,6 +32,7 @@ import {
   shouldRetryLiveBarSeed,
   type LiveBarSeedRetryReason,
 } from "./liveBarSeedRetryPolicy.js";
+import type { InitialCandlePrefetch } from "./pipeline/initialCandlePrefetch.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LIVE_OHLC_REFRESH_MS = 20_000;
@@ -243,6 +244,7 @@ export class ChartHistoryController {
       preserveViewport?: boolean;
       maxVisibleBarEnd?: number;
       onHistoryBars?: (bars: readonly FootprintBar[]) => void;
+      initialCandles?: InitialCandlePrefetch;
     } = {},
   ): Promise<void> {
     this.cancelRecentCoverageRetry();
@@ -280,6 +282,7 @@ export class ChartHistoryController {
         twoPhase: options.twoPhase,
         maxVisibleBarEnd: options.maxVisibleBarEnd,
         onHistoryBars: options.onHistoryBars,
+        initialCandles: options.initialCandles,
         indicatorWarmupBars: warmup && warmup.bars > 0 ? warmup.bars : undefined,
         indicatorWarmupMaxBars: warmup?.maxBars,
       });
