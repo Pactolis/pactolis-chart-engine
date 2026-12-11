@@ -319,10 +319,10 @@ test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging bu
     assert.equal(renderer.renderFrame(fake.gl, smallFrame, plot), true);
     const afterFirstSmall = renderer.getReservedBytes();
 
-    // 200 cells -> gridWidth=200, gridHeight=1 -> R32F=800B, R8=200B (NOT 12,288*4 / 12,288).
-    assert.equal(fake.texSubImageCalls.length, 2);
+    // 200 cells -> gridWidth=200, gridHeight=1 -> one R32F upload of 800B (NOT 12,288*4).
+    // Presence rides in the density texel (negative sentinel), so there is no second mask upload.
+    assert.equal(fake.texSubImageCalls.length, 1);
     assert.equal(fake.texSubImageCalls[0].byteLength, 200 * 4, "density upload sliced to activeTexels");
-    assert.equal(fake.texSubImageCalls[1].byteLength, 200, "validity upload sliced to activeTexels");
     assert.ok(afterFirstSmall < peakReserved, "instance/texture reservations reflect small frame");
 
     // clearUploadedFrameRefs clears retained frame array ref so identical ref/revision doesn't fast-reuse blindly.
@@ -349,7 +349,8 @@ test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging bu
     }
     assert.equal(renderer.getReservedBytes(), afterFirstSmall, "staging must not shrink before 60 low-usage frames");
 
-    // Crossing the 60-frame hysteresis threshold shrinks staging (40,960 B) + retained (40,960 B) = 81,920 B.
+    // Crossing the 60-frame hysteresis threshold shrinks staging (32,768 B) + retained (32,768 B) = 65,536 B
+    // (8,192 elements x 4 B each: one R32F texel per element, no R8 mask copy).
     for (let f = 0; f < 3; f++) {
       assert.equal(
         renderer.renderFrame(fake.gl, {
@@ -366,8 +367,8 @@ test("#1195: HeatmapGpuRenderer slices texSubImage2D uploads, shrinks staging bu
     const afterHysteresis = renderer.getReservedBytes();
     assert.equal(
       afterFirstSmall - afterHysteresis,
-      (12_288 - 4096) * 10,
-      `expected exact 81,920 B staging+retained shrink after 60 frames (${afterFirstSmall} -> ${afterHysteresis})`,
+      (12_288 - 4096) * 8,
+      `expected exact 65,536 B staging+retained shrink after 60 frames (${afterFirstSmall} -> ${afterHysteresis})`,
     );
   } finally {
     renderer.dispose();

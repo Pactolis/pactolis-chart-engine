@@ -166,7 +166,7 @@ function gpuAllocationEstimate(cellCount: number): {
   const width = Math.min(cellCount, 1024);
   const height = Math.ceil(cellCount / width);
   const textureTexels = width * height;
-  const textureBytes = textureTexels * 5; // R32F density texture + R8 present-cell mask.
+  const textureBytes = textureTexels * 4; // R32F density texture; absence is a negative sentinel texel.
   const instanceBytes = cellCount * 7 * Float32Array.BYTES_PER_ELEMENT;
   const fixedVertexBytes = 12 * Float32Array.BYTES_PER_ELEMENT;
   return {

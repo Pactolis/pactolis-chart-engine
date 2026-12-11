@@ -73,8 +73,7 @@ function fixture() {
 }
 
 function cpuBytes(renderer) {
-  return ["stagingValues", "stagingValidity", "instanceData", "uploadedInstances",
-    "uploadedValues", "uploadedValidity"]
+  return ["stagingValues", "instanceData", "uploadedInstances", "uploadedValues"]
     .reduce((sum, key) => sum + (renderer[key]?.byteLength ?? 0), 0);
 }
 
@@ -90,10 +89,9 @@ function warm(renderer, f) {
   renderer.uploadData(f.gl, frame(585));
   renderer.uploadInstances(f.gl, frame(585));
   assert.equal(renderer.stagingValues.byteLength, 4096 * 4);
-  assert.equal(renderer.stagingValidity.byteLength, 4096);
   assert.ok(renderer.instanceData.byteLength >= 585 * 28);
   assert.ok(renderer.uploadedInstances.byteLength >= 585 * 28);
-  assert.deepEqual([...f.textures.values()], [585 * 4, 585]);
+  assert.deepEqual([...f.textures.values()], [585 * 4]);
   assert.equal(f.buffers.size, 2);
   assert.ok([...f.buffers.values()][1] >= 585 * 28);
   assert.ok(renderer.reservedBytes >= cpuBytes(renderer) + f.gpuBytes());
@@ -135,7 +133,7 @@ test("UNIT_QUAD: reserve 48 bytes before bufferData requests storage", () => {
   } finally { release(renderer, f); }
 });
 
-test("texture shrink: charge full old plus new R32F/R8 pair before replacement", () => {
+test("texture shrink: charge full old plus new R32F texture before replacement", () => {
   const renderer = new HeatmapGpuRenderer();
   const f = fixture();
   let observed = 0;
@@ -147,18 +145,17 @@ test("texture shrink: charge full old plus new R32F/R8 pair before replacement",
       observed++;
       assert.equal(width, 584);
       assert.equal(height, 1);
-      if (observed !== 1) return;
       assert.equal(format, f.gl.R32F);
       assert.equal(renderer.instanceData, staging);
-      // Both old stores are still logically live at the first replacement.
-      assert.deepEqual([...f.textures.values()], [585 * 4, 585]);
+      // The old store is still logically live at the replacement.
+      assert.deepEqual([...f.textures.values()], [585 * 4]);
       const oldKnownPayload = cpuBytes(renderer) + oldGpuPayload;
-      const fullNewPair = 584 * 4 + 584;
-      assert.ok(renderer.reservedBytes >= oldKnownPayload + fullNewPair,
-        "texture shrink peak undercharged: full new R32F/R8 pair must precede replacement");
+      const fullNewTexture = 584 * 4;
+      assert.ok(renderer.reservedBytes >= oldKnownPayload + fullNewTexture,
+        "texture shrink peak undercharged: full new R32F texture must precede replacement");
     };
     assert.doesNotThrow(() => renderer.ensureResources(f.gl, 584, 584));
-    assert.equal(observed, 2);
+    assert.equal(observed, 1);
   } finally { release(renderer, f); }
 });
 

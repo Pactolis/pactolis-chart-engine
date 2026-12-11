@@ -36,8 +36,7 @@ export const HEATMAP_GPU_FRAG_SRC = `#version 300 es
 precision highp float;
 precision highp int;
 precision highp sampler2D;
-uniform sampler2D u_density;  // R32F: per-cell value in the active unit
-uniform sampler2D u_validity; // R8: present-cell mask (absent buckets discard)
+uniform sampler2D u_density;  // R32F: per-cell value in the active unit; negative = absent bucket
 uniform float u_floor;
 uniform float u_logSpan; // log10(max(ceiling, 2 * floor) / floor) when u_floor > 0; ceiling when u_floor <= 0
 uniform float u_opacity;
@@ -54,8 +53,10 @@ void main() {
   int cellIndex = int(v_run.x) + (v_run.y > 0.0 ? runRow : runCount - 1 - runRow);
   int gridWidth = textureSize(u_density, 0).x;
   ivec2 texel = ivec2(cellIndex % gridWidth, cellIndex / gridWidth);
-  if (texelFetch(u_validity, texel, 0).r < 0.5) discard;
   float value = texelFetch(u_density, texel, 0).r;
+  // Present values are uploaded clamped to >= 0 (NaN stays present), so only an
+  // absent bucket's sentinel is negative.
+  if (value < 0.0) discard;
   // Condition order matches the CPU heatmapIntensity contract exactly:
   // a non-positive value is never intense, even when the floor is 0,
   // so a present zero stays distinct from an absent bucket.
