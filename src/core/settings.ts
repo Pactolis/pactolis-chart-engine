@@ -88,6 +88,72 @@ export function resolveTpoOrderFlowProfileSettings(
     allowOhlcvEstimate: input?.allowOhlcvEstimate === true,
   };
 }
+/**
+ * Per-panel TPO profile markers (CE #535). Every marker is off by default; a panel without the
+ * field draws exactly as before.
+ */
+export interface TpoMarkerSettings {
+  /** Shade single-print ranges (count === 1 rows inside the profile, tails excluded). */
+  singlePrints?: boolean;
+  /** Mark a poor high / poor low (top or bottom row with at least `poorThreshold` TPOs). */
+  poorHighLow?: boolean;
+  /** TPO count on the top/bottom row from which the extreme counts as poor. */
+  poorThreshold?: number;
+  /** Draw the Initial Balance bar and its high/low lines. */
+  initialBalance?: boolean;
+  /** Number of opening brackets (periods) that form the Initial Balance. */
+  ibPeriods?: number;
+  /** Draw the 1.5x Initial Balance range extension levels. */
+  ibExtension15x?: boolean;
+  /** Draw the 2x Initial Balance range extension levels. */
+  ibExtension2x?: boolean;
+}
+
+export const DEFAULT_TPO_POOR_THRESHOLD = 2;
+export const MIN_TPO_POOR_THRESHOLD = 2;
+export const MAX_TPO_POOR_THRESHOLD = 26;
+export const DEFAULT_TPO_IB_PERIODS = 2;
+export const MIN_TPO_IB_PERIODS = 1;
+export const MAX_TPO_IB_PERIODS = 12;
+
+export const DEFAULT_TPO_MARKER_SETTINGS: Readonly<Required<TpoMarkerSettings>> = {
+  singlePrints: false,
+  poorHighLow: false,
+  poorThreshold: DEFAULT_TPO_POOR_THRESHOLD,
+  initialBalance: false,
+  ibPeriods: DEFAULT_TPO_IB_PERIODS,
+  ibExtension15x: false,
+  ibExtension2x: false,
+};
+
+function resolveBoundedInteger(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+export function resolveTpoMarkerSettings(
+  input: Partial<TpoMarkerSettings> | null | undefined,
+): Required<TpoMarkerSettings> {
+  return {
+    singlePrints: input?.singlePrints === true,
+    poorHighLow: input?.poorHighLow === true,
+    poorThreshold: resolveBoundedInteger(input?.poorThreshold, DEFAULT_TPO_POOR_THRESHOLD, MIN_TPO_POOR_THRESHOLD, MAX_TPO_POOR_THRESHOLD),
+    initialBalance: input?.initialBalance === true,
+    ibPeriods: resolveBoundedInteger(input?.ibPeriods, DEFAULT_TPO_IB_PERIODS, MIN_TPO_IB_PERIODS, MAX_TPO_IB_PERIODS),
+    ibExtension15x: input?.ibExtension15x === true,
+    ibExtension2x: input?.ibExtension2x === true,
+  };
+}
+
+/** True when at least one TPO marker is switched on. */
+export function anyTpoMarkerEnabled(markers: TpoMarkerSettings | null | undefined): boolean {
+  return markers?.singlePrints === true
+    || markers?.poorHighLow === true
+    || markers?.initialBalance === true
+    || markers?.ibExtension15x === true
+    || markers?.ibExtension2x === true;
+}
+
 export type MagnetMode = "weak" | "strong";
 export type FootprintWheelZoomMode = "horizontal" | "dual";
 export type ImbalanceRatio = 2 | 3 | 4;
@@ -125,6 +191,8 @@ export interface ChartViewConfig {
   tpoBracketSize: TpoBracketSize;
   tpoPriceView?: TpoPriceView;
   tpoOrderFlowProfile?: TpoOrderFlowProfileSettings;
+  /** Per-panel TPO markers (CE #535); absent means every marker is off. */
+  tpoMarkers?: TpoMarkerSettings;
   /**
    * User session windows for TPO `"session"` profiles and session-mode volume
    * profiles. Absent: volume profile sessions stay UTC days and TPO `"session"`

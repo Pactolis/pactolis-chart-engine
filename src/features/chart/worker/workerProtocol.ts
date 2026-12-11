@@ -11,6 +11,7 @@ import type { InteractionQualityPolicy } from "../../../core/render/interactionQ
 import type {
   ImbalanceRatio,
   TpoBracketSize,
+  TpoMarkerSettings,
   TpoOrderFlowProfileSettings,
   TpoPriceView,
   TpoProfilePeriod,
@@ -94,6 +95,8 @@ export interface WorkerChartStatePatch {
   tpoBracketSize?: TpoBracketSize;
   tpoPriceView?: TpoPriceView;
   tpoOrderFlowProfile?: Partial<TpoOrderFlowProfileSettings>;
+  /** Per-panel TPO markers (CE #535); merged into the worker's current markers. */
+  tpoMarkers?: Partial<TpoMarkerSettings>;
   /** User session windows (UTC ms) for session profiles; `null` clears them. */
   sessionWindows?: readonly SessionWindow[] | null;
   scaleMode?: "linear" | "log";

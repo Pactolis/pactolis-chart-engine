@@ -45,11 +45,13 @@ import {
   LEGACY_TPO_PRICE_VIEW,
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
+  resolveTpoMarkerSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
   type ChartViewConfig,
   type ImbalanceRatio,
+  type TpoMarkerSettings,
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
   type SessionWindow,
@@ -172,6 +174,7 @@ export interface ChartWorkerDiagnostics {
   readonly tpoBracketSize: ChartViewConfig["tpoBracketSize"];
   readonly tpoPriceView: TpoPriceView;
   readonly tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+  readonly tpoMarkers: Required<TpoMarkerSettings>;
   /** Number of session windows in use; `null` when the host passed none. */
   readonly sessionWindowCount: number | null;
   readonly scaleMode: "linear" | "log";
@@ -366,6 +369,7 @@ export class ChartWorkerPanelRuntime {
   private tpoBracketSize: ChartViewConfig["tpoBracketSize"] = settings.tpoBracketSize;
   private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
   private tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings> = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
+  private tpoMarkers: Required<TpoMarkerSettings> = resolveTpoMarkerSettings(undefined);
   private sessionWindows: readonly SessionWindow[] | null = null;
   private scaleMode: "linear" | "log" = "linear";
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
@@ -712,6 +716,7 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: { ...this.tpoOrderFlowProfile },
+      tpoMarkers: { ...this.tpoMarkers },
       sessionWindowCount: this.sessionWindows?.length ?? null,
       scaleMode: this.scaleMode,
       width: this.width,
@@ -829,6 +834,7 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: this.tpoOrderFlowProfile,
+      tpoMarkers: this.tpoMarkers,
       ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: this.cellData,
       profileCellData: this.cellData,
@@ -1005,6 +1011,10 @@ export class ChartWorkerPanelRuntime {
       }
       this.overlay.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
       this.overlay.setInteractionQualityController(this.interactionQualityController);
+      // TPO markers (CE #535) load on demand; repaint once their painter arrives.
+      this.overlay.setAsyncPaintReadyListener(() => {
+        if (!this.disposed) this.invalidate(ChartChange.Style);
+      });
       // #546: footprint text strips only on the WebGL2 backend (main thread does the same).
       this.overlay.setFootprintTextStripCacheEnabled(nextSurface.kind === "webgl2");
     }
@@ -1061,6 +1071,9 @@ export class ChartWorkerPanelRuntime {
         ...this.tpoOrderFlowProfile,
         ...patch.tpoOrderFlowProfile,
       });
+    }
+    if (patch.tpoMarkers !== undefined) {
+      this.tpoMarkers = resolveTpoMarkerSettings({ ...this.tpoMarkers, ...patch.tpoMarkers });
     }
     if (patch.scaleMode !== undefined) {
       this.scaleMode = patch.scaleMode;

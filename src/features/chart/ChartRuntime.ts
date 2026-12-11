@@ -63,12 +63,14 @@ import {
   LEGACY_TPO_PRICE_VIEW,
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
+  resolveTpoMarkerSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
   type ChartViewConfig,
   type FootprintCellData,
   type TpoBracketSize,
+  type TpoMarkerSettings,
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
   type TpoProfilePeriod,
@@ -242,6 +244,9 @@ export interface ChartRuntime {
   getTpoPriceView(): TpoPriceView;
   setTpoOrderFlowProfile(profile: Partial<TpoOrderFlowProfileSettings>): void;
   getTpoOrderFlowProfile(): Required<TpoOrderFlowProfileSettings>;
+  /** TPO single print / poor high-low / Initial Balance markers (CE #535); partial updates merge. */
+  setTpoMarkers(markers: Partial<TpoMarkerSettings>): void;
+  getTpoMarkers(): Required<TpoMarkerSettings>;
   mergeTpoProfileLeft(sessionStart: number): boolean;
   undoTpoProfileMerges(sessionStarts: readonly number[]): boolean;
   listIndicators(): IndicatorInstance[];
@@ -751,6 +756,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
     const view = this.view;
     this.renderer.setShowNotional(this.overlay.showNotional);
+    // TPO markers (CE #535) load on demand; repaint once their painter arrives.
+    this.overlay.setAsyncPaintReadyListener(() => {
+      if (!this.disposed) this.session?.invalidate(ChartChange.Style);
+    });
     const renderer = {
       render: (v: View, s: typeof series) => {
         if (this.timeViewport.ensurePendingLatestPlacement(s.length)) this._autoFit();
@@ -1506,6 +1515,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       tpoBracketSize: s.tpoBracketSize ?? settings.tpoBracketSize,
       tpoPriceView: resolveTpoPriceView(s.tpoPriceView ?? settings.tpoPriceView, LEGACY_TPO_PRICE_VIEW),
       tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(s.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile),
+      tpoMarkers: resolveTpoMarkerSettings(s.tpoMarkers),
       ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: s.clusterCellData ?? settings.clusterCellData,
       profileCellData: s.profileCellData ?? settings.profileCellData,
@@ -1606,6 +1616,15 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       return;
     }
     this.applyViewState({ tpoOrderFlowProfile: next });
+  }
+  getTpoMarkers(): Required<TpoMarkerSettings> {
+    return resolveTpoMarkerSettings(this.state.tpoMarkers);
+  }
+  setTpoMarkers(markers: Partial<TpoMarkerSettings>): void {
+    const current = this.getTpoMarkers();
+    const next = resolveTpoMarkerSettings({ ...current, ...markers });
+    if ((Object.keys(next) as (keyof TpoMarkerSettings)[]).every((key) => current[key] === next[key])) return;
+    this.applyViewState({ tpoMarkers: next });
   }
   mergeTpoProfileLeft(sessionStart: number): boolean {
     if (this.disposed || !Number.isFinite(sessionStart)) return false;
