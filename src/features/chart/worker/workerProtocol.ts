@@ -5,6 +5,7 @@
  * Strictly DOM-free: must never reference browser global DOM or window objects.
  */
 
+import type { BookProfileSettings, BookProfileSnapshot } from "../../orderbook/bookProfileContracts.js";
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
 import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
 import type {
@@ -110,6 +111,10 @@ export interface WorkerChartStatePatch {
   imbalanceMinShare?: number;
   partialTailRedrawEnabled?: boolean;
   interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
+  /** Order book profile snapshot (`null` clears it). */
+  bookProfile?: BookProfileSnapshot | null;
+  /** Order book profile settings, merged into the current ones. */
+  bookProfileSettings?: Partial<BookProfileSettings>;
 }
 
 export interface WorkerChartInit {

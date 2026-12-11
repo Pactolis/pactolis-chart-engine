@@ -76,6 +76,17 @@ import {
 export type { Crosshair } from "./overlay/interactionOverlayRenderer.js";
 export type { TpoProfileHit, TpoRenderMeta, TpoSessionRenderMeta } from "./overlay/tpoPaintHelpers.js";
 
+/**
+ * Order book profile strip, supplied by the runtime (features own the implementation, so
+ * core/render never imports features at runtime). Skipped entirely while inactive.
+ */
+export interface AnnotationBookProfileLayer {
+  isActive(): boolean;
+  /** Changes whenever the painted result can change (snapshot, settings, bucket step). */
+  cacheKey(): string;
+  draw(ctx: CanvasRenderingContext2D, view: View, series: FootprintSeries): void;
+}
+
 export class Overlay {
   /** When true, cell/HUD volumes are shown as USDT notional (qty * price). */
   private _showNotional = true;
@@ -198,6 +209,7 @@ export class Overlay {
 
   private ctx: CanvasRenderingContext2D;
   private interactionCtx?: CanvasRenderingContext2D;
+  private bookProfileLayer: AnnotationBookProfileLayer | null = null;
 
   constructor(
     ctx: Canvas2dContext,
@@ -326,6 +338,10 @@ export class Overlay {
     return this.getDisplayOptions?.() ?? this.defaultDisplayOptions;
   }
 
+  setBookProfileLayer(layer: AnnotationBookProfileLayer | null): void {
+    this.bookProfileLayer = layer;
+  }
+
   /** Enable or disable opt-in dirty-region partial tail redraw on DataTail frames (default: false). */
   setPartialTailRedrawEnabled(enabled: boolean): void {
     this.partialTailRedrawEnabled = Boolean(enabled);
@@ -410,6 +426,7 @@ export class Overlay {
       "strategy-levels",
       "naked-poc",
       "reference-levels",
+      "book-profile",
       "drawings",
       "indicators",
       "last-price",
@@ -467,6 +484,7 @@ export class Overlay {
     let canRetainTpo = changes === ChartChange.DataTail;
 
     for (const layerId of orderedLayers) {
+      if (layerId === "book-profile" && (empty || mainSuppressed || !this.bookProfileLayer?.isActive())) continue;
       const isIndicatorLayer = layerId === "indicators" || layerId.startsWith("indicator:");
       if (isIndicatorLayer && (indicatorBatchDrawn || empty)) continue;
       if (layerId !== "orderbook-heatmap" && layerId !== "volume-profile" &&
@@ -540,6 +558,9 @@ export class Overlay {
             case "reference-levels":
               drawReferenceLevels(this.annotationHost, view, series);
               break;
+            case "book-profile":
+              this.bookProfileLayer?.draw(this.annotationHost.ctx, view, series);
+              break;
             case "drawings":
               this.drawForeground?.(ctx, view, series);
               break;
@@ -583,6 +604,8 @@ export class Overlay {
 
   private layerCacheKey(layerId: string, crosshair: Crosshair): string {
     switch (layerId) {
+      case "book-profile":
+        return this.bookProfileLayer?.cacheKey() ?? "";
       case "axis": {
         let key = crosshair.touch ? "1|" : "0|";
         for (let i = 0; i < this.lineLabels.length; i++) {
@@ -682,6 +705,7 @@ export class Overlay {
         }
         continue;
       }
+      if (layerId === "book-profile" && !this.bookProfileLayer?.isActive()) continue;
       const livePass = layerId === "drawings" && (this.hasLiveSeriesDrawings?.() ?? false);
       const pass = annotationPass(layerId, livePass);
       if ((pass.interests & ChartChange.DataTail) === 0) {

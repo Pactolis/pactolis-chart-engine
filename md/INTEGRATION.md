@@ -56,6 +56,27 @@ Davranışı değiştirmezler; telefonda `?perf` ile gerçek cihaz ölçümünü
 Harness bu seçenekleri URL'den okur: `?density=compact&fit=70&axisw=62&axish=32&dprcap=2&antialias=0&power=low-power`
 ([harness/chart.ts](../harness/chart.ts)); `setDisplayOptions(...)` aynı cevabı çalışırken değiştirir.
 
+## Emir defteri profili: `setBookProfile`
+
+Grafiğin bir kenarına anlık emir defterinin fiyat seviyesi başına derinliğini çizer. Varsayılanı kapalıdır;
+kapalıyken gelen snapshot'lar yalnız saklanır, çizim ve çizim kodunun yüklenmesi olmaz. Tipler
+`@pactolis/chart-engine/features/orderbook/bookProfileContracts`'tadır.
+
+- `runtime.setBookProfile({ bids, asks, ts, unit })`: seviyeler `[fiyat, miktar]`, `unit` miktarın birimi
+  (`base` ya da `usd`). `null` profili temizler. Her çağrı yalnız profil katmanını yeniden çizdirir.
+- `runtime.setBookProfileSettings(partial)`: `enabled`, `position` (`price-axis`: sağ, fiyat ekseninin yanı;
+  `toolbar`: sol), `width` (24–400 px), `opacity` (0,05–1), `unit` (gösterim birimi), `cumulative` (en iyi
+  fiyattan dışa doğru toplam), `labelTopN` (en büyük N görünür seviyeye etiket, 0–20). Ayarlar birleştirilir;
+  `enabled: true` çizim modülünü dinamik olarak yükler.
+- Fiyatlar heatmap'in bucket adımına gruplanır; heatmap kapalıysa heatmap ayarındaki sabit adım, o da yoksa
+  serinin fiyat adımı kullanılır.
+- Gruplama yalnız yeni snapshot gelince, yerleşim ve boyama yalnız fiyat ekseni ya da ayar değişince çalışır;
+  diğer karelerde hazır şerit kopyalanır. Telemetri sayaçları: `chart.bookProfile.group`, `.layout`, `.paint`,
+  `.blit`, `.direct`.
+- Worker'da aynı yol `WorkerChartHostBridge.sendBookProfile(snapshot)` ve
+  `sendBookProfileSettings(partial)` ile (ya da `WorkerChartStatePatch.bookProfile` /
+  `bookProfileSettings` alanlarıyla) sürülür; ana iş parçacığıyla aynı denetleyici ve çizim kodu çalışır.
+
 ## GPU diagnostics feature paths
 
 The diagnostics snapshot `featurePaths` ([gpuDiagnostics.ts](../src/core/gpu/gpuDiagnostics.ts)) reports the active rendering path for enabled features:

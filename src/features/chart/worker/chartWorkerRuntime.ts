@@ -58,6 +58,7 @@ import type {
   OrderbookHeatmapResponse,
 } from "../../orderbook/heatmapContracts.js";
 import type { OrderbookHeatmapOverlay } from "../../orderbook/heatmapOverlay.js";
+import { BookProfileController, resolveBookProfileStep } from "../../orderbook/bookProfileController.js";
 import {
   configureOrderbookHeatmapSettingsSource,
   orderbookHeatmapSettingsSource,
@@ -366,6 +367,16 @@ export class ChartWorkerPanelRuntime {
   private paused = false;
   private disposed = false;
   private pendingChanges: number = ChartChange.None;
+  /** Surfaces to redraw without a semantic change (mirrors `ChartSession.invalidateSurface`). */
+  private pendingSurfaces: number = ChartSurfaceDirty.None;
+  private readonly bookProfile = new BookProfileController({
+    invalidate: () => this.invalidateSurface(ChartSurfaceDirty.Annotation),
+    resolveStep: (series) => resolveBookProfileStep(
+      this.orderbookHeatmap?.currentBucketStep(series) ?? 0,
+      this.heatmapBucketStepSetting(),
+      series,
+    ),
+  });
   private scheduledFrame: { cancel: () => void } | null = null;
   private initPromise: Promise<void> = Promise.resolve();
   private hasInitialFit = false;
@@ -536,8 +547,13 @@ export class ChartWorkerPanelRuntime {
     const frameStartedAt = performance.now();
     this.endpoint.flushInputs();
 
-    const changes = this.pendingChanges === ChartChange.None ? ChartChange.All : this.pendingChanges;
+    const surfaceOnly = this.pendingChanges === ChartChange.None && this.pendingSurfaces !== ChartSurfaceDirty.None;
+    const changes = surfaceOnly
+      ? ChartChange.None
+      : this.pendingChanges === ChartChange.None ? ChartChange.All : this.pendingChanges;
+    const pendingSurfaces = this.pendingSurfaces;
     this.pendingChanges = ChartChange.None;
+    this.pendingSurfaces = ChartSurfaceDirty.None;
 
     const preset = resolveBuiltInLayerPreset(this.chartType);
     let dirty = surfaceDirtyForChanges(changes, {
@@ -559,6 +575,7 @@ export class ChartWorkerPanelRuntime {
     ) {
       dirty |= ChartSurfaceDirty.Annotation;
     }
+    dirty |= pendingSurfaces;
 
     if (dirty & ChartSurfaceDirty.GpuScene) {
       this.heatmapGpuCoordinator?.beginFrameAttempt();
@@ -755,6 +772,7 @@ export class ChartWorkerPanelRuntime {
     this.pendingHeatmapTails.length = 0;
     this.orderbookHeatmap?.dispose();
     this.orderbookHeatmap = null;
+    this.bookProfile.dispose();
     this.overlay?.dispose();
     this.overlay = null;
     this.renderer?.dispose();
@@ -952,6 +970,7 @@ export class ChartWorkerPanelRuntime {
       }
       this.overlay.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
       this.overlay.setInteractionQualityController(this.interactionQualityController);
+      this.overlay.setBookProfileLayer(this.bookProfile);
     }
 
     this.applyChartConfig();
@@ -1091,6 +1110,12 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.interactionQuality !== undefined) {
       this.setInteractionQuality(patch.interactionQuality);
+    }
+    if (patch.bookProfileSettings !== undefined) {
+      this.bookProfile.setSettings(patch.bookProfileSettings);
+    }
+    if (patch.bookProfile !== undefined) {
+      this.bookProfile.setSnapshot(patch.bookProfile);
     }
 
     this.applyChartConfig();
@@ -1759,6 +1784,24 @@ export class ChartWorkerPanelRuntime {
         this.crosshair.visible = false;
         break;
     }
+  }
+
+  private heatmapBucketStepSetting(): number | undefined {
+    try {
+      return orderbookHeatmapSettingsSource().settingsFor(this.marketId, this.panelId).bucketStep;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private invalidateSurface(surfaces: number): void {
+    if (this.disposed) return;
+    this.pendingSurfaces |= surfaces;
+    if (this.paused || this.scheduledFrame) return;
+    this.scheduledFrame = scheduleWorkerFrame(() => {
+      this.scheduledFrame = null;
+      this.renderNow();
+    });
   }
 
   private invalidate(changes: number): void {
