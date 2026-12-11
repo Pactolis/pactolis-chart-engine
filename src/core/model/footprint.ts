@@ -7,6 +7,24 @@ import { addDeltaBySize } from "../analysis/calc/ta.js";
 import { quantizeToStep } from "../priceStep.js";
 import { getFootprintSupport } from "../syncAllowlist.js";
 import { RecentTradeIds, payloadFlags } from "./recentTradeIds.js";
+import { TradeBarBuilder, tradeBarInputFromAggTrade, type TradeBarInput } from "../tradeBars/tradeBarBuilder.js";
+import { sameBarType, type TradeBarType } from "../tradeBars/barType.js";
+
+/** Live trades a trade-bar series keeps while it waits for its first history page (CE #533). */
+export const TRADE_BAR_PENDING_TRADE_CAP = 100_000;
+
+/** Tick, volume or range bar state of a series (CE #533). */
+interface TradeBarMode {
+  readonly barType: TradeBarType;
+  builder: TradeBarBuilder;
+  /** True until the first history page arrives or the caller starts live-only. */
+  awaitingHistory: boolean;
+  /** Live trades seen while awaiting history, replayed onto it. */
+  pending: TradeBarInput[];
+  /** Trades dropped from `pending` because it was full. */
+  droppedPending: number;
+  readonly closedScratch: FootprintBar[];
+}
 
 export interface FootprintConfig {
   intervalMs: number;
@@ -237,6 +255,8 @@ export class FootprintSeries {
   private readonly refTradeBounds = new Map<number, RefTradeBounds>();
   /** The order of the trade being applied; bounds copy from it, so a trade allocates no order object. */
   private readonly tradeOrderScratch: RefTradeOrder = { time: 0, sequence: null, id: null };
+  /** Non-null while the series holds tick, volume or range bars (CE #533). */
+  private tradeBarMode: TradeBarMode | null = null;
 
   constructor(private readonly cfg: FootprintConfig) {
     this.referenceMarket = cfg.referenceMarket;
@@ -262,7 +282,8 @@ export class FootprintSeries {
 
   setInterval(ms: number): void {
     this.cfg.intervalMs = ms;
-    this.clear();
+    // Trade bars do not depend on the timeframe; keep them (CE #533).
+    if (this.tradeBarMode === null) this.clear();
   }
 
   setPricePrecision(precision: number): void {
@@ -285,6 +306,8 @@ export class FootprintSeries {
   }
 
   loadBars(bars: FootprintBar[]): void {
+    // Time-bar writers do nothing while the series holds trade bars (CE #533).
+    if (this.tradeBarMode !== null) return;
     this.clear();
     for (const b of bars) {
       const safeBar = enforceFootprintPolicy(b);
@@ -304,7 +327,7 @@ export class FootprintSeries {
 
   /** Bulk upsert sorted/chunked bars with one merge and one overlap pass. */
   upsertBars(bars: readonly FootprintBar[]): number {
-    if (!bars.length) return 0;
+    if (!bars.length || this.tradeBarMode !== null) return 0;
     if (this.length === 0) {
       this.loadBars([...bars]);
       return this.length;
@@ -368,6 +391,7 @@ export class FootprintSeries {
     this.repairBarriers.clear();
     this.refTradeBounds.clear();
     this.nextRecentTradesPruneAt = 0;
+    if (this.tradeBarMode !== null) this.resetTradeBarState(this.tradeBarMode);
     this.revisionValue++;
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
@@ -509,7 +533,7 @@ export class FootprintSeries {
   }
 
   reassertOHLC(startTime: number, open: number, high: number, low: number, options: ReassertOHLCOptions = {}): void {
-    if (this.repairOwnership.has(startTime)) return;
+    if (this.repairOwnership.has(startTime) || this.tradeBarMode !== null) return;
     const bar = this.bars.get(startTime);
     if (!bar) return;
     const lastStart = this.order[this.order.length - 1];
@@ -539,6 +563,7 @@ export class FootprintSeries {
    * Returns whether the bar was written.
    */
   upsertBar(bar: FootprintBar): boolean {
+    if (this.tradeBarMode !== null) return false;
     const safeBar = enforceFootprintPolicy(bar);
     validateBar(safeBar, this.cfg.intervalMs);
     if (this.repairOwnership.has(safeBar.startTime) || this.repairFences.has(safeBar.startTime)) return false;
@@ -577,6 +602,7 @@ export class FootprintSeries {
   }
 
   replaceRange(from: number, to: number, bars: readonly FootprintBar[], options?: ReplaceRangeOptions): void {
+    if (this.tradeBarMode !== null) return;
     let changed = false;
     const removeFrom = lowerBound(this.order, from);
     const removeTo = lowerBound(this.order, to);
@@ -783,6 +809,10 @@ export class FootprintSeries {
     includeFootprint: boolean,
     remember = dedupe,
   ): void {
+    if (this.tradeBarMode !== null) {
+      this.addTradeBarTrade(this.tradeBarMode, trade);
+      return;
+    }
     validateTrade(trade);
     const start = bucketStart(trade.time, this.cfg.intervalMs);
     // A trade with a plain numeric ID is remembered by that number, anything else by its fingerprint.
@@ -1022,6 +1052,183 @@ export class FootprintSeries {
         });
       }
     }
+  }
+
+  // ---- Tick, volume and range bars (CE #533) ----
+
+  /** The trade-bar type the series holds, or null for time bars. */
+  get tradeBarType(): TradeBarType | null { return this.tradeBarMode?.barType ?? null; }
+
+  /** True while a trade-bar series waits for its first history page (live trades are held meanwhile). */
+  get tradeBarsAwaitingHistory(): boolean { return this.tradeBarMode?.awaitingHistory ?? false; }
+
+  /** Gaps in aggregate trade ids the trade-bar builder has seen, and trades dropped while waiting for history. */
+  tradeBarDiagnostics(): { gaps: number; trades: number; pending: number; droppedPending: number } | null {
+    const mode = this.tradeBarMode;
+    if (mode === null) return null;
+    return { gaps: mode.builder.gaps, trades: mode.builder.trades, pending: mode.pending.length, droppedPending: mode.droppedPending };
+  }
+
+  /**
+   * Switches between time bars (null) and one trade-bar type. Any switch empties the
+   * series; the caller loads history for the new mode. Setting the type it already
+   * holds changes nothing.
+   */
+  setTradeBarType(barType: TradeBarType | null): void {
+    const current = this.tradeBarMode?.barType ?? null;
+    if (current === null && barType === null) return;
+    if (current !== null && barType !== null && sameBarType(current, barType)) return;
+    this.tradeBarMode = barType === null
+      ? null
+      : {
+        barType,
+        builder: new TradeBarBuilder(barType, this.cfg.priceStep),
+        awaitingHistory: true,
+        pending: [],
+        droppedPending: 0,
+        closedScratch: [],
+      };
+    this.clear();
+  }
+
+  /**
+   * Puts one page of backend trade bars on the series (oldest first). `latest`
+   * replaces the series and resumes the live builder after its newest bar, replaying
+   * the live trades held while waiting; `older` goes in front of the oldest bar.
+   * Returns the number of bars added.
+   */
+  loadTradeBars(bars: readonly FootprintBar[], placement: "latest" | "older"): number {
+    const mode = this.tradeBarMode;
+    if (mode === null) return 0;
+    const incoming: FootprintBar[] = [];
+    for (const bar of bars) {
+      if (!bar.tradeBar) continue;
+      validateBar(bar, 1);
+      incoming.push(bar);
+    }
+    if (placement === "latest") {
+      const pending = mode.pending;
+      this.clear();
+      mode.awaitingHistory = false;
+      this.rekeyTradeBars(incoming);
+      mode.builder.resumeAfter(incoming[incoming.length - 1]);
+      for (const trade of pending) this.applyTradeBarInput(mode, trade);
+      this.revisionValue++;
+      this.structureRevisionValue++;
+      this.nonTailRevisionValue++;
+      return incoming.length;
+    }
+    const first = this.order.length > 0 ? this.bars.get(this.order[0]!)! : undefined;
+    const firstInfo = first?.tradeBar;
+    const older = firstInfo === undefined
+      ? incoming
+      : incoming.filter((bar) => {
+        const info = bar.tradeBar!;
+        if (info.lastId !== null && firstInfo.firstId !== null) return info.lastId < firstInfo.firstId;
+        return info.openTime < firstInfo.openTime;
+      });
+    if (older.length === 0) return 0;
+    if (this.order.length + older.length > MAX_SERIES_BARS) {
+      older.splice(0, this.order.length + older.length - MAX_SERIES_BARS);
+      if (older.length === 0) return 0;
+    }
+    const existing = this.listReadonly();
+    this.rekeyTradeBars([...older, ...existing]);
+    if (mode.awaitingHistory) {
+      // History arrived only as an older page (no latest page yet): the builder resumes after it.
+      mode.builder.resumeAfter(older[older.length - 1]);
+    }
+    this.revisionValue++;
+    this.structureRevisionValue++;
+    this.nonTailRevisionValue++;
+    return older.length;
+  }
+
+  /** Starts building from live trades without history (history is off or failed), replaying the held trades. */
+  startTradeBarsWithoutHistory(): void {
+    const mode = this.tradeBarMode;
+    if (mode === null || !mode.awaitingHistory) return;
+    mode.awaitingHistory = false;
+    const pending = mode.pending;
+    mode.pending = [];
+    for (const trade of pending) this.applyTradeBarInput(mode, trade);
+  }
+
+  private resetTradeBarState(mode: TradeBarMode): void {
+    mode.builder = new TradeBarBuilder(mode.barType, this.cfg.priceStep);
+    mode.awaitingHistory = true;
+    mode.pending = [];
+    mode.droppedPending = 0;
+    mode.closedScratch.length = 0;
+  }
+
+  /** Stores bars (oldest first) under unique keys: the open time, moved forward by whole ms on a tie. */
+  private rekeyTradeBars(bars: readonly FootprintBar[]): void {
+    this.bars.clear();
+    this.order = [];
+    let previous = Number.NEGATIVE_INFINITY;
+    for (const bar of bars) {
+      const key = Math.max(bar.tradeBar!.openTime, previous + 1);
+      bar.startTime = key;
+      this.bars.set(key, bar);
+      this.order.push(key);
+      previous = key;
+    }
+    if (bars.length > 0) this.inferPricePrecision(bars);
+  }
+
+  private addTradeBarTrade(mode: TradeBarMode, trade: AggTrade): void {
+    if (this.referenceMarket && trade.market !== undefined && trade.market !== this.referenceMarket) return;
+    const input = tradeBarInputFromAggTrade(trade);
+    if (input === null) return;
+    if (mode.awaitingHistory) {
+      if (mode.pending.length >= TRADE_BAR_PENDING_TRADE_CAP) {
+        mode.pending.shift();
+        mode.droppedPending++;
+      }
+      mode.pending.push(input);
+      return;
+    }
+    this.applyTradeBarInput(mode, input);
+  }
+
+  private applyTradeBarInput(mode: TradeBarMode, input: TradeBarInput): void {
+    const closed = mode.closedScratch;
+    closed.length = 0;
+    if (mode.builder.push(input, closed) !== "applied") return;
+    let structureChanged = false;
+    for (const bar of closed) {
+      if (this.placeTradeBar(bar)) structureChanged = true;
+    }
+    const open = mode.builder.openBar;
+    if (open !== null && this.placeTradeBar(open)) structureChanged = true;
+    closed.length = 0;
+    const cell = mode.builder.lastCell;
+    if (cell !== null) {
+      bumpFootprintCellRevision(cell);
+      const owner = open !== null && open.cells.get(cell.priceBin) === cell ? open : undefined;
+      if (mode.builder.lastCellCreated) {
+        const target = owner ?? this.bars.get(this.order[this.order.length - 1]!);
+        if (target) bumpFootprintBarKeysRevision(target);
+      }
+    }
+    if (structureChanged && this.pruneOldestBars()) this.nonTailRevisionValue++;
+    this.revisionValue++;
+    if (structureChanged) {
+      this.structureRevisionValue++;
+      this.nonTailRevisionValue++;
+    }
+  }
+
+  /** Adds a bar the builder opened to the end of the series; false when it is already there. */
+  private placeTradeBar(bar: FootprintBar): boolean {
+    if (this.bars.get(bar.startTime) === bar) return false;
+    const last = this.order[this.order.length - 1];
+    const key = last === undefined ? bar.tradeBar!.openTime : Math.max(bar.tradeBar!.openTime, last + 1);
+    bar.startTime = key;
+    this.bars.set(key, bar);
+    this.order.push(key);
+    return true;
   }
 
   private insertOrdered(start: number): void {

@@ -1,0 +1,54 @@
+// What works on tick, volume and range bars (CE #533). These bars have no fixed
+// duration, so anything that lines data up by clock time is switched off in that
+// mode and reported as unsupported, never drawn at a wrong position.
+
+/** Chart types that can draw trade bars. Others keep time bars. */
+export const TRADE_BAR_CHART_TYPES = ["candlestick", "footprint"] as const;
+
+export type TradeBarChartType = (typeof TRADE_BAR_CHART_TYPES)[number];
+
+export function chartTypeSupportsTradeBars(chartType: string | undefined): chartType is TradeBarChartType {
+  return chartType === "candlestick" || chartType === "footprint";
+}
+
+/** Why an indicator or overlay is off in trade-bar mode. */
+export type TradeBarUnsupportedReason =
+  /** Reads a series that the backend serves per time bucket (open interest, funding, positioning). */
+  | "time-series-data"
+  /** Groups bars by sessions or calendar periods. */
+  | "session"
+  /** Lines data up by elapsed time inside a bar. */
+  | "time-alignment";
+
+/** Indicators that are off in trade-bar mode, with the reason. Every other indicator works on bar index. */
+export const TRADE_BAR_UNSUPPORTED_INDICATORS: Readonly<Record<string, TradeBarUnsupportedReason>> = Object.freeze({
+  "cross-exchange-open-interest": "time-series-data",
+  "funding-regime": "time-series-data",
+  "futures-positioning": "time-series-data",
+  liquidations: "time-series-data",
+  "liquidation-profile": "time-series-data",
+  "new-money": "time-series-data",
+  "whale-vs-crowd": "time-series-data",
+  "options-expected-move": "time-series-data",
+  "volume-profile": "session",
+  vwap: "session",
+  "live-trade-bubbles": "time-alignment",
+});
+
+/** Chart overlays that are off in trade-bar mode. */
+export type TradeBarOverlay = "sessions" | "funding" | "open-interest" | "orderbook-heatmap";
+
+export const TRADE_BAR_UNSUPPORTED_OVERLAYS: Readonly<Record<TradeBarOverlay, TradeBarUnsupportedReason>> = Object.freeze({
+  sessions: "session",
+  funding: "time-series-data",
+  "open-interest": "time-series-data",
+  "orderbook-heatmap": "time-alignment",
+});
+
+export function tradeBarIndicatorSupport(type: string): { supported: true } | { supported: false; reason: TradeBarUnsupportedReason } {
+  const reason = Object.hasOwn(TRADE_BAR_UNSUPPORTED_INDICATORS, type) ? TRADE_BAR_UNSUPPORTED_INDICATORS[type] : undefined;
+  return reason === undefined ? { supported: true } : { supported: false, reason };
+}
+
+/** The message an unsupported indicator shows in its header. */
+export const TRADE_BAR_UNSUPPORTED_MESSAGE = "Not supported on tick, volume or range bars";
