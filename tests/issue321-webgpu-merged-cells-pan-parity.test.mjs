@@ -45,7 +45,9 @@ function makeFakeNativeWebGpuDevice(format = "rgba8unorm") {
     createPipelineLayout(desc) { return { label: desc.label }; },
     createComputePipeline(desc) { return { label: desc.label, compute: desc.compute }; },
     createRenderPipeline(desc) { return { label: desc.label }; },
+    createTexture(desc) { return { label: desc?.label, format: desc?.format, size: desc?.size, createView() { return {}; }, destroy() {} }; },
     queue: {
+      writeTexture() {},
       writeBuffer(buffer, dstOffset, src, srcOffset = 0, byteLength = src.byteLength) {
         const bytes = new Uint8Array(
           src instanceof ArrayBuffer ? src : src.buffer,

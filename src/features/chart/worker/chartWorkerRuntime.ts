@@ -6,6 +6,10 @@
  * with zero main-thread tick/history relay.
  */
 
+import {
+  resolveHeatmapPaletteUpdate,
+  type HeatmapPaletteDefinition,
+} from "../../../core/orderbookHeatmap/heatmapPalette.js";
 import { ChartChange, ChartSurfaceDirty, surfaceDirtyForChanges } from "../../../core/render/scene/chartScene.js";
 import { resolveBuiltInLayerPreset, type BuiltInChartType } from "../../../core/render/scene/chartLayerPreset.js";
 import { View } from "../../../core/engine/view.js";
@@ -48,7 +52,9 @@ import {
   type ImbalanceRatio,
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
+  type SessionWindow,
 } from "../../../core/settings.js";
+import { normalizeSessionWindows, sessionWindowsKey } from "../../../core/analysis/sessionWindows.js";
 import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.js";
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
@@ -58,6 +64,12 @@ import type {
   OrderbookHeatmapResponse,
 } from "../../orderbook/heatmapContracts.js";
 import type { OrderbookHeatmapOverlay } from "../../orderbook/heatmapOverlay.js";
+import {
+  ChartMemoryPeakTracker,
+  countFootprintSeries,
+  estimateChartMemory,
+  type ChartMemoryDiagnostics,
+} from "../chartMemoryDiagnostics.js";
 import {
   configureOrderbookHeatmapSettingsSource,
   orderbookHeatmapSettingsSource,
@@ -160,6 +172,8 @@ export interface ChartWorkerDiagnostics {
   readonly tpoBracketSize: ChartViewConfig["tpoBracketSize"];
   readonly tpoPriceView: TpoPriceView;
   readonly tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+  /** Number of session windows in use; `null` when the host passed none. */
+  readonly sessionWindowCount: number | null;
   readonly scaleMode: "linear" | "log";
   readonly width: number;
   readonly height: number;
@@ -180,6 +194,8 @@ export interface ChartWorkerDiagnostics {
   readonly heatmap: ReturnType<ChartHeatmapGpuCoordinator["getDiagnostics"]> | null;
   readonly heatmapRaster: ReturnType<OrderbookHeatmapOverlay["getRasterDiagnostics"]> | null;
   readonly telemetry?: ReturnType<typeof snapshotPerformanceTelemetry>;
+  /** Per-resource memory estimates; present only for `getDiagnostics({ memory: true })`. */
+  readonly memory?: ChartMemoryDiagnostics;
 }
 
 function toFootprintBar(bar: WorkerHistoryBar, intervalMs: number): FootprintBar {
@@ -320,7 +336,10 @@ export class ChartWorkerPanelRuntime {
   private overlay: Overlay | null = null;
   private indicatorManager: IndicatorManager | null = null;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
+  private readonly memoryPeaks = new ChartMemoryPeakTracker();
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
+  /** Validated custom heatmap palette (CE #540), mirrored from the main thread. */
+  private heatmapCustomPalette: HeatmapPaletteDefinition | null = null;
   private readonly pendingHeatmapChunks: Array<{
     resolution?: "1m" | "5m" | "15m" | "1h";
     bucketStep?: number;
@@ -347,6 +366,7 @@ export class ChartWorkerPanelRuntime {
   private tpoBracketSize: ChartViewConfig["tpoBracketSize"] = settings.tpoBracketSize;
   private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
   private tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings> = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
+  private sessionWindows: readonly SessionWindow[] | null = null;
   private scaleMode: "linear" | "log" = "linear";
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
   private residentHeatmapEnabled: boolean = readGpuSettings().residentHeatmap;
@@ -434,6 +454,7 @@ export class ChartWorkerPanelRuntime {
         market: this.marketId,
         timeframe: this.timeframe,
         intervalMs: this.series.config.intervalMs,
+        ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       }),
       queuePriceLabel: (price, text, color, priority) => {
         this.overlay?.queuePriceAxisLabel(price, text, color, priority);
@@ -508,6 +529,11 @@ export class ChartWorkerPanelRuntime {
         },
         onHitTest: (payload) => this.handleHitTest(payload.x, payload.y),
         onTooltip: (payload) => this.handleTooltip(payload.x, payload.y),
+        onMemoryDiagnostics: (payload) => {
+          const memory = this.getMemoryDiagnostics();
+          if (payload.resetPeaks === true) this.resetMemoryPeaks();
+          return memory;
+        },
         onCapture: (payload) => this.handleCapture(payload),
         onLifecycle: (payload) => {
           this.handleLifecycle(payload);
@@ -641,7 +667,31 @@ export class ChartWorkerPanelRuntime {
     return true;
   }
 
-  getDiagnostics(): ChartWorkerDiagnostics {
+  /** Per-resource memory estimates from counters, with peaks across calls. Computed only here. */
+  getMemoryDiagnostics(): ChartMemoryDiagnostics {
+    const footprint = countFootprintSeries(this.series);
+    const heatmap = this.orderbookHeatmap;
+    const heatmapBudget = heatmap?.getMemoryBudgetTelemetry() ?? null;
+    return this.memoryPeaks.observe(estimateChartMemory({
+      footprintBars: footprint.bars,
+      footprintCells: footprint.cells,
+      heatmap: heatmapBudget
+        ? { bars: heatmapBudget.storedBars, cells: heatmapBudget.storedCells, estimatedBytes: heatmapBudget.estimatedBytes }
+        : null,
+      heatmapRasterBytes: heatmap ? heatmap.getRasterCacheBytes() : null,
+      heatmapGpuBytes: heatmap ? this.heatmapGpuCoordinator?.getGpuReservedBytes() ?? 0 : null,
+      indicators: this.indicatorManager?.getCacheStats() ?? { entries: 0, samples: 0 },
+      // The worker runtime keeps no drawing store; drawings stay on the main thread.
+      drawings: null,
+    }));
+  }
+
+  /** Forget the memory peaks reported by `getMemoryDiagnostics()`. */
+  resetMemoryPeaks(): void {
+    this.memoryPeaks.reset();
+  }
+
+  getDiagnostics(options?: { memory?: boolean }): ChartWorkerDiagnostics {
     let cellCount = 0;
     for (let i = 0; i < this.series.length; i++) {
       cellCount += this.series.at(i)?.cells.size ?? 0;
@@ -662,6 +712,7 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: { ...this.tpoOrderFlowProfile },
+      sessionWindowCount: this.sessionWindows?.length ?? null,
       scaleMode: this.scaleMode,
       width: this.width,
       height: this.height,
@@ -682,6 +733,7 @@ export class ChartWorkerPanelRuntime {
       heatmap: this.heatmapGpuCoordinator?.getDiagnostics() ?? null,
       heatmapRaster: this.orderbookHeatmap?.getRasterDiagnostics() ?? null,
       ...(telemetry !== undefined ? { telemetry } : {}),
+      ...(options?.memory === true ? { memory: this.getMemoryDiagnostics() } : {}),
     };
   }
 
@@ -777,6 +829,7 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: this.tpoOrderFlowProfile,
+      ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: this.cellData,
       profileCellData: this.cellData,
       candles: this.candlesVisible,
@@ -952,6 +1005,8 @@ export class ChartWorkerPanelRuntime {
       }
       this.overlay.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
       this.overlay.setInteractionQualityController(this.interactionQualityController);
+      // #546: footprint text strips only on the WebGL2 backend (main thread does the same).
+      this.overlay.setFootprintTextStripCacheEnabled(nextSurface.kind === "webgl2");
     }
 
     this.applyChartConfig();
@@ -987,6 +1042,13 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.tpoProfilePeriod !== undefined) {
       this.tpoProfilePeriod = patch.tpoProfilePeriod;
+    }
+    if (patch.sessionWindows !== undefined) {
+      const next = patch.sessionWindows === null ? null : normalizeSessionWindows(patch.sessionWindows);
+      if ((next === null) !== (this.sessionWindows === null) || sessionWindowsKey(next) !== sessionWindowsKey(this.sessionWindows)) {
+        this.sessionWindows = next;
+        this.indicatorManager?.invalidatePreparedData();
+      }
     }
     if (patch.tpoBracketSize !== undefined) {
       this.tpoBracketSize = patch.tpoBracketSize;
@@ -1045,6 +1107,15 @@ export class ChartWorkerPanelRuntime {
       }
       for (const listener of workerHeatmapListeners) {
         listener();
+      }
+    }
+    if (patch.heatmapPalette !== undefined) {
+      // The worker is its own trust boundary: re-validate and keep the
+      // current palette on invalid input, exactly like ChartRuntime.
+      const result = resolveHeatmapPaletteUpdate(patch.heatmapPalette);
+      if (result.ok) {
+        this.heatmapCustomPalette = result.palette;
+        this.orderbookHeatmap?.setCustomPalette(result.palette);
       }
     }
     if (patch.orderbookHeatmapMode !== undefined) {
@@ -1143,6 +1214,7 @@ export class ChartWorkerPanelRuntime {
           getIntervalMs: () => this.series.config.intervalMs,
           isReplayActive: () => false,
         });
+        this.orderbookHeatmap.setCustomPalette(this.heatmapCustomPalette);
         for (const chunk of this.pendingHeatmapChunks.splice(0)) {
           this.orderbookHeatmap.ingestWorkerHeatmapChunk(chunk);
         }

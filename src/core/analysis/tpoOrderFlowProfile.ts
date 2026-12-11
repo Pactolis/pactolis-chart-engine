@@ -9,6 +9,7 @@ import {
   type OrderFlowProfileResult,
 } from "./orderFlowProfile.js";
 import type { TpoBracketBar } from "./tpoProfile.js";
+import { sessionWindowIndexAt, type SessionWindow } from "./sessionWindows.js";
 import { trText } from "../chartLocaleFallbacks.js";
 import {
   incrementPerformanceCounter,
@@ -286,6 +287,8 @@ export function calculateTpoSessionOrderFlowProfile(
     priceStep: number;
     valueAreaPercent?: number;
     allowOhlcvEstimate?: boolean;
+    /** TPO `"session"` period: only bars inside these windows count. */
+    sessionWindows?: readonly SessionWindow[];
   },
 ): TpoSessionOrderFlowProfile {
   const effectiveSide: TpoOrderFlowProfileSide = options.metric === "delta" ? "total" : options.side;
@@ -298,9 +301,12 @@ export function calculateTpoSessionOrderFlowProfile(
   };
 
   const acc = createOrderFlowProfileAccumulator();
+  const windows = options.sessionWindows;
   for (let i = group.firstIdx; i <= group.lastIdx; i++) {
     const bar = bars[i];
-    if (bar) accumulateOrderFlowProfileBar(acc, bar, profileOptions);
+    if (bar && (!windows || sessionWindowIndexAt(windows, bar.startTime) >= 0)) {
+      accumulateOrderFlowProfileBar(acc, bar, profileOptions);
+    }
   }
   const missingBracketIndices: number[] = [];
   for (let bi = group.firstBracketIndex; bi <= group.lastBracketIndex; bi++) {
@@ -331,6 +337,7 @@ export function updateTpoOrderFlowProfileCache(
   period: TpoProfilePeriod,
   profileSettings: Partial<TpoOrderFlowProfileSettings> | null | undefined,
   vaPercent: number,
+  sessionWindows?: readonly SessionWindow[],
 ): TpoOrderFlowCacheState | null {
   const resolved = resolveTpoOrderFlowProfileSettings(profileSettings);
   if (!resolved.enabled) {
@@ -345,7 +352,14 @@ export function updateTpoOrderFlowProfileCache(
 
   const bars = series.listReadonly();
   const priceStep = series.config.priceStep;
+  // Session windows: bars between windows of a merged group stay out of its profile.
+  const windows = period === "session" ? sessionWindows ?? [] : null;
+  const inProfile = (bar: FootprintBar | undefined): bar is FootprintBar =>
+    bar !== undefined && (windows === null || sessionWindowIndexAt(windows, bar.startTime) >= 0);
   const settingsKey = `${resolved.metric}|${resolved.side}|${resolved.allowOhlcvEstimate ? 1 : 0}|${vaPercent}|${priceStep}|${period}`;
+  // In session mode a profile is cached under its windows' ids and ranges, so a change to
+  // one window leaves the profiles of the other windows cached.
+  const windowKeyByStart = windows ? new Map(windows.map((w) => [w.start, `${w.id}@${w.start}-${w.end}`])) : null;
   const nonTailRevision = series.nonTailRevision;
   const structureRevision = series.structureRevision;
   const resetEpoch = series.resetEpoch;
@@ -376,7 +390,9 @@ export function updateTpoOrderFlowProfileCache(
     const sessionId = group.sessionStarts.join("|");
     const cacheId = period === "visible"
       ? `visible:${group.firstIdx}:${group.lastIdx}`
-      : sessionId;
+      : windowKeyByStart
+        ? group.sessionStarts.map((start) => windowKeyByStart.get(start) ?? String(start)).join("|")
+        : sessionId;
     const isTailSession = group.lastIdx === lastBarIdx && lastBarIdx >= 0;
     const cached = canReuseCache ? previous.entries.get(cacheId) : undefined;
 
@@ -424,7 +440,7 @@ export function updateTpoOrderFlowProfileCache(
         if (nextPrefixEndIdx === prefixEndIdx - 1 && prefixEndIdx >= group.firstIdx) {
           prefixAcc = cloneOrderFlowProfileAccumulator(prefixAcc);
           const newlyClosed = bars[prefixEndIdx];
-          if (newlyClosed) {
+          if (inProfile(newlyClosed)) {
             accumulateOrderFlowProfileBar(prefixAcc, newlyClosed, profileOptions);
             accumulatedBars++;
           }
@@ -442,7 +458,7 @@ export function updateTpoOrderFlowProfileCache(
 
         const finalAcc = cloneOrderFlowProfileAccumulator(prefixAcc);
         const tailBar = bars[group.lastIdx];
-        if (tailBar) {
+        if (inProfile(tailBar)) {
           accumulateOrderFlowProfileBar(finalAcc, tailBar, profileOptions);
           accumulatedBars++;
         }
@@ -507,7 +523,7 @@ export function updateTpoOrderFlowProfileCache(
 
       for (let i = group.firstIdx; i <= prefixEndIdx; i++) {
         const bar = bars[i];
-        if (bar) {
+        if (inProfile(bar)) {
           accumulateOrderFlowProfileBar(prefixAcc, bar, profileOptions);
           accumulatedBars++;
         }
@@ -515,7 +531,7 @@ export function updateTpoOrderFlowProfileCache(
 
       const finalAcc = isTailSession ? cloneOrderFlowProfileAccumulator(prefixAcc) : prefixAcc;
       const tailBar = isTailSession ? bars[group.lastIdx] : undefined;
-      if (isTailSession && tailBar) {
+      if (isTailSession && inProfile(tailBar)) {
         accumulateOrderFlowProfileBar(finalAcc, tailBar, profileOptions);
         accumulatedBars++;
       }

@@ -215,6 +215,8 @@ test("OrderbookHeatmapOverlay uses dirty-strip ImageData + putImageData with zer
         getMarket: () => "BINANCE_FUTURES:btcusdt",
         now: () => nowMs,
       });
+      // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+      overlay.setCellRasterDisabledForTest(true);
 
       // 1) Initial frame schedules chunk fetch; wait for fetch to settle then draw full cached frame.
       overlay.draw(mainCtx, view, series, [0, 19]);

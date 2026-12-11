@@ -4,12 +4,27 @@ import type { OiDeltaDisplay, OiProfileVenue, OrderFlowProfilePlacement, Profile
 
 export type DrawingType =
   | "horizontal" | "horizontal-ray" | "vertical"
-  | "trend" | "trend-ray" | "extended-trend" | "partial-price-line"
+  | "trend" | "trend-ray" | "extended-trend" | "partial-price-line" | "polyline"
   | "rectangle" | "extended-rectangle" | "session-box" | "ellipse" | "triangle" | "brush" | "liquidity-zone" | "imbalance-zone"
   | "measure" | "price-range" | "date-range" | "long-position" | "short-position"
   | "fibonacci-retracement" | "fibonacci-extension" | "parallel-channel" | "regression-channel" | "pitchfork" | "gann-fan" | "gann-grid"
+  | "fibonacci-time-zones" | "fibonacci-channel" | "bars-pattern"
   | "text" | "callout-note" | "arrow-marker" | "arrow-line" | "date-marker" | "event-marker"
   | "anchored-vwap" | "fixed-range-volume-profile";
+
+/**
+ * Where a pitchfork's median line starts. `standard` starts at the first anchor;
+ * `schiff` keeps the first anchor's time but moves to the price midway between
+ * the first and second anchors; `modified-schiff` starts at the midpoint of the
+ * first and second anchors; `inside` keeps the standard median and draws the
+ * tines halfway between the median and the outer anchors.
+ */
+export type PitchforkVariant = "standard" | "schiff" | "modified-schiff" | "inside";
+export const PITCHFORK_VARIANTS: readonly PitchforkVariant[] = ["standard", "schiff", "modified-schiff", "inside"];
+
+/** How a bars pattern projection maps copied prices onto its anchor: by percent change or by absolute offset. */
+export type BarsPatternScale = "percent" | "absolute";
+export const BARS_PATTERN_SCALES: readonly BarsPatternScale[] = ["percent", "absolute"];
 
 export type DrawingDataState = "placing" | "ready" | "loading" | "incomplete" | "error";
 
@@ -109,6 +124,8 @@ export type DrawingStylePreset = Partial<Pick<
   | "fibLabelSide"
   | "fibReverse"
   | "fibFillBands"
+  | "pitchforkVariant"
+  | "barsPatternScale"
 >> & {
   ladder?: PositionEntryLadderPreset;
 };
@@ -223,6 +240,10 @@ export interface Drawing {
   fibLabelSide?: FibonacciLabelSide;
   fibReverse?: boolean;
   fibFillBands?: boolean;
+  /** Pitchfork only. Absent means `standard`, so saved pitchforks keep their geometry. */
+  pitchforkVariant?: PitchforkVariant;
+  /** Bars pattern only. Absent means `percent`. */
+  barsPatternScale?: BarsPatternScale;
 }
 
 export interface DrawingContext {
@@ -239,7 +260,7 @@ export function drawingIsAvailableAsOf(drawing: Pick<Drawing, "points">, asOfTim
 
 /** True for drawing tools whose geometry/output is recomputed from footprint series bars (including live tail updates). */
 export function isSeriesDependentDrawingType(type: DrawingType): boolean {
-  return type === "anchored-vwap" || type === "fixed-range-volume-profile";
+  return type === "anchored-vwap" || type === "fixed-range-volume-profile" || type === "bars-pattern";
 }
 
 export const DEFAULT_POSITION_RISK_SETTINGS: PositionRiskSettings = {

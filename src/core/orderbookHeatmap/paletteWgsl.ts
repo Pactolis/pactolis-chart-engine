@@ -1,49 +1,18 @@
+// Compatibility surface for the palette helpers that `heatmapModel` re-exports.
+// Palettes are data in `heatmapPalette.ts` (CE #540): shaders read a LUT
+// texture and no longer embed per-palette branches. The two branch builders
+// below stay only so existing named exports keep resolving; nothing in the
+// engine calls them.
 import {
   ORDERBOOK_HEATMAP_PALETTES,
   resolveOrderbookHeatmapPalette,
   type OrderbookHeatmapPalette,
 } from "./settings.js";
+import { HEATMAP_PALETTE_STOPS_BY_ID, type HeatmapColorStop } from "./heatmapPalette.js";
 
-export interface HeatmapColorStop {
-  readonly k: number;
-  readonly r: number;
-  readonly g: number;
-  readonly b: number;
-  readonly a: number;
-}
+export { HEATMAP_PALETTE_STOPS_BY_ID, type HeatmapColorStop } from "./heatmapPalette.js";
 
-/** Single-source palette stop definitions shared by CPU Canvas2D, WebGL2 GLSL, and WebGPU WGSL. */
-export const HEATMAP_PALETTE_STOPS_BY_ID: Record<OrderbookHeatmapPalette, readonly HeatmapColorStop[]> = {
-  // Dark-theme luminance ramp: faint deep navy -> cobalt -> vivid turquoise -> warm pale yellow/off-white.
-  pactolis: [
-    { k: 0.0, r: 18, g: 38, b: 84, a: 0.22 },
-    { k: 0.4, r: 24, g: 112, b: 168, a: 0.36 },
-    { k: 0.75, r: 34, g: 211, b: 238, a: 0.54 },
-    { k: 1.0, r: 254, g: 240, b: 178, a: 0.68 },
-  ],
-  viridis: [
-    { k: 0.0, r: 72, g: 33, b: 115, a: 0.24 },
-    { k: 0.25, r: 56, g: 88, b: 140, a: 0.34 },
-    { k: 0.5, r: 33, g: 145, b: 140, a: 0.45 },
-    { k: 0.75, r: 94, g: 201, b: 98, a: 0.57 },
-    { k: 1.0, r: 253, g: 231, b: 37, a: 0.68 },
-  ],
-  cividis: [
-    { k: 0.0, r: 0, g: 46, b: 111, a: 0.24 },
-    { k: 0.25, r: 65, g: 77, b: 107, a: 0.34 },
-    { k: 0.5, r: 124, g: 123, b: 120, a: 0.45 },
-    { k: 0.75, r: 188, g: 175, b: 111, a: 0.57 },
-    { k: 1.0, r: 253, g: 234, b: 69, a: 0.68 },
-  ],
-  inferno: [
-    { k: 0.0, r: 40, g: 11, b: 83, a: 0.24 },
-    { k: 0.25, r: 120, g: 28, b: 109, a: 0.34 },
-    { k: 0.5, r: 207, g: 68, b: 70, a: 0.46 },
-    { k: 0.75, r: 251, g: 155, b: 6, a: 0.58 },
-    { k: 1.0, r: 252, g: 255, b: 164, a: 0.68 },
-  ],
-};
-
+/** Index of a built-in palette in `ORDERBOOK_HEATMAP_PALETTES`; unknown names resolve to the default. */
 export function heatmapPaletteIndex(palette: OrderbookHeatmapPalette | undefined): number {
   const resolved = resolveOrderbookHeatmapPalette(palette);
   const idx = ORDERBOOK_HEATMAP_PALETTES.indexOf(resolved);
@@ -80,38 +49,37 @@ function buildPaletteStopBranch(
   return lines.join("\n");
 }
 
-/** Generates deterministic GLSL palette stop selection from `HEATMAP_PALETTE_STOPS_BY_ID`. */
-export function buildHeatmapPaletteGlslBranch(): string {
+function buildBranches(
+  vec3Ctor: "vec3" | "vec3<f32>",
+  condition: (index: number) => string,
+): string {
   const blocks: string[] = [];
   for (let p = 0; p < ORDERBOOK_HEATMAP_PALETTES.length; p++) {
-    const id = ORDERBOOK_HEATMAP_PALETTES[p];
-    const stops = HEATMAP_PALETTE_STOPS_BY_ID[id];
+    const stops = HEATMAP_PALETTE_STOPS_BY_ID[ORDERBOOK_HEATMAP_PALETTES[p]];
     const header = p === 0
-      ? `  if (u_palette == 0) {`
+      ? `  if (${condition(0)}) {`
       : p === ORDERBOOK_HEATMAP_PALETTES.length - 1
         ? `  } else {`
-        : `  } else if (u_palette == ${p}) {`;
+        : `  } else if (${condition(p)}) {`;
     blocks.push(header);
-    blocks.push(buildPaletteStopBranch(stops, "vec3", "    "));
+    blocks.push(buildPaletteStopBranch(stops, vec3Ctor, "    "));
   }
   blocks.push("  }");
   return blocks.join("\n");
 }
 
-/** Generates deterministic WGSL palette stop selection from `HEATMAP_PALETTE_STOPS_BY_ID`. */
+/**
+ * @deprecated Shaders read the palette from a LUT texture (CE #540). Kept
+ * only for the existing export; the engine no longer calls it.
+ */
+export function buildHeatmapPaletteGlslBranch(): string {
+  return buildBranches("vec3", (p) => `u_palette == ${p}`);
+}
+
+/**
+ * @deprecated Shaders read the palette from a LUT texture (CE #540). Kept
+ * only for the existing export; the engine no longer calls it.
+ */
 export function buildHeatmapPaletteWgslBranch(paletteExpr: string): string {
-  const blocks: string[] = [];
-  for (let p = 0; p < ORDERBOOK_HEATMAP_PALETTES.length; p++) {
-    const id = ORDERBOOK_HEATMAP_PALETTES[p];
-    const stops = HEATMAP_PALETTE_STOPS_BY_ID[id];
-    const header = p === 0
-      ? `  if (${paletteExpr} == 0u) {`
-      : p === ORDERBOOK_HEATMAP_PALETTES.length - 1
-        ? `  } else {`
-        : `  } else if (${paletteExpr} == ${p}u) {`;
-    blocks.push(header);
-    blocks.push(buildPaletteStopBranch(stops, "vec3<f32>", "    "));
-  }
-  blocks.push("  }");
-  return blocks.join("\n");
+  return buildBranches("vec3<f32>", (p) => `${paletteExpr} == ${p}u`);
 }

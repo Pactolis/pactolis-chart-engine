@@ -37,6 +37,7 @@ type RuntimeProbe = {
     inFlight: Set<AbortController>;
     releaseRasterCache(): void;
     setRasterCacheDisabledForTest(disabled: boolean): void;
+    setCellRasterDisabledForTest(disabled: boolean): void;
     setSubpixelImageDataDisabledForTest?: (disabled: boolean) => void;
     getRasterDiagnostics(): {
       imageDataPaints: number;
@@ -224,6 +225,8 @@ test("#454 15k bars x 20 levels (dpr=2, colWidth<0.5) Chromium benchmark: legacy
     setOrderbookHeatmapModeFor("BINANCE_FUTURES:btcusdt", "single");
     await r.whenOrderbookHeatmapReady?.();
     if (!r.orderbookHeatmap) throw new Error("Runtime/orderbookHeatmap unavailable");
+    // CE #545: a linear Canvas2D view draws from the cell raster; this spec measures the device-pixel raster (still the log-axis and fallback path), so the cell raster is held off.
+    r.orderbookHeatmap.setCellRasterDisabledForTest(true);
 
     // #453 caps retained bars at 12,000 by default; raise the runtime overlay budget
     // for this 15k-bar subpixel render benchmark so all 15,000 bars stay loaded.

@@ -113,6 +113,8 @@ async function withSetup(work) {
     invalidateSession: () => {},
   });
   coordinator.setHeatmapTexturePrototypeEnabled(true);
+  // CE #542: linear WebGL2 draws from per-chunk data textures; this test covers the run path that log axes and fallbacks still use.
+  coordinator.setWebGl2TextureSceneDisabledForTest(true);
   try {
     const series = makeSeries();
     overlay.getPrepareCacheKey(makeView(-2_000), series, [0, BARS - 1]);

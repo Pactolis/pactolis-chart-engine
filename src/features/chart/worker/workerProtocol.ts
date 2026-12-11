@@ -5,6 +5,7 @@
  * Strictly DOM-free: must never reference browser global DOM or window objects.
  */
 
+import type { HeatmapPaletteInput } from "../../../core/orderbookHeatmap/heatmapPalette.js";
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
 import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
 import type {
@@ -13,8 +14,10 @@ import type {
   TpoOrderFlowProfileSettings,
   TpoPriceView,
   TpoProfilePeriod,
+  SessionWindow,
 } from "../../../core/settings.js";
 import type { IndicatorInstance } from "../../indicators/types.js";
+import type { ChartMemoryDiagnostics } from "../chartMemoryDiagnostics.js";
 
 export type WorkerPortChannel = "ingress" | "history" | "main";
 
@@ -91,9 +94,13 @@ export interface WorkerChartStatePatch {
   tpoBracketSize?: TpoBracketSize;
   tpoPriceView?: TpoPriceView;
   tpoOrderFlowProfile?: Partial<TpoOrderFlowProfileSettings>;
+  /** User session windows (UTC ms) for session profiles; `null` clears them. */
+  sessionWindows?: readonly SessionWindow[] | null;
   scaleMode?: "linear" | "log";
   orderbookHeatmapMode?: "off" | "single" | "aggregated" | "custom";
   orderbookHeatmapSettings?: Partial<OrderbookHeatmapSettings>;
+  /** Custom heatmap palette as data (CE #540); null returns to the settings palette. The worker re-validates it. */
+  heatmapPalette?: HeatmapPaletteInput | null;
   residentHeatmap?: boolean;
   residentHeatmapExplicit?: boolean;
   indicators?: ReadonlyArray<IndicatorInstance>;
@@ -395,6 +402,8 @@ export type MainWorkerMessage =
         time?: number;
       }
     >
+  | WorkerEnvelopeBase<"main", "main:memory-diagnostics-request", { resetPeaks?: boolean }>
+  | WorkerEnvelopeBase<"main", "main:memory-diagnostics-response", ChartMemoryDiagnostics>
   | WorkerEnvelopeBase<"main", "main:tooltip-request", { x: number; y: number }>
   | WorkerEnvelopeBase<
       "main",
