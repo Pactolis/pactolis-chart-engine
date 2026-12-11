@@ -701,6 +701,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       },
     );
 
+    // #546: footprint text strips only on the WebGL2 backend (worker does the same).
+    this.overlay.setFootprintTextStripCacheEnabled(
+      (this.currentGpuSurface?.kind ?? (gl ? "webgl2" : "canvas2d")) === "webgl2",
+    );
+
     const view = this.view;
     this.renderer.setShowNotional(this.overlay.showNotional);
     const renderer = {
@@ -754,6 +759,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       visibleRange: (v: View, total: number) => this.renderer.visibleRange(v, total),
       setSurface: (nextSurface: GpuSurface) => {
         this.currentGpuSurface = nextSurface;
+        this.overlay.setFootprintTextStripCacheEnabled(nextSurface.kind === "webgl2");
         this.renderer.setSurface(nextSurface);
         this.renderer.setShowNotional(this.overlay.showNotional);
         this.heatmapGpuCoordinator.setGl(
