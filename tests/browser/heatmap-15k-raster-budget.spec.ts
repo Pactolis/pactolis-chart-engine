@@ -449,6 +449,13 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
     // every fifth frame changes the zoom. No cell is read again while the
     // data stays the same.
     r.orderbookHeatmap.setCellRasterDisabledForTest(false);
+    // Let any settle redraw left by the pan phase run first, so it cannot land
+    // in a measured window.
+    r.invalidate();
+    await r.session.captureCompositePng();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await waitNextFrame();
+    await waitNextFrame();
     r.orderbookHeatmap.releaseRasterCache();
     const cellCounters = ["frames", "drawImages", "chunkBuilds", "levelBuilds", "prepCells", "recolors", "columnUpdates"] as const;
     const cellDelta = (
