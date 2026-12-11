@@ -450,6 +450,21 @@ export class IndicatorManager {
     return this.instances;
   }
 
+  /**
+   * Prepared indicator data held for reuse: entries in the prepare cache and the last prepared
+   * value per instance, with the bars their ranges cover. Counters only; read on request.
+   */
+  getCacheStats(): { entries: number; samples: number } {
+    const cache = this.preparedDataCache.getStats();
+    let entries = cache.entries;
+    let samples = cache.samples;
+    for (const last of this.lastPreparedByInstance.values()) {
+      entries++;
+      samples += Math.max(0, last.rangeTo - last.rangeFrom + 1);
+    }
+    return { entries, samples };
+  }
+
   getRenderRevision(): number {
     return this.renderRevision;
   }

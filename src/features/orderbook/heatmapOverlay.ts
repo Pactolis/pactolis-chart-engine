@@ -1838,6 +1838,11 @@ export class OrderbookHeatmapOverlay {
     return { ...this.rasterStats, storedBars: this.bars.size };
   }
 
+  /** Bytes reserved by this overlay's CPU raster cache canvas. */
+  getRasterCacheBytes(): number {
+    return this.rasterReservedBytes;
+  }
+
   /** Returns soft vs hard CPU cache bounds, active utilization, and LOD degradation telemetry. */
   getMemoryBudgetTelemetry(): OrderbookHeatmapMemoryBudgetTelemetry {
     return {

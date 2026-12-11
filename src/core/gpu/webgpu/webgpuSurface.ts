@@ -608,6 +608,10 @@ export class WebGpuSurface implements GpuSurface {
     );
   }
 
+  getNativeHeatmapReservedBytes(): number {
+    return this.nativeHeatmapPipeline?.getReservedBytes() ?? 0;
+  }
+
   hasPermanentNativeHeatmapFailure(): boolean {
     return this.nativeHeatmapDisabled && !this.disposed && !this.handle.isLost();
   }

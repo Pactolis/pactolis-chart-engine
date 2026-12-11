@@ -8,6 +8,7 @@
  */
 
 import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
+import type { ChartMemoryDiagnostics } from "../chartMemoryDiagnostics.js";
 import {
   BoundedWorkerPortQueue,
   type HistoryWorkerMessage,
@@ -74,7 +75,7 @@ export interface HostBridgeOptions {
 export type HostBridgeStatus = "idle" | "connected" | "recovering" | "failed" | "disposed";
 
 interface PendingRequestEntry {
-  kind: "capture" | "hit-test" | "tooltip";
+  kind: "capture" | "hit-test" | "tooltip" | "memory-diagnostics";
   generation: number;
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
@@ -161,7 +162,8 @@ export class WorkerChartHostBridge {
     if (
       msg.kind === "main:capture-response" ||
       msg.kind === "main:hit-test-response" ||
-      msg.kind === "main:tooltip-response"
+      msg.kind === "main:tooltip-response" ||
+      msg.kind === "main:memory-diagnostics-response"
     ) {
       const reqId = msg.requestId;
       if (!reqId) return;
@@ -389,6 +391,18 @@ export class WorkerChartHostBridge {
   }
 
   /**
+   * Ask the worker chart for its memory estimates (computed there on request only).
+   * `resetPeaks` forgets the peaks after this answer is built.
+   */
+  requestMemoryDiagnostics(options: { resetPeaks?: boolean } = {}): Promise<ChartMemoryDiagnostics> {
+    return this.sendCorrelatedRequest(
+      "memory-diagnostics",
+      "main:memory-diagnostics-request",
+      options.resetPeaks === true ? { resetPeaks: true } : {},
+    );
+  }
+
+  /**
    * Bounded recovery on worker crash. Increments generation, clears stale
    * pending requests, detaches old listeners, and optionally re-attaches new ports.
    */
@@ -452,7 +466,11 @@ export class WorkerChartHostBridge {
 
   private sendCorrelatedRequest<R>(
     kind: PendingRequestEntry["kind"],
-    messageKind: "main:capture-request" | "main:hit-test-request" | "main:tooltip-request",
+    messageKind:
+      | "main:capture-request"
+      | "main:hit-test-request"
+      | "main:tooltip-request"
+      | "main:memory-diagnostics-request",
     payload: unknown,
   ): Promise<R> {
     this.assertNotDisposed();
@@ -591,6 +609,10 @@ export interface WorkerEndpointHandlers {
     payload: Extract<MainWorkerMessage, { kind: "main:lifecycle" }>["payload"],
     envelope: MainWorkerMessage,
   ) => void;
+  onMemoryDiagnostics?: (
+    payload: Extract<MainWorkerMessage, { kind: "main:memory-diagnostics-request" }>["payload"],
+    envelope: MainWorkerMessage,
+  ) => ChartMemoryDiagnostics | null;
 }
 
 export interface WorkerEndpointOptions {
@@ -1013,10 +1035,27 @@ export class WorkerChartEndpoint {
         ? this.handlers.onTooltip(msg.payload, msg)
         : { visible: false, x: msg.payload.x, y: msg.payload.y };
       this.postMainResponse("main:tooltip-response", msg.requestId, msg.generation, result);
+      return;
+    }
+
+    if (msg.kind === "main:memory-diagnostics-request" && this.mainPort) {
+      const result = this.handlers.onMemoryDiagnostics?.(msg.payload, msg) ?? null;
+      this.postMainResponse(
+        "main:memory-diagnostics-response",
+        msg.requestId,
+        msg.generation,
+        result ?? { estimated: true, totalBytes: 0, peakTotalBytes: 0, resources: [] },
+      );
     }
   }
 
-  private postMainResponse<K extends "main:capture-response" | "main:hit-test-response" | "main:tooltip-response">(
+  private postMainResponse<
+    K extends
+      | "main:capture-response"
+      | "main:hit-test-response"
+      | "main:tooltip-response"
+      | "main:memory-diagnostics-response",
+  >(
     kind: K,
     requestId: string | undefined,
     generation: number,

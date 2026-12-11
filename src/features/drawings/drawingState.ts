@@ -86,6 +86,21 @@ export abstract class DrawingState extends DrawingNotifications {
     }
   }
 
+  /** Drawings and stored points, undo/redo snapshots and clipboard included, for memory estimates. */
+  getMemoryStats(): { drawings: number; points: number } {
+    let drawings = 0;
+    let points = 0;
+    const add = (list: readonly Drawing[]): void => {
+      drawings += list.length;
+      for (const drawing of list) points += drawing.points?.length ?? 0;
+    };
+    add(this.drawings);
+    for (const snapshot of this.undoStack) add(snapshot);
+    for (const snapshot of this.redoStack) add(snapshot);
+    add(this.clipboard);
+    return { drawings, points };
+  }
+
   setMarket(market: string): void {
     if (market === this.currentMarket) return;
     this.currentMarket = market;

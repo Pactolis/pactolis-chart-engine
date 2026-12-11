@@ -42,6 +42,7 @@ export class ChartIndicatorController {
   }
 
   listInstances(): IndicatorInstance[] { return this.manager.listInstances(); }
+  getCacheStats(): { entries: number; samples: number } { return this.manager.getCacheStats(); }
   updateOwnerDocument(ownerDocument: Document): void { this.manager.updateOwnerDocument(ownerDocument); }
   getAnalysisSnapshots(series: FootprintSeries, closedRange: [number, number], maxSamples = 20): AnalysisIndicatorSnapshot[] {
     const chart = this.options.getChartContext();

@@ -1000,6 +1000,11 @@ export class WebGpuNativeHeatmapPipeline {
    * Asynchronously pre-compiles the resident heatmap render pipeline so first-frame
    * transitions into resident mode avoid synchronous shader compilation stalls.
    */
+  /** Bytes this chart's heatmap pipeline has reserved against its GPU budget ledger. */
+  getReservedBytes(): number {
+    return this.reservedBytes;
+  }
+
   prewarmResidentPipelineAsync(): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false);
     if (this.residentRenderPipeline && this.residentUniformBuffer && this.residentCellBuffer) {

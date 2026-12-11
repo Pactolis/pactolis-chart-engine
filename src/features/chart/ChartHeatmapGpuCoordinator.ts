@@ -410,6 +410,18 @@ export class ChartHeatmapGpuCoordinator {
     };
   }
 
+  /**
+   * Bytes reserved against the heatmap GPU budget by this chart: the WebGL2 texture renderer's
+   * ledger plus the native WebGPU heatmap ledger of the current surface. Read only on request.
+   */
+  getGpuReservedBytes(): number {
+    const webgl = typeof this.heatmapGpuRenderer?.getReservedBytes === "function"
+      ? this.heatmapGpuRenderer.getReservedBytes()
+      : 0;
+    const native = this.surface?.getNativeHeatmapReservedBytes?.() ?? 0;
+    return Math.max(0, webgl) + Math.max(0, native);
+  }
+
   getFrame(): HeatmapGpuRenderFrame | null {
     return this.heatmapGpuFrame;
   }
