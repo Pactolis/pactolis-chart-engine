@@ -257,13 +257,21 @@ export class HeatmapGpuRenderer {
     const canvas = gl.canvas as CanvasTarget | undefined;
     const ownerWindow = getCanvasOwnerDocument(canvas)?.defaultView;
     const pixelRatio = plot.pixelRatio ?? (ownerWindow?.devicePixelRatio || 1);
-    const result = this.getTextureScene().render(gl, frame, {
-      left: plot.left,
-      top: plot.top,
-      width: plot.width,
-      height: plot.height,
-      pixelRatio,
-    });
+    // The same stage metric as renderFrame, so `chart.gpu.heatmap.render.ms`
+    // covers the WebGL2 heatmap whichever storage draws it.
+    const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
+    let result: HeatmapTextureSceneResult = "failed";
+    try {
+      result = this.getTextureScene().render(gl, frame, {
+        left: plot.left,
+        top: plot.top,
+        width: plot.width,
+        height: plot.height,
+        pixelRatio,
+      });
+    } finally {
+      if (startedAt !== null) recordPerformanceDuration("chart.gpu.heatmap.render.ms", performance.now() - startedAt);
+    }
     if (result === "failed") this.dispose();
     return result;
   }

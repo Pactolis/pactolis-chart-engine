@@ -223,6 +223,10 @@ export class HeatmapGpuTextureScene {
     try {
       if (!this.ensureProgram(gl)) return this.skip("program");
       this.frameCounter++;
+      // `chart.gpu.heatmap.prepare.ms` gets a sample only for a frame that
+      // reads cells (a chunk pack or a changed column); pan and zoom read none.
+      const prepStartedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
+      const prepCellsBefore = this.stats.prepCells;
       this.syncTail(gl, frame, source);
 
       // Bars whose drawn rectangle can reach the plot: the 1 px minimum width
@@ -247,6 +251,9 @@ export class HeatmapGpuTextureScene {
       for (const index of needed) {
         const ready = this.ensureChunk(gl, index, frame, source, needed);
         if (ready !== true) return this.skip(ready);
+      }
+      if (prepStartedAt !== null && this.stats.prepCells !== prepCellsBefore) {
+        recordPerformanceDuration("chart.gpu.heatmap.prepare.ms", performance.now() - prepStartedAt);
       }
       const lutTexture = this.host.ensurePaletteLut(gl, frame);
       this.draw(gl, frame, plot, firstChunk, lastChunk, lutTexture, floor, logSpan, bufferWidth, bufferHeight,

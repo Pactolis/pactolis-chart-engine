@@ -11,6 +11,7 @@ import { HEATMAP_TEXTURE_CHUNK_BARS, heatmapTextureAtlasRows } from "../dist/fea
 import { configurePerformanceTelemetry, isPerformanceTelemetryEnabled, resetPerformanceTelemetry, snapshotPerformanceTelemetry } from "../dist/core/performanceTelemetry.js";
 
 const counter = (name) => snapshotPerformanceTelemetry().counters[name] ?? 0;
+const samples = (name) => snapshotPerformanceTelemetry().metrics[name]?.count ?? 0;
 
 // CE #542: the WebGL2 heatmap draws one quad per chunk from per-chunk R32F
 // data textures. Pan and zoom only change uniforms; a live update uploads one
@@ -172,6 +173,9 @@ test("#542: pan and zoom change only uniforms: no texture upload and no CPU cell
     const uploadsBefore = counter("chart.gpu.heatmap.texture.chunkUploads");
     assert.ok(prepBefore > 0, "the first frame packs the cells once");
     assert.equal(uploadsBefore, 1);
+    // The GPU stage metrics cover this storage too: the packing frame is a prepare.
+    assert.equal(samples("chart.gpu.heatmap.prepare.ms"), 1);
+    assert.equal(samples("chart.gpu.heatmap.render.ms"), 1);
     const views = [
       makeView({ offsetX: -1_990 }),
       makeView({ offsetX: -1_700 }),
@@ -190,6 +194,8 @@ test("#542: pan and zoom change only uniforms: no texture upload and no CPU cell
     assert.equal(counter("chart.gpu.heatmap.texture.chunkUploads"), uploadsBefore);
     assert.equal(counter("chart.gpu.heatmap.texture.columnUploads"), 0);
     assert.equal(counter("chart.gpu.heatmap.texture.frames"), 1 + views.length);
+    assert.equal(samples("chart.gpu.heatmap.prepare.ms"), 1, "no prepare sample while the view moves");
+    assert.equal(samples("chart.gpu.heatmap.render.ms"), 1 + views.length, "one render sample per frame");
   });
   } finally {
     resetPerformanceTelemetry();

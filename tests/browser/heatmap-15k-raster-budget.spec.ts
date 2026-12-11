@@ -26,6 +26,10 @@ type RuntimeProbe = {
   setVisibleTimeRange(range: { from: number; to: number }): void;
   invalidate(): void;
   whenHeatmapGpuRendererReady(): Promise<void>;
+  heatmapGpuCoordinator: {
+    setWebGl2TextureSceneDisabledForTest(disabled: boolean): void;
+    getDiagnostics(): { webgl2Storage?: string | null };
+  };
   orderbookHeatmap: {
     bars: Map<number, { t: number; cells: number[][] }>;
     chunks: Map<number, { status: string }>;
@@ -447,6 +451,10 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
     const gpuColdRenderMs: number[] = [];
     const calibratedPriceTop = v.priceTop;
     // Cold = every frame re-prepares; the WebGL2 motion window would reuse these frames.
+    // The run path is held with its test seam: the linear-axis data texture
+    // path (CE #542) reads no cells when the view moves, so it has no cold
+    // prepare to time (its frames are measured below as gpuTexture).
+    r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(true);
     r.orderbookHeatmap.setGpuMotionReuseDisabledForTest(true);
     for (let i = 0; i < 6; i++) {
       v.priceTop = i % 2 === 0 ? calibratedPriceTop + 0.05 : calibratedPriceTop;
@@ -462,6 +470,31 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
       if (rend.count > 0) gpuColdRenderMs.push(rend.totalMs / rend.count);
     }
     r.orderbookHeatmap.setGpuMotionReuseDisabledForTest(false);
+    const gpuColdStorage = r.heatmapGpuCoordinator.getDiagnostics().webgl2Storage ?? null;
+    r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
+    v.priceTop = calibratedPriceTop;
+    r.invalidate();
+    await r.session.captureCompositePng();
+
+    // CE #542: the same moving frames on the data texture path.
+    const gpuTextureFrameMs: number[] = [];
+    const gpuTextureRenderMs: number[] = [];
+    let gpuTexturePrepares = 0;
+    let gpuTextureCpuHeatmapDraws = 0;
+    for (let i = 0; i < 6; i++) {
+      v.priceTop = i % 2 === 0 ? calibratedPriceTop + 0.05 : calibratedPriceTop;
+      const b = telemetry.snapshotPerformanceTelemetry();
+      r.invalidate();
+      await r.session.captureCompositePng();
+      const a = telemetry.snapshotPerformanceTelemetry();
+      const frame = metricDelta(b, a, "chart.frame.render.ms");
+      const rend = metricDelta(b, a, "chart.gpu.heatmap.render.ms");
+      gpuTexturePrepares += metricDelta(b, a, "chart.gpu.heatmap.prepare.ms").count;
+      gpuTextureCpuHeatmapDraws += metricDelta(b, a, "chart.cpu.heatmap.draw.ms").count;
+      if (frame.count > 0) gpuTextureFrameMs.push(frame.totalMs / frame.count);
+      if (rend.count > 0) gpuTextureRenderMs.push(rend.totalMs / rend.count);
+    }
+    const gpuTextureStorage = r.heatmapGpuCoordinator.getDiagnostics().webgl2Storage ?? null;
     v.priceTop = calibratedPriceTop;
     r.invalidate();
     await r.session.captureCompositePng();
@@ -585,9 +618,17 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
         heatmapMs: summarize(cpuWarmHeatmapMs),
       },
       gpuCold: {
+        storage: gpuColdStorage,
         frameMs: summarize(gpuColdFrameMs),
         prepareMs: summarize(gpuColdPrepareMs),
         renderMs: summarize(gpuColdRenderMs),
+      },
+      gpuTexture: {
+        storage: gpuTextureStorage,
+        prepares: gpuTexturePrepares,
+        cpuHeatmapDrawsDuringGpu: gpuTextureCpuHeatmapDraws,
+        frameMs: summarize(gpuTextureFrameMs),
+        renderMs: summarize(gpuTextureRenderMs),
       },
       gpuWarm: {
         cpuHeatmapDrawsDuringGpu: gpuWarmCpuHeatmapDraws,
@@ -656,10 +697,15 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
   expect(report.continuousPan.adaptive.hits).toBe(0);
   expect(report.continuousPan.paired.samples).toBe(30);
   expect(report.continuousPan.paired.adaptiveToDirectTrimmedMeanRatio).toBeLessThanOrEqual(1.1);
+  expect(report.gpuCold.storage).toBe("runs");
   expect(report.gpuCold.prepareMs.samples).toBe(6);
   expect(report.gpuCold.renderMs.samples).toBe(6);
   expect(report.gpuWarm.renderMs.samples).toBe(20);
   expect(report.gpuWarm.cpuHeatmapDrawsDuringGpu).toBe(0);
+  expect(report.gpuTexture.storage).toBe("texture");
+  expect(report.gpuTexture.prepares).toBe(0);
+  expect(report.gpuTexture.renderMs.samples).toBe(6);
+  expect(report.gpuTexture.cpuHeatmapDrawsDuringGpu).toBe(0);
 
   expect(report.memoryBytes.reservedDuringCpu).toBe(report.annotationCanvas.expectedRasterBytes);
   expect(report.memoryBytes.moduleReservedDuringCpu).toBe(report.annotationCanvas.expectedRasterBytes);
