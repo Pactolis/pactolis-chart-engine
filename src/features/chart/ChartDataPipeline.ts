@@ -13,6 +13,7 @@ import {
 } from "../../core/dataUpdateEvent.js";
 import { logLoadTrace } from "../../core/loadTrace.js";
 import { sameBarType, type TradeBarType } from "../../core/tradeBars/barType.js";
+import type { TradeBarBuilderKit } from "../../core/tradeBars/tradeBarBuilder.js";
 import type { ChartDataPipelineServices, PipelineIntegrityReporter, TradeMarketReadiness } from "./ChartDataPipelinePorts.js";
 import { LiveTradeRepairController, type RepairReconciledSummary } from "./LiveTradeRepairController.js";
 import type { LiveRepairRetryReason } from "./recentCoverageRetryPolicy.js";
@@ -612,7 +613,7 @@ export class ChartDataPipeline {
    * the series and stops time-bucket history, patching and repair; the caller then loads
    * the matching history (trade-bar pages, or the time history again).
    */
-  setTradeBarType(barType: TradeBarType | null): boolean {
+  setTradeBarType(barType: TradeBarType | null, kit: TradeBarBuilderKit | null = null): boolean {
     if (this.disposed) return false;
     const previousType = this.series.tradeBarType;
     this.tradeBarType = barType;
@@ -629,9 +630,18 @@ export class ChartDataPipeline {
     this.integrityReporter?.report("healthy");
     this.onDataDegraded?.(false, "");
     const previous = snapshotFromSeries(this.series);
-    this.series.setTradeBarType(barType);
+    this.series.setTradeBarType(barType, kit);
     this._emitUpdate("series-cleared", "config", previous);
     return true;
+  }
+
+  /**
+   * Gives the series the trade-bar builder code it was switched without (CE #533). Live
+   * trades held while the code loaded wait for history as before; nothing redraws.
+   */
+  attachTradeBarBuilder(kit: TradeBarBuilderKit): void {
+    if (this.disposed) return;
+    this.series.attachTradeBarBuilder(kit);
   }
 
   /** Applies one trade-bar history page (CE #533): the newest bars, or older bars in front. */

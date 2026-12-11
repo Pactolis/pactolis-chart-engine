@@ -5,10 +5,9 @@
 // bar's last trade and the next bar's first trade included. The newest bar lasts to
 // its last trade, or to `now` while it is still open.
 import type { FootprintBar } from "../types.js";
+import { barOpenTime } from "./barType.js";
 
-export function barOpenTime(bar: FootprintBar): number {
-  return bar.tradeBar?.openTime ?? bar.startTime;
-}
+export { barOpenTime };
 
 /** Where the bar at `index` ends: the next bar's open, or the newest bar's own end. */
 export function barEndTime(bars: readonly FootprintBar[], index: number, now: number): number {

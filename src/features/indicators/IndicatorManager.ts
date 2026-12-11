@@ -24,7 +24,7 @@ import {
 } from "./prepareScheduler.js";
 import { purgeIndicatorBuiltinState, runIndicatorCleanup } from "./builtins/stateRegistry.js";
 import { drawMultiSeries, drawMultiSeriesInteraction } from "./builtins/taShared.js";
-import { isTradeBarUnsupportedPrepared, tradeBarUnsupportedPrepared } from "./tradeBarIndicatorGate.js";
+import { isTradeBarUnsupportedPrepared, tradeBarUnsupportedPrepared } from "./tradeBarGateSlot.js";
 import { indicatorPaneScaleMode } from "./scale/indicatorScale.js";
 import { buildIndicatorAnalysisSnapshot } from "./analysisSnapshot.js";
 import { maxIndicatorWarmupBars, readWarmupMeta, warmingUpLabel } from "./warmup.js";

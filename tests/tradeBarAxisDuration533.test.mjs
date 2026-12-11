@@ -14,6 +14,7 @@ import {
   preloadIndicatorDefinition,
 } from "../dist/features/indicators/registry.js";
 import { formatBarDuration } from "../dist/core/tradeBars/barDuration.js";
+import { tradeBarBuilderKit } from "../dist/core/tradeBars/tradeBarBuilder.js";
 
 const MARKET = "BINANCE_FUTURES:btcusdt";
 const DAY0 = 1796083200000;
@@ -32,7 +33,7 @@ function trades() {
 
 function tickSeries(count = 5) {
   const series = new FootprintSeries({ intervalMs: 60_000, priceStep: 1, referenceMarket: MARKET });
-  series.setTradeBarType({ kind: "tick", count });
+  series.setTradeBarType({ kind: "tick", count }, tradeBarBuilderKit);
   series.startTradeBarsWithoutHistory();
   for (const trade of trades()) series.addTrade(trade);
   return series;

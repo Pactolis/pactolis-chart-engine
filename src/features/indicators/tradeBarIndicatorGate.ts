@@ -40,10 +40,6 @@ export function tradeBarUnsupportedPrepared(
   };
 }
 
-export function isTradeBarUnsupportedPrepared(
-  prepared: IndicatorPreparedData | undefined,
-): prepared is IndicatorPreparedData & { status: "unsupported"; message: string; meta: TradeBarUnsupportedMeta } {
-  return prepared?.status === "unsupported"
-    && typeof prepared.meta?.tradeBarUnsupported === "string"
-    && typeof prepared.message === "string";
-}
+// Indicator code reaches this gate through `tradeBarGateSlot.ts`; the check of prepared
+// data lives there, so a time chart can run it without loading this module.
+export { isTradeBarUnsupportedPrepared } from "./tradeBarGateSlot.js";

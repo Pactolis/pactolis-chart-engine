@@ -10,6 +10,12 @@ const DEFAULT_DIST_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../di
 const FORBIDDEN_DEFAULT_MODULES =
   /(?:^|\/)features\/chart\/heatmap\/gpu\/heatmap(?:Gpu)?(?:Renderer|Shaders)(?:\.js)?$|(?:^|\/)core\/gpu\/webgpu\/(?:webgpuDevice|webgpuSurface)(?:\.js)?$|(?:^|\/)features\/orderbook\/heatmapOverlay(?:\.js)?$/;
 
+// Tick, volume and range bar code (CE #533) loads on first use through the loader table in
+// core/tradeBars/tradeBarModules.js; a time chart must not load it. barType.js (parsing the
+// panel's saved bar type) and the loaders stay on the default graph.
+const FORBIDDEN_TRADE_BAR_MODULES =
+  /(?:^|\/)core\/tradeBars\/(?:tradeBarBuilder|tradeBarContract|tradeBarHistory|tradeBarSupport|barDuration)(?:\.js)?$|(?:^|\/)features\/chart\/ChartTradeBarController(?:\.js)?$|(?:^|\/)features\/indicators\/(?:tradeBarIndicatorGate|builtins\/barDuration)(?:\.js)?$/;
+
 const STATIC_IMPORT_PATTERN =
   /(?:^|[\r\n;])\s*(?:import\s+(?:[^"'`();]*?\s+from\s+)?|export\s+[^"'`();]*?\s+from\s+)["']([^"']+)["']/g;
 
@@ -188,6 +194,10 @@ export async function checkDefaultImportGraph(options = {}) {
       if (FORBIDDEN_DEFAULT_MODULES.test(rel)) {
         forbiddenViolations.push({ entry: entryLabel, module: rel });
         errors.push(`Forbidden optional GPU/heatmap module in ${entryLabel} static graph: ${rel}`);
+      }
+      if (FORBIDDEN_TRADE_BAR_MODULES.test(rel)) {
+        forbiddenViolations.push({ entry: entryLabel, module: rel });
+        errors.push(`Trade-bar module (CE #533) in ${entryLabel} static graph, load it with import(): ${rel}`);
       }
     }
   }

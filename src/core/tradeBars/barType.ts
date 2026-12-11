@@ -1,6 +1,10 @@
 // Bar types for CE #533: the default time bars plus tick, volume and range bars.
 // Parsing and formatting follow the backend's `/history/trade-bars` rules exactly,
 // so the string a panel stores is the string the backend accepts.
+//
+// This module stays on the default import graph: a time chart reads its panel state
+// with it. Everything else for trade bars loads on first use (`tradeBarModules`).
+import type { FootprintBar } from "../types.js";
 
 /** Most trades a tick bar may hold; the backend rejects larger values. */
 export const MAX_TICK_BAR_COUNT = 1_000_000;
@@ -84,4 +88,29 @@ export function sameBarType(a: BarType | null | undefined, b: BarType | null | u
 function formatAmount(amount: number): string {
   // Matches Rust `{}` for f64 in the range a bar size can take: 100 -> "100", 0.5 -> "0.5".
   return String(amount);
+}
+
+/** Chart types that can draw trade bars. Others keep time bars. */
+export const TRADE_BAR_CHART_TYPES = ["candlestick", "footprint"] as const;
+
+export type TradeBarChartType = (typeof TRADE_BAR_CHART_TYPES)[number];
+
+export function chartTypeSupportsTradeBars(chartType: string | undefined): chartType is TradeBarChartType {
+  return chartType === "candlestick" || chartType === "footprint";
+}
+
+/**
+ * The trade-bar type a panel draws, or null for time bars: the saved `barType` when it
+ * parses to tick, volume or range and the chart type can draw it. Anything else, an old
+ * layout without the field or an invalid value included, is time.
+ */
+export function panelTradeBarType(chartType: string | undefined, barType: string | undefined): TradeBarType | null {
+  if (!chartTypeSupportsTradeBars(chartType)) return null;
+  const resolved = barTypeOrTime(barType);
+  return isTradeBarType(resolved) ? resolved : null;
+}
+
+/** When a bar opened: a trade bar's first trade, or a time bar's bucket start. */
+export function barOpenTime(bar: FootprintBar): number {
+  return bar.tradeBar?.openTime ?? bar.startTime;
 }

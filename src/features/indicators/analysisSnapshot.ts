@@ -8,7 +8,7 @@ import type {
 } from "../../core/analysisSnapshot.js";
 import { AI_ANALYSIS_POLICY } from "../../core/analysisSnapshotPolicy.js";
 import { IndicatorPrepareCache } from "./prepareCache.js";
-import { tradeBarUnsupportedPrepared } from "./tradeBarIndicatorGate.js";
+import { tradeBarUnsupportedPrepared } from "./tradeBarGateSlot.js";
 import type {
   IndicatorChartContext,
   IndicatorDefinition,

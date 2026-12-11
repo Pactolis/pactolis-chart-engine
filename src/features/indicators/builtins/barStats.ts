@@ -1,5 +1,5 @@
 import type { FootprintBar } from "../../../core/types.js";
-import { barOpenTime } from "../../../core/tradeBars/barDuration.js";
+import { barOpenTime } from "../../../core/tradeBars/barType.js";
 import type { IndicatorDefinition, IndicatorDrawContext, IndicatorPreparedData, IndicatorSettings } from "../types.js";
 import { compactNumber, drawIndicatorMessage } from "../render/indicatorPaneUi.js";
 import { boolSetting, numericSetting, stringSetting } from "./taShared.js";

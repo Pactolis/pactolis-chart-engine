@@ -6,9 +6,9 @@
  * with zero main-thread tick/history relay.
  */
 
-import { formatBarType, parseBarType, sameBarType } from "../../../core/tradeBars/barType.js";
-import { tradeBarFromWire } from "../../../core/tradeBars/tradeBarContract.js";
-import { panelTradeBarType } from "../../../core/tradeBars/tradeBarSupport.js";
+import { formatBarType, panelTradeBarType, parseBarType, sameBarType } from "../../../core/tradeBars/barType.js";
+import type { TradeBarModules } from "../../../core/tradeBars/tradeBarModules.js";
+import { loadWorkerTradeBarModules } from "../tradeBarModuleLoader.js";
 import {
   resolveHeatmapPaletteUpdate,
   type HeatmapPaletteDefinition,
@@ -439,6 +439,14 @@ export class ChartWorkerPanelRuntime {
   private frameCount = 0;
   private paused = false;
   private disposed = false;
+  /** Tick, volume and range bar code (CE #533), loaded the first time this panel uses it. */
+  private tradeBarModules: TradeBarModules | null = null;
+  private tradeBarModulesLoading = false;
+  /** Trade-bar history pages that came while that code loaded, applied in order once it has. */
+  private queuedTradeBarPages: Array<{
+    payload: Extract<HistoryWorkerMessage, { kind: "history:trade-bars" }>["payload"];
+    envelope?: { generation: number; seq: number };
+  }> = [];
   private pendingChanges: number = ChartChange.None;
   /** Surfaces to redraw without a semantic change (mirrors `ChartSession.invalidateSurface`). */
   private pendingSurfaces: number = ChartSurfaceDirty.None;
@@ -1652,7 +1660,8 @@ export class ChartWorkerPanelRuntime {
   private applyTradeBarType(): void {
     const next = panelTradeBarType(this.chartType, this.barTypeSetting);
     if (sameBarType(next, this.series.tradeBarType)) return;
-    this.series.setTradeBarType(next);
+    this.series.setTradeBarType(next, this.tradeBarModules?.builder.tradeBarBuilderKit ?? null);
+    if (next !== null) this.ensureTradeBarModules();
     this.hasInitialFit = false;
     this.indicatorManager?.invalidatePreparedData();
     this.invalidate(ChartChange.All);
@@ -1673,11 +1682,18 @@ export class ChartWorkerPanelRuntime {
     const parsed = parseBarType(payload.barType);
     const current = this.series.tradeBarType;
     if (current === null || !parsed.ok || !sameBarType(parsed.barType, current)) return;
+    const modules = this.tradeBarModules;
+    if (modules === null || this.queuedTradeBarPages.length > 0) {
+      // The trade-bar code is still loading: the page waits, unacknowledged, and applies in order.
+      this.queuedTradeBarPages.push({ payload, envelope });
+      this.ensureTradeBarModules();
+      return;
+    }
     if (payload.placement === "none") {
       this.series.startTradeBarsWithoutHistory();
     } else {
       const step = payload.priceStep > 0 ? payload.priceStep : this.series.config.priceStep;
-      this.series.loadTradeBars(payload.bars.map((wire) => tradeBarFromWire(wire, step)), payload.placement);
+      this.series.loadTradeBars(payload.bars.map((wire) => modules.contract.tradeBarFromWire(wire, step)), payload.placement);
     }
     if (this.series.length > 0) {
       if (!this.hasInitialFit) this.fitViewToSeries();
@@ -1686,6 +1702,40 @@ export class ChartWorkerPanelRuntime {
     this.indicatorManager?.invalidatePreparedData();
     this.invalidate(ChartChange.Data);
     if (envelope) this.endpoint.sendHistoryAck(envelope.seq, envelope.generation);
+  }
+
+  /**
+   * Loads the trade-bar code once (CE #533). The series holds live trades meanwhile; when
+   * the code has loaded it gets its builder and the pages that waited apply in order. A
+   * failed load is logged, the waiting pages are acknowledged without bars, and the next
+   * page tries again.
+   */
+  private ensureTradeBarModules(): void {
+    if (this.tradeBarModules !== null || this.tradeBarModulesLoading) return;
+    this.tradeBarModulesLoading = true;
+    loadWorkerTradeBarModules().then(
+      (modules) => {
+        this.tradeBarModulesLoading = false;
+        if (this.disposed) return;
+        this.tradeBarModules = modules;
+        this.series.attachTradeBarBuilder(modules.builder.tradeBarBuilderKit);
+        const queued = this.queuedTradeBarPages;
+        this.queuedTradeBarPages = [];
+        for (const page of queued) this.handleTradeBarsHistory(page.payload, page.envelope);
+        this.indicatorManager?.invalidatePreparedData();
+        this.invalidate(ChartChange.All);
+      },
+      (error: unknown) => {
+        this.tradeBarModulesLoading = false;
+        if (this.disposed) return;
+        console.error("[chart worker] trade-bar modules failed to load", error);
+        const queued = this.queuedTradeBarPages;
+        this.queuedTradeBarPages = [];
+        for (const page of queued) {
+          if (page.envelope) this.endpoint.sendHistoryAck(page.envelope.seq, page.envelope.generation);
+        }
+      },
+    );
   }
 
   private handleHistoryChunk(

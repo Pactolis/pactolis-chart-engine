@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
-import { TradeBarBuilder } from "../dist/core/tradeBars/tradeBarBuilder.js";
+import { TradeBarBuilder, tradeBarBuilderKit } from "../dist/core/tradeBars/tradeBarBuilder.js";
 import { tradeBarFromWire, tradeBarToWire } from "../dist/core/tradeBars/tradeBarContract.js";
 import {
   TradeBarHistoryLoader,
@@ -43,7 +43,7 @@ test("a time series is unchanged until a trade-bar type is set", () => {
 
 test("live trades build tick bars on the series and repeats are skipped", () => {
   const s = series();
-  s.setTradeBarType({ kind: "tick", count: 3 });
+  s.setTradeBarType({ kind: "tick", count: 3 }, tradeBarBuilderKit);
   assert.equal(s.length, 0);
   assert.equal(s.tradeBarsAwaitingHistory, true);
   s.addTrade(aggTrade(1, DAY0 + 1, 100));
@@ -66,7 +66,7 @@ test("live trades build tick bars on the series and repeats are skipped", () => 
 
 test("bars that open in the same millisecond get unique, ordered keys", () => {
   const s = series();
-  s.setTradeBarType({ kind: "tick", count: 1 });
+  s.setTradeBarType({ kind: "tick", count: 1 }, tradeBarBuilderKit);
   s.startTradeBarsWithoutHistory();
   for (let id = 1; id <= 4; id++) s.addTrade(aggTrade(id, DAY0 + 500, 100));
   assert.equal(s.length, 4);
@@ -77,7 +77,7 @@ test("bars that open in the same millisecond get unique, ordered keys", () => {
 test("the latest page replaces held live trades and the builder continues after it", () => {
   const success = fixtureCase("history-trade-bars-success").response.data;
   const s = series(0.5);
-  s.setTradeBarType({ kind: "tick", count: 2 });
+  s.setTradeBarType({ kind: "tick", count: 2 }, tradeBarBuilderKit);
   // Live trades that overlap the page (ids 104, 105) and continue after it.
   s.addTrade(aggTrade(104, DAY0 + 3000, 42001, 0.75, false));
   s.addTrade(aggTrade(105, DAY0 + 4000, 42002, 0.1, true));
@@ -98,7 +98,7 @@ test("older pages go in front, skip overlap and keep keys unique", () => {
   for (let id = 1; id <= 20; id++) builder.push({ aggId: id, time: DAY0 + Math.floor(id / 3), price: 100 + id, qty: 1, isBuy: true, fills: 1 }, closed);
   const wires = closed.map((bar) => tradeBarToWire(bar, 1));
   const s = series();
-  s.setTradeBarType({ kind: "tick", count: 2 });
+  s.setTradeBarType({ kind: "tick", count: 2 }, tradeBarBuilderKit);
   s.loadTradeBars(wires.slice(5).map((wire) => tradeBarFromWire(wire, 1)), "latest");
   const added = s.loadTradeBars(wires.slice(0, 7).map((wire) => tradeBarFromWire(wire, 1)), "older");
   assert.equal(added, 5, "two overlapping bars are dropped");
@@ -111,7 +111,7 @@ test("older pages go in front, skip overlap and keep keys unique", () => {
 
 test("time-bar writers do nothing while the series holds trade bars", () => {
   const s = series();
-  s.setTradeBarType({ kind: "tick", count: 2 });
+  s.setTradeBarType({ kind: "tick", count: 2 }, tradeBarBuilderKit);
   s.startTradeBarsWithoutHistory();
   s.addTrade(aggTrade(1, DAY0 + 1, 100));
   const timeBar = { startTime: DAY0, open: 1, high: 1, low: 1, close: 1, volume: 1, delta: 0, count: 1, cells: new Map(), hasRef: true };

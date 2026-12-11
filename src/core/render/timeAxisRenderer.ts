@@ -3,7 +3,7 @@ import type { FootprintSeries } from "../model/footprint.js";
 import { TickMarkWeight, TimeScaleModel } from "../model/timeScale.js";
 import { alignLabelCenter, axisLayoutForChartView } from "../model/axisLayout.js";
 import { tzDateTimeHud, tzDateTimeSeconds, tzDay, tzHM, tzMonth, tzYear } from "../tzFormat.js";
-import { barOpenTime } from "../tradeBars/barDuration.js";
+import { barOpenTime } from "../tradeBars/barType.js";
 import type { Crosshair } from "./overlay.js";
 import { uiColor, axisMajorLabelColor, axisLabelBorderColor, axisMajorTickColor, timeAxisCrosshairLabelBg } from "../ui/seriesPalette.js";
 

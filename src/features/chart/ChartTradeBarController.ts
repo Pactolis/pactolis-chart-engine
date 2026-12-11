@@ -14,6 +14,7 @@ import {
   type TradeBarHistoryState,
 } from "../../core/tradeBars/tradeBarHistory.js";
 import type { TradeBarsHttpResult, TradeBarsQuery } from "../../core/tradeBars/tradeBarContract.js";
+import { tradeBarBuilderKit } from "../../core/tradeBars/tradeBarBuilder.js";
 import type { ChartDataPipeline } from "./ChartDataPipeline.js";
 
 /** What the panel reports about its trade-bar history. */
@@ -88,10 +89,21 @@ export class ChartTradeBarController {
       return false;
     }
     this.cancel();
-    const changed = this.host.pipeline.setTradeBarType(barType);
+    const changed = this.host.pipeline.setTradeBarType(barType, tradeBarBuilderKit);
     this.historyState = { state: "idle" };
     this.publish();
     return changed;
+  }
+
+  /**
+   * Takes over the mode the pipeline is in, for a controller created after the panel had
+   * switched (the controller loads with the trade-bar modules). Gives the series its
+   * builder and reports the status; history loads with `reload`.
+   */
+  adoptMode(): void {
+    this.host.pipeline.attachTradeBarBuilder(tradeBarBuilderKit);
+    this.historyState = { state: "idle" };
+    this.publish(true);
   }
 
   /**
@@ -167,7 +179,7 @@ export class ChartTradeBarController {
     this.cancel();
   }
 
-  private publish(): void {
+  private publish(force = false): void {
     const barType = this.host.pipeline.tradeBarMode;
     const next: TradeBarStatus = barType === null
       ? { mode: "time" }
@@ -181,6 +193,6 @@ export class ChartTradeBarController {
       };
     const prev = this.statusValue;
     this.statusValue = next;
-    if (JSON.stringify(prev) !== JSON.stringify(next)) this.host.onStatusChange(next);
+    if (force || JSON.stringify(prev) !== JSON.stringify(next)) this.host.onStatusChange(next);
   }
 }

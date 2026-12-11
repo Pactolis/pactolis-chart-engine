@@ -1,17 +1,12 @@
-import { barTypeOrTime, isTradeBarType, type TradeBarType } from "./barType.js";
+import { TRADE_BAR_CHART_TYPES, chartTypeSupportsTradeBars, panelTradeBarType, type TradeBarChartType } from "./barType.js";
+
+// The chart-type and panel helpers live in `barType.ts`, which a time chart loads; they
+// are exported here too, unchanged.
+export { TRADE_BAR_CHART_TYPES, chartTypeSupportsTradeBars, panelTradeBarType, type TradeBarChartType };
 
 // What works on tick, volume and range bars (CE #533). These bars have no fixed
 // duration, so anything that lines data up by clock time is switched off in that
 // mode and reported as unsupported, never drawn at a wrong position.
-
-/** Chart types that can draw trade bars. Others keep time bars. */
-export const TRADE_BAR_CHART_TYPES = ["candlestick", "footprint"] as const;
-
-export type TradeBarChartType = (typeof TRADE_BAR_CHART_TYPES)[number];
-
-export function chartTypeSupportsTradeBars(chartType: string | undefined): chartType is TradeBarChartType {
-  return chartType === "candlestick" || chartType === "footprint";
-}
 
 /** Why an indicator or overlay is off in trade-bar mode. */
 export type TradeBarUnsupportedReason =
@@ -75,14 +70,3 @@ function hasHigherTimeframeLine(settings: unknown): boolean {
 
 /** The message an unsupported indicator shows in its header. */
 export const TRADE_BAR_UNSUPPORTED_MESSAGE = "Not supported on tick, volume or range bars";
-
-/**
- * The trade-bar type a panel draws, or null for time bars: the saved `barType` when it
- * parses to tick, volume or range and the chart type can draw it. Anything else, an old
- * layout without the field or an invalid value included, is time.
- */
-export function panelTradeBarType(chartType: string | undefined, barType: string | undefined): TradeBarType | null {
-  if (!chartTypeSupportsTradeBars(chartType)) return null;
-  const resolved = barTypeOrTime(barType);
-  return isTradeBarType(resolved) ? resolved : null;
-}

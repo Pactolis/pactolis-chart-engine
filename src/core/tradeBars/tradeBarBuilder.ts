@@ -214,3 +214,17 @@ function reached(bar: FootprintBar, barType: TradeBarType): boolean {
     case "range": return bar.high - bar.low >= barType.amount;
   }
 }
+
+/**
+ * What a `FootprintSeries` needs to build trade bars. The series has no static import of
+ * the builder: whoever switches it to trade bars passes this kit in (CE #533).
+ */
+export interface TradeBarBuilderKit {
+  createBuilder(barType: TradeBarType, priceStep: number): TradeBarBuilder;
+  inputFromAggTrade(trade: AggTrade): TradeBarInput | null;
+}
+
+export const tradeBarBuilderKit: TradeBarBuilderKit = Object.freeze({
+  createBuilder: (barType: TradeBarType, priceStep: number) => new TradeBarBuilder(barType, priceStep),
+  inputFromAggTrade: tradeBarInputFromAggTrade,
+});

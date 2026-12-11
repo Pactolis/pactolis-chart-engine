@@ -149,9 +149,10 @@ import { footprintCellConsumers, type FootprintCellConsumer } from "../../core/f
 import { indicatorReadsFootprintCells } from "../indicators/registry.js";
 import { abortableDelay } from "./abortableDelay.js";
 import { chartDataSource } from "./chartDataSource.js";
-import { ChartTradeBarController, type TradeBarStatus } from "./ChartTradeBarController.js";
-import { formatBarType, parseBarType } from "../../core/tradeBars/barType.js";
-import { panelTradeBarType } from "../../core/tradeBars/tradeBarSupport.js";
+import type { ChartTradeBarController, ChartTradeBarHost, TradeBarStatus } from "./ChartTradeBarController.js";
+import { formatBarType, panelTradeBarType, parseBarType, type TradeBarType } from "../../core/tradeBars/barType.js";
+import { loadedTradeBarModules } from "../../core/tradeBars/tradeBarModules.js";
+import { loadChartTradeBarModules } from "./tradeBarModuleLoader.js";
 import type { ChartSurfaceModel } from "./chartSurfaceModel.js";
 
 export type { MagnetSnapTarget, HeatmapGpuRenderFrame, OrderbookHeatmapRuntimeStatus };
@@ -481,7 +482,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private readonly captureCoordinator: ChartCaptureCoordinator;
   private readonly analysisBridge: ChartAnalysisBridge;
   private readonly historyController: ChartHistoryController;
-  private readonly tradeBarController: ChartTradeBarController;
+  /** Loads with the trade-bar modules the first time this panel uses trade bars (CE #533). */
+  private tradeBarController: ChartTradeBarController | null = null;
+  private tradeBarControllerLoad: Promise<ChartTradeBarController | null> | null = null;
+  /** Status reported while the controller has not loaded. */
+  private tradeBarStatusBeforeController: TradeBarStatus = { mode: "time" };
   private readonly syncController: ChartSyncController;
   private readonly magnetController: ChartMagnetController;
   private readonly heatmapGpuCoordinator: ChartHeatmapGpuCoordinator;
@@ -1193,24 +1198,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       noteAnalysisPaint: (market, revision) => this.captureCoordinator.noteAnalysisPaint(market, revision),
     });
 
-    this.tradeBarController = new ChartTradeBarController({
-      pipeline: this.pipeline,
-      fetchTradeBars: () => {
-        const source = chartDataSource();
-        return typeof source.fetchTradeBars === "function" ? (query) => source.fetchTradeBars!(query) : null;
-      },
-      visibleBarCount: () => Math.max(1, this.view.area.width / Math.max(1e-6, this.view.colWidth)),
-      firstVisibleIndex: () => Math.floor(this.view.indexOfX(this.view.area.left)),
-      isDisposed: () => this.disposed,
-      onStatusChange: (status) => {
-        this.setHookAttr("data-bar-type", status.mode === "time" ? "time" : status.barType);
-        this.setHookAttr("data-trade-bar-history", status.mode === "time" ? "off" : status.history);
-        this.indicatorController.invalidatePreparedData();
-        this.session.invalidate();
-      },
-    });
-    // A saved tick, volume or range bar panel opens in that mode, before the first history load.
-    this.tradeBarController.setMode(this.panelTradeBarType(this.state));
+    // A saved tick, volume or range bar panel opens in that mode, before the first history
+    // load; the trade-bar modules start loading here and the history load waits for them.
+    this.setTradeBarMode(this.panelTradeBarType(this.state));
 
     this.historyController = new ChartHistoryController({
       pipeline: this.pipeline,
@@ -1238,7 +1228,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       getIndicatorWarmup: () => this.indicatorWarmupEnabled
         ? { bars: this.indicatorController.warmupBars(), maxBars: INDICATOR_WARMUP_MAX_BARS }
         : null,
-      reloadTradeBars: () => this.tradeBarController.reload(),
+      reloadTradeBars: () => this.reloadTradeBars(),
     });
     this.unsubscribeHigherTimeframeCandles = subscribeHigherTimeframeCandles((market) => {
       if (!this.disposed && market === this.state.market) this.indicatorController.invalidatePreparedData();
@@ -1351,7 +1341,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.session.invalidate(ChartChange.Viewport);
     }
 
-    const barModeChanged = this.tradeBarController.setMode(this.panelTradeBarType(constrainedNext));
+    const barModeChanged = this.setTradeBarMode(this.panelTradeBarType(constrainedNext));
     this.historyController.handleSelectionChange(prev, constrainedNext, { force: barModeChanged });
     this.emitStateChange();
     this.syncController.emitStateChanges(prev, constrainedNext);
@@ -1946,7 +1936,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.setPanelState({ ...this.state, ...patch } as ChartPanelState);
     this.renderCoordinator.applyConfig(this.chartViewConfig());
     // A chart type or bar type change can enter or leave tick, volume and range bars (CE #533).
-    if (this.tradeBarController.setMode(this.panelTradeBarType(this.state))) {
+    if (this.setTradeBarMode(this.panelTradeBarType(this.state))) {
       this.historyController.handleSelectionChange(prev, this.state, { force: true });
     }
     this.emitStateChange();
@@ -1954,6 +1944,89 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   /** The trade-bar type this panel state draws (CE #533), or null for time bars. */
+  /**
+   * Puts the panel in `barType` mode (null for time bars); true when the mode changed.
+   * The first switch to trade bars loads their modules: until then the series is already
+   * in the new mode and holds live trades, and the history load waits (CE #533).
+   */
+  private setTradeBarMode(barType: TradeBarType | null): boolean {
+    const controller = this.tradeBarController;
+    if (controller !== null) return controller.setMode(barType);
+    const changed = this.pipeline.setTradeBarType(barType, loadedTradeBarModules()?.builder.tradeBarBuilderKit ?? null);
+    if (barType === null) {
+      if (changed) this.publishTradeBarStatus({ mode: "time" });
+      return changed;
+    }
+    if (changed) {
+      this.publishTradeBarStatus({ mode: "trade", barType: formatBarType(barType), history: "loading", exhausted: false });
+    }
+    void this.ensureTradeBarController();
+    return changed;
+  }
+
+  private reloadTradeBars(): Promise<void> {
+    if (this.pipeline.tradeBarMode === null) return Promise.resolve();
+    return this.ensureTradeBarController().then((controller) => controller?.reload());
+  }
+
+  /** Loads the trade-bar modules and creates the panel controller once. */
+  private ensureTradeBarController(): Promise<ChartTradeBarController | null> {
+    if (this.tradeBarController !== null) return Promise.resolve(this.tradeBarController);
+    if (this.tradeBarControllerLoad !== null) return this.tradeBarControllerLoad;
+    const load = loadChartTradeBarModules().then(
+      (modules) => {
+        if (this.disposed) return null;
+        const controller = new modules.controller.ChartTradeBarController(this.tradeBarHost());
+        this.tradeBarController = controller;
+        this.tradeBarControllerLoad = null;
+        controller.adoptMode();
+        return controller;
+      },
+      (error: unknown) => {
+        this.tradeBarControllerLoad = null;
+        if (this.disposed) return null;
+        // No silent failure: the panel says its trade-bar history failed and why.
+        console.error("[chart] trade-bar modules failed to load", error);
+        const barType = this.pipeline.tradeBarMode;
+        if (barType !== null) {
+          this.publishTradeBarStatus({
+            mode: "trade",
+            barType: formatBarType(barType),
+            history: "error",
+            code: "TRADE_BAR_MODULES_UNAVAILABLE",
+            message: "The tick, volume and range bar code failed to load",
+            exhausted: false,
+          });
+        }
+        return null;
+      },
+    );
+    this.tradeBarControllerLoad = load;
+    return load;
+  }
+
+  private tradeBarHost(): ChartTradeBarHost {
+    return {
+      pipeline: this.pipeline,
+      fetchTradeBars: () => {
+        const source = chartDataSource();
+        return typeof source.fetchTradeBars === "function" ? (query) => source.fetchTradeBars!(query) : null;
+      },
+      visibleBarCount: () => Math.max(1, this.view.area.width / Math.max(1e-6, this.view.colWidth)),
+      firstVisibleIndex: () => Math.floor(this.view.indexOfX(this.view.area.left)),
+      isDisposed: () => this.disposed,
+      onStatusChange: (status) => this.publishTradeBarStatus(status),
+    };
+  }
+
+  private publishTradeBarStatus(status: TradeBarStatus): void {
+    this.tradeBarStatusBeforeController = status;
+    this.setHookAttr("data-bar-type", status.mode === "time" ? "time" : status.barType);
+    this.setHookAttr("data-trade-bar-history", status.mode === "time" ? "off" : status.history);
+    this.indicatorController.invalidatePreparedData();
+    this.session.invalidate();
+  }
+
   private panelTradeBarType(state: ChartPanelState): ReturnType<typeof panelTradeBarType> {
     return panelTradeBarType(constrainChartTypeForMarket(state.market, state.chartType ?? settings.chartType), state.barType);
   }
@@ -2049,7 +2122,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     if (this.getCandleStyle() !== next) this.applyViewState({ candleStyle: next });
   }
   getBarType(): string {
-    const barType = this.tradeBarController.barType;
+    const barType = this.pipeline.tradeBarMode;
     return barType === null ? "time" : formatBarType(barType);
   }
   setBarType(barType: string): boolean {
@@ -2062,7 +2135,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     return true;
   }
   getTradeBarStatus(): TradeBarStatus {
-    return this.tradeBarController.status;
+    return this.tradeBarController?.status ?? this.tradeBarStatusBeforeController;
   }
   getTpoMarkers(): Required<TpoMarkerSettings> {
     return resolveTpoMarkerSettings(this.state.tpoMarkers);
@@ -2526,7 +2599,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     chartHost().unregisterRuntime(this.panelId, this);
     this.analysisBridge.dispose();
     this.historyController.dispose();
-    this.tradeBarController.dispose();
+    this.tradeBarController?.dispose();
     this.replayCoordinator.dispose();
     this.syncController.dispose();
     this.captureCoordinator.dispose();
@@ -3238,6 +3311,9 @@ async function buildChartRuntime(
     constrainChartTypeForMarket(initialState.market, initialState.chartType ?? settings.chartType),
     initialState.barType,
   ) !== null;
+  // Its trade-bar code starts loading now, while the surface is set up; a failure is
+  // reported by the runtime when it needs the code.
+  if (opensWithTradeBars) void loadChartTradeBarModules().catch(() => undefined);
   void stepReady.then((result) => {
     if (mountAbort.signal.aborted || opensWithTradeBars) return;
     initialCandles.current = InitialCandlePrefetch.start(initialState.market, timeframe.ms, result.step);
