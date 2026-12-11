@@ -54,11 +54,13 @@ import { footprintVisiblePriceRange } from "../../core/model/footprintAutoscale.
 import { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
 import {
   LEGACY_TPO_PRICE_VIEW,
+  resolveCandlestickStyle,
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
+  type CandlestickStyle,
   type ChartViewConfig,
   type FootprintCellData,
   type TpoBracketSize,
@@ -207,6 +209,9 @@ export interface ChartRuntime {
   getTpoPriceView(): TpoPriceView;
   setTpoOrderFlowProfile(profile: Partial<TpoOrderFlowProfileSettings>): void;
   getTpoOrderFlowProfile(): Required<TpoOrderFlowProfileSettings>;
+  /** Candlestick sub-mode (CE #534). Saved per panel; only a candlestick chart draws it. */
+  setCandleStyle(style: CandlestickStyle): void;
+  getCandleStyle(): CandlestickStyle;
   mergeTpoProfileLeft(sessionStart: number): boolean;
   undoTpoProfileMerges(sessionStarts: readonly number[]): boolean;
   listIndicators(): IndicatorInstance[];
@@ -1439,6 +1444,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       tpoBracketSize: s.tpoBracketSize ?? settings.tpoBracketSize,
       tpoPriceView: resolveTpoPriceView(s.tpoPriceView ?? settings.tpoPriceView, LEGACY_TPO_PRICE_VIEW),
       tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(s.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile),
+      candleStyle: resolveCandlestickStyle(s.candleStyle),
       clusterCellData: s.clusterCellData ?? settings.clusterCellData,
       profileCellData: s.profileCellData ?? settings.profileCellData,
       candles: s.candles ?? settings.candles,
@@ -1526,6 +1532,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       return;
     }
     this.applyViewState({ tpoOrderFlowProfile: next });
+  }
+  getCandleStyle(): CandlestickStyle {
+    return resolveCandlestickStyle(this.state.candleStyle);
+  }
+  setCandleStyle(style: CandlestickStyle): void {
+    const next = resolveCandlestickStyle(style);
+    if (this.getCandleStyle() !== next) this.applyViewState({ candleStyle: next });
   }
   mergeTpoProfileLeft(sessionStart: number): boolean {
     if (this.disposed || !Number.isFinite(sessionStart)) return false;

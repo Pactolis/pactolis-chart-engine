@@ -8,6 +8,7 @@
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
 import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
 import type {
+  CandlestickStyle,
   ImbalanceRatio,
   TpoBracketSize,
   TpoOrderFlowProfileSettings,
@@ -91,6 +92,8 @@ export interface WorkerChartStatePatch {
   tpoBracketSize?: TpoBracketSize;
   tpoPriceView?: TpoPriceView;
   tpoOrderFlowProfile?: Partial<TpoOrderFlowProfileSettings>;
+  /** Candlestick sub-mode (CE #534); absent leaves the current style. */
+  candleStyle?: CandlestickStyle;
   scaleMode?: "linear" | "log";
   orderbookHeatmapMode?: "off" | "single" | "aggregated" | "custom";
   orderbookHeatmapSettings?: Partial<OrderbookHeatmapSettings>;

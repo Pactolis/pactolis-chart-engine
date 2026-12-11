@@ -73,6 +73,25 @@ export function resolveTpoOrderFlowProfileSettings(
     allowOhlcvEstimate: input?.allowOhlcvEstimate === true,
   };
 }
+/**
+ * How a candlestick chart draws its candles (CE #534). "heikin-ashi" only changes the candle
+ * body and wick; axis, crosshair, last price and the bar readout keep the real prices.
+ */
+export type CandlestickStyle = "standard" | "heikin-ashi";
+export const CANDLESTICK_STYLES: readonly CandlestickStyle[] = ["standard", "heikin-ashi"];
+export const DEFAULT_CANDLESTICK_STYLE: CandlestickStyle = "standard";
+
+/** Unknown or missing values (old layouts) resolve to the standard candle. */
+export function resolveCandlestickStyle(value: unknown): CandlestickStyle {
+  return value === "heikin-ashi" ? "heikin-ashi" : DEFAULT_CANDLESTICK_STYLE;
+}
+
+/** True when the effective config draws Heikin Ashi candles: a candlestick chart only. */
+export function usesHeikinAshiCandles(
+  config: Pick<ChartViewConfig, "chartType" | "candleStyle"> | null | undefined,
+): boolean {
+  return config?.chartType === "candlestick" && config.candleStyle === "heikin-ashi";
+}
 export type MagnetMode = "weak" | "strong";
 export type FootprintWheelZoomMode = "horizontal" | "dual";
 export type ImbalanceRatio = 2 | 3 | 4;
@@ -110,6 +129,8 @@ export interface ChartViewConfig {
   tpoBracketSize: TpoBracketSize;
   tpoPriceView?: TpoPriceView;
   tpoOrderFlowProfile?: TpoOrderFlowProfileSettings;
+  /** Candlestick chart candle style (CE #534); absent means "standard". */
+  candleStyle?: CandlestickStyle;
   clusterCellData: FootprintCellData;
   profileCellData: FootprintCellData;
   // Footprint visibility toggles. These used to be read straight off the global

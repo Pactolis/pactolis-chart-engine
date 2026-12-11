@@ -38,12 +38,15 @@ import {
 } from "../../../core/render/interactionQuality.js";
 import { Overlay, type Crosshair } from "../../../core/render/overlay.js";
 import {
+  DEFAULT_CANDLESTICK_STYLE,
   LEGACY_TPO_PRICE_VIEW,
+  resolveCandlestickStyle,
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
+  type CandlestickStyle,
   type ChartViewConfig,
   type ImbalanceRatio,
   type TpoOrderFlowProfileSettings,
@@ -160,6 +163,7 @@ export interface ChartWorkerDiagnostics {
   readonly tpoBracketSize: ChartViewConfig["tpoBracketSize"];
   readonly tpoPriceView: TpoPriceView;
   readonly tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+  readonly candleStyle: CandlestickStyle;
   readonly scaleMode: "linear" | "log";
   readonly width: number;
   readonly height: number;
@@ -347,6 +351,7 @@ export class ChartWorkerPanelRuntime {
   private tpoBracketSize: ChartViewConfig["tpoBracketSize"] = settings.tpoBracketSize;
   private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
   private tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings> = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
+  private candleStyle: CandlestickStyle = DEFAULT_CANDLESTICK_STYLE;
   private scaleMode: "linear" | "log" = "linear";
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
   private residentHeatmapEnabled: boolean = readGpuSettings().residentHeatmap;
@@ -662,6 +667,7 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: { ...this.tpoOrderFlowProfile },
+      candleStyle: this.candleStyle,
       scaleMode: this.scaleMode,
       width: this.width,
       height: this.height,
@@ -777,6 +783,7 @@ export class ChartWorkerPanelRuntime {
       tpoBracketSize: this.tpoBracketSize,
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: this.tpoOrderFlowProfile,
+      candleStyle: this.candleStyle,
       clusterCellData: this.cellData,
       profileCellData: this.cellData,
       candles: this.candlesVisible,
@@ -999,6 +1006,9 @@ export class ChartWorkerPanelRuntime {
         ...this.tpoOrderFlowProfile,
         ...patch.tpoOrderFlowProfile,
       });
+    }
+    if (patch.candleStyle !== undefined) {
+      this.candleStyle = resolveCandlestickStyle(patch.candleStyle);
     }
     if (patch.scaleMode !== undefined) {
       this.scaleMode = patch.scaleMode;

@@ -3,6 +3,9 @@
 import type { IndicatorInstance } from "./indicatorTypes.js";
 import type { OrderbookHeatmapMode } from "./orderbookHeatmap/settings.js";
 import {
+  CANDLESTICK_STYLES,
+  DEFAULT_CANDLESTICK_STYLE,
+  resolveCandlestickStyle,
   DEFAULT_NEW_TPO_PRICE_VIEW,
   DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS,
   LEGACY_TPO_PRICE_VIEW,
@@ -13,6 +16,7 @@ import {
   resolveTpoPriceView,
   type FootprintCellData,
   type FootprintWheelZoomMode,
+  type CandlestickStyle,
   type ImbalanceRatio,
   type TpoBracketSize,
   type TpoOrderFlowProfileMetric,
@@ -23,6 +27,10 @@ import {
 } from "./settings.js";
 
 export {
+  CANDLESTICK_STYLES,
+  DEFAULT_CANDLESTICK_STYLE,
+  resolveCandlestickStyle,
+  type CandlestickStyle,
   DEFAULT_NEW_TPO_PRICE_VIEW,
   DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS,
   LEGACY_TPO_PRICE_VIEW,
@@ -59,6 +67,8 @@ export interface ChartPanelState {
   tpoBracketSize?: TpoBracketSize;
   tpoPriceView?: TpoPriceView;
   tpoOrderFlowProfile?: TpoOrderFlowProfileSettings;
+  /** Candlestick sub-mode (CE #534). Absent in old layouts, which keep the standard candle. */
+  candleStyle?: CandlestickStyle;
   candles?: boolean;
   heat?: boolean;
   cellNumbers?: boolean;
