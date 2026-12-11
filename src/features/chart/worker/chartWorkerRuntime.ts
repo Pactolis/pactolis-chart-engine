@@ -53,6 +53,7 @@ import {
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
+  usesHeikinAshiCandles,
   type CandlestickStyle,
   type ChartViewConfig,
   type ImbalanceRatio,
@@ -79,7 +80,7 @@ import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
-import { seedHigherTimeframeCandles } from "../../indicators/higherTimeframeOhlc.js";
+import type { HigherTimeframe, HigherTimeframeCandle } from "../../indicators/higherTimeframeOhlc.js";
 import { indicatorReadsFootprintCells } from "../../indicators/registry.js";
 import { footprintCellConsumers, type FootprintCellConsumer } from "../../../core/footprintCellDemand.js";
 import type {
@@ -87,13 +88,14 @@ import type {
   OrderbookHeatmapResponse,
 } from "../../orderbook/heatmapContracts.js";
 import type { OrderbookHeatmapOverlay } from "../../orderbook/heatmapOverlay.js";
-import { BookProfileController, resolveBookProfileStep } from "../../orderbook/bookProfileController.js";
+import type { BookProfileController } from "../../orderbook/bookProfileController.js";
+import type { BookProfileSettings, BookProfileSnapshot } from "../../orderbook/bookProfileContracts.js";
 import {
-  ChartMemoryPeakTracker,
-  countFootprintSeries,
-  estimateChartMemory,
-  type ChartMemoryDiagnostics,
-} from "../chartMemoryDiagnostics.js";
+  loadOptionalModule,
+  requestOptionalModule,
+  type OptionalModule,
+} from "../optionalModules.js";
+import type { ChartMemoryDiagnostics, ChartMemoryPeakTracker } from "../chartMemoryDiagnostics.js";
 import {
   configureOrderbookHeatmapSettingsSource,
   orderbookHeatmapSettingsSource,
@@ -376,7 +378,8 @@ export class ChartWorkerPanelRuntime {
   private deferFootprintCellsEnabled = true;
   private lastFootprintDemandKey: string | null = null;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
-  private readonly memoryPeaks = new ChartMemoryPeakTracker();
+  /** Created with the memory module on first use (CE #574). */
+  private memoryPeaks: ChartMemoryPeakTracker | null = null;
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   /** Validated custom heatmap palette (CE #540), mirrored from the main thread. */
   private heatmapCustomPalette: HeatmapPaletteDefinition | null = null;
@@ -434,14 +437,16 @@ export class ChartWorkerPanelRuntime {
   private pendingChanges: number = ChartChange.None;
   /** Surfaces to redraw without a semantic change (mirrors `ChartSession.invalidateSurface`). */
   private pendingSurfaces: number = ChartSurfaceDirty.None;
-  private readonly bookProfile = new BookProfileController({
-    invalidate: () => this.invalidateSurface(ChartSurfaceDirty.Annotation),
-    resolveStep: (series) => resolveBookProfileStep(
-      this.orderbookHeatmap?.currentBucketStep(series) ?? 0,
-      this.heatmapBucketStepSetting(),
-      series,
-    ),
-  });
+  /** Order book profile (CE #537); its controller loads when the profile is first enabled (CE #574). */
+  private bookProfile: BookProfileController | null = null;
+  private bookProfileSettings: Partial<BookProfileSettings> = {};
+  private bookProfileSnapshot: BookProfileSnapshot | null = null;
+  /** Higher-timeframe seeds waiting for their module (CE #574), applied in arrival order. */
+  private readonly pendingHigherTimeframeSeeds: Array<{
+    market: string;
+    timeframe: HigherTimeframe;
+    candles: ReadonlyArray<HigherTimeframeCandle>;
+  }> = [];
   private scheduledFrame: { cancel: () => void } | null = null;
   private initPromise: Promise<void> = Promise.resolve();
   private hasInitialFit = false;
@@ -593,11 +598,7 @@ export class ChartWorkerPanelRuntime {
         },
         onHitTest: (payload) => this.handleHitTest(payload.x, payload.y),
         onTooltip: (payload) => this.handleTooltip(payload.x, payload.y),
-        onMemoryDiagnostics: (payload) => {
-          const memory = this.getMemoryDiagnostics();
-          if (payload.resetPeaks === true) this.resetMemoryPeaks();
-          return memory;
-        },
+        onMemoryDiagnostics: (payload) => this.requestMemoryDiagnostics(payload),
         onCapture: (payload) => this.handleCapture(payload),
         onLifecycle: (payload) => {
           this.handleLifecycle(payload);
@@ -737,12 +738,28 @@ export class ChartWorkerPanelRuntime {
     return true;
   }
 
-  /** Per-resource memory estimates from counters, with peaks across calls. Computed only here. */
-  getMemoryDiagnostics(): ChartMemoryDiagnostics {
-    const footprint = countFootprintSeries(this.series);
+  /**
+   * Per-resource memory estimates from counters, with peaks across calls. Computed only here.
+   * Undefined until the memory module has loaded (CE #574); the first call starts the load.
+   */
+  getMemoryDiagnostics(): ChartMemoryDiagnostics | undefined {
+    const module = requestOptionalModule("memory-diagnostics", () => {});
+    return module ? this.memoryDiagnosticsWith(module) : undefined;
+  }
+
+  /** Memory estimates and peaks, loading the memory module first if needed (CE #574). */
+  async requestMemoryDiagnostics(options?: { resetPeaks?: boolean }): Promise<ChartMemoryDiagnostics> {
+    const memory = this.memoryDiagnosticsWith(await loadOptionalModule("memory-diagnostics"));
+    if (options?.resetPeaks === true) this.resetMemoryPeaks();
+    return memory;
+  }
+
+  private memoryDiagnosticsWith(module: OptionalModule<"memory-diagnostics">): ChartMemoryDiagnostics {
+    this.memoryPeaks ??= new module.ChartMemoryPeakTracker();
+    const footprint = module.countFootprintSeries(this.series);
     const heatmap = this.orderbookHeatmap;
     const heatmapBudget = heatmap?.getMemoryBudgetTelemetry() ?? null;
-    return this.memoryPeaks.observe(estimateChartMemory({
+    return this.memoryPeaks.observe(module.estimateChartMemory({
       footprintBars: footprint.bars,
       footprintCells: footprint.cells,
       heatmap: heatmapBudget
@@ -758,7 +775,7 @@ export class ChartWorkerPanelRuntime {
 
   /** Forget the memory peaks reported by `getMemoryDiagnostics()`. */
   resetMemoryPeaks(): void {
-    this.memoryPeaks.reset();
+    this.memoryPeaks?.reset();
   }
 
   getDiagnostics(options?: { memory?: boolean }): ChartWorkerDiagnostics {
@@ -882,7 +899,10 @@ export class ChartWorkerPanelRuntime {
     this.pendingHeatmapTails.length = 0;
     this.orderbookHeatmap?.dispose();
     this.orderbookHeatmap = null;
-    this.bookProfile.dispose();
+    this.bookProfile?.dispose();
+    this.bookProfile = null;
+    this.bookProfileSnapshot = null;
+    this.pendingHigherTimeframeSeeds.length = 0;
     this.overlay?.dispose();
     this.overlay = null;
     this.renderer?.dispose();
@@ -925,6 +945,12 @@ export class ChartWorkerPanelRuntime {
     const cfg = this.chartViewConfig();
     this.renderer?.setChartConfig(cfg);
     this.overlay?.setChartConfig(cfg);
+    // Heikin Ashi (CE #534) loads on first use (CE #574), as on the main thread.
+    if (usesHeikinAshiCandles(cfg)) {
+      requestOptionalModule("heikin-ashi", () => {
+        if (!this.disposed) this.invalidate(ChartChange.Style);
+      });
+    }
   }
 
   private async handleInit(payload: WorkerChartInit): Promise<void> {
@@ -1289,8 +1315,11 @@ export class ChartWorkerPanelRuntime {
       : this.indicatorManager?.restore([...patch.indicators]);
     if (patch.higherTimeframeCandles !== undefined) {
       const { market, timeframe, candles } = patch.higherTimeframeCandles;
-      seedHigherTimeframeCandles(market, timeframe, candles);
-      if (market === this.marketId) this.indicatorManager?.invalidatePreparedData();
+      this.pendingHigherTimeframeSeeds.push({ market, timeframe, candles });
+      const higherTimeframe = requestOptionalModule("higher-timeframe-ohlc", (module) => {
+        this.flushHigherTimeframeSeeds(module);
+      });
+      if (higherTimeframe) this.flushHigherTimeframeSeeds(higherTimeframe);
     }
     if (patch.deferFootprintCells !== undefined) {
       this.deferFootprintCellsEnabled = patch.deferFootprintCells !== false;
@@ -1309,10 +1338,11 @@ export class ChartWorkerPanelRuntime {
       this.setInteractionQuality(patch.interactionQuality);
     }
     if (patch.bookProfileSettings !== undefined) {
-      this.bookProfile.setSettings(patch.bookProfileSettings);
+      this.setBookProfileSettings(patch.bookProfileSettings);
     }
     if (patch.bookProfile !== undefined) {
-      this.bookProfile.setSnapshot(patch.bookProfile);
+      this.bookProfileSnapshot = patch.bookProfile ?? null;
+      this.bookProfile?.setSnapshot(patch.bookProfile);
     }
     // After the period and session windows of the same patch are in place.
     if (viewModeSwitch) this.switchHorizontalMode(viewModeSwitch.from, viewModeSwitch.to);
@@ -1333,6 +1363,55 @@ export class ChartWorkerPanelRuntime {
     }
     if (indicatorsReady) await indicatorsReady;
     this.reportFootprintCellDemand();
+  }
+
+  private flushHigherTimeframeSeeds(module: OptionalModule<"higher-timeframe-ohlc">): void {
+    if (this.disposed) return;
+    let invalidate = false;
+    for (const { market, timeframe, candles } of this.pendingHigherTimeframeSeeds.splice(0)) {
+      module.seedHigherTimeframeCandles(market, timeframe, candles);
+      if (market === this.marketId) invalidate = true;
+    }
+    if (invalidate) this.indicatorManager?.invalidatePreparedData();
+  }
+
+  private setBookProfileSettings(settings: Partial<BookProfileSettings>): void {
+    this.bookProfileSettings = { ...this.bookProfileSettings, ...settings };
+    if (this.bookProfile) {
+      this.bookProfile.setSettings(settings);
+      return;
+    }
+    if (this.bookProfileSettings.enabled !== true) return;
+    const module = requestOptionalModule("book-profile", (loaded) => this.attachBookProfile(loaded));
+    if (module) this.attachBookProfile(module);
+  }
+
+  getBookProfileSettings(): Partial<BookProfileSettings> {
+    return this.bookProfile?.getSettings() ?? { ...this.bookProfileSettings };
+  }
+
+  /** Resolves once an enabled book profile has its controller and renderer loaded (CE #574). */
+  async whenBookProfileReady(): Promise<void> {
+    if (!this.bookProfile && this.bookProfileSettings.enabled === true) {
+      this.attachBookProfile(await loadOptionalModule("book-profile"));
+    }
+    await this.bookProfile?.whenReady();
+  }
+
+  private attachBookProfile(module: OptionalModule<"book-profile">): void {
+    if (this.disposed || this.bookProfile) return;
+    const controller = new module.BookProfileController({
+      invalidate: () => this.invalidateSurface(ChartSurfaceDirty.Annotation),
+      resolveStep: (series) => module.resolveBookProfileStep(
+        this.orderbookHeatmap?.currentBucketStep(series) ?? 0,
+        this.heatmapBucketStepSetting(),
+        series,
+      ),
+    });
+    controller.setSettings(this.bookProfileSettings);
+    controller.setSnapshot(this.bookProfileSnapshot);
+    this.bookProfile = controller;
+    this.overlay?.setBookProfileLayer(controller);
   }
 
   private async ensureOrderbookHeatmap(): Promise<OrderbookHeatmapOverlay | null> {

@@ -1,5 +1,6 @@
 // @ts-check
-// Build first; verify default entry static graphs exclude optional GPU modules,
+// Build first; verify default entry static graphs exclude optional GPU modules and default-off
+// feature modules,
 // core/** has no static runtime imports into features/**, and registry.js loads built-ins on demand.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -9,6 +10,13 @@ const DEFAULT_DIST_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../di
 
 const FORBIDDEN_DEFAULT_MODULES =
   /(?:^|\/)features\/chart\/heatmap\/gpu\/heatmap(?:Gpu)?(?:Renderer|Shaders)(?:\.js)?$|(?:^|\/)core\/gpu\/webgpu\/(?:webgpuDevice|webgpuSurface)(?:\.js)?$|(?:^|\/)features\/orderbook\/heatmapOverlay(?:\.js)?$/;
+
+/**
+ * Modules of features a default chart never uses (CE #574). They load with `import()` on first
+ * use through `features/chart/optionalModules.js`, so they must not be in either default graph.
+ */
+const DEFAULT_OFF_MODULES =
+  /(?:^|\/)(?:core\/analysis\/heikinAshi|features\/orderbook\/bookProfileController|features\/indicators\/higherTimeframeOhlc|features\/chart\/chartMemoryDiagnostics)(?:\.js)?$/;
 
 const STATIC_IMPORT_PATTERN =
   /(?:^|[\r\n;])\s*(?:import\s+(?:[^"'`();]*?\s+from\s+)?|export\s+[^"'`();]*?\s+from\s+)["']([^"']+)["']/g;
@@ -188,6 +196,9 @@ export async function checkDefaultImportGraph(options = {}) {
       if (FORBIDDEN_DEFAULT_MODULES.test(rel)) {
         forbiddenViolations.push({ entry: entryLabel, module: rel });
         errors.push(`Forbidden optional GPU/heatmap module in ${entryLabel} static graph: ${rel}`);
+      } else if (DEFAULT_OFF_MODULES.test(rel)) {
+        forbiddenViolations.push({ entry: entryLabel, module: rel });
+        errors.push(`Default-off module must not be in ${entryLabel} static graph (load it with import()): ${rel}`);
       }
     }
   }

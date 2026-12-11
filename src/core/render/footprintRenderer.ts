@@ -8,7 +8,7 @@ import {
   type FootprintSeries,
 } from "../model/footprint.js";
 import { neighbourBin } from "../priceStep.js";
-import { heikinAshiFor } from "../analysis/heikinAshi.js";
+import { loadedHeikinAshiFor } from "../analysis/heikinAshiSlot.js";
 import { TimeScaleModel } from "../model/timeScale.js";
 import { drawTimeGrid } from "./gridRenderer.js";
 import type { FootprintBar, FootprintCell } from "../types.js";
@@ -337,7 +337,8 @@ export class FootprintRenderer {
 
     // Heikin Ashi candles (CE #534) are drawn on the immediate path; the native scene reads the
     // real series directly, so it stands aside while the candlestick chart is in that mode.
-    const heikinAshi = usesHeikinAshiCandles(cfg) ? heikinAshiFor(series) : null;
+    // The module loads on demand (CE #574): until it arrives the candles use the real OHLC.
+    const heikinAshi = usesHeikinAshiCandles(cfg) ? loadedHeikinAshiFor(series) : null;
     if (!heikinAshi && this.tryRenderNativeScene(view, series, activeLayers, dpr, step, cfg, chartType, lod, candleW, telemetryEnabled)) {
       return;
     }
