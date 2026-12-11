@@ -26,6 +26,7 @@ type RuntimeProbe = {
   getState(): ChartPanelState;
   updateState(state: ChartPanelState): void;
   invalidate(): void;
+  setVisibleTimeRange(range: { from: number; to: number }): void;
   setHeatmapPalette(input: HeatmapPaletteInput | null): boolean;
   whenOrderbookHeatmapReady?: () => Promise<void>;
   whenHeatmapGpuRendererReady(): Promise<void>;
@@ -81,11 +82,14 @@ async function installFixture(page: Page): Promise<string> {
   }));
   const heatmapBars = bars.map((bar, barIndex) => ({
     t: bar.t,
-    cells: Array.from({ length: LEVELS_PER_BAR }, (_, level) => [
-      BASE_PRICE + level * BUCKET_STEP,
-      60 + ((barIndex + level) % 8) * 35,
-      60 + ((barIndex * 3 + level) % 8) * 35,
-    ]),
+    // Cell sizes are USD; in the "btc" unit each cell is 60..305 BTC, above
+    // the 50 BTC threshold and below the fixed 500 BTC ceiling.
+    cells: Array.from({ length: LEVELS_PER_BAR }, (_, level) => {
+      const price = BASE_PRICE + level * BUCKET_STEP;
+      const btc = 60 + ((barIndex + level) % 8) * 35;
+      const half = Math.round((btc * (price + BUCKET_STEP / 2)) / 2);
+      return [price, half, half];
+    }),
   }));
 
   await page.route(/\/history(?:\?.*)?$/, (route) => {
@@ -169,6 +173,13 @@ test("CE-540: 2-stop and 16-stop user palettes paint the WebGL2 heatmap through 
       if (chunks.length > 0 && chunks.every((c) => c.status === "ready") && hm.inFlight.size === 0 && hm.bars.size >= barsCount) break;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
+
+    // A fixed view: every bar a 12 px column, 25 price units about 14 px.
+    const series0 = r.pipeline.series;
+    r.setVisibleTimeRange({ from: series0.timeOfIndex(0), to: series0.timeOfIndex(barsCount - 1) });
+    r.view.fitPriceRange(basePrice - 150, basePrice + 1100, 0.05);
+    r.view.colWidth = (r.view.area.width * 0.78) / barsCount;
+    r.view.offsetX = 12;
 
     const annotation = document.querySelector<HTMLCanvasElement>('canvas[data-chart-surface="annotation"]');
     if (!annotation) throw new Error("annotation canvas missing");
