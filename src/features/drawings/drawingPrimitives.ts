@@ -1,6 +1,6 @@
 import type { View } from "../../core/engine/view.js";
 import { t } from "../../core/chartLocale.js";
-import { trText } from "../../core/chartLocaleFallbacks.js";
+import { tOr, trText } from "../../core/chartLocaleFallbacks.js";
 import { placeVerticalLabels } from "../../core/axisLabelUtils.js";
 import { normalizeFixedRangeOrderFlowProfileSettings } from "../../core/orderFlowProfileSettings.js";
 import { getDrawingTool, getDrawingToolLabelKey } from "./toolRegistry.js";
@@ -12,7 +12,9 @@ import {
   drawingLabelPillBorder,
 } from "../../core/ui/seriesPalette.js";
 import {
+  BARS_PATTERN_SCALES,
   DEFAULT_POSITION_RISK_SETTINGS,
+  PITCHFORK_VARIANTS,
   isSeriesDependentDrawingType,
   normalizePositionOrderKind,
   normalizePositionRiskPercent,
@@ -25,6 +27,7 @@ import {
   normalizePositionEntryLadderPreset,
 } from "../../core/analysis/positionLadder.js";
 import type {
+  BarsPatternScale,
   Drawing,
   DrawingContext,
   DrawingNamedPreset,
@@ -35,6 +38,7 @@ import type {
   FibonacciLabelFormat,
   FibonacciLabelSide,
   FibonacciLevel,
+  PitchforkVariant,
   PositionRiskMetrics,
   PositionRiskSettings,
 } from "../../core/drawingTypes.js";
@@ -73,6 +77,7 @@ export const DRAWING_STYLE_PRESET_KEYS = [
   "valDevelopingColor", "valDevelopingWidth", "valDevelopingStyle",
   "riskPercent", "entryOrderType", "stopOrderType", "targetOrderType", "ladder", "fibLevels",
   "fibLabelFormat", "fibLabelSide", "fibReverse", "fibFillBands",
+  "pitchforkVariant", "barsPatternScale",
 ] as const satisfies readonly (keyof DrawingStylePreset)[];
 
 function normalizeFixedRangeProfileStyle(source: DrawingStylePreset | Drawing): DrawingStylePreset {
@@ -178,13 +183,15 @@ function normalizeDrawingStylePreset(type: DrawingType, preset: DrawingStylePres
   if (isPositionTool(type) && preset.ladder !== undefined) {
     next.ladder = normalizePositionEntryLadderPreset(preset.ladder);
   }
-  if (isFibonacciTool(type)) {
+  if (usesFibonacciLevels(type)) {
     if (preset.fibLevels !== undefined) next.fibLevels = normalizeFibonacciLevels(preset.fibLevels);
     if (preset.fibLabelFormat !== undefined) next.fibLabelFormat = normalizeFibonacciLabelFormat(preset.fibLabelFormat);
     if (preset.fibLabelSide !== undefined) next.fibLabelSide = normalizeFibonacciLabelSide(preset.fibLabelSide);
     if (preset.fibReverse !== undefined) next.fibReverse = preset.fibReverse === true;
     if (preset.fibFillBands !== undefined) next.fibFillBands = preset.fibFillBands !== false;
   }
+  if (type === "pitchfork" && preset.pitchforkVariant !== undefined) next.pitchforkVariant = normalizePitchforkVariant(preset.pitchforkVariant);
+  if (type === "bars-pattern" && preset.barsPatternScale !== undefined) next.barsPatternScale = normalizeBarsPatternScale(preset.barsPatternScale);
   if (type === "fixed-range-volume-profile") Object.assign(next, normalizeFixedRangeProfileStyle(preset));
   return next;
 }
@@ -365,7 +372,38 @@ export function isPositionTool(type: DrawingType): boolean {
 }
 
 export function isThreePointTool(type: DrawingType): boolean {
-  return type === "parallel-channel" || type === "fibonacci-extension" || type === "regression-channel" || type === "pitchfork";
+  return type === "parallel-channel"
+    || type === "fibonacci-extension"
+    || type === "regression-channel"
+    || type === "pitchfork"
+    || type === "fibonacci-channel"
+    || type === "bars-pattern";
+}
+
+/** Tools whose anchors are an open list of vertices, added one click at a time. */
+export function isMultiVertexTool(type: DrawingType): boolean {
+  return type === "polyline";
+}
+
+/** Most vertices one polyline keeps; placement finishes on its own at this count. */
+export const POLYLINE_MAX_VERTICES = 64;
+
+/** Tools #539 added. Their drawing and hit testing load on first use (see extendedDrawingToolsLoader). */
+export function isExtendedDrawingTool(type: DrawingType): boolean {
+  return type === "polyline" || type === "fibonacci-time-zones" || type === "fibonacci-channel" || type === "bars-pattern";
+}
+
+/** Tools that carry editable fibonacci levels. */
+export function usesFibonacciLevels(type: DrawingType): boolean {
+  return isFibonacciTool(type) || type === "fibonacci-channel";
+}
+
+export function normalizePitchforkVariant(value: unknown): PitchforkVariant {
+  return PITCHFORK_VARIANTS.includes(value as PitchforkVariant) ? value as PitchforkVariant : "standard";
+}
+
+export function normalizeBarsPatternScale(value: unknown): BarsPatternScale {
+  return BARS_PATTERN_SCALES.includes(value as BarsPatternScale) ? value as BarsPatternScale : "percent";
 }
 
 export function hasThreeAnchors(type: DrawingType): boolean {
@@ -408,6 +446,9 @@ export function normalizeDrawing(drawing: Drawing): Drawing {
   if (normalized.type === "fixed-range-volume-profile") {
     Object.assign(normalized, normalizeFixedRangeOrderFlowProfileSettings(normalized as unknown as Record<string, unknown>));
   }
+  // Only rewrite the variant fields a drawing already carries, so saved drawings keep their exact shape.
+  if (normalized.pitchforkVariant !== undefined) normalized.pitchforkVariant = normalizePitchforkVariant(normalized.pitchforkVariant);
+  if (normalized.barsPatternScale !== undefined) normalized.barsPatternScale = normalizeBarsPatternScale(normalized.barsPatternScale);
   return normalized;
 }
 
@@ -417,14 +458,17 @@ function normalizeDrawingPoints(drawing: Drawing): DrawingPoint[] {
   if (drawing.type === "partial-price-line" && points.length >= 2) {
     points[1] = { ...points[1], price: points[0].price };
   }
-  if ((drawing.type === "session-box" || drawing.type === "date-range") && points.length >= 2) {
+  if ((drawing.type === "session-box" || drawing.type === "date-range" || drawing.type === "bars-pattern") && points.length >= 2) {
     points[1] = { ...points[1], price: points[0].price };
   }
   if (isPositionTool(drawing.type) && points.length >= 2) {
     normalizePositionPoints(points, drawing.type, 1);
   }
-  if ((drawing.type === "parallel-channel" || drawing.type === "regression-channel") && points.length >= 2) {
+  if ((drawing.type === "parallel-channel" || drawing.type === "regression-channel" || drawing.type === "fibonacci-channel") && points.length >= 2) {
     normalizeParallelChannelPoints(points);
+  }
+  if (drawing.type === "bars-pattern" && points.length >= 2) {
+    normalizeBarsPatternPoints(points);
   }
   if (drawing.type === "pitchfork" && points.length >= 2) {
     normalizePitchforkPoints(points);
@@ -437,7 +481,7 @@ function normalizeDrawingPoints(drawing: Drawing): DrawingPoint[] {
 
 export function normalizeDrawingPointsInPlace(drawing: Drawing, editedPointIndex: number): void {
   if (drawing.points.length < 2) return;
-  if (drawing.type === "partial-price-line" || drawing.type === "session-box" || drawing.type === "date-range") {
+  if (drawing.type === "partial-price-line" || drawing.type === "session-box" || drawing.type === "date-range" || drawing.type === "bars-pattern") {
     if (editedPointIndex === 0 || editedPointIndex === 1) {
       drawing.points[1] = { ...drawing.points[1], price: drawing.points[0].price };
     }
@@ -445,8 +489,11 @@ export function normalizeDrawingPointsInPlace(drawing: Drawing, editedPointIndex
   if (isPositionTool(drawing.type)) {
     normalizePositionPoints(drawing.points, drawing.type, editedPointIndex);
   }
-  if (drawing.type === "parallel-channel" || drawing.type === "regression-channel") {
+  if (drawing.type === "parallel-channel" || drawing.type === "regression-channel" || drawing.type === "fibonacci-channel") {
     normalizeParallelChannelPoints(drawing.points);
+  }
+  if (drawing.type === "bars-pattern") {
+    normalizeBarsPatternPoints(drawing.points);
   }
   if (drawing.type === "pitchfork") {
     normalizePitchforkPoints(drawing.points);
@@ -468,7 +515,7 @@ export function normalizeDrawingStyleInPlace(drawing: Drawing): void {
   drawing.opacity = normalizeOpacity(drawing.opacity ?? tool.opacity);
   drawing.extendLeft = drawing.extendLeft ?? tool.extendLeft;
   drawing.extendRight = drawing.extendRight ?? tool.extendRight;
-  if (isFibonacciTool(drawing.type)) {
+  if (usesFibonacciLevels(drawing.type)) {
     drawing.fibLevels = normalizeFibonacciLevels(drawing.fibLevels);
     drawing.fibLabelFormat = normalizeFibonacciLabelFormat(drawing.fibLabelFormat);
     drawing.fibLabelSide = normalizeFibonacciLabelSide(drawing.fibLabelSide);
@@ -585,7 +632,8 @@ function safeDrawingTool(type: DrawingType): { color: string; lineWidth: number;
 
 export function safeDrawingTypeLabel(type: DrawingType): string {
   try {
-    return t(getDrawingToolLabelKey(type));
+    // tOr falls back to the engine's own TR/EN text for keys a host catalog does not have yet.
+    return tOr(getDrawingToolLabelKey(type));
   } catch {
     return String(type);
   }
@@ -656,6 +704,7 @@ function extendedLine(
 }
 
 export function constrainDraftPoint(drawing: Drawing, point: DrawingPoint, pointIndex = 1): DrawingPoint {
+  if (drawing.type === "bars-pattern" && pointIndex === 1) return { time: point.time, price: drawing.points[0].price };
   if (drawing.type === "partial-price-line" || drawing.type === "session-box" || drawing.type === "date-range") return { time: point.time, price: drawing.points[0].price };
   if (drawing.type === "parallel-channel" && pointIndex === 2) return point;
   return point;
@@ -666,6 +715,7 @@ export function constrainPointEdit(drawing: Drawing, index: number, point: Drawi
     if (index === 0) return point;
     return { time: point.time, price: drawing.points[0].price };
   }
+  if (drawing.type === "bars-pattern" && index === 1) return { time: point.time, price: drawing.points[0].price };
   if (isPositionTool(drawing.type)) return constrainPositionPointEdit(drawing, index, point);
   return point;
 }
@@ -746,8 +796,21 @@ export function isFibonacciTool(type: DrawingType): boolean {
   return type === "fibonacci-retracement" || type === "fibonacci-extension";
 }
 
+/** Parallel lines of a fibonacci channel, as multiples of the distance from the base line to the third anchor. */
+export const DEFAULT_FIBONACCI_CHANNEL_LEVELS: readonly FibonacciLevel[] = [
+  { value: 0 },
+  { value: 0.618 },
+  { value: 1 },
+  { value: 1.618 },
+  { value: 2.618 },
+  { value: 3.618 },
+  { value: 4.236 },
+] as const;
+
 function defaultFibonacciLevels(type: DrawingType): FibonacciLevel[] {
-  const source = type === "fibonacci-extension" ? DEFAULT_FIBONACCI_EXTENSION_LEVELS : DEFAULT_FIBONACCI_RETRACEMENT_LEVELS;
+  const source = type === "fibonacci-extension"
+    ? DEFAULT_FIBONACCI_EXTENSION_LEVELS
+    : type === "fibonacci-channel" ? DEFAULT_FIBONACCI_CHANNEL_LEVELS : DEFAULT_FIBONACCI_RETRACEMENT_LEVELS;
   return source.map((level) => ({ ...level }));
 }
 
@@ -755,11 +818,11 @@ function fibonacciLevels(drawing: Drawing): FibonacciLevel[] {
   return normalizeFibonacciLevels(drawing.fibLevels) ?? defaultFibonacciLevels(drawing.type);
 }
 
-function visibleFibonacciLevels(drawing: Drawing): FibonacciLevel[] {
+export function visibleFibonacciLevels(drawing: Drawing): FibonacciLevel[] {
   return fibonacciLevels(drawing).filter((level) => level.visible !== false);
 }
 
-function fibonacciLevelTitle(level: FibonacciLevel): string {
+export function fibonacciLevelTitle(level: FibonacciLevel): string {
   if (level.text && level.text.trim()) return level.text.trim();
   return `${formatFibonacciPercent(level.value)}%`;
 }
@@ -925,7 +988,7 @@ export function fibonacciHitTest(
   return visibleFibonacciLevels(drawing).some((level) => Math.abs(p.y - view.yOfPrice(fibonacciLevelPrice(drawing, level.value))) <= tolerance);
 }
 
-function channelOffset(
+export function channelOffset(
   a: { x: number; y: number },
   b: { x: number; y: number },
   c: { x: number; y: number },
@@ -1249,11 +1312,24 @@ export function renderPitchfork(ctx: CanvasRenderingContext2D, drawing: Drawing,
   if (drawing.showLabel !== false) drawObjectName(ctx, displayName, drawing.color, c.x, c.y);
 }
 
-function pitchforkLines(drawing: Drawing, a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }, view: View): { a: { x: number; y: number }; b: { x: number; y: number } }[] {
+/** Start of a pitchfork's median line for a variant, in screen space. `standard` and `inside` start at the first anchor. */
+export function pitchforkOrigin(
+  variant: PitchforkVariant | undefined,
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+): { x: number; y: number } {
+  if (variant === "schiff") return { x: a.x, y: (a.y + b.y) / 2 };
+  if (variant === "modified-schiff") return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  return a;
+}
+
+export function pitchforkLines(drawing: Drawing, a: { x: number; y: number }, b: { x: number; y: number }, c: { x: number; y: number }, view: View): { a: { x: number; y: number }; b: { x: number; y: number } }[] {
   const mid = { x: (b.x + c.x) / 2, y: (b.y + c.y) / 2 };
-  const median = trendRenderLine(drawing, a, mid, view);
-  const offsetB = { x: b.x - mid.x, y: b.y - mid.y };
-  const offsetC = { x: c.x - mid.x, y: c.y - mid.y };
+  const variant = drawing.pitchforkVariant;
+  const median = trendRenderLine(drawing, pitchforkOrigin(variant, a, b), mid, view);
+  const tineScale = variant === "inside" ? 0.5 : 1;
+  const offsetB = { x: (b.x - mid.x) * tineScale, y: (b.y - mid.y) * tineScale };
+  const offsetC = { x: (c.x - mid.x) * tineScale, y: (c.y - mid.y) * tineScale };
   return [
     median,
     { a: { x: median.a.x + offsetB.x, y: median.a.y + offsetB.y }, b: { x: median.b.x + offsetB.x, y: median.b.y + offsetB.y } },
@@ -1316,7 +1392,7 @@ export function gannGridHitTest(drawing: Drawing, a: { x: number; y: number }, b
   return p.x >= left && p.x <= right && p.y >= top && p.y <= bottom;
 }
 
-function pointInConvexQuad(point: { x: number; y: number }, quad: readonly { x: number; y: number }[]): boolean {
+export function pointInConvexQuad(point: { x: number; y: number }, quad: readonly { x: number; y: number }[]): boolean {
   let sign = 0;
   for (let i = 0; i < quad.length; i++) {
     const a = quad[i];
@@ -1383,6 +1459,17 @@ export function defaultFibonacciExtensionPoint(a: DrawingPoint, b: DrawingPoint)
 function normalizePitchforkPoints(points: DrawingPoint[]): void {
   if (points.length < 2) return;
   if (!points[2]) points[2] = defaultPitchforkPoint(points[0], points[1]);
+}
+
+function normalizeBarsPatternPoints(points: DrawingPoint[]): void {
+  if (points.length < 2) return;
+  if (!points[2]) points[2] = defaultBarsPatternPoint(points[0], points[1]);
+}
+
+/** Where a new bars pattern projects to before the third click: right after the copied range, at its start price. */
+export function defaultBarsPatternPoint(a: DrawingPoint, b: DrawingPoint): DrawingPoint {
+  const timeSpan = Math.max(1, Math.abs(b.time - a.time));
+  return { time: Math.max(a.time, b.time) + timeSpan, price: a.price };
 }
 
 export function defaultPitchforkPoint(a: DrawingPoint, b: DrawingPoint): DrawingPoint {

@@ -2,12 +2,34 @@ import type { FootprintBar } from "../../../core/types.js";
 import type { IndicatorDefinition, IndicatorDrawContext, IndicatorPreparedData, IndicatorSettings } from "../types.js";
 import { compactNumber, drawIndicatorMessage } from "../render/indicatorPaneUi.js";
 import { boolSetting, numericSetting, stringSetting } from "./taShared.js";
-import { uiColor, barStatsTextColorDefault, barStatsLabelColor } from "../../../core/ui/seriesPalette.js";
+import { uiColor, barStatsTextColorDefault, barStatsLabelColor, indicatorPaneBackgroundColor } from "../../../core/ui/seriesPalette.js";
 import { chartLocale, t } from "../../../core/chartLocale.js";
+import { tOr } from "../../../core/chartLocaleFallbacks.js";
 import { createIndicatorSeriesStateStore } from "./stateRegistry.js";
 
+/** Values a per-bar table row can show, one cell per visible bar. */
+export const BAR_STATS_ROW_METRICS = [
+  "volume",
+  "delta",
+  "deltaPercent",
+  "buyVolume",
+  "sellVolume",
+  "trades",
+  "liquidations",
+  "range",
+  "change",
+] as const;
+export type BarStatsRowMetric = typeof BAR_STATS_ROW_METRICS[number];
+
+/** Row slots in the settings schema; each slot picks one metric or "none", top to bottom. */
+export const BAR_STATS_ROW_SLOTS = 6;
+const DEFAULT_ROW_SLOTS: readonly (BarStatsRowMetric | "none")[] = ["volume", "delta", "deltaPercent", "trades", "liquidations", "none"];
+const PER_BAR_HEADER_PX = 18;
+const PER_BAR_BOTTOM_PAD_PX = 4;
+const DEFAULT_PER_BAR_ROW_HEIGHT = 16;
+
 interface BarStatsSettings extends IndicatorSettings {
-  mode: "latest" | "crosshair" | "visible-sum";
+  mode: "latest" | "crosshair" | "visible-sum" | "per-bar";
   textColor: string;
   positiveColor: string;
   negativeColor: string;
@@ -36,6 +58,26 @@ interface BarStatsMeta extends Record<string, unknown> {
    * which is a different claim than the data supports.
    */
   liquidationsMeasured: boolean;
+  /** Present only in `per-bar` mode. */
+  perBar?: BarStatsPerBarTable;
+}
+
+export interface BarStatsPerBarRow {
+  metric: BarStatsRowMetric;
+  /** One value per bar from `start`; NaN means the bar has no value for this row. */
+  values: Float64Array;
+  /** Liquidation row only: whether each bar carries liquidation measurement (see liquidationsMeasured). */
+  measured?: Uint8Array;
+  /** Liquidation row only: 1 when buy-side liquidations are at least the sell side. */
+  buyDominant?: Uint8Array;
+  /** Largest absolute finite value in the row, for colour intensity. */
+  maxAbs: number;
+}
+
+export interface BarStatsPerBarTable {
+  start: number;
+  end: number;
+  rows: BarStatsPerBarRow[];
 }
 
 type BarStatsPreparedData = IndicatorPreparedData<never, BarStatsMeta> & { meta: BarStatsMeta };
@@ -63,6 +105,12 @@ interface BarStatsCacheEntry {
 
 const barStatsCacheStore = createIndicatorSeriesStateStore<BarStatsCacheEntry>();
 
+/**
+ * Last per-bar table for an instance. A settings change makes a new instance object, so the
+ * cache resets with it; a pan or new data changes the range or revision and rebuilds the table.
+ */
+const perBarCache = new WeakMap<object, { series: unknown; revision: number; start: number; end: number; prepared: BarStatsPreparedData }>();
+
 function prepareBarStats(ctx: IndicatorDrawContext<BarStatsSettings>): BarStatsPreparedData {
   if (!ctx.instance.visible) return emptyPrepared("hidden", t("indicator.barStats.hidden"));
   const bars = ctx.series.listReadonly();
@@ -71,6 +119,21 @@ function prepareBarStats(ctx: IndicatorDrawContext<BarStatsSettings>): BarStatsP
   const mode = stringSetting(ctx.settings, "mode", "latest");
   const crosshairIndex = ctx.crosshair?.visible ? Math.round(ctx.view.indexOfX(ctx.crosshair.x)) : -1;
   const index = mode === "crosshair" && crosshairIndex >= 0 ? crosshairIndex : Math.min(bars.length - 1, Math.max(0, to - 1));
+
+  if (mode === "per-bar") {
+    const start = Math.max(0, from);
+    const end = Math.min(bars.length, to);
+    if (start >= end) return emptyPrepared("no-data", t("indicator.barStats.noData"));
+    const cached = perBarCache.get(ctx.instance);
+    if (cached && cached.series === ctx.series && cached.revision === ctx.series.revision && cached.start === start && cached.end === end) {
+      return cached.prepared;
+    }
+    const last = bars[end - 1];
+    const prepared = preparedFromBarRange(new Date(last.startTime).toLocaleString(chartLocale().locale()), bars, end - 1, end);
+    prepared.meta.perBar = buildPerBarTable(bars, start, end, barStatsRows(ctx.settings));
+    perBarCache.set(ctx.instance, { series: ctx.series, revision: ctx.series.revision, start, end, prepared });
+    return prepared;
+  }
 
   if (mode === "visible-sum") {
     const start = Math.max(0, from);
@@ -250,6 +313,74 @@ function aggregateBarRange(bars: readonly FootprintBar[], start: number, end: nu
   return { volume, delta, count, high, low, liqBuy, liqSell, liqMeasured };
 }
 
+/** Metrics of the row slots in order, skipping "none", unknown values and repeats. */
+export function barStatsRows(settings: Partial<IndicatorSettings>): BarStatsRowMetric[] {
+  const rows: BarStatsRowMetric[] = [];
+  for (let slot = 1; slot <= BAR_STATS_ROW_SLOTS; slot++) {
+    const value = settings[`perBarRow${slot}`];
+    if (BAR_STATS_ROW_METRICS.includes(value as BarStatsRowMetric) && !rows.includes(value as BarStatsRowMetric)) {
+      rows.push(value as BarStatsRowMetric);
+    }
+  }
+  return rows;
+}
+
+/** Pane height that fits the header and every selected row of the per-bar table; other modes keep the default. */
+export function barStatsPaneHeight(settings: Partial<IndicatorSettings>): number {
+  if (settings.mode !== "per-bar") return BAR_STATS_DEFAULT_PANE_HEIGHT;
+  const rowHeight = perBarRowHeight(settings);
+  return PER_BAR_HEADER_PX + Math.max(1, barStatsRows(settings).length) * rowHeight + PER_BAR_BOTTOM_PAD_PX;
+}
+
+function perBarRowHeight(settings: Partial<IndicatorSettings>): number {
+  const value = settings.perBarRowHeight;
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(28, Math.max(12, Math.round(value))) : DEFAULT_PER_BAR_ROW_HEIGHT;
+}
+
+function liquidationMeasured(bar: FootprintBar): boolean {
+  return bar.sources?.includes("live") ?? false;
+}
+
+/** Value of one metric for one bar; NaN when the bar has nothing to show. */
+export function barStatsMetricValue(bar: FootprintBar, metric: BarStatsRowMetric): number {
+  const volume = bar.volume ?? 0;
+  const delta = bar.delta ?? 0;
+  switch (metric) {
+    case "volume": return volume;
+    case "delta": return delta;
+    case "deltaPercent": return volume > 0 ? (delta / volume) * 100 : Number.NaN;
+    case "buyVolume": return (volume + delta) / 2;
+    case "sellVolume": return (volume - delta) / 2;
+    case "trades": return bar.count ?? 0;
+    case "liquidations": return liquidationMeasured(bar) ? (bar.liquidationBuyVol ?? 0) + (bar.liquidationSellVol ?? 0) : Number.NaN;
+    case "range": return bar.high - bar.low;
+    case "change": return bar.close - bar.open;
+  }
+}
+
+export function buildPerBarTable(bars: readonly FootprintBar[], start: number, end: number, metrics: readonly BarStatsRowMetric[]): BarStatsPerBarTable {
+  const count = Math.max(0, end - start);
+  const rows = metrics.map((metric): BarStatsPerBarRow => {
+    const values = new Float64Array(count);
+    const isLiquidation = metric === "liquidations";
+    const measured = isLiquidation ? new Uint8Array(count) : undefined;
+    const buyDominant = isLiquidation ? new Uint8Array(count) : undefined;
+    let maxAbs = 0;
+    for (let offset = 0; offset < count; offset++) {
+      const bar = bars[start + offset];
+      const value = barStatsMetricValue(bar, metric);
+      values[offset] = value;
+      if (Number.isFinite(value) && Math.abs(value) > maxAbs) maxAbs = Math.abs(value);
+      if (measured && buyDominant) {
+        measured[offset] = liquidationMeasured(bar) ? 1 : 0;
+        buyDominant[offset] = (bar.liquidationBuyVol ?? 0) >= (bar.liquidationSellVol ?? 0) ? 1 : 0;
+      }
+    }
+    return { metric, values, ...(measured ? { measured, buyDominant } : {}), maxAbs };
+  });
+  return { start, end, rows };
+}
+
 function buildBarStatsPrepared(
   label: string,
   open: number,
@@ -318,10 +449,132 @@ function drawBarStatsSubPane(ctx: IndicatorDrawContext<BarStatsSettings>, prepar
   const data = asBarStatsData(prepared);
   if (data.status !== "ok" || ctx.series.listReadonly().length === 0) {
     drawIndicatorMessage(ctx, data.message ?? t("indicator.barStats.noData"));
+    return;
   }
+  if (data.meta.perBar) drawPerBarTable(ctx, data.meta.perBar);
+}
+
+const SIGNED_METRICS: ReadonlySet<BarStatsRowMetric> = new Set(["delta", "deltaPercent", "change"]);
+
+// Built-in TR/EN text for the keys this mode adds, used until the host catalog has them. Kept here
+// rather than in the shared fallback table so it loads with this lazy indicator, not with the chart.
+const PER_BAR_FALLBACKS: Readonly<Record<string, readonly [tr: string, en: string]>> = {
+  "indicator.barStats.row.volume": ["Hacim", "Volume"],
+  "indicator.barStats.row.delta": ["Delta", "Delta"],
+  "indicator.barStats.row.deltaPercent": ["Delta %", "Delta %"],
+  "indicator.barStats.row.buyVolume": ["Alış Hacmi", "Buy Volume"],
+  "indicator.barStats.row.sellVolume": ["Satış Hacmi", "Sell Volume"],
+  "indicator.barStats.row.trades": ["İşlem", "Trades"],
+  "indicator.barStats.row.liquidations": ["Likidasyon", "Liquidations"],
+  "indicator.barStats.row.range": ["Aralık", "Range"],
+  "indicator.barStats.row.change": ["Değişim", "Change"],
+  "indicator.barStats.noRows": ["Tablo için satır seçin", "Choose rows for the table"],
+};
+
+function perBarText(key: string): string {
+  const translated = tOr(key);
+  const fallback = PER_BAR_FALLBACKS[key];
+  if (!fallback || (translated && translated !== key && !translated.startsWith(`${key} `))) return translated;
+  const lang = (chartLocale().locale() || "").toLowerCase();
+  return lang === "tr" || lang.startsWith("tr-") || lang.startsWith("tr_") ? fallback[0] : fallback[1];
+}
+
+function rowLabel(metric: BarStatsRowMetric): string {
+  return perBarText(`indicator.barStats.row.${metric}`);
+}
+
+function cellText(metric: BarStatsRowMetric, value: number): string {
+  if (metric === "deltaPercent") return `${value.toFixed(1)}%`;
+  // Cells are narrow, so drop trailing zeros: "2.00" -> "2", "1.0K" -> "1K", "10.50" -> "10.5".
+  return compactNumber(value).replace(/\.?0+(?=[KMB]?$)/, "");
+}
+
+/**
+ * Draws one row per selected metric and one cell per visible bar, lined up with the bars above.
+ * Cells are coloured by sign and size; text is drawn only where the bar is wide enough for it,
+ * so narrow bars show colour alone. A liquidation cell of a bar without liquidation
+ * measurement stays empty (or shows a dash) instead of claiming zero.
+ */
+function drawPerBarTable(ctx: IndicatorDrawContext<BarStatsSettings>, table: BarStatsPerBarTable): void {
+  const { ctx: canvas, view, rect, settings } = ctx;
+  if (!table.rows.length) {
+    drawIndicatorMessage(ctx, perBarText("indicator.barStats.noRows"));
+    return;
+  }
+  const rowHeight = perBarRowHeight(settings);
+  const fontSize = Math.min(numericSetting(settings, "fontSize", 12, 9, 18), rowHeight - 3);
+  const textColor = stringSetting(settings, "textColor", barStatsTextColorDefault);
+  const positiveColor = stringSetting(settings, "positiveColor", uiColor.buy);
+  const negativeColor = stringSetting(settings, "negativeColor", uiColor.sell);
+  const neutralColor = stringSetting(settings, "neutralColor", uiColor.info);
+  const showLabels = boolSetting(settings, "perBarShowRowLabels", true);
+  const colWidth = view.colWidth;
+  // A cell needs room for about three characters before any text is worth drawing.
+  const textAllowed = colWidth >= fontSize * 1.9;
+  const charWidth = fontSize * 0.6;
+  const left = view.area.left;
+  const right = view.area.left + view.area.width;
+  const top = rect.top + PER_BAR_HEADER_PX;
+  canvas.save();
+  canvas.beginPath();
+  canvas.rect(left, rect.top, view.area.width, rect.height);
+  canvas.clip();
+  canvas.font = `${fontSize}px ui-sans-serif, system-ui, sans-serif`;
+  canvas.textAlign = "center";
+  canvas.textBaseline = "middle";
+  const inset = colWidth >= 4 ? 0.5 : 0;
+  for (let rowIndex = 0; rowIndex < table.rows.length; rowIndex++) {
+    const row = table.rows[rowIndex];
+    const y = top + rowIndex * rowHeight;
+    if (y > rect.top + rect.height) break;
+    const signed = SIGNED_METRICS.has(row.metric);
+    const scale = row.maxAbs > 0 ? 1 / row.maxAbs : 0;
+    for (let offset = 0; offset < row.values.length; offset++) {
+      const x = view.xOfIndex(table.start + offset);
+      if (x + colWidth < left || x > right) continue;
+      const value = row.values[offset];
+      if (!Number.isFinite(value)) {
+        if (textAllowed && row.measured && row.measured[offset] === 0) {
+          canvas.globalAlpha = 0.6;
+          canvas.fillStyle = textColor;
+          canvas.fillText("—", x + colWidth / 2, y + rowHeight / 2);
+        }
+        continue;
+      }
+      const color = row.metric === "liquidations"
+        ? (row.buyDominant?.[offset] ? positiveColor : negativeColor)
+        : row.metric === "buyVolume" ? positiveColor
+        : row.metric === "sellVolume" ? negativeColor
+        : signed ? (value >= 0 ? positiveColor : negativeColor)
+        : neutralColor;
+      canvas.globalAlpha = 0.12 + 0.6 * Math.min(1, Math.abs(value) * scale);
+      canvas.fillStyle = color;
+      canvas.fillRect(x + inset, y + 0.5, Math.max(1, colWidth - inset * 2), rowHeight - 1);
+      if (!textAllowed) continue;
+      const text = cellText(row.metric, value);
+      if (text.length * charWidth + 2 > colWidth) continue;
+      canvas.globalAlpha = 1;
+      canvas.fillStyle = textColor;
+      canvas.fillText(text, x + colWidth / 2, y + rowHeight / 2);
+    }
+    if (showLabels) {
+      const label = rowLabel(row.metric);
+      canvas.globalAlpha = 0.85;
+      canvas.textAlign = "left";
+      canvas.fillStyle = indicatorPaneBackgroundColor;
+      canvas.fillRect(left, y, label.length * charWidth + 8, rowHeight);
+      canvas.globalAlpha = 1;
+      canvas.fillStyle = barStatsLabelColor;
+      canvas.fillText(label, left + 4, y + rowHeight / 2);
+      canvas.textAlign = "center";
+    }
+  }
+  canvas.restore();
 }
 
 function drawBarStatsInteraction(ctx: IndicatorDrawContext<BarStatsSettings>, prepared?: IndicatorPreparedData): void {
+  // The per-bar table is static and drawn with the pane; the one-line readout belongs to the other modes.
+  if (stringSetting(ctx.settings, "mode", "latest") === "per-bar") return;
   const data = asBarStatsData(prepared ?? prepareBarStats(ctx));
   if (data.status !== "ok" || ctx.series.listReadonly().length === 0) return;
   const { ctx: canvas, view, rect } = ctx;
@@ -364,12 +617,35 @@ function headerLabel({ settings, prepared }: { settings: BarStatsSettings; prepa
   if (settings.showPlotLabel === false) return "";
   const data = asBarStatsData(prepared);
   const title = t("indicator.barStats.title");
-  if (data.status !== "ok") return title;
+  if (data.status !== "ok" || data.meta.perBar) return title;
   return `${title} · Δ ${compactNumber(data.meta.delta)} · V ${compactNumber(data.meta.volume)}`;
 }
 
 function emptyPrepared(status: "hidden" | "no-data", message: string): BarStatsPreparedData {
   return { status, points: [], range: { min: 0, max: 1 }, meta: { label: "—", open: null, high: null, low: null, close: null, volume: 0, delta: 0, deltaPercent: null, count: 0, liquidationBuyVol: 0, liquidationSellVol: 0, liquidationsMeasured: false }, message };
+}
+
+const BAR_STATS_DEFAULT_PANE_HEIGHT = 52;
+
+const ROW_OPTIONS = [
+  { label: "None", value: "none", labelKey: "indicator.barStats.row.none" },
+  { label: "Volume", value: "volume", labelKey: "indicator.barStats.row.volume" },
+  { label: "Delta", value: "delta", labelKey: "indicator.barStats.row.delta" },
+  { label: "Delta %", value: "deltaPercent", labelKey: "indicator.barStats.row.deltaPercent" },
+  { label: "Buy Volume", value: "buyVolume", labelKey: "indicator.barStats.row.buyVolume" },
+  { label: "Sell Volume", value: "sellVolume", labelKey: "indicator.barStats.row.sellVolume" },
+  { label: "Trades", value: "trades", labelKey: "indicator.barStats.row.trades" },
+  { label: "Liquidations", value: "liquidations", labelKey: "indicator.barStats.row.liquidations" },
+  { label: "Range", value: "range", labelKey: "indicator.barStats.row.range" },
+  { label: "Change", value: "change", labelKey: "indicator.barStats.row.change" },
+];
+
+const PER_BAR_ONLY = { visibleWhen: { key: "mode", values: ["per-bar"] } };
+
+function perBarRowDefaults(): Record<string, string | number | boolean> {
+  const defaults: Record<string, string | number | boolean> = { perBarRowHeight: DEFAULT_PER_BAR_ROW_HEIGHT, perBarShowRowLabels: true, neutralColor: uiColor.info };
+  for (let slot = 1; slot <= BAR_STATS_ROW_SLOTS; slot++) defaults[`perBarRow${slot}`] = DEFAULT_ROW_SLOTS[slot - 1] ?? "none";
+  return defaults;
 }
 
 export const barStatsIndicatorDefinition: IndicatorDefinition<BarStatsSettings> = {
@@ -380,11 +656,17 @@ export const barStatsIndicatorDefinition: IndicatorDefinition<BarStatsSettings> 
   canOverlay: false,
   defaultPlacement: "separate-pane",
   supportedPlacements: ["separate-pane"],
-  paneHeight: 52,
-  defaultSettings: () => ({ mode: "latest", fontSize: 12, textColor: barStatsTextColorDefault, positiveColor: uiColor.buy, negativeColor: uiColor.sell, showDeltaPercent: true, showLiquidations: true, showPlotLabel: true }),
+  paneHeight: BAR_STATS_DEFAULT_PANE_HEIGHT,
+  paneHeightForSettings: barStatsPaneHeight,
+  defaultSettings: () => ({ mode: "latest", fontSize: 12, textColor: barStatsTextColorDefault, positiveColor: uiColor.buy, negativeColor: uiColor.sell, showDeltaPercent: true, showLiquidations: true, showPlotLabel: true, ...perBarRowDefaults() }),
   settingsSchema: { sections: [
-    { title: "Source", titleKey: "indicator.barStats.section.source", fields: [{ kind: "select", key: "mode", label: "Mode", labelKey: "indicator.common.mode", options: [{ label: "Latest Visible Bar", value: "latest", labelKey: "indicator.barStats.mode.latest" }, { label: "Crosshair Bar", value: "crosshair", labelKey: "indicator.barStats.mode.crosshair" }, { label: "Visible Sum", value: "visible-sum", labelKey: "indicator.barStats.mode.visibleSum" }], requiresRecalc: true }] },
-    { title: "Style", titleKey: "indicator.common.section.style", fields: [{ kind: "number", key: "fontSize", label: "Font Size", min: 9, max: 18, step: 1 }, { kind: "color", key: "textColor", label: "Text", labelKey: "indicator.barStats.textColor" }, { kind: "color", key: "positiveColor", label: "Positive Delta", labelKey: "indicator.barStats.positiveColor" }, { kind: "color", key: "negativeColor", label: "Negative Delta", labelKey: "indicator.barStats.negativeColor" }, { kind: "boolean", key: "showDeltaPercent", label: "Show Delta %", labelKey: "indicator.barStats.showDeltaPercent" }, { kind: "boolean", key: "showLiquidations", label: "Show Liquidations", labelKey: "indicator.barStats.showLiquidations" }, { kind: "boolean", key: "showPlotLabel", label: "Show Header Label", labelKey: "indicator.common.showPlotLabel" }] },
+    { title: "Source", titleKey: "indicator.barStats.section.source", fields: [{ kind: "select", key: "mode", label: "Mode", labelKey: "indicator.common.mode", options: [{ label: "Latest Visible Bar", value: "latest", labelKey: "indicator.barStats.mode.latest" }, { label: "Crosshair Bar", value: "crosshair", labelKey: "indicator.barStats.mode.crosshair" }, { label: "Visible Sum", value: "visible-sum", labelKey: "indicator.barStats.mode.visibleSum" }, { label: "Per Bar Table", value: "per-bar", labelKey: "indicator.barStats.mode.perBar" }], requiresRecalc: true }] },
+    { title: "Table Rows", titleKey: "indicator.barStats.section.rows", fields: [
+      ...Array.from({ length: BAR_STATS_ROW_SLOTS }, (_, index) => ({ kind: "select" as const, key: `perBarRow${index + 1}`, label: `Row ${index + 1}`, labelKey: `indicator.barStats.rowSlot${index + 1}`, options: ROW_OPTIONS, requiresRecalc: true, ...PER_BAR_ONLY })),
+      { kind: "number" as const, key: "perBarRowHeight", label: "Row Height", labelKey: "indicator.barStats.rowHeight", min: 12, max: 28, step: 1, ...PER_BAR_ONLY },
+      { kind: "boolean" as const, key: "perBarShowRowLabels", label: "Show Row Labels", labelKey: "indicator.barStats.showRowLabels", ...PER_BAR_ONLY },
+    ] },
+    { title: "Style", titleKey: "indicator.common.section.style", fields: [{ kind: "number", key: "fontSize", label: "Font Size", min: 9, max: 18, step: 1 }, { kind: "color", key: "textColor", label: "Text", labelKey: "indicator.barStats.textColor" }, { kind: "color", key: "positiveColor", label: "Positive Delta", labelKey: "indicator.barStats.positiveColor" }, { kind: "color", key: "negativeColor", label: "Negative Delta", labelKey: "indicator.barStats.negativeColor" }, { kind: "color", key: "neutralColor", label: "Neutral Cells", labelKey: "indicator.barStats.neutralColor", ...PER_BAR_ONLY }, { kind: "boolean", key: "showDeltaPercent", label: "Show Delta %", labelKey: "indicator.barStats.showDeltaPercent" }, { kind: "boolean", key: "showLiquidations", label: "Show Liquidations", labelKey: "indicator.barStats.showLiquidations" }, { kind: "boolean", key: "showPlotLabel", label: "Show Header Label", labelKey: "indicator.common.showPlotLabel" }] },
   ] },
   getHeaderLabel: headerLabel,
   prepareData: prepareBarStats,

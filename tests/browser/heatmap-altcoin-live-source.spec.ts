@@ -179,6 +179,7 @@ test("renders browser-sourced heatmap for ETH and small-price altcoin without RE
     const r = harness.getChartRuntime(id) as unknown as {
       pipeline: { series: { length: number; timeOfIndex(i: number): number } };
       heatmapGpuFrame: { main?: unknown[] } | null;
+      orderbookHeatmap: { getCellRasterStats(): { drawImages: number; residentChunks: number } | null };
       getDiagnostics(): { heatmapRaster?: { lastPaintedCells?: number } | null };
       invalidate(): void;
       invalidateOrderbookHeatmapLiveTail(event: unknown): void;
@@ -203,10 +204,13 @@ test("renders browser-sourced heatmap for ETH and small-price altcoin without RE
     });
     await r.session.captureCompositePng();
     const diag = r.getDiagnostics();
+    // CE #545: a linear Canvas2D frame is drawn from the cell raster, not the device-pixel raster.
+    const cell = r.orderbookHeatmap.getCellRasterStats();
     return {
       status: r.getOrderbookHeatmapStatus(),
       rasterPaintedCells: diag.heatmapRaster?.lastPaintedCells ?? 0,
       gpuMainCount: r.heatmapGpuFrame?.main?.length ?? 0,
+      cellRasterDraws: cell && cell.residentChunks > 0 ? cell.drawImages : 0,
     };
   }, eth15mPanelId);
 
@@ -216,6 +220,6 @@ test("renders browser-sourced heatmap for ETH and small-price altcoin without RE
     sourceKind: "browser",
     sourceLabel: "since app opened",
   });
-  expect(eth15mResult.rasterPaintedCells + eth15mResult.gpuMainCount).toBeGreaterThan(0);
+  expect(eth15mResult.rasterPaintedCells + eth15mResult.gpuMainCount + eth15mResult.cellRasterDraws).toBeGreaterThan(0);
   expect(heatmapRestRequests).toBe(0);
 });

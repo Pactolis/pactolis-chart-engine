@@ -150,7 +150,7 @@ export function createIndicatorInstance(type: string, order: number): IndicatorI
     visible: true,
     paneId: `pane_${id}`,
     order,
-    paneHeight: definition.paneHeight,
+    paneHeight: definition.paneHeightForSettings?.(definition.defaultSettings()) ?? definition.paneHeight,
     collapsed: false,
     placement: defaultIndicatorPlacement(definition),
     settings: structuredClone(definition.defaultSettings()) as IndicatorSettings,

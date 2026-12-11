@@ -1,5 +1,6 @@
 import type { View } from "./engine/view.js";
 import type { FootprintSeries } from "./model/footprint.js";
+import type { SessionWindow } from "./settings.js";
 import type { AnalysisIndicatorSeries, AnalysisScope } from "./analysisSnapshot.js";
 import { t } from "./chartLocale.js";
 
@@ -92,6 +93,8 @@ export interface IndicatorChartContext {
   market: string;
   timeframe: string;
   intervalMs: number;
+  /** User session windows for session-mode profiles; absent keeps UTC-day sessions. */
+  sessionWindows?: readonly SessionWindow[];
 }
 
 export interface IndicatorCrosshair {
@@ -194,6 +197,12 @@ export interface IndicatorDefinition<S extends IndicatorSettings = IndicatorSett
   defaultPane: IndicatorPaneMode;
   canOverlay: boolean;
   paneHeight: number;
+  /**
+   * Optional pane height that follows the settings (for example a table whose height depends on
+   * its row count). When a settings change moves this value, the pane is resized to it; a new
+   * instance starts at it. Without it, `paneHeight` is used and settings never resize the pane.
+   */
+  paneHeightForSettings?(settings: Partial<S>): number;
   defaultPlacement?: IndicatorPlacement;
   supportedPlacements?: IndicatorPlacement[];
   defaultSettings(): S;
