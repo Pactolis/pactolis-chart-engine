@@ -111,6 +111,8 @@ export interface WorkerChartStatePatch {
   heatmapPalette?: HeatmapPaletteInput | null;
   residentHeatmap?: boolean;
   residentHeatmapExplicit?: boolean;
+  /** WebGL2 heatmap storage (CE #566); same meaning as `GpuSettings.heatmapStorage`. */
+  heatmapStorage?: "auto" | "runs";
   indicators?: ReadonlyArray<IndicatorInstance>;
   /** Indicator warm-up mode (CE #541): unwarmed values are not drawn and are labelled. */
   indicatorWarmup?: boolean;

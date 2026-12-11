@@ -233,6 +233,16 @@ export class HeatmapGpuRenderer {
     return this.textureScene?.getStats() ?? null;
   }
 
+  /**
+   * Frees the data-texture scene (chunk textures, program and budget
+   * reservation) when the host turns that storage off (CE #566). It is built
+   * again on demand if the storage comes back.
+   */
+  public releaseTextureScene(): void {
+    this.textureScene?.dispose();
+    this.textureScene = null;
+  }
+
   /** Test hook: the chunk texture budget of the data-texture path. */
   public setTextureBudgetBytesForTest(bytes: number): void {
     this.getTextureScene().setBudgetBytesForTest(bytes);

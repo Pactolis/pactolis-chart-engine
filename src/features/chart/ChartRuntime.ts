@@ -90,7 +90,7 @@ import type { ChartCaptureReadiness } from "./captureReadiness.js";
 import { evaluateChartDataState, type ChartDataState } from "./chartDataState.js";
 import { getChartWebGl2Context, type NativeChartCapture } from "./nativeCapture.js";
 import { createGpuSurface, createGpuSurfaceAsync } from "../../core/gpu/selectBackend.js";
-import { isWebGpuSupported, onGpuSettingsChange, readGpuSettings } from "../../core/gpu/gpuSettings.js";
+import { isWebGpuSupported, normalizeHeatmapStorage, onGpuSettingsChange, readGpuSettings, type HeatmapStorageMode } from "../../core/gpu/gpuSettings.js";
 import type { GpuSurface } from "../../core/gpu/gpuBackend.js";
 import {
   resolveChartDisplayOptions,
@@ -162,6 +162,12 @@ export interface ChartRuntime {
    * LUT texture and compile no shader (CE #540).
    */
   setHeatmapPalette?(input: HeatmapPaletteInput | null): boolean;
+  /**
+   * WebGL2 heatmap storage (CE #566). Hosts normally set it through
+   * `GpuSettings.heatmapStorage`; `"runs"` turns the data-texture path off.
+   */
+  setHeatmapStorage?(mode: HeatmapStorageMode): void;
+  getHeatmapStorage?(): HeatmapStorageMode;
   activate(): void;
   deactivate(): void;
   setPanelPriority(priority: ChartRenderPriority): void;
@@ -2717,6 +2723,19 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.setHookAttr("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
   }
 
+  /**
+   * WebGL2 heatmap storage (CE #566): `"auto"` (default) or `"runs"`, which
+   * turns the data-texture path off and frees its memory. The worker takes
+   * the same value as `heatmapStorage` in its options and state patches.
+   */
+  setHeatmapStorage(mode: HeatmapStorageMode): void {
+    this.heatmapGpuCoordinator.setHeatmapStorage(normalizeHeatmapStorage(mode));
+  }
+
+  getHeatmapStorage(): HeatmapStorageMode {
+    return this.heatmapGpuCoordinator.getHeatmapStorage();
+  }
+
   whenHeatmapGpuRendererReady(): Promise<void> {
     return this.heatmapGpuCoordinator.whenHeatmapGpuRendererReady();
   }
@@ -2933,6 +2952,7 @@ async function buildChartRuntime(
     gpuSurface,
     options,
   );
+  runtime.setHeatmapStorage(normalizeHeatmapStorage(gpuSettings.heatmapStorage));
   runtime.setResidentHeatmapEnabled(gpuSettings.residentHeatmap, gpuSettings.residentHeatmapExplicit === true);
 
   let currentBackendPref = gpuSettings.backend;
@@ -2948,6 +2968,7 @@ async function buildChartRuntime(
   const unbindGpuSettings = onGpuSettingsChange(async () => {
     if (runtime.getDiagnostics().disposed) return;
     const nextSettings = readGpuSettings(doc.defaultView);
+    runtime.setHeatmapStorage(normalizeHeatmapStorage(nextSettings.heatmapStorage));
     runtime.setResidentHeatmapEnabled(nextSettings.residentHeatmap, nextSettings.residentHeatmapExplicit === true);
 
     if (nextSettings.backend === currentBackendPref) {

@@ -16,7 +16,7 @@ import { View } from "../../../core/engine/view.js";
 import type { Canvas2dContext, CanvasTarget } from "../../../core/gpu/canvasTarget.js";
 import type { GpuBackendKind, GpuSurface } from "../../../core/gpu/gpuBackend.js";
 import { getGpuDiagnostics, type GpuDiagnosticsSnapshot } from "../../../core/gpu/gpuDiagnostics.js";
-import { readGpuSettings, type GpuBackendPreference } from "../../../core/gpu/gpuSettings.js";
+import { normalizeHeatmapStorage, readGpuSettings, type GpuBackendPreference, type HeatmapStorageMode } from "../../../core/gpu/gpuSettings.js";
 import { createGpuSurfaceAsync } from "../../../core/gpu/selectBackend.js";
 import { FootprintSeries } from "../../../core/model/footprint.js";
 import { dedupeAndAggregateFootprintBars } from "../../../core/model/aggregateFootprintBars.js";
@@ -160,6 +160,8 @@ export interface ChartWorkerPanelOptions {
   backendPreference?: GpuBackendPreference;
   residentHeatmap?: boolean;
   residentHeatmapExplicit?: boolean;
+  /** WebGL2 heatmap storage (CE #566); same meaning as `GpuSettings.heatmapStorage`. */
+  heatmapStorage?: HeatmapStorageMode;
   partialTailRedrawEnabled?: boolean;
   interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
   initialGeneration?: number;
@@ -384,6 +386,7 @@ export class ChartWorkerPanelRuntime {
   private orderbookHeatmapMode: OrderbookHeatmapMode = "off";
   private residentHeatmapEnabled: boolean = readGpuSettings().residentHeatmap;
   private residentHeatmapExplicit: boolean = readGpuSettings().residentHeatmapExplicit === true;
+  private heatmapStorage: HeatmapStorageMode = normalizeHeatmapStorage(readGpuSettings().heatmapStorage);
   private candlesVisible: boolean = settings.candles;
   private heatVisible: boolean = settings.heat;
   private cellNumbersVisible: boolean = settings.cellNumbers;
@@ -493,6 +496,9 @@ export class ChartWorkerPanelRuntime {
     if (options.residentHeatmapExplicit !== undefined) {
       this.residentHeatmapExplicit = options.residentHeatmapExplicit === true;
     }
+    if (options.heatmapStorage !== undefined) {
+      this.heatmapStorage = normalizeHeatmapStorage(options.heatmapStorage);
+    }
     if (options.partialTailRedrawEnabled !== undefined) {
       this.partialTailRedrawEnabled = Boolean(options.partialTailRedrawEnabled);
     }
@@ -514,6 +520,7 @@ export class ChartWorkerPanelRuntime {
         if (!this.disposed) this.invalidate(ChartChange.All);
       },
     });
+    this.heatmapGpuCoordinator.setHeatmapStorage(this.heatmapStorage);
     this.heatmapGpuCoordinator.setResidentHeatmapEnabled(this.residentHeatmapEnabled, this.residentHeatmapExplicit);
 
     this.endpoint = new WorkerChartEndpoint({
@@ -1178,6 +1185,10 @@ export class ChartWorkerPanelRuntime {
       for (const listener of workerHeatmapListeners) {
         listener();
       }
+    }
+    if (patch.heatmapStorage !== undefined) {
+      this.heatmapStorage = normalizeHeatmapStorage(patch.heatmapStorage);
+      this.heatmapGpuCoordinator?.setHeatmapStorage(this.heatmapStorage);
     }
     if (patch.residentHeatmap !== undefined) {
       this.residentHeatmapEnabled = patch.residentHeatmap;

@@ -26,9 +26,11 @@ type RuntimeProbe = {
   setVisibleTimeRange(range: { from: number; to: number }): void;
   invalidate(): void;
   whenHeatmapGpuRendererReady(): Promise<void>;
+  setHeatmapStorage(mode: "auto" | "runs"): void;
   heatmapGpuCoordinator: {
     setWebGl2TextureSceneDisabledForTest(disabled: boolean): void;
-    getDiagnostics(): { webgl2Storage?: string | null };
+    getDiagnostics(): { webgl2Storage?: string | null; heatmapStorage?: string };
+    heatmapGpuRenderer: { getTextureSceneStats(): { residentChunks: number; residentBytes: number } | null } | null;
   };
   orderbookHeatmap: {
     bars: Map<number, { t: number; cells: number[][] }>;
@@ -470,6 +472,19 @@ async function expectedMaxAnnotation(page: Page, oracle: Oracle) {
     return Array.from(ctx.getImageData(0, 0, 1, 1).data);
   }), { oracle });
 }
+// CE #566: the host storage setting. "runs" turns the data-texture path off
+// and frees its chunk textures; "auto" brings it back.
+async function setHostStorage(page: Page, id: string, mode: "auto" | "runs") {
+  return page.evaluate(async ({ id, mode }) => {
+    const { getChartRuntime } = await import("/harness/chart.ts");
+    const r = getChartRuntime(id) as unknown as RuntimeProbe;
+    r.setHeatmapStorage(mode);
+    return {
+      heatmapStorage: r.heatmapGpuCoordinator.getDiagnostics().heatmapStorage ?? null,
+      textureScene: r.heatmapGpuCoordinator.heatmapGpuRenderer?.getTextureSceneStats() ?? null,
+    };
+  }, { id, mode });
+}
 async function webgl2Storage(page: Page, id: string) {
   return page.evaluate(async (id) => {
     const { getChartRuntime } = await import("/harness/chart.ts");
@@ -561,6 +576,19 @@ for (const scenario of scenarios) {
         const on = await read("narrow-private-on", narrow);
         expect(await webgl2Storage(page, id), "NATIVE_ASSERT: linear axis draws from the data texture").toBe("texture");
         policy = qualify(on, off, narrow, expected, true, narrowMaxExpected);
+        // Host storage "runs" (CE #566): the texture memory goes at once and
+        // the run path draws the same view; "auto" returns to the texture.
+        const runsSet = await setHostStorage(page, id, "runs");
+        expect(runsSet.heatmapStorage, "NATIVE_ASSERT: host storage applied").toBe("runs");
+        expect(runsSet.textureScene, "NATIVE_ASSERT: host storage runs frees the data texture").toBeNull();
+        const onHostRuns = await read("narrow-private-on-host-runs", narrow);
+        expect(await webgl2Storage(page, id), "NATIVE_ASSERT: host storage runs keeps the run path").toBe("runs");
+        qualify(onHostRuns, off, narrow, expected, true, narrowGpuExpected);
+        const autoSet = await setHostStorage(page, id, "auto");
+        expect(autoSet.heatmapStorage, "NATIVE_ASSERT: host storage back to auto").toBe("auto");
+        const onHostAuto = await read("narrow-private-on-host-auto", narrow);
+        expect(await webgl2Storage(page, id), "NATIVE_ASSERT: host storage auto draws from the data texture").toBe("texture");
+        qualify(onHostAuto, off, narrow, expected, true, narrowMaxExpected);
         await spacing(page, id, 32); // NO opt-in toggle, no private recovery mutation.
         const recovered = await read("wide-recovery-still-on", wide);
         qualify(recovered, wideOff, wide, wideExpected, true);

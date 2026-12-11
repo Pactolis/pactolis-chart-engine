@@ -3,6 +3,7 @@ import type { GpuNativeHeatmapResidentFrame, GpuSurface } from "../../core/gpu/g
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { HeatmapGpuRenderer, HeatmapGpuCellFrame } from "./heatmap/gpu/heatmapGpuRenderer.js";
 import type { OrderbookHeatmapOverlay } from "../orderbook/heatmapOverlay.js";
+import { normalizeHeatmapStorage, type HeatmapStorageMode } from "../../core/gpu/gpuSettings.js";
 import { recordGpuFeatureFallback, setGpuFeaturePath } from "../../core/gpu/gpuDiagnostics.js";
 import { isSoftwareRendererName } from "../../core/gpu/selectBackend.js";
 import { incrementPerformanceCounter } from "../../core/performanceTelemetry.js";
@@ -179,6 +180,8 @@ export class ChartHeatmapGpuCoordinator {
   /** Data the texture scene skipped for good; such data uses the run path. */
   private textureSceneBlockedKey: string | null = null;
   private webGl2TextureSceneDisabledForTest = false;
+  /** Host storage choice for WebGL2 (CE #566): `"runs"` keeps the run path. */
+  private heatmapStorage: HeatmapStorageMode = "auto";
   /** Which WebGL2 storage drew the last frame: per-chunk data textures or the run path. */
   private lastWebGl2Storage: "texture" | "runs" | null = null;
   private cachedPrepareKey: string | null = null;
@@ -294,8 +297,29 @@ export class ChartHeatmapGpuCoordinator {
     this.webGl2TextureSceneDisabledForTest = disabled;
   }
 
+  /**
+   * Host runtime setting (CE #566). `"auto"` keeps today's behaviour: a
+   * linear axis draws from per-chunk data textures. `"runs"` turns that path
+   * off, so every WebGL2 frame uses the run path, and frees the chunk
+   * textures at once. The Canvas2D cell raster does not depend on this.
+   */
+  setHeatmapStorage(mode: HeatmapStorageMode): void {
+    const next = normalizeHeatmapStorage(mode);
+    if (next === this.heatmapStorage) return;
+    this.heatmapStorage = next;
+    this.pendingTextureFrame = null;
+    this.textureSceneBlockedKey = null;
+    if (next === "runs") this.heatmapGpuRenderer?.releaseTextureScene?.();
+    this.host.invalidateSession();
+  }
+
+  getHeatmapStorage(): HeatmapStorageMode {
+    return this.heatmapStorage;
+  }
+
   private usesWebGl2TextureScene(view: View): boolean {
     if (this.webGl2TextureSceneDisabledForTest) return false;
+    if (this.heatmapStorage === "runs") return false;
     const renderer = this.heatmapGpuRenderer;
     if (!renderer || typeof renderer.supportsTextureScene !== "function") return false;
     if (typeof this.host.orderbookHeatmap?.prepareHeatmapTextureScene !== "function") return false;
@@ -423,6 +447,7 @@ export class ChartHeatmapGpuCoordinator {
     gpuBufferSubDataCalls: number;
     gpuUploadedBytes: number;
     webgl2Storage: "texture" | "runs" | null;
+    heatmapStorage: HeatmapStorageMode;
   } {
     const backend = this.host.backendKind ?? "webgl2";
     const effectiveBackend = this.lastHeatmapPath === "webgl2"
@@ -452,6 +477,7 @@ export class ChartHeatmapGpuCoordinator {
       gpuBufferSubDataCalls: uploadStats?.bufferSubDataCalls ?? 0,
       gpuUploadedBytes: uploadStats?.uploadedBytes ?? 0,
       webgl2Storage: this.lastHeatmapPath === "webgl2" ? this.lastWebGl2Storage : null,
+      heatmapStorage: this.heatmapStorage,
     };
   }
 
