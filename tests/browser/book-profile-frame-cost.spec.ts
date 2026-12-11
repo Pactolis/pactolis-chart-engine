@@ -54,7 +54,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
     type Snapshot = { bids: Array<[number, number]>; asks: Array<[number, number]>; ts: number; unit: "base" | "usd" };
     type Runtime = {
       pipeline: { series: { length: number; timeOfIndex(index: number): number; at(index: number): { close: number } | undefined } };
-      view: { colWidth: number; pixelRatio: number | null; priceTop: number; pricePerPx: number; area: { left: number; top: number; width: number; height: number }; panX(dx: number): void; yOfPrice(price: number): number };
+      view: { colWidth: number; pixelRatio: number | null; area: { left: number; top: number; width: number; height: number }; panX(dx: number): void };
       setVisibleTimeRange(range: { from: number; to: number }): void;
       invalidate(): void;
       setBookProfile(snapshot: Snapshot | null): void;
@@ -137,69 +137,46 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
     };
 
     const results: Array<Record<string, unknown>> = [];
-    const pixels: Record<string, { ownEdge: number; otherEdge: number; otherBox: unknown; area: unknown; dpr: number; probe?: unknown }> = {};
-    // Diagnostic only (logged, not asserted): RGBA of the first changed pixels before/after.
-    const sample = (img: ImageData | null, box: { x0: number; y0: number; y1: number } | null) => {
-      if (!img || !box) return null;
-      const out: number[][] = [];
-      for (let y = box.y0; y <= box.y1; y++) for (let x = box.x0; x < box.x0 + 6; x++) {
-        const i = (y * img.width + x) * 4;
-        out.push([x, y, img.data[i], img.data[i + 1], img.data[i + 2], img.data[i + 3]]);
-      }
-      return out;
-    };
+    const pixels: Record<string, { ownEdge: number; otherEdge: number; otherBox: unknown; firstEnable: unknown }> = {};
     const settledFrames: Record<string, { off: number; on: number; settled: boolean }> = {};
     const conditions = [
       { label: "önce: profil kapalı", settings: { enabled: false } },
       { label: "sonra: price-axis (sağ)", settings: { enabled: true, position: "price-axis", width: 140, unit: "usd", labelTopN: 3 } },
       { label: "sonra: toolbar (sol)", settings: { enabled: true, position: "toolbar", width: 140, unit: "usd", labelTopN: 3 } },
     ];
-    // Chromium may move a 2D canvas to another raster path after repeated getImageData calls,
-    // which changes anti-aliasing of thin lines (the dashed last-price line here) for the rest
-    // of the page. Read the canvas on consecutive frames first, so every capture below comes
-    // from the same raster path and only the strip itself can make a difference.
-    const primingFirst = grab();
-    for (let i = 0; i < 12; i++) { chart.invalidate(); await waitNextFrame(); grab(); }
-    const primingLast = (await settle()).image;
-    const priming = diffBox(primingFirst, primingLast, area.left, area.left + area.width);
     for (const condition of conditions) {
-      // Pixel check: same frame with the profile off, then on.
       chart.setBookProfileSettings({ enabled: false });
       chart.setBookProfile(makeSnapshot());
-      const offCapture = await settle();
-      const viewOff = { priceTop: chart.view.priceTop, pricePerPx: chart.view.pricePerPx, lastY: chart.view.yOfPrice(s.at(s.length - 1)!.close) };
-      const off = offCapture.image;
+      const firstOff = (await settle()).image;
       chart.setBookProfileSettings(condition.settings);
       await chart.bookProfile.whenReady();
       for (let i = 0; i < warmupFrames; i++) { chart.invalidate(); await waitNextFrame(); }
       if (condition.settings.enabled) {
+        // Pixel check: the same frame with the strip on, then off again. Both captures come
+        // after the strip has been drawn once. In CI the first enable coincided with the
+        // annotation canvas changing raster path (the dashed last-price line's anti-aliasing
+        // moved by about 2/255 in alpha, all across the plot, and stayed so with the strip off
+        // again), which says nothing about where the strip draws. That change is logged as
+        // `firstEnable`, not asserted.
         const onCapture = await settle();
         const on = onCapture.image;
+        chart.setBookProfileSettings({ enabled: false });
+        const offCapture = await settle();
+        const off = offCapture.image;
         settledFrames[condition.label] = { off: offCapture.frames, on: onCapture.frames, settled: offCapture.settled && onCapture.settled };
         const right = [area.left + area.width - 140, area.left + area.width] as const;
         const left = [area.left, area.left + 140] as const;
         const own = condition.settings.position === "toolbar" ? left : right;
         const other = condition.settings.position === "toolbar" ? right : left;
         const otherDiff = diffBox(off, on, other[0], other[1]);
-        const viewOn = { priceTop: chart.view.priceTop, pricePerPx: chart.view.pricePerPx, lastY: chart.view.yOfPrice(s.at(s.length - 1)!.close) };
-        // Turn it off again: if the other edge still differs from the first capture, the
-        // change outlives the strip (state left behind), not something the strip draws.
-        chart.setBookProfileSettings({ enabled: false });
-        const off2 = (await settle()).image;
-        const viewOff2 = { priceTop: chart.view.priceTop, pricePerPx: chart.view.pricePerPx, lastY: chart.view.yOfPrice(s.at(s.length - 1)!.close) };
+        pixels[condition.label] = {
+          ownEdge: changedPixels(off, on, own[0], own[1]),
+          otherEdge: otherDiff.changed,
+          otherBox: otherDiff.box,
+          firstEnable: diffBox(firstOff, off, other[0], other[1]),
+        };
         chart.setBookProfileSettings(condition.settings);
         for (let i = 0; i < warmupFrames; i++) { chart.invalidate(); await waitNextFrame(); }
-        await settle();
-        const probe = {
-          offVsOff2: diffBox(off, off2, other[0], other[1]),
-          onVsOff2: diffBox(on, off2, other[0], other[1]),
-          viewOff,
-          viewOn,
-          viewOff2,
-          before: sample(off, otherDiff.box),
-          after: sample(on, otherDiff.box),
-        };
-        pixels[condition.label] = { ownEdge: changedPixels(off, on, own[0], own[1]), otherEdge: otherDiff.changed, otherBox: otherDiff.box, area: { ...area }, dpr, probe };
       }
 
       const before = readCounters();
@@ -230,7 +207,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       });
     }
     handle.dispose();
-    return { results, pixels, settledFrames, priming };
+    return { results, pixels, settledFrames };
   }, { barCount: BAR_COUNT, visibleBars: VISIBLE_BARS, panFrames: PAN_FRAMES, warmupFrames: WARMUP_FRAMES, snapshotIntervalMs: SNAPSHOT_INTERVAL_MS, priceStep: PRICE_STEP });
 
   console.log(`BOOK_PROFILE_FRAME_COST ${JSON.stringify(report)}`);
@@ -251,12 +228,11 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       expect(row.counters.blit + row.counters.direct, "the strip is drawn on frames").toBeGreaterThan(0);
     }
   }
-  testInfo.annotations.push({ type: "pixels hazırlık", description: `art arda okumalardan önce/sonra değişen piksel ${report.priming.changed}, kutu ${JSON.stringify(report.priming.box)}` });
   for (const [label, frames] of Object.entries(report.settledFrames)) {
     expect(frames.settled, `${label}: the canvas stops changing before the pixel check`).toBe(true);
   }
   for (const [label, p] of Object.entries(report.pixels)) {
-    testInfo.annotations.push({ type: `pixels ${label}`, description: `kendi kenarı ${p.ownEdge} piksel değişti, karşı kenar ${p.otherEdge}; karşı kenar kutusu ${JSON.stringify(p.otherBox)}; tanı ${JSON.stringify(p.probe)}` });
+    testInfo.annotations.push({ type: `pixels ${label}`, description: `kendi kenarı ${p.ownEdge} piksel değişti, karşı kenar ${p.otherEdge}; karşı kenar kutusu ${JSON.stringify(p.otherBox)}; ilk açılıştan önceki kareye göre karşı kenar ${JSON.stringify(p.firstEnable)}` });
     expect(p.ownEdge, `${label}: the strip draws on its own edge`).toBeGreaterThan(0);
     expect(p.otherEdge, `${label}: the other edge is untouched`).toBe(0);
   }
