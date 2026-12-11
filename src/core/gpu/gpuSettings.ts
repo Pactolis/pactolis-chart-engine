@@ -1,5 +1,17 @@
 export type GpuBackendPreference = "auto" | "webgpu" | "webgl2" | "canvas2d";
 export type WebGpuRolloutMode = "off" | "canary" | "auto";
+/**
+ * WebGL2 heatmap storage (CE #566). `"auto"` (the default) draws a linear
+ * axis from per-chunk data textures where the renderer supports them;
+ * `"runs"` keeps every frame on the run path. The Canvas2D cell raster does
+ * not read this setting.
+ */
+export type HeatmapStorageMode = "auto" | "runs";
+
+/** Reads a host value as a storage mode; anything but `"runs"` means `"auto"`. */
+export function normalizeHeatmapStorage(value: unknown): HeatmapStorageMode {
+  return value === "runs" ? "runs" : "auto";
+}
 
 export function isWebGpuSupported(): boolean {
   return typeof navigator !== "undefined" && Boolean((navigator as any).gpu);
@@ -14,6 +26,8 @@ export interface GpuSettings {
   readonly nativeWebGpuText?: boolean;
   readonly webgpuRollout?: WebGpuRolloutMode;
   readonly webgpuKillSwitch?: boolean;
+  /** WebGL2 heatmap storage; leaving it out means `"auto"`. */
+  readonly heatmapStorage?: HeatmapStorageMode;
 }
 
 export interface GpuSettingsSource {
