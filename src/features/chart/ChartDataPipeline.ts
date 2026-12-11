@@ -357,6 +357,12 @@ export class ChartDataPipeline {
   }
 
   cancelHistoryLoad(): void { this.historyCoordinator.cancelHistoryLoad(); }
+  /** OHLC-only indicator warm-up in front of the loaded history (CE #541). */
+  loadIndicatorWarmup(warmupBars: number, maxBars?: number): Promise<boolean> {
+    return this.historyCoordinator.loadIndicatorWarmup(warmupBars, maxBars);
+  }
+  /** Warm-up bars already loaded for the current generation (CE #541). */
+  indicatorWarmupLoadedBars(): number { return this.historyCoordinator.indicatorWarmupLoadedBars(); }
   cancelPatchDay(): void { this.historyCoordinator.cancelPatchDay(); }
   async loadHistory(opts: LoadHistoryOpts): Promise<void> {
     const market = this._market;

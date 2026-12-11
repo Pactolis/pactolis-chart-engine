@@ -5,6 +5,7 @@
  * Strictly DOM-free: must never reference browser global DOM or window objects.
  */
 
+import type { BookProfileSettings, BookProfileSnapshot } from "../../orderbook/bookProfileContracts.js";
 import type { HeatmapPaletteInput } from "../../../core/orderbookHeatmap/heatmapPalette.js";
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
 import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
@@ -19,6 +20,7 @@ import type {
   SessionWindow,
 } from "../../../core/settings.js";
 import type { IndicatorInstance } from "../../indicators/types.js";
+import type { HigherTimeframe, HigherTimeframeCandle } from "../../indicators/higherTimeframeOhlc.js";
 import type { ChartMemoryDiagnostics } from "../chartMemoryDiagnostics.js";
 
 export type WorkerPortChannel = "ingress" | "history" | "main";
@@ -110,6 +112,14 @@ export interface WorkerChartStatePatch {
   residentHeatmap?: boolean;
   residentHeatmapExplicit?: boolean;
   indicators?: ReadonlyArray<IndicatorInstance>;
+  /** Indicator warm-up mode (CE #541): unwarmed values are not drawn and are labelled. */
+  indicatorWarmup?: boolean;
+  /** Higher-timeframe candles for HTF moving averages (CE #541), fetched by the host. */
+  higherTimeframeCandles?: {
+    market: string;
+    timeframe: HigherTimeframe;
+    candles: ReadonlyArray<HigherTimeframeCandle>;
+  };
   telemetryEnabled?: boolean;
   priceStep?: number;
   pricePrecision?: number;
@@ -123,6 +133,10 @@ export interface WorkerChartStatePatch {
   imbalanceMinShare?: number;
   partialTailRedrawEnabled?: boolean;
   interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
+  /** Order book profile snapshot (`null` clears it). */
+  bookProfile?: BookProfileSnapshot | null;
+  /** Order book profile settings, merged into the current ones. */
+  bookProfileSettings?: Partial<BookProfileSettings>;
 }
 
 export interface WorkerChartInit {

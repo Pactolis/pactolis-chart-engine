@@ -363,6 +363,10 @@
       "types": "./dist/features/indicators/gexWall.d.ts",
       "default": "./dist/features/indicators/gexWall.js"
     },
+    "./features/indicators/higherTimeframeOhlc": {
+      "types": "./dist/features/indicators/higherTimeframeOhlc.d.ts",
+      "default": "./dist/features/indicators/higherTimeframeOhlc.js"
+    },
     "./features/indicators/indicatorDataSource": {
       "types": "./dist/features/indicators/indicatorDataSource.d.ts",
       "default": "./dist/features/indicators/indicatorDataSource.js"
@@ -386,6 +390,14 @@
     "./features/indicators/types": {
       "types": "./dist/features/indicators/types.d.ts",
       "default": "./dist/features/indicators/types.js"
+    },
+    "./features/indicators/warmup": {
+      "types": "./dist/features/indicators/warmup.d.ts",
+      "default": "./dist/features/indicators/warmup.js"
+    },
+    "./features/orderbook/bookProfileContracts": {
+      "types": "./dist/features/orderbook/bookProfileContracts.d.ts",
+      "default": "./dist/features/orderbook/bookProfileContracts.js"
     },
     "./features/orderbook/heatmapContracts": {
       "types": "./dist/features/orderbook/heatmapContracts.d.ts",

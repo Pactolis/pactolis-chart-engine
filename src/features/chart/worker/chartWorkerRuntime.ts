@@ -64,11 +64,13 @@ import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
+import { seedHigherTimeframeCandles } from "../../indicators/higherTimeframeOhlc.js";
 import type {
   OrderbookHeatmapRequest,
   OrderbookHeatmapResponse,
 } from "../../orderbook/heatmapContracts.js";
 import type { OrderbookHeatmapOverlay } from "../../orderbook/heatmapOverlay.js";
+import { BookProfileController, resolveBookProfileStep } from "../../orderbook/bookProfileController.js";
 import {
   ChartMemoryPeakTracker,
   countFootprintSeries,
@@ -342,6 +344,8 @@ export class ChartWorkerPanelRuntime {
   private renderer: FootprintRenderer | null = null;
   private overlay: Overlay | null = null;
   private indicatorManager: IndicatorManager | null = null;
+  /** Indicator warm-up mode (CE #541), mirrored from the host. */
+  private indicatorWarmup = false;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
   private readonly memoryPeaks = new ChartMemoryPeakTracker();
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
@@ -395,6 +399,16 @@ export class ChartWorkerPanelRuntime {
   private paused = false;
   private disposed = false;
   private pendingChanges: number = ChartChange.None;
+  /** Surfaces to redraw without a semantic change (mirrors `ChartSession.invalidateSurface`). */
+  private pendingSurfaces: number = ChartSurfaceDirty.None;
+  private readonly bookProfile = new BookProfileController({
+    invalidate: () => this.invalidateSurface(ChartSurfaceDirty.Annotation),
+    resolveStep: (series) => resolveBookProfileStep(
+      this.orderbookHeatmap?.currentBucketStep(series) ?? 0,
+      this.heatmapBucketStepSetting(),
+      series,
+    ),
+  });
   private scheduledFrame: { cancel: () => void } | null = null;
   private initPromise: Promise<void> = Promise.resolve();
   private hasInitialFit = false;
@@ -463,6 +477,7 @@ export class ChartWorkerPanelRuntime {
         market: this.marketId,
         timeframe: this.timeframe,
         intervalMs: this.series.config.intervalMs,
+        ...(this.indicatorWarmup ? { indicatorWarmup: true } : {}),
         ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       }),
       queuePriceLabel: (price, text, color, priority) => {
@@ -571,8 +586,13 @@ export class ChartWorkerPanelRuntime {
     const frameStartedAt = performance.now();
     this.endpoint.flushInputs();
 
-    const changes = this.pendingChanges === ChartChange.None ? ChartChange.All : this.pendingChanges;
+    const surfaceOnly = this.pendingChanges === ChartChange.None && this.pendingSurfaces !== ChartSurfaceDirty.None;
+    const changes = surfaceOnly
+      ? ChartChange.None
+      : this.pendingChanges === ChartChange.None ? ChartChange.All : this.pendingChanges;
+    const pendingSurfaces = this.pendingSurfaces;
     this.pendingChanges = ChartChange.None;
+    this.pendingSurfaces = ChartSurfaceDirty.None;
 
     const preset = resolveBuiltInLayerPreset(this.chartType);
     let dirty = surfaceDirtyForChanges(changes, {
@@ -594,6 +614,7 @@ export class ChartWorkerPanelRuntime {
     ) {
       dirty |= ChartSurfaceDirty.Annotation;
     }
+    dirty |= pendingSurfaces;
 
     if (dirty & ChartSurfaceDirty.GpuScene) {
       this.heatmapGpuCoordinator?.beginFrameAttempt();
@@ -818,6 +839,7 @@ export class ChartWorkerPanelRuntime {
     this.pendingHeatmapTails.length = 0;
     this.orderbookHeatmap?.dispose();
     this.orderbookHeatmap = null;
+    this.bookProfile.dispose();
     this.overlay?.dispose();
     this.overlay = null;
     this.renderer?.dispose();
@@ -1018,6 +1040,7 @@ export class ChartWorkerPanelRuntime {
       }
       this.overlay.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
       this.overlay.setInteractionQualityController(this.interactionQualityController);
+      this.overlay.setBookProfileLayer(this.bookProfile);
       // TPO markers (CE #535) load on demand; repaint once their painter arrives.
       this.overlay.setAsyncPaintReadyListener(() => {
         if (!this.disposed) this.invalidate(ChartChange.Style);
@@ -1177,6 +1200,15 @@ export class ChartWorkerPanelRuntime {
     const indicatorsReady = patch.indicators === undefined
       ? undefined
       : this.indicatorManager?.restore([...patch.indicators]);
+    if (patch.higherTimeframeCandles !== undefined) {
+      const { market, timeframe, candles } = patch.higherTimeframeCandles;
+      seedHigherTimeframeCandles(market, timeframe, candles);
+      if (market === this.marketId) this.indicatorManager?.invalidatePreparedData();
+    }
+    if (patch.indicatorWarmup !== undefined && (patch.indicatorWarmup === true) !== this.indicatorWarmup) {
+      this.indicatorWarmup = patch.indicatorWarmup === true;
+      this.indicatorManager?.invalidatePreparedData();
+    }
     if (patch.telemetryEnabled !== undefined) {
       configurePerformanceTelemetry({ enabled: patch.telemetryEnabled });
     }
@@ -1185,6 +1217,12 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.interactionQuality !== undefined) {
       this.setInteractionQuality(patch.interactionQuality);
+    }
+    if (patch.bookProfileSettings !== undefined) {
+      this.bookProfile.setSettings(patch.bookProfileSettings);
+    }
+    if (patch.bookProfile !== undefined) {
+      this.bookProfile.setSnapshot(patch.bookProfile);
     }
 
     this.applyChartConfig();
@@ -1854,6 +1892,24 @@ export class ChartWorkerPanelRuntime {
         this.crosshair.visible = false;
         break;
     }
+  }
+
+  private heatmapBucketStepSetting(): number | undefined {
+    try {
+      return orderbookHeatmapSettingsSource().settingsFor(this.marketId, this.panelId).bucketStep;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private invalidateSurface(surfaces: number): void {
+    if (this.disposed) return;
+    this.pendingSurfaces |= surfaces;
+    if (this.paused || this.scheduledFrame) return;
+    this.scheduledFrame = scheduleWorkerFrame(() => {
+      this.scheduledFrame = null;
+      this.renderNow();
+    });
   }
 
   private invalidate(changes: number): void {
