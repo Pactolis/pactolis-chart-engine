@@ -5,6 +5,7 @@
  * Strictly DOM-free: must never reference browser global DOM or window objects.
  */
 
+import type { FootprintCellConsumer } from "../../../core/footprintCellDemand.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../../orderbook/bookProfileContracts.js";
 import type { HeatmapPaletteInput } from "../../../core/orderbookHeatmap/heatmapPalette.js";
 import type { OrderbookHeatmapSettings } from "../../../core/orderbookHeatmap/settings.js";
@@ -122,6 +123,12 @@ export interface WorkerChartStatePatch {
   indicators?: ReadonlyArray<IndicatorInstance>;
   /** Indicator warm-up mode (CE #541): unwarmed values are not drawn and are labelled. */
   indicatorWarmup?: boolean;
+  /**
+   * Footprint cell deferral (CE #549), on by default. The worker does not fetch history: it
+   * reports with a `footprint-cell-demand` diagnostic whether it reads cells, and the host that
+   * feeds history decides whether to load phase 2.
+   */
+  deferFootprintCells?: boolean;
   /** Higher-timeframe candles for HTF moving averages (CE #541), fetched by the host. */
   higherTimeframeCandles?: {
     market: string;
@@ -467,11 +474,20 @@ export type MainWorkerMessage =
   | WorkerEnvelopeBase<
       "main",
       "main:diagnostic",
-      {
+      | {
         type: "ingress-gap";
         expectedSeq: number;
         receivedSeq: number;
         gap: number;
+      }
+      | {
+        /** Sent at init and whenever the answer changes (CE #549). */
+        type: "footprint-cell-demand";
+        /** Same answer as `ChartRuntime.needsFootprintCells()` for this panel's state. */
+        needed: boolean;
+        consumers: FootprintCellConsumer[];
+        /** True when the host should defer phase 2 now: deferral is on and nothing reads cells. */
+        deferCells: boolean;
       }
     >
   | WorkerEnvelopeBase<

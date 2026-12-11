@@ -33,6 +33,13 @@ export interface ChartCaptureServices {
 
 export interface ChartReplayServices {
   updateAnalysisFromSeries(market: string, series: FootprintSeries, priceStep?: number): void;
+  /**
+   * True when the host's own analysis reads this market's footprint cells from the series
+   * (for example a client-side naked POC built with `calculateNakedPocs`). The chart then
+   * loads cells even when nothing it draws reads them (CE #549). Absent means false.
+   * Cells that arrive later rerun `updateAnalysisFromSeries` only when this is true.
+   */
+  analysisReadsFootprintCells?(market: string): boolean;
 }
 
 export interface ChartHistoryServices extends ChartReplayServices {

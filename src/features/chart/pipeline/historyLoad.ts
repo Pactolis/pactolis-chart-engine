@@ -65,6 +65,55 @@ export interface LoadHistoryOpts {
   indicatorWarmupBars?: number;
   /** Warm-up budget in bars; defaults to `INDICATOR_WARMUP_MAX_BARS`. */
   indicatorWarmupMaxBars?: number;
+  /**
+   * Footprint cell deferral (CE #549). Asked once phase 1 has applied its candles: true stops a
+   * two-phase load there and keeps the phase-2 range as "cells not loaded" until
+   * `loadDeferredCells` asks for part of it. Absent or false loads phase 2 as before.
+   */
+  deferFootprintCells?: () => boolean;
+}
+
+/** Phase-2 cells a two-phase load skipped (CE #549), waiting for a cell consumer. */
+interface DeferredCellState {
+  readonly generation: number;
+  readonly market: string;
+  readonly intervalMs: number;
+  readonly fetchIntervalMs: number;
+  readonly aggregationFactor: number;
+  readonly isAggregated: boolean;
+  /** Open bucket of the load: it and later buckets belong to the live stream. */
+  readonly bootstrapFrom: number;
+  readonly preferCache: boolean;
+  readonly maxVisibleBarEnd?: number;
+  readonly traceId: string | undefined;
+  /** Inclusive millisecond ranges still without cells, oldest first. */
+  pending: Array<{ from: number; to: number }>;
+  /** Every cell window answered with complete coverage so far. */
+  coverageComplete: boolean;
+  degraded: boolean;
+  /** No deferred load starts before this time after a failure. */
+  retryAfter: number;
+}
+
+/** Pause after a failed deferred cell load before the next demand may ask again. */
+const DEFERRED_CELL_RETRY_MS = 5_000;
+
+/** Subtract an inclusive range from sorted inclusive ranges. */
+function subtractRange(
+  ranges: ReadonlyArray<{ from: number; to: number }>,
+  from: number,
+  to: number,
+): Array<{ from: number; to: number }> {
+  const next: Array<{ from: number; to: number }> = [];
+  for (const range of ranges) {
+    if (range.to < from || range.from > to) {
+      next.push(range);
+      continue;
+    }
+    if (range.from < from) next.push({ from: range.from, to: from - 1 });
+    if (range.to > to) next.push({ from: to + 1, to: range.to });
+  }
+  return next;
 }
 
 /** OHLC-only warm-up history already on the series for one load generation (CE #541). */
@@ -239,6 +288,10 @@ export class HistoryLoadCoordinator {
   activeHistoryFootprintDetail = "";
   activeHistoryErrorDetail = "";
   activeHistoryCandlesOnly = false;
+  private deferredCells: DeferredCellState | null = null;
+  private deferredCellsController: AbortController | null = null;
+  private deferredCellsPromise: Promise<boolean> | null = null;
+  private deferredCellsWanted: { from: number; to: number } | null = null;
   private readonly seenRequestRanges = new Set<string>();
 
   constructor(private readonly host: HistoryLoadHost, series: FootprintSeries) {
@@ -354,6 +407,7 @@ export class HistoryLoadCoordinator {
   }
 
   resetForConfigChange(abortOnly: boolean): void {
+    this.clearDeferredCells();
     if (abortOnly) {
       this.cancelHistoryLoad();
       this.cancelIndicatorWarmup();
@@ -375,6 +429,7 @@ export class HistoryLoadCoordinator {
   }
 
   resetForPriceStep(): void {
+    this.clearDeferredCells();
     this.historyController?.abort();
     this.cancelIndicatorWarmup();
     this.explicitHistoryReconcile = null;
@@ -387,6 +442,7 @@ export class HistoryLoadCoordinator {
   }
 
   dispose(): void {
+    this.clearDeferredCells();
     this.historyController?.abort();
     this.historyController = null;
     this.cancelIndicatorWarmup();
@@ -501,6 +557,8 @@ export class HistoryLoadCoordinator {
     const rebuild = opts.rebuildKlines ?? false;
     const traceId = createLoadTrace(market, intervalMs);
     this.activeHistoryTraceId = traceId;
+    // A new load owns the cells again: whatever an earlier load deferred is replaced by it.
+    this.clearDeferredCells();
     this.activeHistoryFootprintReceived = false;
     this.activeHistoryFootprintAvailable = true;
     this.activeHistoryFootprintCoverageComplete = false;
@@ -662,6 +720,28 @@ export class HistoryLoadCoordinator {
       const cellChunkTargetBars = isAggregated
         ? Math.max(1, Math.floor(Math.min(CELL_CHUNK_BARS, HISTORY_MAX_WINDOW_BARS) / aggregationFactor))
         : CELL_CHUNK_BARS;
+      // CE #549: nothing on the chart reads cells, so phase 1's candles are the whole load for now.
+      // Only a complete phase 1 can stand in for phase 2; otherwise phase 2 stays authoritative.
+      if (fastPhaseComplete && phase2Base.to >= phase2Base.from && opts.deferFootprintCells?.() === true) {
+        if (this.abortIfStale(generation, signal)) return;
+        this.deferredCells = {
+          generation, market, intervalMs, fetchIntervalMs, aggregationFactor, isAggregated,
+          bootstrapFrom,
+          preferCache: opts.preferCache ?? true,
+          maxVisibleBarEnd: opts.maxVisibleBarEnd,
+          traceId,
+          pending: [{ from: phase2Base.from, to: phase2Base.to }],
+          coverageComplete: true,
+          degraded: false,
+          retryAfter: 0,
+        };
+        incrementPerformanceCounter("history.cells.deferred");
+        this.activeHistoryFootprintDegraded = loadHasDegradedMeta && this.activeHistoryCandleSourceGap === null;
+        this.emitJob("applied", generation);
+        logLoadTrace(traceId, "pipeline.history.cells_deferred", { from: phase2Base.from, to: phase2Base.to, seriesBars: this.series.length });
+        logLoadTrace(traceId, "pipeline.history.complete", { seriesBars: this.series.length });
+        return;
+      }
       const chunkWindows = planTwoPhaseCellWindows(phase2Base, firstChunkTargetBars, cellChunkTargetBars);
       let chunkIndex = 0;
       while (chunkWindows.length) {
@@ -1319,6 +1399,231 @@ export class HistoryLoadCoordinator {
     } finally {
       if (this.indicatorWarmupController === controller) this.indicatorWarmupController = null;
     }
+  }
+
+  /** True while a two-phase load's cells wait for a consumer (CE #549). */
+  get footprintCellsDeferred(): boolean {
+    const state = this.deferredCells;
+    return state !== null && state.generation === this.host.getGeneration() && state.pending.length > 0;
+  }
+
+  /** Inclusive ranges still without cells, oldest first; empty when nothing is deferred (CE #549). */
+  deferredCellRanges(): ReadonlyArray<{ from: number; to: number }> {
+    return this.footprintCellsDeferred ? this.deferredCells!.pending.map((range) => ({ ...range })) : [];
+  }
+
+  /** Forgets deferred cells and stops a running deferred cell load. */
+  clearDeferredCells(): void {
+    this.deferredCellsController?.abort();
+    this.deferredCellsController = null;
+    this.deferredCellsPromise = null;
+    this.deferredCellsWanted = null;
+    this.deferredCells = null;
+  }
+
+  /**
+   * Loads the deferred phase-2 cells of `[from, to]` (CE #549): only the part that still has
+   * none, in the phase-2 windows (25 bars, then 400), newest window first. One load runs at a
+   * time; a range asked for meanwhile runs after it. Resolves to true when it applied cells.
+   */
+  loadDeferredCells(from: number, to: number): Promise<boolean> {
+    const state = this.deferredCells;
+    if (this.host.isDisposed() || state === null || state.generation !== this.host.getGeneration()) return Promise.resolve(false);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to < from) return Promise.resolve(false);
+    if (this.deferredCellsPromise) {
+      this.deferredCellsWanted = { from, to };
+      return this.deferredCellsPromise;
+    }
+    if (this.historyController || this.explicitHistoryReconcile) return Promise.resolve(false);
+    if (Date.now() < state.retryAfter) return Promise.resolve(false);
+    const promise: Promise<boolean> = this.runDeferredCells(state, from, to).finally(() => {
+      if (this.deferredCellsPromise === promise) this.deferredCellsPromise = null;
+      const wanted = this.deferredCellsWanted;
+      this.deferredCellsWanted = null;
+      if (wanted && this.deferredCells === state && !this.host.isDisposed()) void this.loadDeferredCells(wanted.from, wanted.to);
+    });
+    this.deferredCellsPromise = promise;
+    return promise;
+  }
+
+  /**
+   * Replay (CE #549): loads every deferred cell, newest window first, and hands each window's
+   * bars to `sink` instead of the series, which replay owns now. A deferred load already running
+   * for a reader stops; the cells replay gets are no longer deferred.
+   */
+  loadDeferredCellsInto(sink: (bars: readonly FootprintBar[]) => void): Promise<boolean> {
+    const state = this.deferredCells;
+    if (this.host.isDisposed() || state === null || state.generation !== this.host.getGeneration() || state.pending.length === 0) {
+      return Promise.resolve(false);
+    }
+    this.deferredCellsController?.abort();
+    this.deferredCellsController = null;
+    this.deferredCellsWanted = null;
+    state.retryAfter = 0;
+    const promise: Promise<boolean> = this.runDeferredCells(state, state.pending[0].from, state.pending[state.pending.length - 1].to, sink)
+      .finally(() => { if (this.deferredCellsPromise === promise) this.deferredCellsPromise = null; });
+    this.deferredCellsPromise = promise;
+    return promise;
+  }
+
+  private async runDeferredCells(
+    state: DeferredCellState,
+    from: number,
+    to: number,
+    sink?: (bars: readonly FootprintBar[]) => void,
+  ): Promise<boolean> {
+    const intervalMs = state.intervalMs;
+    const lo = bucketStart(from, intervalMs);
+    const hi = bucketEnd(bucketStart(to, intervalMs), intervalMs) - 1;
+    // The part of [from, to] that still has no cells, newest first.
+    const pieces = state.pending
+      .filter((range) => range.to >= lo && range.from <= hi)
+      .map((range) => ({ from: Math.max(range.from, lo), to: Math.min(range.to, hi) }))
+      .reverse();
+    if (pieces.length === 0) return false;
+    const controller = new AbortController();
+    this.deferredCellsController = controller;
+    const signal = controller.signal;
+    const stale = (): boolean => this.host.isDisposed() || signal.aborted || this.deferredCells !== state
+      || state.generation !== this.host.getGeneration() || this.explicitHistoryReconcile !== null;
+    const firstChunkBars = state.isAggregated
+      ? Math.max(1, Math.floor(FIRST_CELL_CHUNK_BARS / state.aggregationFactor))
+      : FIRST_CELL_CHUNK_BARS;
+    const chunkBars = state.isAggregated
+      ? Math.max(1, Math.floor(Math.min(CELL_CHUNK_BARS, HISTORY_MAX_WINDOW_BARS) / state.aggregationFactor))
+      : CELL_CHUNK_BARS;
+    let applied = false;
+    try {
+      for (const piece of pieces) {
+        const windows = planTwoPhaseCellWindows({
+          markets: [state.market], from: piece.from, to: piece.to, interval: intervalMs,
+          priceStep: this.series.config.priceStep, reference: state.market,
+          rebuild: false, preferCache: state.preferCache, candleCoverage: "required", signal,
+          traceId: state.traceId, consumeBatchRecords: 8,
+        }, firstChunkBars, chunkBars);
+        while (windows.length) {
+          if (stale()) return applied;
+          const chunk = windows.shift()!;
+          const receivedBars: FootprintBar[] = [];
+          const receivedBarCellCounts: number[] = [];
+          let receivedCells = 0;
+          let windowMeta: EnvelopeMeta | undefined;
+          this.trackRange(state.market, state.fetchIntervalMs, chunk.from, chunk.to, true);
+          incrementPerformanceCounter("history.cells.deferred.chunk");
+          await chartDataSource().streamHistory({
+            ...chunk,
+            interval: state.fetchIntervalMs,
+            onMeta: (meta) => { windowMeta = meta; },
+          }, async ({ bars, cellCount, barCellCounts }: HistoryBatch) => {
+            if (stale()) return;
+            receivedBars.push(...bars);
+            receivedBarCellCounts.push(...(barCellCounts ?? bars.map((bar) => bar.cells.size)));
+            receivedCells += cellCount ?? bars.reduce((sum, bar) => sum + bar.cells.size, 0);
+          });
+          if (stale()) return applied;
+          const budgetError = historyCellBudgetError(windowMeta);
+          if (budgetError) {
+            const split = splitHistoryCellBudgetWindow(chunk);
+            if (!split) throw new Error(budgetError);
+            if (split.older) windows.unshift(split.older);
+            windows.unshift(split.newest);
+            continue;
+          }
+          if (receivedCells > HISTORY_MAX_WINDOW_CELLS || receivedBars.length > HISTORY_MAX_WINDOW_BARS) {
+            const split = splitOversizedHistoryWindow(chunk, receivedBars, receivedBarCellCounts, receivedCells);
+            if (split.older) windows.unshift(split.older);
+            windows.unshift(split.newest);
+            continue;
+          }
+          // Footprint support, published day and the server's price step, without the degraded badge.
+          this.handleMeta(windowMeta, false);
+          if (stale()) return applied;
+          this.noteDeferredCellCoverage(state, windowMeta);
+          const bars = state.isAggregated ? dedupeAndAggregateFootprintBars(receivedBars, intervalMs) : receivedBars;
+          if (receivedCells > 0) this.activeHistoryFootprintReceived = true;
+          if (sink) {
+            const incoming = this.deferredCellWindowBars(state, chunk.from, chunk.to, bars);
+            if (incoming.length > 0) sink(incoming);
+          } else if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars)) return applied;
+          applied = true;
+          state.pending = subtractRange(state.pending, chunk.from, chunk.to);
+          logLoadTrace(state.traceId, "pipeline.footprint.deferred_applied", {
+            bars: bars.length, cells: receivedCells, pendingRanges: state.pending.length, seriesBars: this.series.length,
+          });
+        }
+      }
+    } catch {
+      if (stale()) return applied;
+      incrementPerformanceCounter("history.cells.deferred.error");
+      // A failing source is not asked again on every frame; the next demand after the pause retries.
+      state.retryAfter = Date.now() + DEFERRED_CELL_RETRY_MS;
+      return applied;
+    } finally {
+      if (this.deferredCellsController === controller) this.deferredCellsController = null;
+    }
+    if (state.pending.length === 0 && this.deferredCells === state) {
+      this.activeHistoryFootprintCoverageComplete = this.activeHistoryCoverageSeen && this.activeHistoryCoverageAllComplete
+        && this.activeHistoryFootprintAvailable && !state.degraded;
+      this.deferredCells = null;
+    }
+    return applied;
+  }
+
+  private noteDeferredCellCoverage(state: DeferredCellState, meta: EnvelopeMeta | undefined): void {
+    if (meta?.degraded) {
+      state.degraded = true;
+      this.activeHistoryFootprintDegraded = this.activeHistoryCandleSourceGap === null;
+    }
+    const coverage = meta?.footprintCoverage;
+    const coversRequest = coverage !== undefined
+      && (coverage.status === "complete" || coverage.status === "verified")
+      && coverage.coveredFrom !== null
+      && coverage.coveredThrough !== null
+      && coverage.coveredFrom <= coverage.requestedFrom
+      && coverage.coveredThrough >= coverage.requestedTo;
+    this.activeHistoryCoverageSeen = true;
+    this.activeHistoryCoverageAllComplete &&= coversRequest;
+    state.coverageComplete &&= coversRequest;
+    if (!coversRequest) {
+      const tailOnly = coverage !== undefined && coverage.coveredFrom !== null && coverage.coveredThrough !== null
+        && coverage.coveredFrom <= coverage.requestedFrom;
+      const uncoveredFrom = tailOnly ? coverage.coveredThrough! + 1 : coverage?.requestedFrom ?? -Infinity;
+      this.activeHistoryFootprintUncoveredFrom = Math.min(this.activeHistoryFootprintUncoveredFrom, uncoveredFrom);
+    }
+  }
+
+  /**
+   * Puts a deferred cell window on the series. Every bucket here is older than the load's open
+   * bucket, so no live trade waits for it: the response's bars replace the phase-1 candles and a
+   * bucket the response left out keeps its candle.
+   */
+  /** The bars of a deferred cell window that belong to `[from, to]`, older than the load's open bucket. */
+  private deferredCellWindowBars(state: DeferredCellState, from: number, to: number, bars: readonly FootprintBar[]): FootprintBar[] {
+    const toExclusive = Math.min(to + 1, state.bootstrapFrom);
+    if (!(toExclusive > from)) return [];
+    return bars.filter((bar) => bar.startTime >= from && bar.startTime < toExclusive
+      && (state.maxVisibleBarEnd === undefined || bar.startTime + state.intervalMs <= state.maxVisibleBarEnd));
+  }
+
+  private applyDeferredCellBars(state: DeferredCellState, from: number, to: number, bars: readonly FootprintBar[]): boolean {
+    const toExclusive = Math.min(to + 1, state.bootstrapFrom);
+    const incoming = this.deferredCellWindowBars(state, from, to, bars);
+    if (incoming.length === 0) return true;
+    if (!this.host.beforeUpdateKeepsPlan("history-patched", state.generation)) return false;
+    if (this.host.isDisposed() || this.deferredCells !== state || state.generation !== this.host.getGeneration()) return false;
+    const ordered = this.series.listReadonly();
+    const first = lowerBoundByStartTime(ordered, from);
+    const last = lowerBoundByStartTime(ordered, toExclusive);
+    const currentBars = first < last ? ordered.slice(first, last) : [];
+    const byStart = new Map<number, FootprintBar>();
+    for (const bar of incoming) byStart.set(bar.startTime, bar);
+    for (const bar of currentBars) if (!byStart.has(bar.startTime)) byStart.set(bar.startTime, bar);
+    const merged = [...byStart.values()].sort((a, b) => a.startTime - b.startTime);
+    const priceChanged = !samePriceStructure(currentBars, merged);
+    const previous = snapshotFromSeries(this.series);
+    this.series.replaceRange(from, toExclusive, merged);
+    this.host.emitUpdate("history-patched", "history", previous, { priceChanged });
+    return true;
   }
 
   _applyExplicitHistorySnapshot(

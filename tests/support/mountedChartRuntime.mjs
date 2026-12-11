@@ -222,17 +222,22 @@ async function flushMicrotasks(n = 6) {
 /**
  * Mount a ChartRuntime on `panelState` with `bars` as its history.
  * @param {import("node:test").TestContext} t
- * @param {{ market: string, priceStep: number, bars: any[], panelState: Record<string, any>, panelId?: string }} options
+ * `history` replaces the default answer (every read gets `bars`), `mountOptions` goes to
+ * `mountChartRuntime`, and `services` overrides or adds service methods.
+ * @param {{ market: string, priceStep: number, bars: any[], panelState: Record<string, any>, panelId?: string,
+ *   history?: (query: Record<string, any>) => any, mountOptions?: Record<string, any>, services?: Record<string, any> }} options
  */
-export async function mountRuntimeForTest(t, { market, priceStep, bars, panelState, panelId = "mounted-runtime-test" }) {
+export async function mountRuntimeForTest(t, {
+  market, priceStep, bars, panelState, panelId = "mounted-runtime-test", history, mountOptions, services: serviceOverrides,
+}) {
   let prevHost = null;
   try { prevHost = chartHost(); } catch { prevHost = null; }
 
-  useFakeChartDataSource(t, {
-    history: () => ({
+  const dataSource = useFakeChartDataSource(t, {
+    history: history ?? (() => ({
       bars: bars.map((bar) => ({ ...bar, cells: new Map(bar.cells) })),
       meta: { schemaVersion: 2, footprint: { allowed: true, available: true } },
-    }),
+    })),
   });
 
   const env = makeFakeDomEnv();
@@ -306,7 +311,8 @@ export async function mountRuntimeForTest(t, { market, priceStep, bars, panelSta
     indicatorHeaders: createIndicatorPaneHeadersModel(),
   };
 
-  const handle = mountChartRuntime(env.panelRoot, { type: "chart", ...panelState }, services, panelId, surface, (next) => stateChanges.push(next));
+  if (serviceOverrides) Object.assign(services, serviceOverrides);
+  const handle = mountChartRuntime(env.panelRoot, { type: "chart", ...panelState }, services, panelId, surface, (next) => stateChanges.push(next), mountOptions);
   // Hooks run in registration order: dispose while the host is still configured, then restore it.
   t.after(() => {
     try {
@@ -332,6 +338,8 @@ export async function mountRuntimeForTest(t, { market, priceStep, bars, panelSta
   return {
     env,
     hook,
+    dataSource,
+    drawings,
     runtime: registeredRuntime,
     handle,
     stateChanges,

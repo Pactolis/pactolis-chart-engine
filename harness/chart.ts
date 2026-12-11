@@ -12,7 +12,7 @@ import {
 import type { ChartPanelState, ChartType } from "../src/core/chartPanelState.js";
 import { configureChartDataSource } from "../src/features/chart/chartDataSource.js";
 import { configureChartHost, type ChartDisplayOptions, type ChartPowerPreference } from "../src/features/chart/chartHost.js";
-import { mountChartRuntime, type ChartMountHandle, type ChartRuntime } from "../src/features/chart/ChartRuntime.js";
+import { mountChartRuntime, type ChartMountHandle, type ChartRuntime, type MountChartRuntimeOptions } from "../src/features/chart/ChartRuntime.js";
 import type { ChartRuntimeServices } from "../src/features/chart/ChartServicePorts.js";
 import type { ChartSurfaceModel } from "../src/features/chart/chartSurfaceModel.js";
 import { configureIndicatorDataSource } from "../src/features/indicators/indicatorDataSource.js";
@@ -183,8 +183,9 @@ export function mountChart(
   panelId: string,
   surface: ChartSurfaceModel = createChartSurfaceModel(),
   onStateChange?: (next: ChartPanelState) => void,
+  options?: MountChartRuntimeOptions,
 ): ChartMountHandle {
-  return mountChartRuntime(root, state, services, panelId, surface, onStateChange);
+  return mountChartRuntime(root, state, services, panelId, surface, onStateChange, options);
 }
 
 // `/harness/?chart=<market>&timeframe=<tf>&type=<chartType>&priceStep=<step>[&priceStepResolved=0]` mounts one chart that fills

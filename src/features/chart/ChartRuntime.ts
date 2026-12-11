@@ -145,6 +145,8 @@ import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { FootprintBar } from "../../core/types.js";
 import { drawingIsAvailableAsOf, type Drawing } from "../../core/drawingTypes.js";
 import { normalizeFixedRangeOrderFlowProfileSettings } from "../../core/orderFlowProfileSettings.js";
+import { footprintCellConsumers, type FootprintCellConsumer } from "../../core/footprintCellDemand.js";
+import { indicatorReadsFootprintCells } from "../indicators/registry.js";
 import { abortableDelay } from "./abortableDelay.js";
 import type { ChartSurfaceModel } from "./chartSurfaceModel.js";
 
@@ -185,6 +187,21 @@ export interface ChartRuntime {
    */
   setHeatmapStorage?(mode: HeatmapStorageMode): void;
   getHeatmapStorage?(): HeatmapStorageMode;
+  /**
+   * True when something on the chart reads footprint cells (CE #549): a footprint chart type,
+   * the TPO order flow profile, a cell-reading indicator or drawing, the drawing magnet while
+   * drawing, replay, an analysis snapshot or the host's own analysis.
+   */
+  needsFootprintCells?(): boolean;
+  /** The cell readers behind `needsFootprintCells()`, for diagnostics; empty when none. */
+  getFootprintCellConsumers?(): FootprintCellConsumer[];
+  /**
+   * Cell deferral (CE #549), on by default: when nothing reads cells, a two-phase history load
+   * stops after the candles, and cells load for the visible range once a reader appears.
+   * `false` loads all cells as before; turning it off loads the cells still deferred.
+   */
+  setDeferFootprintCells?(enabled: boolean): void;
+  getDeferFootprintCells?(): boolean;
   activate(): void;
   deactivate(): void;
   setPanelPriority(priority: ChartRenderPriority): void;
@@ -314,6 +331,11 @@ export interface MountChartRuntimeOptions {
   readonly useGlobalScheduler?: boolean;
   readonly partialTailRedrawEnabled?: boolean;
   readonly interactionQuality?: ChartInteractionQualityOption;
+  /**
+   * Defer footprint cells while nothing on the chart reads them (CE #549). Default `true`;
+   * `false` keeps loading every cell with the candles. See `ChartRuntime.setDeferFootprintCells`.
+   */
+  readonly deferFootprintCells?: boolean;
 }
 
 export interface ChartMountHandle {
@@ -325,6 +347,9 @@ export interface ChartMountHandle {
   /** Same contract as `ChartRuntime.setHeatmapPalette`; a palette set before the chart is ready applies when it mounts. */
   setHeatmapPalette?(input: HeatmapPaletteInput | null): boolean;
 }
+
+/** Least deferred-cell buffer on each side of the visible range, in bars (CE #549). */
+const FOOTPRINT_DEMAND_MIN_BUFFER_BARS = 50;
 
 class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   state: ChartPanelState;
@@ -358,6 +383,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private disposed = false;
   /** Indicator warm-up mode (CE #541); off by default. */
   private indicatorWarmupEnabled = false;
+  /** Footprint cell deferral (CE #549); on by default. */
+  private deferFootprintCellsEnabled = true;
+  /** Set once the host asked for an analysis snapshot; the snapshot reports cell profiles. */
+  private analysisSnapshotRequested = false;
+  /** Set once the temporary modifier magnet snapped a drawing point; it reads bar cell POCs. */
+  private temporaryMagnetUsed = false;
+  private footprintDemandQueued = false;
   private indicatorDataSyncQueued = false;
   private unsubscribeHigherTimeframeCandles: (() => void) | null = null;
   /** Aborted on dispose so background waits started for this chart end with it. */
@@ -1025,6 +1057,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this._maybeApplyNpoc();
       },
       onInvalidate: (changes) => {
+        // A cell reader may have appeared (chart type, indicator, drawing tool): check once per task.
+        if (this.hookFollowsInvalidation && this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
         if (!this.isDebugHookEnabled() && changes === ChartChange.Viewport) return;
         if (this.hookFollowsInvalidation && changes !== ChartChange.Interaction) this._queueHookUpdate();
       },
@@ -1065,6 +1099,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     }
     if (mountOptions?.interactionQuality !== undefined) {
       this.setInteractionQuality(mountOptions.interactionQuality);
+    }
+    if (mountOptions?.deferFootprintCells !== undefined) {
+      this.deferFootprintCellsEnabled = mountOptions.deferFootprintCells !== false;
     }
 
     this.captureCoordinator = new ChartCaptureCoordinator({
@@ -1108,6 +1145,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       applyExternalReplay: (snapshot) => this.applyExternalReplay(snapshot),
       subscribeReplayState: (cb) => this.subscribeReplayState(cb),
       fillVisibleFootprintRange: (range) => {
+        // Deferred cells (CE #549) are missing on purpose: load them for a reader, never refill them.
+        if (this.pipeline.footprintCellsDeferred) {
+          this.queueFootprintCellDemandCheck();
+          return;
+        }
         if (chartHost().isFootprintAutoFillEnabled()) this.pipeline.fillMissingCells(range.from, range.to);
       },
     });
@@ -1153,7 +1195,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       notifyHistorySettled: (market, timeframe) => {
         this._notifyNpocHistorySettled(market, timeframe);
         this.syncHigherTimeframeCandles();
+        if (this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
       },
+      shouldDeferFootprintCells: () => this.deferFootprintCellsEnabled && !this.needsFootprintCells(),
       getIndicatorWarmup: () => this.indicatorWarmupEnabled
         ? { bars: this.indicatorController.warmupBars(), maxBars: INDICATOR_WARMUP_MAX_BARS }
         : null,
@@ -1285,6 +1329,88 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   getIndicatorWarmup(): boolean { return this.indicatorWarmupEnabled; }
+
+  getFootprintCellConsumers(): FootprintCellConsumer[] {
+    const drawings = this.analysisContextForChart().drawings;
+    const market = this.state.market;
+    return footprintCellConsumers({
+      chartType: this.state.chartType,
+      tpoOrderFlowProfile: this.state.chartType === "tpo" ? this.getTpoOrderFlowProfile() : null,
+      indicators: this.indicatorController.listInstances(),
+      indicatorReadsCells: indicatorReadsFootprintCells,
+      drawingTypes: drawings?.hasFootprintCellDrawings(market) ? ["fixed-range-volume-profile"] : [],
+      activeDrawingTool: drawings?.activeTool ?? null,
+      drawingSelected: drawings?.hasSelectedDrawing() ?? false,
+      magnetEnabled: Boolean(settings.magnet) || this.temporaryMagnetUsed,
+      replayActive: this.replayCoordinator.isActive(),
+      analysisSnapshotRequested: this.analysisSnapshotRequested,
+      hostAnalysisReadsCells: this.svc.analysisReadsFootprintCells?.(market) === true,
+    });
+  }
+
+  needsFootprintCells(): boolean {
+    return this.getFootprintCellConsumers().length > 0;
+  }
+
+  setDeferFootprintCells(enabled: boolean): void {
+    const next = enabled !== false;
+    if (this.disposed || next === this.deferFootprintCellsEnabled) return;
+    this.deferFootprintCellsEnabled = next;
+    // Off: the cells a load deferred are loaded now, as a non-deferring load would have.
+    if (!next && this.pipeline.footprintCellsDeferred) void this.loadAllDeferredFootprintCells();
+  }
+
+  getDeferFootprintCells(): boolean { return this.deferFootprintCellsEnabled; }
+
+  /** One cell demand check per task, however many invalidations asked (CE #549). */
+  private queueFootprintCellDemandCheck(): void {
+    if (this.footprintDemandQueued || this.disposed) return;
+    this.footprintDemandQueued = true;
+    queueMicrotask(() => {
+      this.footprintDemandQueued = false;
+      this.checkFootprintCellDemand();
+    });
+  }
+
+  /**
+   * While cells are deferred and a reader appeared, load the cells of the visible range and a
+   * buffer of one visible span (at least 50 bars) on each side, newest window first. Panning
+   * left asks again for the older bars.
+   */
+  private checkFootprintCellDemand(): void {
+    if (this.disposed || !this.pipeline.footprintCellsDeferred) return;
+    // Replay loads every deferred cell into its own bars; the series is replay's until exit.
+    if (this.replayCoordinator.isActive()) return;
+    if (!this.deferFootprintCellsEnabled) {
+      void this.loadAllDeferredFootprintCells();
+      return;
+    }
+    if (!this.needsFootprintCells()) return;
+    const range = this.footprintCellDemandRange();
+    if (range) void this.historyController.loadDeferredFootprintCells(range.from, range.to);
+  }
+
+  private footprintCellDemandRange(): { from: number; to: number } | null {
+    const pending = this.pipeline.deferredCellRanges();
+    if (pending.length === 0) return null;
+    const visible = this.syncController.getVisibleTimeRange();
+    // Not laid out yet: the newest deferred bars are where the chart opens.
+    if (!visible) return { from: pending[pending.length - 1].from, to: pending[pending.length - 1].to };
+    const intervalMs = Math.max(1, this.pipeline.intervalMs);
+    const buffer = Math.max(visible.to - visible.from, FOOTPRINT_DEMAND_MIN_BUFFER_BARS * intervalMs);
+    return { from: visible.from - buffer, to: visible.to + buffer };
+  }
+
+  /** Loads every deferred cell, newest window first; resolves once none is left or a load made no progress. */
+  private async loadAllDeferredFootprintCells(): Promise<void> {
+    // A load already running for a smaller range answers the first call; the next one covers the rest.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const pending = this.pipeline.deferredCellRanges();
+      if (this.disposed || pending.length === 0) return;
+      const applied = await this.historyController.loadDeferredFootprintCells(pending[0].from, pending[pending.length - 1].to);
+      if (!applied) return;
+    }
+  }
 
   /** Coalesces indicator data needs (warm-up history, HTF candles) to one pass per task. */
   private scheduleIndicatorDataSync(): void {
@@ -1445,6 +1571,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   getAnalysisSnapshot(options: AnalysisSnapshotOptions = {}): ChartAnalysisSnapshot {
     if (this.replayCoordinator.isActive()) throw new Error("AI analysis is unavailable during replay");
+    if (!this.analysisSnapshotRequested) {
+      // The snapshot reports cell profiles: from now on this chart reads cells (CE #549).
+      this.analysisSnapshotRequested = true;
+      if (this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
+    }
     const now = options.now ?? Date.now();
     const series = this.pipeline.series;
     const closedCount = countClosedBars(series.listReadonly(), this.pipeline.intervalMs, now);
@@ -1969,6 +2100,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private _screenToDrawingPoint(cx: number, cy: number, temporaryMagnet = false): { time: number; price: number } {
     const idx = this.view.indexOfX(cx);
     const magnetEnabled = isDrawingMagnetEnabled(settings.magnet, temporaryMagnet);
+    if (temporaryMagnet && !this.temporaryMagnetUsed) {
+      this.temporaryMagnetUsed = true;
+      if (this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
+    }
     let defaultTime: number;
     if (!magnetEnabled && this.analysisContextForChart().drawings?.activeTool === "brush") {
       // Brush drafts keep fractional sub-bar x; raw logical x sits on a column edge, so recenter by half a column.
