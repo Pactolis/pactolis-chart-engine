@@ -155,8 +155,12 @@ açık bara hücre yazmaya devam eder.
   kaydırınca devam eder.
 - Kapatmak için mount seçeneği `deferFootprintCells: false` ya da `runtime.setDeferFootprintCells(false)`;
   kapatınca ertelenmiş hücrelerin hepsi yüklenir.
-- Replay başlarken ertelenmiş hücrelerin hepsini bekler. Veri durumunda ertelenmiş hücreler
+- Replay hemen başlar; ertelenmiş hücreler arka planda yüklenir ve replay barlarına eklenir. Replay'den
+  çıkınca hücreler yeniden ertelenir. Veri durumunda ertelenmiş hücreler
   `footprint.reason = "CELLS_DEFERRED"` ile görünür ve grafik sağlıklı sayılır.
+- Sonradan gelen hücreler mum değiştirmez. Bu yüzden `updateAnalysisFromSeries` yalnız host analizi hücre
+  okuyorsa (`analysisReadsFootprintCells(market) === true`) yeniden çalışır; böylece yakalama ve analiz
+  anlık görüntüsü okudukları analiz revizyonunu korur.
 - Telemetri sayaçları: `history.cells.deferred` (erteleme sayısı), `history.cells.deferred.chunk` ve
   `history.cells.deferred.error`.
 - Worker'da geçmişi host yükler. Worker aynı kuralı uygular ve sonuç değişince

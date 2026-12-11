@@ -397,7 +397,11 @@ export class ChartHistoryController {
       this.host.svc.triggerAutoSync(market, pipeline.series.config.priceStep);
       this.scheduleRecentCoverageRetry(market, timeframe, intervalMs);
     }
-    this.host.svc.updateAnalysisFromSeries(market, pipeline.series, pipeline.series.config.priceStep);
+    // Cells change no candle, so the host's analysis runs again only when it reads cells itself.
+    // Anything else (a captured frame, an analysis snapshot) keeps the analysis revision it read.
+    if (this.host.svc.analysisReadsFootprintCells?.(market) === true) {
+      this.host.svc.updateAnalysisFromSeries(market, pipeline.series, pipeline.series.config.priceStep);
+    }
     this.host.session.invalidate();
     return applied;
   }

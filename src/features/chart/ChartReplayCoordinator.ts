@@ -114,7 +114,11 @@ export class ChartReplayCoordinator {
     }
     if (released.length === 0) return;
     for (const bar of released) series.upsertBar(bar);
-    this.host.svc.updateAnalysisFromSeries(this.host.getMarket(), series, series.config.priceStep);
+    const market = this.host.getMarket();
+    // As outside replay: cells change no candle, so only a host analysis that reads cells runs again.
+    if (this.host.svc.analysisReadsFootprintCells?.(market) === true) {
+      this.host.svc.updateAnalysisFromSeries(market, series, series.config.priceStep);
+    }
     this.host.session.invalidate(ChartChange.DataNonTail);
   }
 

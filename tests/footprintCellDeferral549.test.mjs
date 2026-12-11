@@ -335,6 +335,42 @@ test("CE #549 consumer analysis-snapshot: an analysis snapshot request loads cel
   }, { consumer: "analysis-snapshot" });
 });
 
+test("CE #549: cells a snapshot asked for do not rerun the host's analysis", async (t) => {
+  // A captured frame and an analysis snapshot hold the analysis revision they read; cells that
+  // a snapshot asked for must not move it, since they change no candle.
+  const calls = [];
+  const mounted = await mountChart(t, { chartType: "candlestick" }, {
+    services: { updateAnalysisFromSeries: (market) => { calls.push(market); } },
+  });
+  await settleFully(mounted);
+  assert.equal(mounted.runtime.pipeline.footprintCellsDeferred, true);
+  const before = calls.length;
+  mounted.runtime.getAnalysisSnapshot();
+  await settleFully(mounted, 10);
+  assert.ok(cellRequests(mounted).length > 0, "the snapshot loaded cells");
+  assert.equal(calls.length, before, "no analysis rerun for cells alone");
+});
+
+test("CE #549: cells that arrive late rerun a host analysis that reads cells", async (t) => {
+  const calls = [];
+  let hostReadsCells = false;
+  const mounted = await mountChart(t, { chartType: "candlestick" }, {
+    services: {
+      updateAnalysisFromSeries: (market) => { calls.push(market); },
+      analysisReadsFootprintCells: () => hostReadsCells,
+    },
+  });
+  await settleFully(mounted);
+  assert.equal(mounted.runtime.pipeline.footprintCellsDeferred, true);
+  const before = calls.length;
+  // The host starts reading cells after mount; the cells a snapshot loads must reach its analysis.
+  hostReadsCells = true;
+  mounted.runtime.getAnalysisSnapshot();
+  await settleFully(mounted, 10);
+  assert.ok(cellRequests(mounted).length > 0, "the snapshot loaded cells");
+  assert.ok(calls.length > before, "the host's cell analysis ran again with the cells");
+});
+
 test("CE #549 consumer host-analysis: the host's own cell analysis keeps cells loading at mount", async (t) => {
   const mounted = await mountChart(t, { chartType: "candlestick" }, {
     services: { analysisReadsFootprintCells: (market) => market === MARKET },
