@@ -106,6 +106,8 @@ export const tpoPalette = {
   letters: "#9fb4cc", // plain letters
   leaderPoc: "#ffffff", // POC leader line + label
   leaderVa: "#7aa8e0", // VAH/VAL leader lines + labels
+  ofpPoc: "#ff9f43", // order-flow profile VPOC line + label (CE #571), apart from the TPO leaders
+  ofpVa: "#f7b267", // order-flow profile VAH (V)/VAL (V) lines + labels (CE #571)
 } as const;
 // Footprint cell "weak signal" dimmed tones — deliberately muted second tier
 // next to canonical buy/sell (core/render/overlay.ts cell text).

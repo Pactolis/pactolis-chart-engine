@@ -8,7 +8,7 @@
 
 import { type ChartPanelState, type ChartType, type LinkGroupColor, type TpoMode } from "../../core/chartPanelState.js";
 import type { AnalysisContext, AutomaticLevelsAsOf } from "../../core/analysisContext.js";
-import type { ChartAnalysisSnapshot, AnalysisSnapshotOptions } from "../../core/analysisSnapshot.js";
+import type { AnalysisTpoProfileSnapshot, ChartAnalysisSnapshot, AnalysisSnapshotOptions } from "../../core/analysisSnapshot.js";
 import { createBarCloseNotifier, type ChartRuntimeServices } from "./ChartServicePorts.js";
 import {
   constrainChartTypeForMarket,
@@ -72,6 +72,7 @@ import {
   resolveImbalanceMinShare,
   resolveImbalanceRatio,
   resolveTpoMarkerSettings,
+  mergeTpoOrderFlowProfileSettings,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   settings,
@@ -80,6 +81,7 @@ import {
   type FootprintCellData,
   type TpoBracketSize,
   type TpoMarkerSettings,
+  type ResolvedTpoOrderFlowProfileSettings,
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
   type TpoProfilePeriod,
@@ -109,9 +111,10 @@ import { ChartIndicatorController } from "./ChartIndicatorController.js";
 import { ChartMagnetController, type MagnetSnapTarget } from "./ChartMagnetController.js";
 import { ChartHeatmapGpuCoordinator, type HeatmapGpuRenderFrame } from "./ChartHeatmapGpuCoordinator.js";
 import { ChartLevelContextController } from "./ChartLevelContextController.js";
-import { buildChartAnalysisSnapshot, countClosedBars } from "./analysisSnapshot.js";
+import { buildChartAnalysisSnapshot, cloneTpoProfileSnapshot, countClosedBars } from "./analysisSnapshot.js";
 import { decideLiveSameBarAutoFit, type LiveAutoFitSnapshot } from "./liveAutoFit.js";
 import { buildTpoProfileGroups, effectiveTpoBracketMs } from "../../core/analysis/tpoProfile.js";
+import { calculateTpoSessionOrderFlowProfile } from "../../core/analysis/tpoOrderFlowProfile.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook/heatmapOverlay.js";
 import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
@@ -271,7 +274,7 @@ export interface ChartRuntime {
   setTpoPriceView(view: TpoPriceView): void;
   getTpoPriceView(): TpoPriceView;
   setTpoOrderFlowProfile(profile: Partial<TpoOrderFlowProfileSettings>): void;
-  getTpoOrderFlowProfile(): Required<TpoOrderFlowProfileSettings>;
+  getTpoOrderFlowProfile(): ResolvedTpoOrderFlowProfileSettings;
   /** Candlestick sub-mode (CE #534). Saved per panel; only a candlestick chart draws it. */
   setCandleStyle(style: CandlestickStyle): void;
   getCandleStyle(): CandlestickStyle;
@@ -1394,9 +1397,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       partialLabel: tOr("analysis.tpo.partial"),
       mergeLeftSessionStarts: [...this.tpoMergeLeftSessionStarts].sort((a, b) => a - b),
       sessionWindows: this.sessionWindows ?? undefined,
+      orderFlow: this.getTpoOrderFlowProfile(),
     } : null;
+    const tpoOrderFlowKey = tpoSnapshot?.orderFlow.enabled
+      ? `ofp:${tpoSnapshot.orderFlow.metric}:${tpoSnapshot.orderFlow.side}:${tpoSnapshot.orderFlow.allowOhlcvEstimate ? 1 : 0}`
+      : "ofp:0";
     const tpoSignature = tpoSnapshot
-      ? [tpoSnapshot.period, tpoSnapshot.bracketSize, tpoSnapshot.priceStep, tpoSnapshot.valueAreaPercent, tpoSnapshot.partialLabel, ...tpoSnapshot.mergeLeftSessionStarts].join(":")
+      ? [tpoSnapshot.period, tpoSnapshot.bracketSize, tpoSnapshot.priceStep, tpoSnapshot.valueAreaPercent, tpoSnapshot.partialLabel, tpoOrderFlowKey, ...tpoSnapshot.mergeLeftSessionStarts].join(":")
         + (tpoSnapshot.period === "session" ? `:${sessionWindowsKey(tpoSnapshot.sessionWindows)}` : "")
       : "";
 
@@ -1442,7 +1449,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         levels: cached.snapshot.levels.slice(),
         drawings: cached.snapshot.drawings.slice(),
         indicators: cached.snapshot.indicators.slice(),
-        ...(cached.snapshot.tpoProfiles ? { tpoProfiles: cached.snapshot.tpoProfiles.map((profile) => ({ ...profile, sessionStarts: [...profile.sessionStarts] })) } : {}),
+        ...(cached.snapshot.tpoProfiles ? { tpoProfiles: cached.snapshot.tpoProfiles.map(cloneTpoProfileSnapshot) } : {}),
         warnings: cached.snapshot.warnings.slice(),
       };
     }
@@ -1456,7 +1463,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       if (toIndex > fromIndex) analysisRange = [fromIndex, toIndex];
     }
     const visibleSampleCount = Math.max(1, analysisRange[1] - analysisRange[0]);
-    const tpoProfiles = tpoSnapshot
+    const tpoGroupSet = tpoSnapshot
       ? buildTpoProfileGroups(
         series.listReadonly(),
         analysisRange[0],
@@ -1468,14 +1475,38 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         tpoSnapshot.valueAreaPercent,
         new Set(tpoSnapshot.mergeLeftSessionStarts),
         tpoSnapshot.sessionWindows,
-      ).groups.map((group) => ({
-        sessionStarts: [...group.sessionStarts],
-        status: group.partial ? "partial" as const : "complete" as const,
-        ...(group.partial ? { label: tpoSnapshot.partialLabel } : {}),
-        poc: group.result.poc,
-        vah: group.result.vah,
-        val: group.result.val,
-      }))
+      )
+      : null;
+    const tpoProfiles = tpoSnapshot && tpoGroupSet
+      ? tpoGroupSet.groups.map((group): AnalysisTpoProfileSnapshot => {
+        // CE #571: the order-flow profile's own volume levels, in their own field.
+        const ofp = tpoSnapshot.orderFlow.enabled
+          ? calculateTpoSessionOrderFlowProfile(series.listReadonly(), group, (index) => tpoGroupSet.brackets[index], {
+            metric: tpoSnapshot.orderFlow.metric,
+            side: tpoSnapshot.orderFlow.side,
+            priceStep: tpoSnapshot.priceStep,
+            valueAreaPercent: tpoSnapshot.valueAreaPercent,
+            allowOhlcvEstimate: tpoSnapshot.orderFlow.allowOhlcvEstimate,
+            ...(tpoSnapshot.period === "session" ? { sessionWindows: tpoSnapshot.sessionWindows ?? [] } : {}),
+          }).volumeLevels
+          : null;
+        return {
+          sessionStarts: [...group.sessionStarts],
+          status: group.partial ? "partial" as const : "complete" as const,
+          ...(group.partial ? { label: tpoSnapshot.partialLabel } : {}),
+          poc: group.result.poc,
+          vah: group.result.vah,
+          val: group.result.val,
+          ...(ofp ? {
+            orderFlowLevels: {
+              poc: ofp.poc,
+              vah: ofp.vah,
+              val: ofp.val,
+              status: ofp.estimated ? "estimated" as const : ofp.missingData ? "missing" as const : "complete" as const,
+            },
+          } : {}),
+        };
+      })
       : undefined;
     const indicators = this.indicatorController.getAnalysisSnapshots(
       series,
@@ -1733,17 +1764,20 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     const next = resolveTpoPriceView(view, LEGACY_TPO_PRICE_VIEW);
     if (this.getTpoPriceView() !== next) this.applyViewState({ tpoPriceView: next });
   }
-  getTpoOrderFlowProfile(): Required<TpoOrderFlowProfileSettings> {
+  getTpoOrderFlowProfile(): ResolvedTpoOrderFlowProfileSettings {
     return resolveTpoOrderFlowProfileSettings(this.state.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile);
   }
   setTpoOrderFlowProfile(profile: Partial<TpoOrderFlowProfileSettings>): void {
     const current = this.getTpoOrderFlowProfile();
-    const next = resolveTpoOrderFlowProfileSettings({ ...current, ...profile });
+    const next = mergeTpoOrderFlowProfileSettings(current, profile);
     if (
       current.enabled === next.enabled
       && current.metric === next.metric
       && current.side === next.side
       && current.allowOhlcvEstimate === next.allowOhlcvEstimate
+      && current.levels?.poc === next.levels?.poc
+      && current.levels?.vah === next.levels?.vah
+      && current.levels?.val === next.levels?.val
     ) {
       return;
     }

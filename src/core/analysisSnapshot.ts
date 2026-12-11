@@ -113,6 +113,20 @@ export interface AnalysisTpoProfileSnapshot {
   poc: number | null;
   vah: number | null;
   val: number | null;
+  /**
+   * Volume POC/VAH/VAL of the session's order-flow profile (CE #571), present while the TPO
+   * order-flow profile is on. Separate from the TPO levels above; `status` says whether the
+   * levels come from complete footprint data, from the data that exists (`missing`) or from an
+   * OHLCV spread (`estimated`).
+   */
+  orderFlowLevels?: AnalysisTpoOrderFlowLevelsSnapshot;
+}
+
+export interface AnalysisTpoOrderFlowLevelsSnapshot {
+  poc: number | null;
+  vah: number | null;
+  val: number | null;
+  status: "complete" | "missing" | "estimated";
 }
 
 export interface AnalysisDrawingSnapshot {

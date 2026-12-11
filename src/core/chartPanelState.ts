@@ -14,6 +14,8 @@ import {
   TPO_ORDER_FLOW_PROFILE_SIDES,
   TPO_PRICE_VIEWS,
   resolveTpoMarkerSettings,
+  mergeTpoOrderFlowProfileSettings,
+  resolveTpoOrderFlowProfileLevels,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
   type FootprintCellData,
@@ -22,6 +24,8 @@ import {
   type ImbalanceRatio,
   type TpoBracketSize,
   type TpoMarkerSettings,
+  type ResolvedTpoOrderFlowProfileSettings,
+  type TpoOrderFlowProfileLevelSettings,
   type TpoOrderFlowProfileMetric,
   type TpoOrderFlowProfileSettings,
   type TpoOrderFlowProfileSide,
@@ -42,8 +46,12 @@ export {
   TPO_ORDER_FLOW_PROFILE_SIDES,
   TPO_PRICE_VIEWS,
   resolveTpoMarkerSettings,
+  mergeTpoOrderFlowProfileSettings,
+  resolveTpoOrderFlowProfileLevels,
   resolveTpoOrderFlowProfileSettings,
   resolveTpoPriceView,
+  type ResolvedTpoOrderFlowProfileSettings,
+  type TpoOrderFlowProfileLevelSettings,
   type TpoMarkerSettings,
   type TpoOrderFlowProfileMetric,
   type TpoOrderFlowProfileSettings,
@@ -123,7 +131,7 @@ export function createNewTpoPanelState(
 
 export function resolveTpoPanelState(state: ChartPanelState): ChartPanelState & {
   tpoPriceView: TpoPriceView;
-  tpoOrderFlowProfile: Required<TpoOrderFlowProfileSettings>;
+  tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings;
 } {
   return {
     ...state,

@@ -32,12 +32,28 @@ export type TpoPriceView = "open-close" | "session-candle" | "chart-candles";
 export type TpoOrderFlowProfileMetric = "volume" | "delta" | "trade-count" | "average-trade-size";
 export type TpoOrderFlowProfileSide = "total" | "buy" | "sell";
 
+/**
+ * The order-flow profile's own volume POC/VAH/VAL lines (CE #571). A missing switch is on.
+ * TPO's `profilePoc/Vah/Val` settings keep governing only the TPO levels.
+ */
+export interface TpoOrderFlowProfileLevelSettings {
+  poc?: boolean;
+  vah?: boolean;
+  val?: boolean;
+}
+
 export interface TpoOrderFlowProfileSettings {
   enabled: boolean;
   metric: TpoOrderFlowProfileMetric;
   side: TpoOrderFlowProfileSide;
   allowOhlcvEstimate?: boolean;
+  /** CE #571: absent (old layouts) means every order-flow level line is on. */
+  levels?: TpoOrderFlowProfileLevelSettings;
 }
+
+/** Resolved settings: `levels` stays absent when it was absent, so old layouts round-trip unchanged. */
+export type ResolvedTpoOrderFlowProfileSettings =
+  Required<Omit<TpoOrderFlowProfileSettings, "levels">> & { levels?: Required<TpoOrderFlowProfileLevelSettings> };
 
 export const TPO_PRICE_VIEWS: readonly TpoPriceView[] = ["open-close", "session-candle", "chart-candles"];
 export const DEFAULT_NEW_TPO_PRICE_VIEW: TpoPriceView = "open-close";
@@ -51,7 +67,7 @@ export const TPO_ORDER_FLOW_PROFILE_METRICS: readonly TpoOrderFlowProfileMetric[
 ];
 export const TPO_ORDER_FLOW_PROFILE_SIDES: readonly TpoOrderFlowProfileSide[] = ["total", "buy", "sell"];
 
-export const DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS: Readonly<Required<TpoOrderFlowProfileSettings>> = {
+export const DEFAULT_TPO_ORDER_FLOW_PROFILE_SETTINGS: Readonly<ResolvedTpoOrderFlowProfileSettings> = {
   enabled: false,
   metric: "volume",
   side: "total",
@@ -67,9 +83,32 @@ export function resolveTpoPriceView(
     : fallback;
 }
 
+/** Every order-flow level switch resolved; a missing or non-boolean-false switch is on. */
+export function resolveTpoOrderFlowProfileLevels(
+  input: TpoOrderFlowProfileLevelSettings | null | undefined,
+): Required<TpoOrderFlowProfileLevelSettings> {
+  return {
+    poc: input?.poc !== false,
+    vah: input?.vah !== false,
+    val: input?.val !== false,
+  };
+}
+
+/** Applies a settings patch; a `levels` patch only changes the switches it names. */
+export function mergeTpoOrderFlowProfileSettings(
+  current: Partial<TpoOrderFlowProfileSettings> | null | undefined,
+  patch: Partial<TpoOrderFlowProfileSettings> | null | undefined,
+): ResolvedTpoOrderFlowProfileSettings {
+  const merged: Partial<TpoOrderFlowProfileSettings> = { ...(current ?? {}), ...(patch ?? {}) };
+  if (patch?.levels && typeof patch.levels === "object") {
+    merged.levels = { ...(current?.levels ?? {}), ...patch.levels };
+  }
+  return resolveTpoOrderFlowProfileSettings(merged);
+}
+
 export function resolveTpoOrderFlowProfileSettings(
   input: Partial<TpoOrderFlowProfileSettings> | null | undefined,
-): Required<TpoOrderFlowProfileSettings> {
+): ResolvedTpoOrderFlowProfileSettings {
   const metric: TpoOrderFlowProfileMetric =
     input?.metric === "delta"
     || input?.metric === "trade-count"
@@ -86,6 +125,7 @@ export function resolveTpoOrderFlowProfileSettings(
     metric,
     side: metric === "delta" ? "total" : rawSide,
     allowOhlcvEstimate: input?.allowOhlcvEstimate === true,
+    ...(input?.levels && typeof input.levels === "object" ? { levels: resolveTpoOrderFlowProfileLevels(input.levels) } : {}),
   };
 }
 /**
