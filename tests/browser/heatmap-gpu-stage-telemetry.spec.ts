@@ -16,7 +16,9 @@ test.use({
  * with telemetry on, `chart.gpu.heatmap.prepare.ms` one for each frame that
  * really prepares (the first pan frame prepares the WebGL2 motion window,
  * later pan frames reuse it), none before, and the density was really GPU-owned.
- * The run path is held with its test seam for that part. On the linear-axis
+ * The run path is held with its test seam for that part. Measurement starts once
+ * the lazily loaded GPU renderer owns the density, and the quiet-chart live tick
+ * is held while it runs (CE #570). On the linear-axis
  * data texture path (CE #542) the same frames record `render.ms` every frame
  * and no `prepare.ms` at all: pan reads no cells.
  */
@@ -78,16 +80,12 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
     }) });
     acknowledgements++;
   });
-  // DIAGNOSTIC (temporary): the GPU heatmap renderer module loads lazily once the private
-  // opt-in turns on. Hold it until the measured run path turns telemetry on, to see whether
-  // a late renderer makes an unchanged frame prepare.
-  let diagReleaseRenderer: () => void = () => {};
-  const diagRendererGate = new Promise<void>((resolve) => { diagReleaseRenderer = resolve; });
+  // DIAGNOSTIC (temporary): a slow GPU heatmap renderer module load (1.5 s) must not reach
+  // the measured frames once the spec waits for the renderer.
   const diagRendererRequests: number[] = [];
-  await page.exposeFunction("__diagReleaseRenderer", () => { diagReleaseRenderer(); });
   await page.route(/\/src\/features\/chart\/heatmap\/gpu\/heatmapGpuRenderer\.ts(?:\?.*)?$/, async (route) => {
     diagRendererRequests.push(Date.now());
-    await diagRendererGate;
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
     await route.continue();
   });
   await openHarness(page, "?chart=BINANCE_FUTURES:btcusdt&timeframe=15m&priceStep=50&priceStepResolved=0");
@@ -166,8 +164,6 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
       await frames(2);
       const whileOff = since(base);
       telemetry.configurePerformanceTelemetry({ enabled: true });
-      // DIAGNOSTIC (temporary): let the held renderer module through now.
-      await (window as unknown as { __diagReleaseRenderer(): Promise<void> }).__diagReleaseRenderer();
       diagPhase = diagPhase.replace(":off", ":cached");
       await frames(3);
       const whileOnCached = since(base);
@@ -191,6 +187,17 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
       r.heatmapTexturePrototypeEnabled = true;
       // The run path: the storage of the log axis and of every texture fallback.
       r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(true);
+      // CE #570: the opt-in loads the GPU heatmap renderer module lazily. Until it arrives
+      // the density draws on the CPU, and its first GPU prepare would land in whichever
+      // measured frame comes next. Measurement starts once the renderer owns the density.
+      telemetry.configurePerformanceTelemetry({ enabled: false });
+      const rendererDeadline = performance.now() + 10_000;
+      while (r.heatmapGpuFrame === null) {
+        if (performance.now() > rendererDeadline) throw new Error("the GPU heatmap renderer never took the density");
+        r.invalidate();
+        await r.session.captureCompositePng();
+        if (r.heatmapGpuFrame === null) await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       const runPath = await run();
       r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
       const texturePath = await run();
