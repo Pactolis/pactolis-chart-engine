@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 test("initial history rejection is owned without console warning or error spam", () => {
   const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../src/features/chart/ChartRuntime.ts");
   const source = fs.readFileSync(file, "utf8");
-  assert.match(source, /const initialHistoryLoad = runtime\.loadHistory\(undefined, \{ twoPhase: true \}\);/);
+  // The first load also hands over the candle request started before the GPU
+  // surface was ready (#547), so the options object carries a second field.
+  assert.match(source, /const initialHistoryLoad = runtime\.loadHistory\(undefined, \{\s*twoPhase: true,\s*initialCandles: initialCandles\.current \?\? undefined,\s*\}\);/);
   assert.match(source, /void initialHistoryLoad\.catch\(\(\) => undefined\);/);
   assert.doesNotMatch(source, /initialHistoryLoad\.catch\([\\s\\S]{0,180}console\.(?:warn|error)/);
 });
