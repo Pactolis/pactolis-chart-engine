@@ -259,6 +259,8 @@ test("#1157: zoom frames do not allocate 3x overscan gpuMotionWindow while pure 
 
 test("#1157: non-canScrollInPlace motion strips paint via ImageData with zero fillRect calls", async () => {
   await withOverlaySetup(240, async ({ overlay, series, clock }) => {
+    // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+    overlay.setCellRasterDisabledForTest(true);
     const width = 800;
     const height = 400;
     const fillRects = [];

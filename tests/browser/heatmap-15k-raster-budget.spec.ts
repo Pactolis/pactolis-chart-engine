@@ -40,6 +40,8 @@ type RuntimeProbe = {
     setVisible(visible: boolean): void;
     setRasterCacheDisabledForTest(disabled: boolean): void;
     setGpuMotionReuseDisabledForTest(disabled: boolean): void;
+    setCellRasterDisabledForTest(disabled: boolean): void;
+    reservedCellRasterBytes(): number;
   };
   session: {
     gl: WebGL2RenderingContext;
@@ -281,6 +283,10 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
 
     // Phase 0: CPU Direct (no rasterCache — paints 15k cells directly to annotation canvas each frame)
     r.heatmapTexturePrototypeEnabled = false;
+    // CE #545: a linear Canvas2D view draws from the cell raster. Phases 0-2 and
+    // 4 measure the device-pixel raster (still the log-axis and fallback path),
+    // so the cell raster is held off there; phase 2b measures it.
+    r.orderbookHeatmap.setCellRasterDisabledForTest(true);
     r.orderbookHeatmap.setRasterCacheDisabledForTest(true);
     // Unmeasured warm-up frame ensures steady JIT parity before direct vs cold sampling.
     r.invalidate();
@@ -437,6 +443,99 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
     r.orderbookHeatmap.setRasterCacheDisabledForTest(false);
     r.orderbookHeatmap.releaseRasterCache();
     motionOverlay.now = originalNow;
+
+    // Phase 2b (CE #545): the cell raster. Cold = cache released before each
+    // frame; warm = unchanged frames; pan = every frame moves the view and
+    // every fifth frame changes the zoom. No cell is read again while the
+    // data stays the same.
+    r.orderbookHeatmap.setCellRasterDisabledForTest(false);
+    // Let any settle redraw left by the pan phase run first, so it cannot land
+    // in a measured window.
+    r.invalidate();
+    await r.session.captureCompositePng();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await waitNextFrame();
+    await waitNextFrame();
+    r.orderbookHeatmap.releaseRasterCache();
+    const cellCounters = ["frames", "drawImages", "chunkBuilds", "levelBuilds", "prepCells", "recolors", "columnUpdates"] as const;
+    const cellDelta = (
+      b: ReturnType<typeof telemetry.snapshotPerformanceTelemetry>,
+      a: ReturnType<typeof telemetry.snapshotPerformanceTelemetry>,
+    ) => Object.fromEntries(cellCounters.map((name) => [name, counterDelta(b, a, `chart.cpu.heatmap.cellRaster.${name}`)])) as Record<typeof cellCounters[number], number>;
+    const addCell = (into: Record<string, number>, from: Record<string, number>) => {
+      for (const name of cellCounters) into[name] = (into[name] ?? 0) + from[name];
+    };
+    const cellColdHeatmapMs: number[] = [];
+    const cellCold: Record<string, number> = {};
+    for (let i = 0; i < 6; i++) {
+      r.orderbookHeatmap.releaseRasterCache();
+      const b = telemetry.snapshotPerformanceTelemetry();
+      r.invalidate();
+      await r.session.captureCompositePng();
+      const a = telemetry.snapshotPerformanceTelemetry();
+      const hm = metricDelta(b, a, "chart.cpu.heatmap.draw.ms");
+      if (hm.count > 0) cellColdHeatmapMs.push(hm.totalMs / hm.count);
+      addCell(cellCold, cellDelta(b, a));
+    }
+    const reservedDuringCell = r.orderbookHeatmap.reservedRasterBytes();
+    const cellReservedDuringCell = r.orderbookHeatmap.reservedCellRasterBytes();
+    const cellWarmHeatmapMs: number[] = [];
+    const cellWarm: Record<string, number> = {};
+    for (let i = 0; i < 20; i++) {
+      const b = telemetry.snapshotPerformanceTelemetry();
+      r.invalidate();
+      await r.session.captureCompositePng();
+      const a = telemetry.snapshotPerformanceTelemetry();
+      const hm = metricDelta(b, a, "chart.cpu.heatmap.draw.ms");
+      if (hm.count > 0) cellWarmHeatmapMs.push(hm.totalMs / hm.count);
+      addCell(cellWarm, cellDelta(b, a));
+    }
+    // Build each zoom level once, then measure the moving frames.
+    const cellZooms = [1, 0.5, 0.25, 2];
+    for (const zoom of cellZooms) {
+      v.colWidth = calibratedColWidth * zoom;
+      r.invalidate();
+      await r.session.captureCompositePng();
+    }
+    v.colWidth = calibratedColWidth;
+    r.invalidate();
+    await r.session.captureCompositePng();
+    await waitNextFrame();
+    await waitNextFrame();
+    const cellPanHeatmapMs: number[] = [];
+    const cellPan: Record<string, number> = {};
+    for (let i = 0; i < 30; i++) {
+      v.offsetX = calibratedOffsetX + (i % 10) * 0.25 * (i % 2 === 0 ? 1 : -1);
+      if (i % 5 === 0) v.colWidth = calibratedColWidth * cellZooms[(i / 5) % cellZooms.length];
+      const b = telemetry.snapshotPerformanceTelemetry();
+      r.invalidate();
+      await waitNextFrame();
+      const a = telemetry.snapshotPerformanceTelemetry();
+      const hm = metricDelta(b, a, "chart.cpu.heatmap.draw.ms");
+      if (hm.count > 0) cellPanHeatmapMs.push(hm.totalMs / hm.count);
+      addCell(cellPan, cellDelta(b, a));
+    }
+    v.offsetX = calibratedOffsetX;
+    v.colWidth = calibratedColWidth;
+    r.invalidate();
+    await r.session.captureCompositePng();
+    r.orderbookHeatmap.setVisible(false);
+    const cellReservedOnSetVisibleFalse = r.orderbookHeatmap.reservedCellRasterBytes();
+    r.orderbookHeatmap.setVisible(true);
+    r.invalidate();
+    await r.session.captureCompositePng();
+    r.orderbookHeatmap.releaseRasterCache();
+    const cellReservedAfterRelease = r.orderbookHeatmap.reservedCellRasterBytes();
+    r.orderbookHeatmap.setCellRasterDisabledForTest(true);
+    const cellRaster = {
+      cold: { ...cellCold, heatmapMs: summarize(cellColdHeatmapMs) },
+      warm: { ...cellWarm, heatmapMs: summarize(cellWarmHeatmapMs) },
+      pan: { ...cellPan, heatmapMs: summarize(cellPanHeatmapMs) },
+      reservedRasterBytesDuringCell: reservedDuringCell,
+      reservedCellRasterBytes: cellReservedDuringCell,
+      cellReservedOnSetVisibleFalse,
+      cellReservedAfterRelease,
+    };
 
     // Phase 3: GPU Prototype Cold + Steady (takeover releases CPU rasterCache immediately)
     r.heatmapTexturePrototypeEnabled = true;
@@ -617,6 +716,7 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
         annotationMs: summarize(cpuWarmAnnotationMs),
         heatmapMs: summarize(cpuWarmHeatmapMs),
       },
+      cellRaster,
       gpuCold: {
         storage: gpuColdStorage,
         frameMs: summarize(gpuColdFrameMs),
@@ -668,6 +768,7 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
   console.log("HEATMAP_15K_PAN_SUMMARY", JSON.stringify({
     cpuWarm: { hits: report.cpuWarm.hits, misses: report.cpuWarm.misses, heatmapMs: report.cpuWarm.heatmapMs },
     continuousPan: report.continuousPan,
+    cellRaster: report.cellRaster,
   }));
   await testInfo.attach("heatmap-15k-swiftshader-evidence.json", {
     body: JSON.stringify(report, null, 2),
@@ -697,6 +798,27 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
   expect(report.continuousPan.adaptive.hits).toBe(0);
   expect(report.continuousPan.paired.samples).toBe(30);
   expect(report.continuousPan.paired.adaptiveToDirectTrimmedMeanRatio).toBeLessThanOrEqual(1.1);
+  // CE #545: cell raster.
+  expect(report.cellRaster.cold.frames).toBe(6);
+  expect(report.cellRaster.cold.chunkBuilds).toBeGreaterThanOrEqual(6);
+  expect(report.cellRaster.cold.heatmapMs.samples).toBe(6);
+  expect(report.cellRaster.warm.frames).toBe(20);
+  expect(report.cellRaster.warm.prepCells).toBe(0);
+  expect(report.cellRaster.warm.chunkBuilds).toBe(0);
+  expect(report.cellRaster.warm.levelBuilds).toBe(0);
+  // 250 bars fit one 512-bar chunk: one drawImage per frame.
+  expect(report.cellRaster.warm.drawImages).toBe(20);
+  expect(report.cellRaster.pan.frames).toBe(30);
+  expect(report.cellRaster.pan.prepCells, "pan and zoom read no cells").toBe(0);
+  expect(report.cellRaster.pan.chunkBuilds).toBe(0);
+  expect(report.cellRaster.pan.levelBuilds, "every zoom level was built before the moving frames").toBe(0);
+  expect(report.cellRaster.pan.drawImages).toBe(30);
+  expect(report.cellRaster.pan.heatmapMs.samples).toBe(30);
+  expect(report.cellRaster.reservedRasterBytesDuringCell, "the cell raster holds no device-pixel raster").toBe(0);
+  expect(report.cellRaster.reservedCellRasterBytes).toBeGreaterThan(0);
+  expect(report.cellRaster.reservedCellRasterBytes).toBeLessThan(report.annotationCanvas.expectedRasterBytes);
+  expect(report.cellRaster.cellReservedOnSetVisibleFalse).toBe(0);
+  expect(report.cellRaster.cellReservedAfterRelease).toBe(0);
   expect(report.gpuCold.storage).toBe("runs");
   expect(report.gpuCold.prepareMs.samples).toBe(6);
   expect(report.gpuCold.renderMs.samples).toBe(6);

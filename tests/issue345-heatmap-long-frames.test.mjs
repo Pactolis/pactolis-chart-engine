@@ -314,6 +314,8 @@ test("#345 sparse positive-threshold index shrinks scanned cells while preservin
         getMarket: () => MARKET,
         now: () => now,
       });
+      // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+      overlay.setCellRasterDisabledForTest(true);
 
       overlay.draw(harness.ctx, view, series, [0, 959]);
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -412,6 +414,9 @@ for (const cfg of [
       try {
         fastOverlay = makeOverlay();
         refOverlay = makeOverlay();
+        // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+        fastOverlay.setCellRasterDisabledForTest(true);
+        refOverlay.setCellRasterDisabledForTest(true);
 
         fastOverlay.draw(fastHarness.ctx, view, series, [0, 127]);
         refOverlay.draw(refHarness.ctx, view, series, [0, 127]);
@@ -516,6 +521,8 @@ test("#345 tryMotionRasterReuse stays stable when bar 0 is visible at left histo
         getMarket: () => MARKET,
         now: () => now,
       });
+      // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+      overlay.setCellRasterDisabledForTest(true);
 
       overlay.draw(harness.ctx, view, series, [0, 959]);
       await new Promise((resolve) => setTimeout(resolve, 20));

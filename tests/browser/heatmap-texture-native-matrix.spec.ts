@@ -34,6 +34,7 @@ type RuntimeProbe = {
     bars: Map<number, { t: number; cells: number[][] }>;
     chunks: Map<number, { status: string }>;
     inFlight: Set<AbortController>;
+    setCellRasterDisabledForTest(disabled: boolean): void;
   };
   session: {
     gl: WebGL2RenderingContext;
@@ -443,6 +444,32 @@ async function setRunPath(page: Page, id: string, held: boolean) {
     r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(held);
   }, { id, held });
 }
+// CE #545: hold the Canvas2D device-pixel raster (true) or let the linear axis
+// draw from the cell-resolution raster (false).
+async function setCanvasDeviceRaster(page: Page, id: string, held: boolean) {
+  return page.evaluate(async ({ id, held }) => {
+    const { getChartRuntime } = await import("/harness/chart.ts");
+    const r = getChartRuntime(id) as unknown as RuntimeProbe;
+    r.orderbookHeatmap.setCellRasterDisabledForTest(held);
+  }, { id, held });
+}
+// CE #532/#545 max rule on Canvas2D: the largest literal cell covering the
+// pixel center, painted once on the transparent annotation surface.
+async function expectedMaxAnnotation(page: Page, oracle: Oracle) {
+  return page.evaluate(({ oracle }) => oracle.points.map(([px, py]) => {
+    const cx = (px + 0.5) / oracle.dpr;
+    const cy = (py + 0.5) / oracle.dpr;
+    const c = document.createElement("canvas"); c.width = 1; c.height = 1;
+    const ctx = c.getContext("2d")!;
+    let top: { css: string; value: number } | null = null;
+    for (const rect of oracle.rects) {
+      if (cx >= rect.x && cx < rect.x + rect.w && cy >= rect.y && cy < rect.y + rect.h
+        && (top === null || rect.value > top.value)) top = rect;
+    }
+    if (top) { ctx.fillStyle = top.css; ctx.fillRect(0, 0, 1, 1); }
+    return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+  }), { oracle });
+}
 async function webgl2Storage(page: Page, id: string) {
   return page.evaluate(async (id) => {
     const { getChartRuntime } = await import("/harness/chart.ts");
@@ -508,12 +535,20 @@ for (const scenario of scenarios) {
       if (scenario.narrow) {
         await spacing(page, id, .5);
         const narrow = await freezeOracle(page, id, true, false);
+        // Device-pixel raster: every covering cell is painted.
+        await setCanvasDeviceRaster(page, id, true);
         const off = await read("narrow-default-off", narrow);
         const expected = await expectedComposite(page, narrow, off);
         const narrowGpuExpected = await expectedGpuPixelCenterComposite(page, narrow, off);
         const narrowMaxExpected = await expectedGpuPixelCenterMaxComposite(page, narrow, off);
         pixelsNear(off.annotation, narrow.annotation, 2, "HARNESS_NOTRUN: literal narrow Canvas coverage control");
         pixelsNear(off.composite, expected, 3, "HARNESS_NOTRUN: literal narrow final control");
+        // Cell raster (CE #545): the largest covering cell, painted once, as on the data texture.
+        await setCanvasDeviceRaster(page, id, false);
+        const offCell = await read("narrow-default-off-cell-raster", narrow);
+        const narrowMaxAnnotation = await expectedMaxAnnotation(page, narrow);
+        pixelsNear(offCell.annotation, narrowMaxAnnotation, 2, "HARNESS_NOTRUN: narrow Canvas2D cell raster max control");
+        pixelsNear(offCell.composite, narrowMaxExpected, 3, "HARNESS_NOTRUN: narrow Canvas2D cell raster final control");
         console.log("native-matrix-oracle " + JSON.stringify({ title: scenario.title, oracle: narrow, expected,
           gpuExpected: narrowGpuExpected, gpuMaxExpected: narrowMaxExpected }));
         // Run path: every covering cell is painted.

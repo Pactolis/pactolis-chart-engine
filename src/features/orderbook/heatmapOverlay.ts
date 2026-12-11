@@ -82,6 +82,12 @@ import {
 import type { HeatmapGpuCellFrame } from "../chart/heatmap/gpu/heatmapGpuRenderer.js";
 import type { GpuNativeHeatmapResidentCell, GpuNativeHeatmapResidentFrame } from "../../core/gpu/gpuBackend.js";
 import { setGpuFeaturePath } from "../../core/gpu/gpuDiagnostics.js";
+import {
+  HeatmapCellRasterCache,
+  type HeatmapCellRasterBitmap,
+  type HeatmapCellRasterStats,
+  type HeatmapCellRasterTarget,
+} from "../chart/heatmap/canvas/heatmapCellRasterCache.js";
 
 export type {
   LiveHeatmapTailEvent,
@@ -433,6 +439,11 @@ export class OrderbookHeatmapOverlay {
   private explicitVisible = true;
   private needsRedrawOnVisible = false;
   private rasterCacheDisabledForTest = false;
+  /** CE #545: cell-resolution Canvas2D raster for the linear price axis. */
+  private cellRaster: HeatmapCellRasterCache | null = null;
+  private cellRasterOwnerDoc: Document | null = null;
+  private cellRasterDisabledForTest = false;
+  private cellRasterBudgetBytesForTest: number | null = null;
   private subpixelImageDataDisabledForTest = false;
   private lastGpuPrepareRejectReason: "cell-cap" | "budget-exceeded" | null = null;
   private pointerDragging = false;
@@ -972,6 +983,7 @@ export class OrderbookHeatmapOverlay {
       this.barsRevision++;
       if (bars.every((bar) => bar.t >= this.lastSeriesLiveBarTime)) {
         this.residentDirtyFromTime = Math.min(this.residentDirtyFromTime, minChangedTime);
+        this.cellRasterDirtyFromTime = Math.min(this.cellRasterDirtyFromTime, minChangedTime);
         this.liveTailSyncRevision++;
         return;
       }
@@ -980,6 +992,7 @@ export class OrderbookHeatmapOverlay {
         minChangedTime >= this.lastSeriesLiveBarTime - 8 * this.currentTier.periodMs
       ) {
         this.residentDirtyFromTime = Math.min(this.residentDirtyFromTime, minChangedTime);
+        this.cellRasterDirtyFromTime = Math.min(this.cellRasterDirtyFromTime, minChangedTime);
         this.historicalBarsRevision++;
         this.liveTailSyncRevision++;
         return;
@@ -989,6 +1002,7 @@ export class OrderbookHeatmapOverlay {
     this.historicalBarsRevision++;
     this.gpuSyncGeneration++;
     this.residentDirtyFromTime = Number.POSITIVE_INFINITY;
+    this.cellRasterDirtyFromTime = Number.POSITIVE_INFINITY;
   }
 
   private reprojectCanonicalTailBars(
@@ -1495,6 +1509,7 @@ export class OrderbookHeatmapOverlay {
     this.autoScaleViewportKey = "";
     this.autoScaleBarsRevision = -1;
     this.residentDirtyFromTime = Number.POSITIVE_INFINITY;
+    this.cellRasterDirtyFromTime = Number.POSITIVE_INFINITY;
     this.sortedBarTimes = [];
     this.barKeysRevision++;
     this.sortedBarTimesKeysRevision = -1;
@@ -1776,6 +1791,28 @@ export class OrderbookHeatmapOverlay {
     }
   }
 
+  /** Test-only seam: the Canvas2D cell raster (CE #545) is skipped, so the device-pixel raster draws every frame. */
+  setCellRasterDisabledForTest(disabled: boolean): void {
+    this.cellRasterDisabledForTest = disabled;
+    if (disabled) this.cellRaster?.release();
+  }
+
+  /** Test-only seam: byte budget of the Canvas2D cell raster. */
+  setCellRasterBudgetBytesForTest(bytes: number | null): void {
+    this.cellRasterBudgetBytesForTest = bytes;
+    if (bytes !== null) this.cellRaster?.setBudgetBytesForTest(bytes);
+  }
+
+  /** Read-only seam / diagnostics: Canvas2D cell raster counters, or null before its first frame. */
+  getCellRasterStats(): HeatmapCellRasterStats | null {
+    return this.cellRaster?.getStats() ?? null;
+  }
+
+  /** Read-only seam / diagnostics: bytes held by the Canvas2D cell raster. */
+  reservedCellRasterBytes(): number {
+    return this.cellRaster?.reservedBytes() ?? 0;
+  }
+
   /** Test-only seam: disables ImageData column aggregation for colWidth < 0.5 to benchmark legacy fillRect. */
   setSubpixelImageDataDisabledForTest(disabled: boolean): void {
     this.subpixelImageDataDisabledForTest = disabled;
@@ -1795,8 +1832,14 @@ export class OrderbookHeatmapOverlay {
     return this.now() - this.rasterViewportChangedAt < HEATMAP_CPU_RASTER_QUIET_MS;
   }
 
-  /** Releases this overlay's offscreen CPU raster canvas and returns reserved bytes once. */
+  /** Releases this overlay's CPU raster memory (screen raster and cell raster) and returns reserved bytes once. */
   releaseRasterCache(): void {
+    this.cellRaster?.release();
+    this.releaseScreenRasterCache();
+  }
+
+  /** Releases the device-pixel screen raster only. */
+  private releaseScreenRasterCache(): void {
     this.lastRasterKey = "";
     this.lastRasterViewportKey = "";
     this.rasterViewportChangedAt = Number.NEGATIVE_INFINITY;
@@ -1985,6 +2028,7 @@ export class OrderbookHeatmapOverlay {
     setGpuFeaturePath("heatmap", "cpu-raster");
     const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
     try {
+      if (this.tryCellRaster(ctx, view, series, frame)) return;
       const canvasWidth = ctx.canvas?.width ?? 0;
       const canvasHeight = ctx.canvas?.height ?? 0;
       const rasterKey = `${this.frameCacheKey(view, series, frame)}|${canvasWidth}|${canvasHeight}`;
@@ -2286,6 +2330,55 @@ export class OrderbookHeatmapOverlay {
     } finally {
       if (startedAt !== null) recordPerformanceDuration("chart.cpu.heatmap.draw.ms", performance.now() - startedAt);
     }
+  }
+
+  /**
+   * CE #545: draws the frame from the cell-resolution raster (one drawImage per
+   * chunk). Returns false when the view or data needs the device-pixel raster:
+   * log axis, non-linear x, a rotated or skewed context, no offscreen canvas,
+   * or a frame the cache skipped.
+   */
+  private tryCellRaster(
+    ctx: CanvasRenderingContext2D,
+    view: View,
+    series: FootprintSeries,
+    frame: HeatmapFramePreamble,
+  ): boolean {
+    if (this.cellRasterDisabledForTest || this.rasterCacheDisabledForTest) return false;
+    if (typeof ctx.drawImage !== "function" || typeof ctx.clip !== "function" || typeof ctx.rect !== "function") return false;
+    if (typeof view.isLogScale === "function" && view.isLogScale()) return false;
+    if (Object.hasOwn(view, "yOfPrice") || Object.hasOwn(view, "priceOfY")) return false;
+    if (!Number.isFinite(view.priceTop) || !(view.pricePerPx > 0) || !(view.colWidth > 0)) return false;
+    if (typeof view.xOfIndex !== "function") return false;
+    const x0 = view.area.left + view.offsetX;
+    const x100 = x0 + 100 * view.colWidth;
+    const tolerance = 1e-6 * Math.max(1, Math.abs(x0), Math.abs(x100));
+    if (Math.abs(view.xOfIndex(0) - x0) > tolerance || Math.abs(view.xOfIndex(100) - x100) > tolerance) return false;
+    const transform = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
+    if (transform && (transform.b !== 0 || transform.c !== 0 || !(transform.a > 0) || !(transform.d > 0))) return false;
+    const ownerDoc = getCanvasOwnerDocument(ctx.canvas);
+    if (typeof OffscreenCanvas !== "function" && typeof ownerDoc?.createElement !== "function") return false;
+    this.cellRasterOwnerDoc = ownerDoc;
+    if (!this.cellRaster) {
+      this.cellRaster = new HeatmapCellRasterCache((width, height) => this.createCellRasterBitmap(width, height));
+      if (this.cellRasterBudgetBytesForTest !== null) this.cellRaster.setBudgetBytesForTest(this.cellRasterBudgetBytesForTest);
+    }
+    const scene = this.buildResidentScene(view, series, frame, true, "cell");
+    const result = this.cellRaster.draw(ctx as unknown as HeatmapCellRasterTarget, scene, view.area);
+    if (result !== "drawn") return false;
+    // The cell raster holds the picture now; the screen raster would only hold memory.
+    if (this.rasterCacheCanvas || this.rasterReservedBytes > 0) this.releaseScreenRasterCache();
+    return true;
+  }
+
+  private createCellRasterBitmap(width: number, height: number): HeatmapCellRasterBitmap | null {
+    const canvas = typeof OffscreenCanvas === "function"
+      ? new OffscreenCanvas(width, height)
+      : createScratchCanvas(width, height, this.cellRasterOwnerDoc);
+    if (!canvas) return null;
+    const ctx = canvas.getContext("2d") as Canvas2dContext | null;
+    if (!ctx || typeof ctx.createImageData !== "function" || typeof ctx.putImageData !== "function") return null;
+    return canvas as unknown as HeatmapCellRasterBitmap;
   }
 
   private resolveCtxTransform(ctx: CanvasRenderingContext2D, view: View): {
@@ -3652,6 +3745,21 @@ export class OrderbookHeatmapOverlay {
   ): GpuNativeHeatmapResidentFrame | null {
     const preamble = this.beginFrame(series, range);
     if (!preamble) return null;
+    return this.buildResidentScene(view, series, preamble, keepPresentZero, "gpu");
+  }
+
+  /**
+   * The resident scene for an already begun frame. `consumer` picks whose
+   * dirty-bar marker is read and cleared: the GPU scenes and the Canvas2D cell
+   * raster each keep their own, so one never eats the other's live update.
+   */
+  private buildResidentScene(
+    view: View,
+    series: FootprintSeries,
+    preamble: HeatmapFramePreamble,
+    keepPresentZero: boolean,
+    consumer: "gpu" | "cell",
+  ): GpuNativeHeatmapResidentFrame {
     const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
     try {
       const unit = preamble.settings.unit;
@@ -3694,6 +3802,7 @@ export class OrderbookHeatmapOverlay {
       if (structureReset) {
         this.gpuSyncGeneration++;
         this.residentDirtyFromTime = Number.POSITIVE_INFINITY;
+        this.cellRasterDirtyFromTime = Number.POSITIVE_INFINITY;
         this.residentCoverageThreshold = threshold;
         const sampleOrigin = findSampleBarPrice();
         if (sampleOrigin !== null) {
@@ -3746,19 +3855,21 @@ export class OrderbookHeatmapOverlay {
       this.visibleOpacity = resolved.opacity;
 
       let dirtyFromBarIndex: number | undefined;
-      if (Number.isFinite(this.residentDirtyFromTime) && series.length > 0) {
+      const dirtyFromTime = consumer === "gpu" ? this.residentDirtyFromTime : this.cellRasterDirtyFromTime;
+      if (Number.isFinite(dirtyFromTime) && series.length > 0) {
         const searchStart = Math.max(0, series.length - 12);
-        if (searchStart > 0 && this.residentDirtyFromTime < series.timeOfIndex(searchStart)) {
+        if (searchStart > 0 && dirtyFromTime < series.timeOfIndex(searchStart)) {
           this.gpuSyncGeneration++;
         } else {
           for (let i = searchStart; i < series.length; i++) {
-            if (series.timeOfIndex(i + 1) > this.residentDirtyFromTime) {
+            if (series.timeOfIndex(i + 1) > dirtyFromTime) {
               dirtyFromBarIndex = i;
               break;
             }
           }
         }
-        this.residentDirtyFromTime = Number.POSITIVE_INFINITY;
+        if (consumer === "gpu") this.residentDirtyFromTime = Number.POSITIVE_INFINITY;
+        else this.cellRasterDirtyFromTime = Number.POSITIVE_INFINITY;
       }
 
       const liveIndex = replayActive ? -1 : series.length - 1;
@@ -4359,6 +4470,8 @@ export class OrderbookHeatmapOverlay {
   private residentPriceOrigin = Number.NaN;
   private residentPriceOriginInitializedFromBars = false;
   private residentDirtyFromTime = Number.POSITIVE_INFINITY;
+  /** Same as residentDirtyFromTime, read by the Canvas2D cell raster (each consumer keeps its own). */
+  private cellRasterDirtyFromTime = Number.POSITIVE_INFINITY;
   private sortedBarTimes: number[] = [];
   private sortedBarTimesKeysRevision = -1;
   private gpuFrameContentRevision = 0;

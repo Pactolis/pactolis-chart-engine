@@ -328,6 +328,8 @@ test("#256 motion raster reuse blits historical overlap, pixel-aligns at fractio
         getMarket: () => MARKET,
         now: () => now,
       });
+      // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+      overlay.setCellRasterDisabledForTest(true);
 
       overlay.draw(h.ctx, view, series, [0, 19]);
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -434,6 +436,8 @@ test("#256 static live-tail patch clears only live slice when color range stays 
         getMarket: () => MARKET,
         now: () => now,
       });
+      // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+      overlay.setCellRasterDisabledForTest(true);
 
       overlay.draw(h.ctx, view, series, [0, 4]);
       await new Promise((resolve) => setTimeout(resolve, 20));

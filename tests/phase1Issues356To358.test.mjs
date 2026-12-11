@@ -558,6 +558,8 @@ test("#358B & Diagnostics: tryMotionRasterReuse < 0.72 triggers ImageData re-anc
         getMarket: () => MARKET,
         now: () => now,
       });
+      // CE #545: linear Canvas2D draws from the cell raster; this test covers the device-pixel raster that log axes and fallbacks still use.
+      overlay.setCellRasterDisabledForTest(true);
 
       overlay.draw(mainCtx, view, series, [0, 19]);
       await new Promise((r) => setTimeout(r, 20));
