@@ -21,6 +21,12 @@ export interface ChartReplayCoordinatorHost {
   updateHook(): void;
   loadHistory(): Promise<void>;
   onReplaySettled?(): void;
+  /**
+   * Replay copies the bars with their cells when it starts. When the chart deferred its
+   * footprint cells (CE #549) this returns the load of the missing cells, and replay starts
+   * once it settles; null when every cell is already there.
+   */
+  prepareReplayData?(): Promise<unknown> | null;
 }
 
 /**
@@ -35,12 +41,19 @@ export class ChartReplayCoordinator {
   /** A timeframe rebuild temporarily pauses the replay clock while history is replaced. */
   private resumeAfterTimeframeChange: boolean | null = null;
   private applyingExternal = false;
+  /** Bumped by every start request and exit; a start waiting for deferred cells runs only while it still matches. */
+  private startToken = 0;
+  private startPending = false;
+  /** Latest owner snapshot that arrived while the start waited for deferred cells. */
+  private pendingExternal: ReplaySnapshot | null = null;
   private readonly listeners = new Set<(snapshot: ReplaySnapshot | null) => void>();
   onStateChange?: (snapshot: ReplaySnapshot | null) => void;
 
   constructor(private readonly host: ChartReplayCoordinatorHost) {}
 
   isActive(): boolean { return this.replay !== null; }
+  /** True while a replay start waits for deferred footprint cells (CE #549). */
+  isStarting(): boolean { return this.startPending; }
   isSelecting(): boolean { return this.replay?.snapshot().state === "selecting"; }
   getSnapshot(): ReplaySnapshot | null { return this.replay?.snapshot() ?? null; }
 
@@ -50,6 +63,26 @@ export class ChartReplayCoordinator {
   }
 
   start(): void {
+    if (this.host.isDisposed() || this.replay || this.startPending) return;
+    const preparing = this.host.prepareReplayData?.() ?? null;
+    if (preparing) {
+      const token = ++this.startToken;
+      this.startPending = true;
+      void preparing.catch(() => undefined).finally(() => {
+        if (token !== this.startToken) return;
+        this.startPending = false;
+        if (this.host.isDisposed() || this.replay) return;
+        this.startNow();
+        const external = this.pendingExternal;
+        this.pendingExternal = null;
+        if (external) this.applyExternal(external);
+      });
+      return;
+    }
+    this.startNow();
+  }
+
+  private startNow(): void {
     if (this.host.isDisposed() || this.replay) return;
     const series = this.host.pipeline.series;
     const bars: FootprintBar[] = [];
@@ -63,6 +96,8 @@ export class ChartReplayCoordinator {
     // history pass or daily patch before it can backfill bars into that series.
     this.host.pipeline.cancelHistoryLoad?.();
     this.host.pipeline.cancelPatchDay?.();
+    // Cells still deferred (CE #549) must not land on the replay's series either.
+    this.host.pipeline.clearDeferredCells?.();
     this.host.pipeline.setPaused(true);
     const market = this.host.getMarket();
     this.replayMarket = market;
@@ -120,6 +155,11 @@ export class ChartReplayCoordinator {
   }
 
   exit(options: { reloadHistory?: boolean } = {}): void {
+    if (this.startPending) {
+      this.startToken++;
+      this.startPending = false;
+      this.pendingExternal = null;
+    }
     const replay = this.replay;
     if (!replay) return;
     // Detach first: the controller's final "idle" snapshot is not a replay state to
@@ -150,6 +190,10 @@ export class ChartReplayCoordinator {
         return;
       }
       if (!this.replay) this.start();
+      if (!this.replay && this.startPending) {
+        this.pendingExternal = snapshot;
+        return;
+      }
       if (!this.replay || snapshot.state === "selecting") return;
       this.setSpeed(snapshot.speed);
       // The source chart owns the group's clock: follow it without a timer of our own,

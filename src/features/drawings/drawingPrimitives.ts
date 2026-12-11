@@ -42,6 +42,7 @@ import type {
   PositionRiskMetrics,
   PositionRiskSettings,
 } from "../../core/drawingTypes.js";
+import { FOOTPRINT_CELL_DRAWING_TYPES } from "../../core/footprintCellDemand.js";
 
 export { DEFAULT_POSITION_RISK_SETTINGS };
 
@@ -241,6 +242,8 @@ export interface DrawingMarketSummary {
   types: DrawingType[];
   /** True when the market has a visible drawing whose values recompute with series tail data. */
   hasLiveSeriesDrawings: boolean;
+  /** True when the market has a visible drawing whose values come from footprint cells (CE #549). */
+  hasFootprintCellDrawings: boolean;
 }
 
 /** Counts one market's drawings in a single pass without cloning them (chart test hook). */
@@ -251,7 +254,9 @@ export function summarizeMarketDrawings(
   selectedIds: ReadonlySet<string>,
   draftId: string | null,
 ): DrawingMarketSummary {
-  const summary: DrawingMarketSummary = { selectedId: null, selectedCount: 0, types: [], hasLiveSeriesDrawings: false };
+  const summary: DrawingMarketSummary = {
+    selectedId: null, selectedCount: 0, types: [], hasLiveSeriesDrawings: false, hasFootprintCellDrawings: false,
+  };
   for (const drawing of drawings) {
     if (drawing.market !== market) continue;
     if (drawing.id === selectedId) summary.selectedId = drawing.id;
@@ -259,6 +264,9 @@ export function summarizeMarketDrawings(
     if (drawing.id !== draftId) summary.types.push(drawing.type);
     if (drawing.visible && isSeriesDependentDrawingType(drawing.type)) {
       summary.hasLiveSeriesDrawings = true;
+    }
+    if (drawing.visible && FOOTPRINT_CELL_DRAWING_TYPES.includes(drawing.type)) {
+      summary.hasFootprintCellDrawings = true;
     }
   }
   return summary;

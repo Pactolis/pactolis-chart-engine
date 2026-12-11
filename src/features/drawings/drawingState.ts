@@ -284,6 +284,16 @@ export abstract class DrawingState extends DrawingNotifications {
     return summary;
   }
 
+  /** True when the market has a visible drawing whose values come from footprint cells (CE #549). */
+  hasFootprintCellDrawings(market = this.currentMarket): boolean {
+    return this.marketSummary(market).hasFootprintCellDrawings;
+  }
+
+  /** True when a drawing is selected; its handles snap with the magnet (CE #549). */
+  hasSelectedDrawing(): boolean {
+    return this.selectedId !== null;
+  }
+
   /** True when the market has at least one visible drawing whose values change on live series/tail updates. */
   hasLiveSeriesDrawings(market = this.currentMarket): boolean {
     return this.marketSummary(market).hasLiveSeriesDrawings;

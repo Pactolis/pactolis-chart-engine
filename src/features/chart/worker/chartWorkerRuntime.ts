@@ -65,6 +65,8 @@ import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
 import { seedHigherTimeframeCandles } from "../../indicators/higherTimeframeOhlc.js";
+import { indicatorReadsFootprintCells } from "../../indicators/registry.js";
+import { footprintCellConsumers, type FootprintCellConsumer } from "../../../core/footprintCellDemand.js";
 import type {
   OrderbookHeatmapRequest,
   OrderbookHeatmapResponse,
@@ -162,6 +164,8 @@ export interface ChartWorkerPanelOptions {
   residentHeatmapExplicit?: boolean;
   /** WebGL2 heatmap storage (CE #566); same meaning as `GpuSettings.heatmapStorage`. */
   heatmapStorage?: HeatmapStorageMode;
+  /** Footprint cell deferral (CE #549), default `true`; same meaning as the main-thread mount option. */
+  deferFootprintCells?: boolean;
   partialTailRedrawEnabled?: boolean;
   interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
   initialGeneration?: number;
@@ -348,6 +352,9 @@ export class ChartWorkerPanelRuntime {
   private indicatorManager: IndicatorManager | null = null;
   /** Indicator warm-up mode (CE #541), mirrored from the host. */
   private indicatorWarmup = false;
+  /** Footprint cell deferral (CE #549); on by default. */
+  private deferFootprintCellsEnabled = true;
+  private lastFootprintDemandKey: string | null = null;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
   private readonly memoryPeaks = new ChartMemoryPeakTracker();
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
@@ -498,6 +505,9 @@ export class ChartWorkerPanelRuntime {
     }
     if (options.heatmapStorage !== undefined) {
       this.heatmapStorage = normalizeHeatmapStorage(options.heatmapStorage);
+    }
+    if (options.deferFootprintCells !== undefined) {
+      this.deferFootprintCellsEnabled = options.deferFootprintCells !== false;
     }
     if (options.partialTailRedrawEnabled !== undefined) {
       this.partialTailRedrawEnabled = Boolean(options.partialTailRedrawEnabled);
@@ -914,6 +924,38 @@ export class ChartWorkerPanelRuntime {
       this.fitViewToSeries();
     }
     this.invalidate(ChartChange.All);
+    this.reportFootprintCellDemand();
+  }
+
+  /**
+   * The worker's cell readers (CE #549), from the same rule as `ChartRuntime.getFootprintCellConsumers`.
+   * The worker has no drawings, replay or analysis snapshot of its own; the host that loads its
+   * history adds those.
+   */
+  getFootprintCellConsumers(): FootprintCellConsumer[] {
+    return footprintCellConsumers({
+      chartType: this.chartType,
+      tpoOrderFlowProfile: this.chartType === "tpo" ? this.tpoOrderFlowProfile : null,
+      indicators: this.indicatorManager?.peekInstances() ?? [],
+      indicatorReadsCells: indicatorReadsFootprintCells,
+    });
+  }
+
+  needsFootprintCells(): boolean {
+    return this.getFootprintCellConsumers().length > 0;
+  }
+
+  getDeferFootprintCells(): boolean { return this.deferFootprintCellsEnabled; }
+
+  /** Tells the host whether this panel reads cells, once per change (CE #549). */
+  private reportFootprintCellDemand(): void {
+    if (this.disposed) return;
+    const consumers = this.getFootprintCellConsumers();
+    const deferCells = this.deferFootprintCellsEnabled && consumers.length === 0;
+    const key = `${deferCells}:${consumers.join(",")}`;
+    if (key === this.lastFootprintDemandKey) return;
+    this.lastFootprintDemandKey = key;
+    this.endpoint.emitDiagnostic({ type: "footprint-cell-demand", needed: consumers.length > 0, consumers, deferCells });
   }
 
   private async setupSurfaces(
@@ -1216,6 +1258,9 @@ export class ChartWorkerPanelRuntime {
       seedHigherTimeframeCandles(market, timeframe, candles);
       if (market === this.marketId) this.indicatorManager?.invalidatePreparedData();
     }
+    if (patch.deferFootprintCells !== undefined) {
+      this.deferFootprintCellsEnabled = patch.deferFootprintCells !== false;
+    }
     if (patch.indicatorWarmup !== undefined && (patch.indicatorWarmup === true) !== this.indicatorWarmup) {
       this.indicatorWarmup = patch.indicatorWarmup === true;
       this.indicatorManager?.invalidatePreparedData();
@@ -1251,6 +1296,7 @@ export class ChartWorkerPanelRuntime {
       this.invalidate(ChartChange.Style | ChartChange.All);
     }
     if (indicatorsReady) await indicatorsReady;
+    this.reportFootprintCellDemand();
   }
 
   private async ensureOrderbookHeatmap(): Promise<OrderbookHeatmapOverlay | null> {

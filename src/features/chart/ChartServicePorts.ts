@@ -46,6 +46,12 @@ export interface ChartHistoryServices extends ChartReplayServices {
    */
   triggerAutoSync(market: string, priceStep?: number, days?: number): void;
   isFootprintSyncBusy?(): boolean;
+  /**
+   * True when the host's own analysis reads this market's footprint cells from the series
+   * (for example a client-side naked POC built with `calculateNakedPocs`). The chart then
+   * loads cells even when nothing it draws reads them (CE #549). Absent means false.
+   */
+  analysisReadsFootprintCells?(market: string): boolean;
 }
 
 /** Full service surface needed by the ChartRuntime composition root. */

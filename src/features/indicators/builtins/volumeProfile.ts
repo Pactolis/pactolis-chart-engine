@@ -1029,6 +1029,7 @@ export const volumeProfileIndicatorDefinition: IndicatorDefinition<VolumeProfile
   category: "flow",
   defaultPane: "overlay",
   canOverlay: true,
+  readsFootprintCells: true,
   defaultPlacement: "price-overlay",
   supportedPlacements: ["price-overlay"],
   paneHeight: 72,

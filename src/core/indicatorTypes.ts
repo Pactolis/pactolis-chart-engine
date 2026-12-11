@@ -216,6 +216,11 @@ export interface IndicatorDefinition<S extends IndicatorSettings = IndicatorSett
   /** Internal raw/view input contract; definition-level, never settings or persistence. */
   inputSource?: "raw" | "view";
   /**
+   * True when the indicator reads footprint cells (CE #549). The chart then loads phase-2 cells
+   * while the indicator is visible; without it a candle chart may keep cells unloaded.
+   */
+  readsFootprintCells?: boolean;
+  /**
    * Bars of history this indicator needs before its first value is trusted (CE #541). The chart
    * loads up to this many extra OHLC-only bars to the left, within the history budget.
    */
