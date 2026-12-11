@@ -174,6 +174,13 @@ export class ChartHeatmapGpuCoordinator {
   private heatmapGpuFrame: HeatmapGpuRenderFrame | null = null;
   private heatmapGpuLease: { release(): void } | null = null;
   private pendingResidentFrame: GpuNativeHeatmapResidentFrame | null = null;
+  /** WebGL2 data-texture scene for the frame being drawn (CE #542). */
+  private pendingTextureFrame: GpuNativeHeatmapResidentFrame | null = null;
+  /** Data the texture scene skipped for good; such data uses the run path. */
+  private textureSceneBlockedKey: string | null = null;
+  private webGl2TextureSceneDisabledForTest = false;
+  /** Which WebGL2 storage drew the last frame: per-chunk data textures or the run path. */
+  private lastWebGl2Storage: "texture" | "runs" | null = null;
   private cachedPrepareKey: string | null = null;
   private cachedPrepareFrame: HeatmapGpuCellFrame | null = null;
   private cachedPrepareLease: { release(): void } | null = null;
@@ -273,6 +280,39 @@ export class ChartHeatmapGpuCoordinator {
       && typeof this.host.orderbookHeatmap?.prepareResidentGpuScene === "function";
   }
 
+  /**
+   * The WebGL2 data-texture scene (CE #542) draws a linear price axis whose x
+   * is `area.left + offsetX + index * colWidth`. The log axis, a view with its
+   * own x or y mapping and a column width the texture path cannot cover keep
+   * the run path.
+   */
+  /**
+   * Test-only seam: keep WebGL2 on the run path (the log-axis and fallback
+   * storage), so tests of that path keep running on a linear axis.
+   */
+  setWebGl2TextureSceneDisabledForTest(disabled: boolean): void {
+    this.webGl2TextureSceneDisabledForTest = disabled;
+  }
+
+  private usesWebGl2TextureScene(view: View): boolean {
+    if (this.webGl2TextureSceneDisabledForTest) return false;
+    const renderer = this.heatmapGpuRenderer;
+    if (!renderer || typeof renderer.supportsTextureScene !== "function") return false;
+    if (typeof this.host.orderbookHeatmap?.prepareHeatmapTextureScene !== "function") return false;
+    if (typeof view.isLogScale === "function" && view.isLogScale()) return false;
+    if (Object.hasOwn(view, "yOfPrice") || Object.hasOwn(view, "priceOfY")) return false;
+    if (!Number.isFinite(view.priceTop) || !(view.pricePerPx > 0)) return false;
+    if (typeof view.xOfIndex !== "function" || !(view.colWidth > 0)) return false;
+    const x0 = view.area.left + view.offsetX;
+    const x100 = x0 + 100 * view.colWidth;
+    const tolerance = 1e-6 * Math.max(1, Math.abs(x0), Math.abs(x100));
+    if (Math.abs(view.xOfIndex(0) - x0) > tolerance || Math.abs(view.xOfIndex(100) - x100) > tolerance) return false;
+    const pixelRatio = view.pixelRatio !== null && view.pixelRatio > 0
+      ? view.pixelRatio
+      : (typeof globalThis.devicePixelRatio === "number" && globalThis.devicePixelRatio > 0 ? globalThis.devicePixelRatio : 1);
+    return renderer.supportsTextureScene(view.colWidth, pixelRatio);
+  }
+
   private latchWebGpuHeatmapFailure(resident: boolean): void {
     if (this.heatmapGpuFailureLatched) return;
     this.disposeHeatmapGpuRenderer();
@@ -292,6 +332,7 @@ export class ChartHeatmapGpuCoordinator {
     } else {
       this.heatmapGpuFrame = null;
       this.pendingResidentFrame = null;
+      this.pendingTextureFrame = null;
       this.releaseHeatmapGpuLease();
       this.clearPreparedCache();
       this.surface?.disposeNativeHeatmap?.();
@@ -306,6 +347,7 @@ export class ChartHeatmapGpuCoordinator {
     if (glChanged) {
       this.heatmapGpuFrame = null;
       this.pendingResidentFrame = null;
+      this.pendingTextureFrame = null;
       this.releaseHeatmapGpuLease();
       this.clearPreparedCache();
       setGpuFeaturePath(HEATMAP_GPU_FEATURE, undefined);
@@ -332,6 +374,7 @@ export class ChartHeatmapGpuCoordinator {
       this.unbindSurfaceHeatmapReady = null;
       this.heatmapGpuFrame = null;
       this.pendingResidentFrame = null;
+      this.pendingTextureFrame = null;
       this.releaseHeatmapGpuLease();
       this.clearPreparedCache();
       this.surface?.disposeNativeHeatmap?.();
@@ -379,6 +422,7 @@ export class ChartHeatmapGpuCoordinator {
     gpuTexSubImageCalls: number;
     gpuBufferSubDataCalls: number;
     gpuUploadedBytes: number;
+    webgl2Storage: "texture" | "runs" | null;
   } {
     const backend = this.host.backendKind ?? "webgl2";
     const effectiveBackend = this.lastHeatmapPath === "webgl2"
@@ -407,6 +451,7 @@ export class ChartHeatmapGpuCoordinator {
       gpuTexSubImageCalls: uploadStats?.texSubImageCalls ?? 0,
       gpuBufferSubDataCalls: uploadStats?.bufferSubDataCalls ?? 0,
       gpuUploadedBytes: uploadStats?.uploadedBytes ?? 0,
+      webgl2Storage: this.lastHeatmapPath === "webgl2" ? this.lastWebGl2Storage : null,
     };
   }
 
@@ -472,6 +517,7 @@ export class ChartHeatmapGpuCoordinator {
     this.currentFrameLayerSubmitMs = 0;
     this.heatmapGpuFrame = null;
     this.pendingResidentFrame = null;
+    this.pendingTextureFrame = null;
     this.releaseHeatmapGpuLease();
     this.trackHeatmapPrototypeOptIn();
   }
@@ -487,6 +533,7 @@ export class ChartHeatmapGpuCoordinator {
     const backend = this.host.backendKind ?? "webgl2";
     const isWebGpu = backend === "webgpu";
     this.pendingResidentFrame = null;
+    this.pendingTextureFrame = null;
     if (!this.supportsHeatmapGpu(v) || this.heatmapGpuFailureLatched) {
       this.clearPreparedCache();
       return null;
@@ -526,6 +573,23 @@ export class ChartHeatmapGpuCoordinator {
       this.clearPreparedCache();
       this.pendingResidentFrame = overlay.prepareResidentGpuScene(v, s, range);
       return null;
+    }
+    if (!isWebGpu && this.usesWebGl2TextureScene(v)) {
+      const prepareStartedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const sceneFrame = overlay.prepareHeatmapTextureScene(v, s, range);
+      const prepareEndedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+      this.currentFrameLayerSubmitMs += Math.max(0, prepareEndedAt - prepareStartedAt);
+      if (sceneFrame === null) {
+        this.clearPreparedCache();
+        return null;
+      }
+      // Data the texture path could not hold (cells off the bucket grid, too
+      // many rows, over the texture budget) uses the run path until it changes.
+      if (this.textureSceneBlockedKey !== textureSceneKey(sceneFrame)) {
+        this.clearPreparedCache();
+        this.pendingTextureFrame = sceneFrame;
+        return null;
+      }
     }
     const hasCacheKeyFn = typeof overlay.getPrepareCacheKey === "function";
     // WebGL2 shifts/scales a cached frame in the shader, so it may reuse a
@@ -652,11 +716,13 @@ export class ChartHeatmapGpuCoordinator {
   renderHeatmapGpuCells(frame: HeatmapGpuCellFrame | null, v: View, s: FootprintSeries): void {
     const residentFrame = this.pendingResidentFrame;
     this.pendingResidentFrame = null;
+    const textureFrame = this.pendingTextureFrame;
+    this.pendingTextureFrame = null;
     if (!this.supportsHeatmapGpu(v)) {
       frame?.preparedLease?.release();
       return;
     }
-    if (!residentFrame && !frame) return;
+    if (!residentFrame && !textureFrame && !frame) return;
     const backend = this.host.backendKind ?? "webgl2";
     const isWebGpu = backend === "webgpu";
     const plot = {
@@ -724,6 +790,12 @@ export class ChartHeatmapGpuCoordinator {
         setGpuFeaturePath(HEATMAP_GPU_FEATURE, "webgpu");
         setGpuFeaturePath("heatmap", "webgpu-native");
         incrementPerformanceCounter("chart.gpu.heatmap.frames");
+        return;
+      }
+
+      if (!isWebGpu && textureFrame) {
+        frame?.preparedLease?.release();
+        this.renderWebGl2TextureScene(textureFrame, v, s, plot);
         return;
       }
 
@@ -842,6 +914,7 @@ export class ChartHeatmapGpuCoordinator {
         incrementPerformanceCounter("chart.gpu.heatmap.recovery");
       }
       this.lastFallbackReason = null;
+      if (!isWebGpu) this.lastWebGl2Storage = "runs";
       this.lastHeatmapPath = isWebGpu ? "webgpu-immediate" : "webgl2";
       setGpuFeaturePath(HEATMAP_GPU_FEATURE, isWebGpu ? "webgpu" : "webgl2");
       setGpuFeaturePath("heatmap", isWebGpu ? "webgpu-immediate" : "webgl2");
@@ -851,6 +924,83 @@ export class ChartHeatmapGpuCoordinator {
       this.currentFrameLayerSubmitMs += Math.max(0, renderEndedAt - renderStartedAt);
       this.lastLayerSubmitMs = this.currentFrameLayerSubmitMs;
     }
+  }
+
+  /** Draws one WebGL2 data-texture frame (CE #542); a skip leaves the CPU path to draw it. */
+  private renderWebGl2TextureScene(
+    textureFrame: GpuNativeHeatmapResidentFrame,
+    v: View,
+    s: FootprintSeries,
+    plot: { left: number; top: number; width: number; height: number; pixelRatio?: number },
+  ): void {
+    const gl = this.heatmapGpuRendererGl;
+    if (!gl) {
+      this.disposeHeatmapGpuRenderer();
+      this.heatmapGpuFailureLatched = true;
+      this.lastFallbackReason = "webgl2-context-missing";
+      this.lastHeatmapPath = "cpu";
+      setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu");
+      setGpuFeaturePath("heatmap", "cpu");
+      return;
+    }
+    const renderer = this.heatmapGpuRenderer;
+    if (!renderer) return;
+    let result: "drawn" | "skipped" | "failed";
+    try {
+      result = renderer.renderTextureScene(gl, textureFrame, plot);
+    } catch (error) {
+      if (error instanceof Error && error.message === "Heatmap GPU prototype budget exceeded") {
+        this.lastFallbackReason = "budget-exceeded";
+        this.lastHeatmapPath = "cpu";
+        setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu");
+        setGpuFeaturePath("heatmap", "cpu");
+        incrementPerformanceCounter("chart.gpu.heatmap.skip.budgetExceeded");
+        return;
+      }
+      throw error;
+    }
+    if (result === "failed") {
+      this.disposeHeatmapGpuRenderer();
+      this.heatmapGpuRendererGl = gl;
+      this.heatmapGpuFailureLatched = true;
+      this.lastFallbackReason = "webgl2-permanent";
+      this.lastHeatmapPath = "cpu";
+      setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu");
+      setGpuFeaturePath("heatmap", "cpu");
+      incrementPerformanceCounter("chart.gpu.heatmap.fallback.permanent");
+      return;
+    }
+    if (result === "skipped") {
+      const reason = renderer.getTextureSceneStats()?.lastSkipReason ?? "skipped";
+      if (reason === "offGrid" || reason === "rows" || reason === "budget") {
+        this.textureSceneBlockedKey = textureSceneKey(textureFrame);
+      }
+      this.lastFallbackReason = `texture-${reason}`;
+      this.lastHeatmapPath = "cpu";
+      setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu");
+      setGpuFeaturePath("heatmap", "cpu");
+      incrementPerformanceCounter("chart.gpu.heatmap.fallback.recoverable");
+      return;
+    }
+    this.recordHeatmapGpuClaim(v, s, {
+      dataKey: textureFrame.dataKey,
+      threshold: textureFrame.threshold,
+      floor: textureFrame.floor,
+      ceiling: textureFrame.ceiling,
+      opacity: textureFrame.opacity,
+    }, null);
+    this.renderedGpuHeatmapThisFrame = true;
+    if (this.pendingCooldownRecovery || this.lastFallbackReason === "layer_slow_budget_cooldown") {
+      this.pendingCooldownRecovery = false;
+      this.fallbackRecoveries++;
+      incrementPerformanceCounter("chart.gpu.heatmap.recovery");
+    }
+    this.lastFallbackReason = null;
+    this.lastWebGl2Storage = "texture";
+    this.lastHeatmapPath = "webgl2";
+    setGpuFeaturePath(HEATMAP_GPU_FEATURE, "webgl2");
+    setGpuFeaturePath("heatmap", "webgl2");
+    incrementPerformanceCounter("chart.gpu.heatmap.frames");
   }
 
   observeRenderedFrame(sample: {
@@ -984,6 +1134,7 @@ export class ChartHeatmapGpuCoordinator {
   disposeHeatmapGpuRenderer(): void {
     this.heatmapGpuFrame = null;
     this.pendingResidentFrame = null;
+    this.pendingTextureFrame = null;
     setGpuFeaturePath(HEATMAP_GPU_FEATURE, undefined);
     setGpuFeaturePath("heatmap", undefined);
     this.releaseHeatmapGpuLease();
@@ -1021,4 +1172,8 @@ export class ChartHeatmapGpuCoordinator {
     this.cooldownFramesRemaining = 0;
     this.pendingCooldownRecovery = false;
   }
+}
+
+function textureSceneKey(frame: GpuNativeHeatmapResidentFrame): string {
+  return `${frame.syncGeneration}|${frame.dataKey}`;
 }
