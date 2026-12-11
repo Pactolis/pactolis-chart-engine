@@ -2006,8 +2006,12 @@ test("real Runtime cancels a pending native owner RAF on adoption and destroy", 
       // cleanup; each restorer was registered BEFORE its mutation above.
       installRafLedger(window, "main");
       installDrawLedger(window);
-      handles.A = mountChart(roots.A, makeState("A"), servicesFor("A"), panelIds.A, createChartSurfaceModel());
-      handles.B = mountChart(roots.B, makeState("B"), servicesFor("B"), panelIds.B, createChartSurfaceModel());
+      // The race needs both owners quiescent, network included, and its oracle reads history
+      // cells: keep loading cells with the candles (CE #549 defers them on a candle chart, and a
+      // snapshot's late cell load would redraw B on the old owner window after the race).
+      const quiescentCells = { deferFootprintCells: false };
+      handles.A = mountChart(roots.A, makeState("A"), servicesFor("A"), panelIds.A, createChartSurfaceModel(), undefined, quiescentCells);
+      handles.B = mountChart(roots.B, makeState("B"), servicesFor("B"), panelIds.B, createChartSurfaceModel(), undefined, quiescentCells);
       await waitFor(() => getChartRuntime(panelIds.A) && getChartRuntime(panelIds.B), "two actual registered Runtimes");
       runtimeA.current = getChartRuntime(panelIds.A);
       runtimeB.current = getChartRuntime(panelIds.B);
