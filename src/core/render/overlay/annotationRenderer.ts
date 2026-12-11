@@ -1,3 +1,4 @@
+import { sessionWindowBarRange, sessionWindowsKey } from "../../analysis/sessionWindows.js";
 import type { View } from "../../engine/view.js";
 import type { FootprintBar } from "../../types.js";
 import {
@@ -244,8 +245,12 @@ export function drawVolumeProfile(
 
   const anchorIdx = safeTo - 1;
   const anchor = all[anchorIdx]?.startTime;
+  // Session mode: the user session window when the host passed windows, else the UTC day.
+  const sessionWindows = cfg.mode === "session" ? host.chartConfig?.sessionWindows : undefined;
   const [selFrom, selTo] = cfg.mode === "session" && anchor !== undefined
-    ? findSessionRange(all, anchor, anchorIdx)
+    ? sessionWindows
+      ? sessionWindowBarRange(all, sessionWindows, anchor)
+      : findSessionRange(all, anchor, anchorIdx)
     : [safeFrom, safeTo];
   const selCount = selTo - selFrom;
   if (selCount <= 0) return;
@@ -253,13 +258,14 @@ export function drawVolumeProfile(
   const firstStart = all[selFrom]?.startTime ?? 0;
   const lastIdx = selTo - 1;
   const lastStart = all[lastIdx]?.startTime ?? 0;
-  const key = `${cfg.mode}|${cfg.valueAreaPercent}|${selCount}|${firstStart}|${lastStart}|${series.revision}`;
+  const windowsKey = sessionWindows ? `|${sessionWindowsKey(sessionWindows)}` : "";
+  const key = `${cfg.mode}|${cfg.valueAreaPercent}|${selCount}|${firstStart}|${lastStart}|${series.revision}${windowsKey}`;
 
   const prev = host.profileCache;
   let activeCache = prev;
   if (!activeCache || activeCache.key !== key) {
     const closedCount = selCount - 1;
-    const prefixKey = `${cfg.mode}|${selFrom}|${closedCount > 0 ? firstStart : 0}|${series.resetEpoch}`;
+    const prefixKey = `${cfg.mode}|${selFrom}|${closedCount > 0 ? firstStart : 0}|${series.resetEpoch}${windowsKey}`;
     const accOptions = {
       profileMetric: "volume" as const,
       profileSide: "total" as const,

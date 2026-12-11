@@ -13,6 +13,7 @@ import type {
   TpoOrderFlowProfileSettings,
   TpoPriceView,
   TpoProfilePeriod,
+  SessionWindow,
 } from "../../../core/settings.js";
 import type { IndicatorInstance } from "../../indicators/types.js";
 
@@ -91,6 +92,8 @@ export interface WorkerChartStatePatch {
   tpoBracketSize?: TpoBracketSize;
   tpoPriceView?: TpoPriceView;
   tpoOrderFlowProfile?: Partial<TpoOrderFlowProfileSettings>;
+  /** User session windows (UTC ms) for session profiles; `null` clears them. */
+  sessionWindows?: readonly SessionWindow[] | null;
   scaleMode?: "linear" | "log";
   orderbookHeatmapMode?: "off" | "single" | "aggregated" | "custom";
   orderbookHeatmapSettings?: Partial<OrderbookHeatmapSettings>;

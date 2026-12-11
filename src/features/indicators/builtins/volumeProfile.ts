@@ -12,6 +12,7 @@ import {
   type ProfileSide,
 } from "../../../core/analysis/orderFlowProfile.js";
 import { sessionBars } from "../../../core/analysis/volumeProfile.js";
+import { sessionWindowsKey } from "../../../core/analysis/sessionWindows.js";
 import { chartLocale, t } from "../../../core/chartLocale.js";
 import { tOr } from "../../../core/chartLocaleFallbacks.js";
 import {
@@ -331,7 +332,7 @@ function prepareOiDeltaVolumeProfile(
     allowOhlcvEstimate: true,
   };
   const oiRev = buildOiRevisionKey(response, venues, oiDeltaDisplay);
-  const key = `oi-delta|${oiRev}|${series.config.priceStep}|${mode}|${numericSetting(settings, "lookbackBars", 200, 1, 10_000)}`;
+  const key = `oi-delta|${oiRev}|${series.config.priceStep}|${mode}|${numericSetting(settings, "lookbackBars", 200, 1, 10_000)}${sessionModeWindowsKey(ctx, mode)}`;
   const all = series.listReadonly();
   const resolutionMs = parseOiResolutionMs(response.resolution, intervalMs);
   const expandSlots = intervalMs < resolutionMs;
@@ -466,7 +467,7 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
     priceStep: series.config.priceStep,
     allowOhlcvEstimate: true,
   };
-  const key = `${profileMetric}|${options.profileSide}|${options.valueAreaPercent}|${developing}|${series.config.priceStep}|${mode}|${numericSetting(settings, "lookbackBars", 200, 1, 10_000)}`;
+  const key = `${profileMetric}|${options.profileSide}|${options.valueAreaPercent}|${developing}|${series.config.priceStep}|${mode}|${numericSetting(settings, "lookbackBars", 200, 1, 10_000)}${sessionModeWindowsKey(ctx, mode)}`;
   const firstBar = bars[0];
   const lastBar = bars[bars.length - 1];
   const all = series.listReadonly();
@@ -627,6 +628,12 @@ function lowerBoundBarIndex(all: readonly FootprintBar[], targetTime: number): n
   return lo;
 }
 
+/** Session mode with host session windows: their key, so a new window list is a new profile. */
+function sessionModeWindowsKey(ctx: IndicatorDrawContext<VolumeProfileIndicatorSettings>, mode: string): string {
+  const windows = mode === "session" ? ctx.chart?.sessionWindows : undefined;
+  return windows ? `|${sessionWindowsKey(windows)}` : "";
+}
+
 function selectBars(
   ctx: IndicatorDrawContext<VolumeProfileIndicatorSettings>,
   settings = normalizedSettings(ctx.settings),
@@ -639,7 +646,8 @@ function selectBars(
   const mode = stringSetting(settings, "mode", "visible");
   if (mode === "session") {
     const anchor = visible[visible.length - 1]?.startTime ?? all[all.length - 1]?.startTime;
-    const bars = anchor === undefined ? visible : sessionBars(all, anchor);
+    // Host session windows when given; otherwise the UTC day.
+    const bars = anchor === undefined ? visible : sessionBars(all, anchor, ctx.chart?.sessionWindows);
     if (bars.length === 0) return { bars, startIndex: -1, endIndex: -1 };
     const idx = lowerBoundBarIndex(all, bars[0].startTime);
     const startIndex = idx < all.length && all[idx].startTime === bars[0].startTime ? idx : -1;

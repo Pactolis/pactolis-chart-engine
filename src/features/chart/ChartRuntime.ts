@@ -65,7 +65,9 @@ import {
   type TpoOrderFlowProfileSettings,
   type TpoPriceView,
   type TpoProfilePeriod,
+  type SessionWindow,
 } from "../../core/settings.js";
+import { normalizeSessionWindows, sessionWindowsKey } from "../../core/analysis/sessionWindows.js";
 import { TimeScaleModel } from "../../core/model/timeScale.js";
 import type { ChartCaptureReadiness } from "./captureReadiness.js";
 import { evaluateChartDataState, type ChartDataState } from "./chartDataState.js";
@@ -202,6 +204,12 @@ export interface ChartRuntime {
   setCellData(mode: FootprintCellData): void;
   setTpoMode(mode: TpoMode): void;
   setTpoProfilePeriod(period: TpoProfilePeriod): void;
+  /**
+   * User session windows (UTC ms) for the TPO `"session"` period and session-mode volume
+   * profiles. The host builds them; `null` clears them. Runtime input, not saved in the panel state.
+   */
+  setSessionWindows(windows: readonly SessionWindow[] | null): void;
+  getSessionWindows(): readonly SessionWindow[] | null;
   setTpoBracketSize(size: TpoBracketSize): void;
   setTpoPriceView(view: TpoPriceView): void;
   getTpoPriceView(): TpoPriceView;
@@ -278,6 +286,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private readonly heatmapStatusListeners = new Map<(status: OrderbookHeatmapRuntimeStatus) => void, () => void>();
   private heatmapSettingsUnsub: (() => void) | null = null;
   private readonly tpoMergeLeftSessionStarts = new Set<number>();
+  private sessionWindows: readonly SessionWindow[] | null = null;
   private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
   private lastAutoFitCache: {
     from: number;
@@ -521,6 +530,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         market: this.state.market,
         timeframe: this.state.timeframe,
         intervalMs: this.pipeline.intervalMs,
+        ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       }),
       queuePriceLabel: (price, text, color, priority) => this.overlay.queuePriceAxisLabel(price, text, color, priority),
       headers: surface.indicatorHeaders,
@@ -1189,9 +1199,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       valueAreaPercent: analysisCtx.profileSettings.valueAreaPercent,
       partialLabel: tOr("analysis.tpo.partial"),
       mergeLeftSessionStarts: [...this.tpoMergeLeftSessionStarts].sort((a, b) => a - b),
+      sessionWindows: this.sessionWindows ?? undefined,
     } : null;
     const tpoSignature = tpoSnapshot
       ? [tpoSnapshot.period, tpoSnapshot.bracketSize, tpoSnapshot.priceStep, tpoSnapshot.valueAreaPercent, tpoSnapshot.partialLabel, ...tpoSnapshot.mergeLeftSessionStarts].join(":")
+        + (tpoSnapshot.period === "session" ? `:${sessionWindowsKey(tpoSnapshot.sessionWindows)}` : "")
       : "";
 
     const excludedIdsKey = options.excludedSourceIds ? Array.from(options.excludedSourceIds).sort().join(",") : "";
@@ -1261,6 +1273,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         tpoSnapshot.priceStep,
         tpoSnapshot.valueAreaPercent,
         new Set(tpoSnapshot.mergeLeftSessionStarts),
+        tpoSnapshot.sessionWindows,
       ).groups.map((group) => ({
         sessionStarts: [...group.sessionStarts],
         status: group.partial ? "partial" as const : "complete" as const,
@@ -1439,6 +1452,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       tpoBracketSize: s.tpoBracketSize ?? settings.tpoBracketSize,
       tpoPriceView: resolveTpoPriceView(s.tpoPriceView ?? settings.tpoPriceView, LEGACY_TPO_PRICE_VIEW),
       tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(s.tpoOrderFlowProfile ?? settings.tpoOrderFlowProfile),
+      ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       clusterCellData: s.clusterCellData ?? settings.clusterCellData,
       profileCellData: s.profileCellData ?? settings.profileCellData,
       candles: s.candles ?? settings.candles,
@@ -1500,6 +1514,18 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
   setTpoProfilePeriod(period: TpoProfilePeriod): void {
     if ((this.state.tpoProfilePeriod ?? settings.tpoProfilePeriod) !== period) this.applyViewState({ tpoProfilePeriod: period });
+  }
+  getSessionWindows(): readonly SessionWindow[] | null {
+    return this.sessionWindows;
+  }
+  setSessionWindows(windows: readonly SessionWindow[] | null): void {
+    if (this.disposed) return;
+    const next = windows === null ? null : normalizeSessionWindows(windows);
+    if (sessionWindowsKey(next) === sessionWindowsKey(this.sessionWindows) && (next === null) === (this.sessionWindows === null)) return;
+    this.sessionWindows = next;
+    this.renderCoordinator.applyConfig(this.chartViewConfig());
+    this.indicatorController.invalidatePreparedData();
+    this.session.invalidate(ChartChange.Style);
   }
   setTpoBracketSize(size: TpoBracketSize): void {
     if ((this.state.tpoBracketSize ?? settings.tpoBracketSize) !== size) this.applyViewState({ tpoBracketSize: size });

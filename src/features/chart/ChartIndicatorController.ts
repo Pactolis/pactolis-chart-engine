@@ -58,6 +58,7 @@ export class ChartIndicatorController {
     this.clearInteractionCache();
     this.manager.restore(instances);
   }
+  invalidatePreparedData(): void { this.manager.invalidatePreparedData(); }
   handleMarketChange(market?: string): void {
     this.clearInteractionCache();
     this.manager.handleMarketChange(market);
