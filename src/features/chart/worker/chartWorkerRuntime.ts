@@ -65,6 +65,12 @@ import type {
 } from "../../orderbook/heatmapContracts.js";
 import type { OrderbookHeatmapOverlay } from "../../orderbook/heatmapOverlay.js";
 import {
+  ChartMemoryPeakTracker,
+  countFootprintSeries,
+  estimateChartMemory,
+  type ChartMemoryDiagnostics,
+} from "../chartMemoryDiagnostics.js";
+import {
   configureOrderbookHeatmapSettingsSource,
   orderbookHeatmapSettingsSource,
   type OrderbookHeatmapSettingsSource,
@@ -188,6 +194,8 @@ export interface ChartWorkerDiagnostics {
   readonly heatmap: ReturnType<ChartHeatmapGpuCoordinator["getDiagnostics"]> | null;
   readonly heatmapRaster: ReturnType<OrderbookHeatmapOverlay["getRasterDiagnostics"]> | null;
   readonly telemetry?: ReturnType<typeof snapshotPerformanceTelemetry>;
+  /** Per-resource memory estimates; present only for `getDiagnostics({ memory: true })`. */
+  readonly memory?: ChartMemoryDiagnostics;
 }
 
 function toFootprintBar(bar: WorkerHistoryBar, intervalMs: number): FootprintBar {
@@ -328,6 +336,7 @@ export class ChartWorkerPanelRuntime {
   private overlay: Overlay | null = null;
   private indicatorManager: IndicatorManager | null = null;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
+  private readonly memoryPeaks = new ChartMemoryPeakTracker();
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   /** Validated custom heatmap palette (CE #540), mirrored from the main thread. */
   private heatmapCustomPalette: HeatmapPaletteDefinition | null = null;
@@ -520,6 +529,11 @@ export class ChartWorkerPanelRuntime {
         },
         onHitTest: (payload) => this.handleHitTest(payload.x, payload.y),
         onTooltip: (payload) => this.handleTooltip(payload.x, payload.y),
+        onMemoryDiagnostics: (payload) => {
+          const memory = this.getMemoryDiagnostics();
+          if (payload.resetPeaks === true) this.resetMemoryPeaks();
+          return memory;
+        },
         onCapture: (payload) => this.handleCapture(payload),
         onLifecycle: (payload) => {
           this.handleLifecycle(payload);
@@ -653,7 +667,31 @@ export class ChartWorkerPanelRuntime {
     return true;
   }
 
-  getDiagnostics(): ChartWorkerDiagnostics {
+  /** Per-resource memory estimates from counters, with peaks across calls. Computed only here. */
+  getMemoryDiagnostics(): ChartMemoryDiagnostics {
+    const footprint = countFootprintSeries(this.series);
+    const heatmap = this.orderbookHeatmap;
+    const heatmapBudget = heatmap?.getMemoryBudgetTelemetry() ?? null;
+    return this.memoryPeaks.observe(estimateChartMemory({
+      footprintBars: footprint.bars,
+      footprintCells: footprint.cells,
+      heatmap: heatmapBudget
+        ? { bars: heatmapBudget.storedBars, cells: heatmapBudget.storedCells, estimatedBytes: heatmapBudget.estimatedBytes }
+        : null,
+      heatmapRasterBytes: heatmap ? heatmap.getRasterCacheBytes() : null,
+      heatmapGpuBytes: heatmap ? this.heatmapGpuCoordinator?.getGpuReservedBytes() ?? 0 : null,
+      indicators: this.indicatorManager?.getCacheStats() ?? { entries: 0, samples: 0 },
+      // The worker runtime keeps no drawing store; drawings stay on the main thread.
+      drawings: null,
+    }));
+  }
+
+  /** Forget the memory peaks reported by `getMemoryDiagnostics()`. */
+  resetMemoryPeaks(): void {
+    this.memoryPeaks.reset();
+  }
+
+  getDiagnostics(options?: { memory?: boolean }): ChartWorkerDiagnostics {
     let cellCount = 0;
     for (let i = 0; i < this.series.length; i++) {
       cellCount += this.series.at(i)?.cells.size ?? 0;
@@ -695,6 +733,7 @@ export class ChartWorkerPanelRuntime {
       heatmap: this.heatmapGpuCoordinator?.getDiagnostics() ?? null,
       heatmapRaster: this.orderbookHeatmap?.getRasterDiagnostics() ?? null,
       ...(telemetry !== undefined ? { telemetry } : {}),
+      ...(options?.memory === true ? { memory: this.getMemoryDiagnostics() } : {}),
     };
   }
 

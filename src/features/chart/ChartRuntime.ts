@@ -49,6 +49,12 @@ import {
   recordTelemetryMark,
 } from "../../core/performanceTelemetry.js";
 import { isLoadTraceEnabled } from "../../core/loadTrace.js";
+import {
+  ChartMemoryPeakTracker,
+  countFootprintSeries,
+  estimateChartMemory,
+  type ChartMemoryDiagnostics,
+} from "./chartMemoryDiagnostics.js";
 import type { IndicatorInstance, IndicatorPaneScaleMode } from "../indicators/types.js";
 import { footprintVisiblePriceRange } from "../../core/model/footprintAutoscale.js";
 import { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
@@ -159,13 +165,20 @@ export interface ChartRuntime {
   onReplayState?: (snap: ReplaySnapshot | null) => void;
   subscribeReplayState(cb: (snap: ReplaySnapshot | null) => void): () => void;
   applyExternalReplay(snapshot: ReplaySnapshot | null): void;
-  getDiagnostics(): {
+  /**
+   * Runtime diagnostics. With `{ memory: true }` the result also carries per-resource memory
+   * estimates and their peaks; they are computed from counters only on such a call.
+   */
+  getDiagnostics(options?: { memory?: boolean }): {
     disposed: boolean;
     replayActive: boolean;
     gpuBackend: string | null;
     heatmap: ReturnType<ChartHeatmapGpuCoordinator["getDiagnostics"]>;
     heatmapRaster: ReturnType<OrderbookHeatmapOverlay["getRasterDiagnostics"]> | null;
+    memory?: ChartMemoryDiagnostics;
   };
+  /** Forget the memory peaks reported by `getDiagnostics({ memory: true })`. */
+  resetMemoryPeaks(): void;
   invalidate(changes?: ChartChange): void;
   getNpocLevels(): readonly NakedPocLevel[];
   subscribeNpoc(listener: () => void): () => void;
@@ -295,6 +308,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
    */
   private requestedChartType: ChartType;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
+  private readonly memoryPeaks = new ChartMemoryPeakTracker();
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   private orderbookHeatmapFactory: (() => Promise<OrderbookHeatmapOverlay | null>) | null = null;
   /** Validated custom heatmap palette (CE #540); applied to the overlay when it loads. */
@@ -2054,12 +2068,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     return this.disposal.signal;
   }
 
-  getDiagnostics(): {
+  getDiagnostics(options?: { memory?: boolean }): {
     disposed: boolean;
     replayActive: boolean;
     gpuBackend: string | null;
     heatmap: ReturnType<ChartHeatmapGpuCoordinator["getDiagnostics"]>;
     heatmapRaster: ReturnType<OrderbookHeatmapOverlay["getRasterDiagnostics"]> | null;
+    memory?: ChartMemoryDiagnostics;
   } {
     return {
       disposed: this.disposed,
@@ -2067,7 +2082,30 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       gpuBackend: this.currentGpuSurface?.kind ?? null,
       heatmap: this.heatmapGpuCoordinator.getDiagnostics(),
       heatmapRaster: this.orderbookHeatmap?.getRasterDiagnostics() ?? null,
+      ...(options?.memory === true ? { memory: this.memoryDiagnostics() } : {}),
     };
+  }
+
+  resetMemoryPeaks(): void {
+    this.memoryPeaks.reset();
+  }
+
+  private memoryDiagnostics(): ChartMemoryDiagnostics {
+    const footprint = countFootprintSeries(this.pipeline.series);
+    const heatmap = this.orderbookHeatmap;
+    const heatmapBudget = heatmap?.getMemoryBudgetTelemetry() ?? null;
+    const drawings = this.disposed ? null : this.analysisContextForChart().drawings ?? null;
+    return this.memoryPeaks.observe(estimateChartMemory({
+      footprintBars: footprint.bars,
+      footprintCells: footprint.cells,
+      heatmap: heatmapBudget
+        ? { bars: heatmapBudget.storedBars, cells: heatmapBudget.storedCells, estimatedBytes: heatmapBudget.estimatedBytes }
+        : null,
+      heatmapRasterBytes: heatmap ? heatmap.getRasterCacheBytes() : null,
+      heatmapGpuBytes: heatmap ? this.heatmapGpuCoordinator.getGpuReservedBytes() : null,
+      indicators: this.indicatorController.getCacheStats(),
+      drawings: drawings ? drawings.getMemoryStats() : null,
+    }));
   }
 
   installDebugGlobals(): void {

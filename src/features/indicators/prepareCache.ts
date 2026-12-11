@@ -191,6 +191,19 @@ export class IndicatorPrepareCache {
     return { value, mode: "full" };
   }
 
+  /** Cached entries and the bars their ranges cover, for memory estimates. */
+  getStats(): { entries: number; samples: number } {
+    let entries = 0;
+    let samples = 0;
+    for (const list of this.entries.values()) {
+      for (const entry of list) {
+        entries++;
+        samples += Math.max(0, entry.rangeTo - entry.rangeFrom + 1);
+      }
+    }
+    return { entries, samples };
+  }
+
   delete(instanceId: string): void {
     this.entries.delete(instanceId);
   }

@@ -17,6 +17,7 @@ import type {
   SessionWindow,
 } from "../../../core/settings.js";
 import type { IndicatorInstance } from "../../indicators/types.js";
+import type { ChartMemoryDiagnostics } from "../chartMemoryDiagnostics.js";
 
 export type WorkerPortChannel = "ingress" | "history" | "main";
 
@@ -401,6 +402,8 @@ export type MainWorkerMessage =
         time?: number;
       }
     >
+  | WorkerEnvelopeBase<"main", "main:memory-diagnostics-request", { resetPeaks?: boolean }>
+  | WorkerEnvelopeBase<"main", "main:memory-diagnostics-response", ChartMemoryDiagnostics>
   | WorkerEnvelopeBase<"main", "main:tooltip-request", { x: number; y: number }>
   | WorkerEnvelopeBase<
       "main",

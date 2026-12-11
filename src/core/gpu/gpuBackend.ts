@@ -157,6 +157,8 @@ export interface GpuSurface {
   renderNativeResidentHeatmap?(frame: GpuNativeHeatmapResidentFrame, plot: GpuNativeHeatmapPlot): boolean;
   wasLastHeatmapFailureRecoverable?(): boolean;
   disposeNativeHeatmap?(): void;
+  /** Bytes the native heatmap path has reserved for this surface (estimate from its budget ledger). */
+  getNativeHeatmapReservedBytes?(): number;
   prewarmAsync?(options?: { includeHeatmap?: boolean }): Promise<void>;
   onHeatmapReady?(listener: () => void): () => void;
   requestCapture(): Promise<RgbaFrame>;
