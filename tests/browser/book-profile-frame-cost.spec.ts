@@ -154,6 +154,14 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       { label: "sonra: price-axis (sağ)", settings: { enabled: true, position: "price-axis", width: 140, unit: "usd", labelTopN: 3 } },
       { label: "sonra: toolbar (sol)", settings: { enabled: true, position: "toolbar", width: 140, unit: "usd", labelTopN: 3 } },
     ];
+    // Chromium may move a 2D canvas to another raster path after repeated getImageData calls,
+    // which changes anti-aliasing of thin lines (the dashed last-price line here) for the rest
+    // of the page. Read the canvas on consecutive frames first, so every capture below comes
+    // from the same raster path and only the strip itself can make a difference.
+    const primingFirst = grab();
+    for (let i = 0; i < 12; i++) { chart.invalidate(); await waitNextFrame(); grab(); }
+    const primingLast = (await settle()).image;
+    const priming = diffBox(primingFirst, primingLast, area.left, area.left + area.width);
     for (const condition of conditions) {
       // Pixel check: same frame with the profile off, then on.
       chart.setBookProfileSettings({ enabled: false });
@@ -222,7 +230,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       });
     }
     handle.dispose();
-    return { results, pixels, settledFrames };
+    return { results, pixels, settledFrames, priming };
   }, { barCount: BAR_COUNT, visibleBars: VISIBLE_BARS, panFrames: PAN_FRAMES, warmupFrames: WARMUP_FRAMES, snapshotIntervalMs: SNAPSHOT_INTERVAL_MS, priceStep: PRICE_STEP });
 
   console.log(`BOOK_PROFILE_FRAME_COST ${JSON.stringify(report)}`);
@@ -243,6 +251,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       expect(row.counters.blit + row.counters.direct, "the strip is drawn on frames").toBeGreaterThan(0);
     }
   }
+  testInfo.annotations.push({ type: "pixels hazırlık", description: `art arda okumalardan önce/sonra değişen piksel ${report.priming.changed}, kutu ${JSON.stringify(report.priming.box)}` });
   for (const [label, frames] of Object.entries(report.settledFrames)) {
     expect(frames.settled, `${label}: the canvas stops changing before the pixel check`).toBe(true);
   }
