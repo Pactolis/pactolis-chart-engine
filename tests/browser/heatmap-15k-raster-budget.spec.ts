@@ -41,6 +41,7 @@ type RuntimeProbe = {
     setRasterCacheDisabledForTest(disabled: boolean): void;
     setGpuMotionReuseDisabledForTest(disabled: boolean): void;
     setCellRasterDisabledForTest(disabled: boolean): void;
+    setLiveTickHeldForTest(held: boolean): void;
     reservedCellRasterBytes(): number;
   };
   session: {
@@ -280,6 +281,10 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
     ): number => (after.counters[name] ?? 0) - (before.counters[name] ?? 0);
 
     telemetry.configurePerformanceTelemetry({ enabled: true });
+    // The overlay redraws a quiet chart every 5 s so a due live refresh goes out. That
+    // redraw lands in whichever measured window is open at the time and adds a frame the
+    // loop did not ask for, so it is held while frames are counted.
+    r.orderbookHeatmap.setLiveTickHeldForTest(true);
 
     // Phase 0: CPU Direct (no rasterCache — paints 15k cells directly to annotation canvas each frame)
     r.heatmapTexturePrototypeEnabled = false;
@@ -486,7 +491,7 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
     const diagOriginal = diagSession.invalidate.bind(diagSession);
     let diagOwn = false;
     const diagForeign: Array<{ i: number; t: number; changes: number | undefined; stack: string }> = [];
-    const diagPerIteration: Array<{ i: number; frames: number; t0: number; t1: number }> = [];
+    const diagPerIteration: Array<{ i: number; frames: number; held: number; t0: number; t1: number }> = [];
     let diagIteration = -1;
     diagSession.invalidate = (changes?: number) => {
       if (!diagOwn) diagForeign.push({ i: diagIteration, t: performance.now(), changes, stack: String(new Error().stack).split("\n").slice(1, 9).join(" | ") });
@@ -504,7 +509,7 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
       const hm = metricDelta(b, a, "chart.cpu.heatmap.draw.ms");
       if (hm.count > 0) cellWarmHeatmapMs.push(hm.totalMs / hm.count);
       addCell(cellWarm, cellDelta(b, a));
-      diagPerIteration.push({ i, frames: counterDelta(b, a, "chart.cpu.heatmap.cellRaster.frames"), t0, t1: performance.now() });
+      diagPerIteration.push({ i, frames: counterDelta(b, a, "chart.cpu.heatmap.cellRaster.frames"), held: counterDelta(b, a, "chart.cpu.heatmap.liveTick.heldForTest"), t0, t1: performance.now() });
     }
     diagIteration = 99;
     diagSession.invalidate = diagOriginal;
@@ -701,8 +706,11 @@ test("15,000-cell SwiftShader benchmark and CPU raster cache budget / GPU takeov
     await r.session.captureCompositePng();
     const reservedAfterModeOffPaint = r.orderbookHeatmap.reservedRasterBytes();
     const moduleReservedAfterModeOffPaint = getHeatmapCpuRasterModuleReservedBytes();
+    const liveTicksHeld = telemetry.snapshotPerformanceTelemetry().counters["chart.cpu.heatmap.liveTick.heldForTest"] ?? 0;
+    r.orderbookHeatmap.setLiveTickHeldForTest(false);
 
     return {
+      liveTicksHeld,
       continuousPan: panSamples,
       viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
       annotationCanvas: { width: annotation.width, height: annotation.height, expectedRasterBytes },

@@ -443,6 +443,7 @@ export class OrderbookHeatmapOverlay {
   private cellRaster: HeatmapCellRasterCache | null = null;
   private cellRasterOwnerDoc: Document | null = null;
   private cellRasterDisabledForTest = false;
+  private liveTickHeldForTest = false;
   private cellRasterBudgetBytesForTest: number | null = null;
   private subpixelImageDataDisabledForTest = false;
   private lastGpuPrepareRejectReason: "cell-cap" | "budget-exceeded" | null = null;
@@ -551,6 +552,10 @@ export class OrderbookHeatmapOverlay {
       const now = this.now();
       // If live-tail push/invalidation is active and healthy, suppress unconditional timer redraws
       if (this.isLiveTailHealthy(now)) return;
+      if (this.liveTickHeldForTest) {
+        incrementPerformanceCounter("chart.cpu.heatmap.liveTick.heldForTest");
+        return;
+      }
       this.invalidate();
     }, LIVE_TICK_MS);
   }
@@ -1789,6 +1794,14 @@ export class OrderbookHeatmapOverlay {
     if (disabled) {
       this.releaseRasterCache();
     }
+  }
+
+  /**
+   * Test-only seam: the quiet-chart live tick (a redraw every `LIVE_TICK_MS`) does not
+   * redraw, so a measured run of frames holds only the frames the test asked for.
+   */
+  setLiveTickHeldForTest(held: boolean): void {
+    this.liveTickHeldForTest = held;
   }
 
   /** Test-only seam: the Canvas2D cell raster (CE #545) is skipped, so the device-pixel raster draws every frame. */
