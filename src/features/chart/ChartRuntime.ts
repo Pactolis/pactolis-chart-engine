@@ -36,6 +36,7 @@ import {
   type InteractionQualityPolicy,
 } from "../../core/render/interactionQuality.js";
 import { ChartChange, ChartSurfaceDirty } from "../../core/render/scene/chartScene.js";
+import { onExtendedDrawingToolsLoaded } from "../drawings/extendedDrawingToolsLoader.js";
 import { TIMEFRAMES, resolveTimeframeSpec } from "../../core/timeframes.js";
 import type { NakedPocLevel } from "../../core/analysis/nakedPoc.js";
 import type { ReplaySnapshot } from "../replay/replayController.js";
@@ -256,6 +257,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   /** What `ChartHost.displayOptions()` last answered, resolved; WebGL attributes only apply at mount. */
   displayOptions: ResolvedChartDisplayOptions;
   private disposeInput: () => void = () => undefined;
+  private disposeExtendedDrawingsListener: () => void = () => undefined;
   private disposeDebugGlobals: (() => void) | null = null;
   private focusStyleDocument: Document | null = null;
   private releaseFocusStyle: () => void = () => undefined;
@@ -986,6 +988,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     };
 
     this.bindInputController();
+    // Drawings of the on-demand tools appear once their module arrives.
+    this.disposeExtendedDrawingsListener = onExtendedDrawingToolsLoaded(() => {
+      if (!this.disposed) this.session.invalidateSurface(ChartSurfaceDirty.Annotation);
+    });
     chartHost().registerRuntime(panelId, this);
     this.session.activate();
     this._updateHook();
@@ -1958,6 +1964,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.syncController.dispose();
     this.captureCoordinator.dispose();
     this.disposeInput();
+    this.disposeExtendedDrawingsListener();
     this.releaseFocusStyle();
     this.releaseFocusStyle = () => undefined;
     this.focusStyleDocument = null;
