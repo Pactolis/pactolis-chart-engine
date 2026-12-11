@@ -7,6 +7,7 @@
  * main-thread relay.
  */
 
+import type { HigherTimeframe, HigherTimeframeCandle } from "../../indicators/higherTimeframeOhlc.js";
 import type { InteractionQualityPolicy } from "../../../core/render/interactionQuality.js";
 import {
   BoundedWorkerPortQueue,
@@ -303,6 +304,16 @@ export class WorkerChartHostBridge {
       revision: ++this.revision,
       payload: patch,
     });
+  }
+
+  /** Indicator warm-up mode for the worker chart (CE #541). */
+  sendIndicatorWarmup(enabled: boolean): void {
+    this.sendStateUpdate({ indicatorWarmup: enabled === true });
+  }
+
+  /** Higher-timeframe candles for the worker chart's HTF moving averages (CE #541). */
+  sendHigherTimeframeCandles(market: string, timeframe: HigherTimeframe, candles: ReadonlyArray<HigherTimeframeCandle>): void {
+    this.sendStateUpdate({ higherTimeframeCandles: { market, timeframe, candles: candles.slice() } });
   }
 
   sendLifecycle(

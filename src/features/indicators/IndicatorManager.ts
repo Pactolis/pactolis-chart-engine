@@ -25,6 +25,7 @@ import { purgeIndicatorBuiltinState, runIndicatorCleanup } from "./builtins/stat
 import { drawMultiSeries, drawMultiSeriesInteraction } from "./builtins/taShared.js";
 import { indicatorPaneScaleMode } from "./scale/indicatorScale.js";
 import { buildIndicatorAnalysisSnapshot } from "./analysisSnapshot.js";
+import { maxIndicatorWarmupBars, readWarmupMeta, warmingUpLabel } from "./warmup.js";
 import {
   createIndicatorPaneHeadersModel,
   type IndicatorPaneHeaderView,
@@ -515,6 +516,47 @@ export class IndicatorManager {
 
   serialize(): IndicatorInstance[] {
     return structuredClone(this.instances);
+  }
+
+  /**
+   * Largest warm-up claim among visible indicators whose definitions are loaded (CE #541).
+   * Definitions load lazily, so an indicator still loading adds nothing until it is ready.
+   */
+  warmupBars(): number {
+    return maxIndicatorWarmupBars(this.instances);
+  }
+
+  /** Higher-timeframe candles the visible, loaded indicators read (CE #541). */
+  higherTimeframeRequests(): Array<{ timeframe: "daily" | "weekly"; warmupBars: number }> {
+    const byTimeframe = new Map<"daily" | "weekly", number>();
+    for (const instance of this.instances) {
+      if (!instance.visible) continue;
+      const definition = getIndicatorDefinition(instance.type);
+      if (!definition?.higherTimeframeRequests) continue;
+      let requests: ReadonlyArray<{ timeframe: "daily" | "weekly"; warmupBars: number }>;
+      try {
+        requests = definition.higherTimeframeRequests(instance.settings);
+      } catch {
+        continue;
+      }
+      for (const request of requests) {
+        if (request.timeframe !== "daily" && request.timeframe !== "weekly") continue;
+        const bars = Number.isFinite(request.warmupBars) ? Math.max(0, Math.ceil(request.warmupBars)) : 0;
+        byTimeframe.set(request.timeframe, Math.max(byTimeframe.get(request.timeframe) ?? 0, bars));
+      }
+    }
+    return [...byTimeframe].map(([timeframe, warmupBars]) => ({ timeframe, warmupBars }));
+  }
+
+  /**
+   * Drops every prepared result and redraws. For inputs outside the prepare-cache key, such as
+   * the warm-up mode or newly arrived higher-timeframe candles.
+   */
+  invalidatePreparedData(): void {
+    if (this.disposed) return;
+    this.managerGeneration++;
+    this.lastPreparedByInstance.clear();
+    this.onInvalidate();
   }
 
   listInstances(): IndicatorInstance[] {
@@ -1228,6 +1270,16 @@ export class IndicatorManager {
   private headerLabel(
     instance: IndicatorInstance,
     definition = getIndicatorDefinition(instance.type),
+    prepared?: IndicatorPreparedData,
+  ): string {
+    const label = this.baseHeaderLabel(instance, definition, prepared);
+    // CE #541: say so while part of the visible range is still warming up.
+    return readWarmupMeta(prepared)?.visibleUnwarmed ? `${label} · ${warmingUpLabel()}` : label;
+  }
+
+  private baseHeaderLabel(
+    instance: IndicatorInstance,
+    definition: IndicatorDefinition | undefined,
     prepared?: IndicatorPreparedData,
   ): string {
     if (!definition?.getHeaderLabel) return instance.title;

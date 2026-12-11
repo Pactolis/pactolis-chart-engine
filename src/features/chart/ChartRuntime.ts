@@ -41,7 +41,13 @@ import type { NakedPocLevel } from "../../core/analysis/nakedPoc.js";
 import type { ReplaySnapshot } from "../replay/replayController.js";
 import { chartHost } from "./chartHost.js";
 import { drawIndicatorPaneBackground } from "../indicators/IndicatorManager.js";
-import { indicatorDataSource } from "../indicators/indicatorDataSource.js";
+import { indicatorDataSource, tryIndicatorDataSource } from "../indicators/indicatorDataSource.js";
+import {
+  HIGHER_TIMEFRAME_MS,
+  requestHigherTimeframeCandles,
+  subscribeHigherTimeframeCandles,
+} from "../indicators/higherTimeframeOhlc.js";
+import { INDICATOR_WARMUP_MAX_BARS } from "./historyWindowPolicy.js";
 import type { OpenInterestRequestInput, OpenInterestSeriesState } from "../indicators/metricContracts.js";
 import {
   incrementPerformanceCounter,
@@ -117,6 +123,12 @@ export interface ChartRuntime {
   getOrderbookHeatmapStatus?(): OrderbookHeatmapRuntimeStatus;
   /** Subscribe to orderbook heatmap status transitions for this chart panel. */
   subscribeOrderbookHeatmapStatus?(listener: (status: OrderbookHeatmapRuntimeStatus) => void): () => void;
+  /**
+   * Indicator warm-up (CE #541), off by default. On: the chart loads OHLC-only history to the left
+   * for the visible indicators' warm-up, does not draw their unwarmed values and labels them.
+   */
+  setIndicatorWarmup?(enabled: boolean): void;
+  getIndicatorWarmup?(): boolean;
   activate(): void;
   deactivate(): void;
   setPanelPriority(priority: ChartRenderPriority): void;
@@ -261,6 +273,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private releaseFocusStyle: () => void = () => undefined;
   private initialPlacementRafId: number | null = null;
   private disposed = false;
+  /** Indicator warm-up mode (CE #541); off by default. */
+  private indicatorWarmupEnabled = false;
+  private indicatorDataSyncQueued = false;
+  private unsubscribeHigherTimeframeCandles: (() => void) | null = null;
   /** Aborted on dispose so background waits started for this chart end with it. */
   private readonly disposal = new AbortController();
   private disposeFootprintSupport: (() => void) | null = null;
@@ -513,14 +529,20 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this.emitStateChange();
         this.renderCoordinator?.applyConfig(this.chartViewConfig());
         chartHost().indicatorsChanged();
+        this.scheduleIndicatorDataSync();
       },
-      onLayoutChange: () => this._layoutFromCurrentSize(),
+      onLayoutChange: () => {
+        this._layoutFromCurrentSize();
+        // Lazy definitions report in here once loaded; their data needs count from then on.
+        this.scheduleIndicatorDataSync();
+      },
       onInvalidate: (changes) => this.session.invalidate(changes),
       getChartContext: () => ({
         asOfTime: this.replayCoordinator?.getSnapshot()?.virtualTime,
         market: this.state.market,
         timeframe: this.state.timeframe,
         intervalMs: this.pipeline.intervalMs,
+        ...(this.indicatorWarmupEnabled ? { indicatorWarmup: true } : {}),
       }),
       queuePriceLabel: (price, text, color, priority) => this.overlay.queuePriceAxisLabel(price, text, color, priority),
       headers: surface.indicatorHeaders,
@@ -970,7 +992,16 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       setFootprintAvailable: (available) => {
         this._hook.setAttribute("data-footprint-available", String(available));
       },
-      notifyHistorySettled: (market, timeframe) => this._notifyNpocHistorySettled(market, timeframe),
+      notifyHistorySettled: (market, timeframe) => {
+        this._notifyNpocHistorySettled(market, timeframe);
+        this.syncHigherTimeframeCandles();
+      },
+      getIndicatorWarmup: () => this.indicatorWarmupEnabled
+        ? { bars: this.indicatorController.warmupBars(), maxBars: INDICATOR_WARMUP_MAX_BARS }
+        : null,
+    });
+    this.unsubscribeHigherTimeframeCandles = subscribeHigherTimeframeCandles((market) => {
+      if (!this.disposed && market === this.state.market) this.indicatorController.invalidatePreparedData();
     });
 
     this.hookFollowsInvalidation = true;
@@ -1082,6 +1113,58 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   getState(): ChartPanelState { return { ...this.state }; }
+
+  setIndicatorWarmup(enabled: boolean): void {
+    const next = enabled === true;
+    if (this.disposed || next === this.indicatorWarmupEnabled) return;
+    this.indicatorWarmupEnabled = next;
+    this.indicatorController.invalidatePreparedData();
+    if (next) void this.historyController.ensureIndicatorWarmup();
+  }
+
+  getIndicatorWarmup(): boolean { return this.indicatorWarmupEnabled; }
+
+  /** Coalesces indicator data needs (warm-up history, HTF candles) to one pass per task. */
+  private scheduleIndicatorDataSync(): void {
+    if (this.indicatorDataSyncQueued || this.disposed) return;
+    this.indicatorDataSyncQueued = true;
+    queueMicrotask(() => {
+      this.indicatorDataSyncQueued = false;
+      // The indicator controller can report in before the history controller exists.
+      if (this.disposed || !this.historyController) return;
+      if (this.indicatorWarmupEnabled) void this.historyController.ensureIndicatorWarmup();
+      this.syncHigherTimeframeCandles();
+    });
+  }
+
+  /**
+   * Asks the host for the daily/weekly candles the visible HTF moving averages read (CE #541).
+   * Without the optional data port the indicator derives them from the chart's bars as before.
+   */
+  private syncHigherTimeframeCandles(): void {
+    if (this.disposed) return;
+    const source = tryIndicatorDataSource();
+    const fetch = source?.fetchHigherTimeframeOhlc;
+    if (!source || !fetch) return;
+    const requests = this.indicatorController.higherTimeframeRequests();
+    if (requests.length === 0) return;
+    // Sized by the chart's span, so wait for its history; history settling calls back here.
+    const first = this.pipeline.series.at(0);
+    if (!first) return;
+    const now = Date.now();
+    const market = this.state.market;
+    for (const request of requests) {
+      const periodMs = HIGHER_TIMEFRAME_MS[request.timeframe];
+      // Cover the chart's own span plus the line's warm-up, counted in its own candles.
+      const span = Math.ceil(Math.max(0, now - first.startTime) / periodMs) + 2;
+      void requestHigherTimeframeCandles(
+        (query, signal) => fetch.call(source, query, signal),
+        // Rounded up so a chart that grows by a few bars is still answered from the cache.
+        { market, timeframe: request.timeframe, bars: Math.ceil((request.warmupBars + span) / 32) * 32 },
+        now,
+      );
+    }
+  }
 
   /** The state as it should be saved: the requested chart type unless the server ruled it out. */
   getPersistableState(): ChartPanelState {
@@ -1933,6 +2016,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     if (this.disposed) return;
     this.disposed = true;
     this.oiRequestStates.clear();
+    this.unsubscribeHigherTimeframeCandles?.();
+    this.unsubscribeHigherTimeframeCandles = null;
     if (this.initialPlacementRafId !== null) {
       const win = this.panelRoot.ownerDocument.defaultView;
       if (win?.cancelAnimationFrame) win.cancelAnimationFrame(this.initialPlacementRafId);

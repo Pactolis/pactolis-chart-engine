@@ -15,6 +15,7 @@ import type {
   TpoProfilePeriod,
 } from "../../../core/settings.js";
 import type { IndicatorInstance } from "../../indicators/types.js";
+import type { HigherTimeframe, HigherTimeframeCandle } from "../../indicators/higherTimeframeOhlc.js";
 
 export type WorkerPortChannel = "ingress" | "history" | "main";
 
@@ -97,6 +98,14 @@ export interface WorkerChartStatePatch {
   residentHeatmap?: boolean;
   residentHeatmapExplicit?: boolean;
   indicators?: ReadonlyArray<IndicatorInstance>;
+  /** Indicator warm-up mode (CE #541): unwarmed values are not drawn and are labelled. */
+  indicatorWarmup?: boolean;
+  /** Higher-timeframe candles for HTF moving averages (CE #541), fetched by the host. */
+  higherTimeframeCandles?: {
+    market: string;
+    timeframe: HigherTimeframe;
+    candles: ReadonlyArray<HigherTimeframeCandle>;
+  };
   telemetryEnabled?: boolean;
   priceStep?: number;
   pricePrecision?: number;

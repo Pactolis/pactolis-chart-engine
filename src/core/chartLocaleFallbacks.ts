@@ -53,6 +53,10 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Kullanılamıyor: gerçek footprint verisi gerekir",
     en: "Unavailable: exact footprint data required",
   },
+  "indicator.common.warmingUp": {
+    tr: "ısınıyor",
+    en: "warming up",
+  },
   "indicator.whaleVsCrowd.warmingBadge": {
     tr: "{venue}: ısınıyor ({days}/{target} gün)",
     en: "{venue}: warming ({days}/{target}d)",

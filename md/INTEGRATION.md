@@ -95,3 +95,24 @@ tanımlıdır; mount API'si [src/features/chart/ChartRuntime.ts](../src/features
 Host mount/dispose sırasında `registerRuntime`/`unregisterRuntime` çağrılarını alır. Yayımlanmış
 paket tüketimi örn. `import { mountChartRuntime } from "@pactolis/chart-engine/features/chart/ChartRuntime"`
 şeklindedir (paket yolu; repoda karşılığı `src/features/chart/ChartRuntime.ts`).
+
+## Gösterge ısınması ve üst zaman dilimli MA (CE #541)
+
+Varsayılan olarak kapalıdır; açılmadıkça yükleme, istekler ve çizim eskisi gibidir.
+
+- `runtime.setIndicatorWarmup(true)` ısınmayı açar, `getIndicatorWarmup()` durumu okur. Açıkken geçmiş
+  yüklemesi, yüklenmiş ve görünür göstergelerin en büyük `warmupBars(settings)` değeri kadar OHLC-only barı
+  pencerenin soluna ekler (`fetchHistory`, `includeFootprint: false`). Bütçe tek yüklemede
+  `INDICATOR_WARMUP_MAX_BARS` (5.000) bardır; footprint hücresi istenmez, hücre akışı yüklenen pencerenin
+  dışına çıkmaz. Sonradan yüklenen bir tanım ya da yeni bir gösterge için eksik barlar ayrıca istenir.
+- Isınma önerileri: SMA `period`, EMA `3×period`, RSI `6×period+1`, MACD `max(fast, slow)×3+signal`.
+  Isınmamış değerler çizilmez; görünür aralığın bir kısmı ısınmamışsa başlık ve fiyat etiketi
+  "· ısınıyor" (`indicator.common.warmingUp`) ekler. Bütçeyi aşan çok uzun periyotlarda sol kenar boş kalır
+  ve etiket bunu gösterir.
+- Günlük/haftalık MA çizgileri kendi zaman diliminin OHLC'sini `IndicatorDataSource.fetchHigherTimeframeOhlc`
+  ile ister (opsiyonel; `{ market, timeframe: "daily" | "weekly", bars }` → `{ startTime, endTime, close, ... }[]`,
+  `endTime` hariç). Sonuç pazar ve zaman dilimi başına önbelleğe alınır (`features/indicators/higherTimeframeOhlc`).
+  Host bu metodu sağlamazsa çizgi eskisi gibi grafik barlarından türetilir.
+- Worker modunda geçmişi host yükler: `WorkerChartHostBridge.sendIndicatorWarmup(enabled)` ve
+  `sendHigherTimeframeCandles(market, timeframe, candles)` worker'a aynı durumu taşır; host ısınma barlarını
+  `maxIndicatorWarmupBars(instances)` (`features/indicators/warmup`) ile boyutlandırabilir.

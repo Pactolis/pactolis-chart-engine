@@ -92,6 +92,12 @@ export interface IndicatorChartContext {
   market: string;
   timeframe: string;
   intervalMs: number;
+  /**
+   * Indicator warm-up mode (CE #541). When true, values computed from fewer bars than the
+   * definition's `warmupBars(settings)` are not drawn and the header says the line is warming up.
+   * Absent or false keeps the old drawing.
+   */
+  indicatorWarmup?: boolean;
 }
 
 export interface IndicatorCrosshair {
@@ -200,6 +206,17 @@ export interface IndicatorDefinition<S extends IndicatorSettings = IndicatorSett
   settingsSchema: IndicatorSettingsSchema;
   /** Internal raw/view input contract; definition-level, never settings or persistence. */
   inputSource?: "raw" | "view";
+  /**
+   * Bars of history this indicator needs before its first value is trusted (CE #541). The chart
+   * loads up to this many extra OHLC-only bars to the left, within the history budget.
+   */
+  warmupBars?(settings: S): number;
+  /**
+   * Higher-timeframe candles this indicator reads (CE #541). The host fetches them through the
+   * optional `IndicatorDataSource.fetchHigherTimeframeOhlc`; without it the indicator derives
+   * them from the chart's own bars.
+   */
+  higherTimeframeRequests?(settings: S): ReadonlyArray<{ timeframe: "daily" | "weekly"; warmupBars: number }>;
   getPaneUi?(ctx: IndicatorDrawContext<S>): IndicatorPaneUiModel;
   getHeaderLabel?(ctx: IndicatorHeaderContext<S>): string;
   /** Opt-in only for preparation that is pure for series revision + visible range + instance/chart identity. */

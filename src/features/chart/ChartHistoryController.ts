@@ -84,6 +84,11 @@ export interface ChartHistoryControllerHost {
   /** Report whether the settled load supplied any footprint, for the status badge. */
   setFootprintAvailable(available: boolean): void;
   notifyHistorySettled(market: string, timeframe: string): void;
+  /**
+   * Indicator warm-up wanted now (CE #541): the largest warm-up of the loaded, visible indicators
+   * and the bar budget. Null or absent when warm-up is off.
+   */
+  getIndicatorWarmup?(): { bars: number; maxBars?: number } | null;
 }
 
 /** Backoff for re-requesting a range whose candle source failed. */
@@ -210,6 +215,17 @@ export class ChartHistoryController {
     void load.then(settle, settle);
   }
 
+  /**
+   * Loads OHLC-only warm-up bars when the visible indicators want more history than is on the
+   * chart (CE #541). It waits for running history loads, which carry their own warm-up.
+   */
+  ensureIndicatorWarmup(): Promise<boolean> {
+    if (this.host.isDisposed() || this.loadInFlight > 0) return Promise.resolve(false);
+    const warmup = this.host.getIndicatorWarmup?.() ?? null;
+    if (!warmup || !(warmup.bars > 0)) return Promise.resolve(false);
+    return this.host.pipeline.loadIndicatorWarmup(warmup.bars, warmup.maxBars);
+  }
+
   async loadHistory(
     intervalMs?: number,
     options: {
@@ -247,6 +263,7 @@ export class ChartHistoryController {
       );
 
       this.host.svc.notifyActiveMarket(this.host.getState().market, this.host.pipeline.series.config.priceStep);
+      const warmup = this.host.getIndicatorWarmup?.() ?? null;
       const historyPromise = this.host.pipeline.loadHistory({
         from,
         to,
@@ -255,6 +272,8 @@ export class ChartHistoryController {
         twoPhase: options.twoPhase,
         maxVisibleBarEnd: options.maxVisibleBarEnd,
         onHistoryBars: options.onHistoryBars,
+        indicatorWarmupBars: warmup && warmup.bars > 0 ? warmup.bars : undefined,
+        indicatorWarmupMaxBars: warmup?.maxBars,
       });
       this.scheduleLiveBarOHLCSeed(requestedMarket, requestedTimeframe, resolvedIntervalMs);
       logLoadTrace(this.host.pipeline.activeHistoryTraceId, "live_ohlc_seed.started", { market: requestedMarket, intervalMs: resolvedIntervalMs });
@@ -327,6 +346,8 @@ export class ChartHistoryController {
       if (settledForNpoc && this.loadInFlight === 0 && this.selectionRefreshInFlight === 0) {
         this.host.notifyHistorySettled(requestedMarket, requestedTimeframe);
       }
+      // A single-phase load, or indicators whose definitions loaded meanwhile, may still want more.
+      if (settledForNpoc && this.loadInFlight === 0 && !this.host.isDisposed()) this.ensureIndicatorWarmup();
     }
   }
 
