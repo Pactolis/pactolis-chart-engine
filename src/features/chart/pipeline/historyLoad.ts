@@ -23,7 +23,9 @@ import {
   HISTORY_MAX_WINDOW_BARS,
   HISTORY_MAX_WINDOW_CELLS,
   historyCellBudgetError,
+  INDICATOR_WARMUP_MAX_BARS,
   planHistoryWindows,
+  planIndicatorWarmupWindow,
   planTwoPhaseCellWindows,
   splitHistoryCellBudgetWindow,
   splitOversizedHistoryWindow,
@@ -53,6 +55,26 @@ export interface LoadHistoryOpts {
   maxVisibleBarEnd?: number;
   /** Observe fetched bars without requiring them to be applied to the visible series. */
   onHistoryBars?: (bars: readonly FootprintBar[]) => void;
+  /**
+   * Indicator warm-up bars (CE #541). A two-phase load adds up to this many OHLC-only bars to the
+   * left of `from`, within the warm-up budget; footprint cells are never requested for them.
+   */
+  indicatorWarmupBars?: number;
+  /** Warm-up budget in bars; defaults to `INDICATOR_WARMUP_MAX_BARS`. */
+  indicatorWarmupMaxBars?: number;
+}
+
+/** OHLC-only warm-up history already on the series for one load generation (CE #541). */
+interface IndicatorWarmupCoverage {
+  generation: number;
+  market: string;
+  intervalMs: number;
+  /** First bucket covered by warm-up fetches. */
+  from: number;
+  /** Oldest bar of the load the warm-up sits in front of. */
+  before: number;
+  /** Bars requested so far, after the budget; a short answer still counts, so it is not refetched. */
+  bars: number;
 }
 
 export interface ExplicitHistoryReconcileState {
@@ -188,6 +210,8 @@ export interface HistoryLoadHost {
 export class HistoryLoadCoordinator {
   private readonly series: FootprintSeries;
   historyController: AbortController | null = null;
+  private indicatorWarmupController: AbortController | null = null;
+  private indicatorWarmupCoverage: IndicatorWarmupCoverage | null = null;
   liveOhlcController: AbortController | null = null;
   liveOhlcPromise: Promise<void> | null = null;
   patchDayController: AbortController | null = null;
@@ -329,6 +353,7 @@ export class HistoryLoadCoordinator {
   resetForConfigChange(abortOnly: boolean): void {
     if (abortOnly) {
       this.cancelHistoryLoad();
+      this.cancelIndicatorWarmup();
       this.explicitHistoryReconcile = null;
       this.liveOhlcController?.abort();
       this.liveOhlcController = null;
@@ -348,6 +373,7 @@ export class HistoryLoadCoordinator {
 
   resetForPriceStep(): void {
     this.historyController?.abort();
+    this.cancelIndicatorWarmup();
     this.explicitHistoryReconcile = null;
     this.patchDayController?.abort();
     this.patchDayController = null;
@@ -360,6 +386,7 @@ export class HistoryLoadCoordinator {
   dispose(): void {
     this.historyController?.abort();
     this.historyController = null;
+    this.cancelIndicatorWarmup();
     this.explicitHistoryReconcile = null;
     this.liveOhlcController?.abort();
     this.patchDayController?.abort();
@@ -392,6 +419,7 @@ export class HistoryLoadCoordinator {
 
   async loadHistory(opts: LoadHistoryOpts): Promise<void> {
     this.host.cancelRecentFootprintCoverageRepair();
+    this.cancelIndicatorWarmup();
     const intervalMs = this.host.getIntervalMs();
     const generation = this.host.getGeneration();
     const requestedFrom = bucketStart(opts.from, intervalMs);
@@ -594,6 +622,20 @@ export class HistoryLoadCoordinator {
       if (fastPhaseComplete) {
         if (this.host.isDisposed() || generation !== this.host.getGeneration() || signal.aborted) return;
         this.host.onHistoryCandlesReady();
+        const warmupBars = opts.indicatorWarmupBars ?? 0;
+        if (warmupBars > 0 && fastPhaseOldestBarStart !== null && fastPhaseOldestBarStart - effectiveFrom <= intervalMs) {
+          try {
+            await this._applyIndicatorWarmupWithinLoad({
+              market, intervalMs, fetchIntervalMs, isAggregated, aggregationFactor,
+              before: fastPhaseOldestBarStart, warmupBars, maxBars: opts.indicatorWarmupMaxBars,
+              generation, signal, traceId, onMeta: (meta) => onHistoryMeta(meta, false),
+            });
+          } catch {
+            // Warm-up is best effort; the load itself is not affected.
+            incrementPerformanceCounter("pipeline.history.warmup.error");
+          }
+          if (this.abortIfStale(generation, signal)) return;
+        }
       }
       if (candlesOnly) {
         if (this.abortIfStale(generation, signal)) return;
@@ -1114,6 +1156,171 @@ export class HistoryLoadCoordinator {
     if (state && state.generation === generation) {
       state.watermark = null;
       state.candleCoverage = null;
+    }
+  }
+
+  cancelIndicatorWarmup(): void {
+    this.indicatorWarmupController?.abort();
+    this.indicatorWarmupController = null;
+  }
+
+  /** Warm-up bars already loaded for the current generation (CE #541); 0 when none. */
+  indicatorWarmupLoadedBars(): number {
+    const coverage = this.indicatorWarmupCoverage;
+    if (!coverage || coverage.generation !== this.host.getGeneration()
+      || coverage.market !== this.host.getMarket() || coverage.intervalMs !== this.host.getIntervalMs()) return 0;
+    return coverage.bars;
+  }
+
+  private warmupBudget(maxBars: number | undefined, aggregationFactor: number): number {
+    const budget = Number.isFinite(maxBars) && maxBars! > 0 ? Math.min(maxBars!, INDICATOR_WARMUP_MAX_BARS) : INDICATOR_WARMUP_MAX_BARS;
+    // An aggregated interval is fetched in its base bars; keep that inside one window.
+    return Math.max(1, Math.min(Math.floor(budget), Math.floor(HISTORY_MAX_WINDOW_BARS / Math.max(1, aggregationFactor))));
+  }
+
+  private async fetchIndicatorWarmupBars(input: {
+    market: string;
+    fetchIntervalMs: number;
+    intervalMs: number;
+    isAggregated: boolean;
+    from: number;
+    to: number;
+    signal: AbortSignal;
+    traceId?: string;
+    onMeta?: (meta: EnvelopeMeta | undefined) => void;
+  }): Promise<FootprintBar[]> {
+    this.trackRange(input.market, input.fetchIntervalMs, input.from, input.to, false);
+    incrementPerformanceCounter("pipeline.history.warmup.request");
+    const raw = await chartDataSource().fetchHistory({
+      markets: [input.market],
+      from: input.from,
+      to: input.to,
+      interval: input.fetchIntervalMs,
+      priceStep: this.series.config.priceStep,
+      reference: input.market,
+      rebuild: false,
+      includeFootprint: false,
+      preferCache: true,
+      candleCoverage: "required",
+      signal: input.signal,
+      traceId: input.traceId,
+      onMeta: input.onMeta,
+    });
+    const bars = input.isAggregated ? dedupeAndAggregateFootprintBars(raw, input.intervalMs) : raw;
+    return bars.filter((bar) => bar.startTime >= input.from && bar.startTime <= input.to);
+  }
+
+  /**
+   * Phase-1 warm-up inside a two-phase load: OHLC-only bars in front of the loaded window,
+   * applied through the load's own reconcile state.
+   */
+  private async _applyIndicatorWarmupWithinLoad(input: {
+    market: string;
+    intervalMs: number;
+    fetchIntervalMs: number;
+    isAggregated: boolean;
+    aggregationFactor: number;
+    before: number;
+    warmupBars: number;
+    maxBars?: number;
+    generation: number;
+    signal: AbortSignal;
+    traceId?: string;
+    onMeta: (meta: EnvelopeMeta | undefined) => void;
+  }): Promise<void> {
+    const window = planIndicatorWarmupWindow(
+      input.before,
+      input.intervalMs,
+      input.warmupBars,
+      this.warmupBudget(input.maxBars, input.aggregationFactor),
+    );
+    if (!window) return;
+    this._resetExplicitHistoryWatermark(input.generation);
+    const bars = await this.fetchIndicatorWarmupBars({
+      market: input.market,
+      fetchIntervalMs: input.fetchIntervalMs,
+      intervalMs: input.intervalMs,
+      isAggregated: input.isAggregated,
+      from: window.from,
+      to: window.to,
+      signal: input.signal,
+      traceId: input.traceId,
+      onMeta: input.onMeta,
+    });
+    if (this.host.isDisposed() || input.generation !== this.host.getGeneration() || input.signal.aborted) return;
+    // notifyBefore: bars land in front of the series, so a panned viewport is re-anchored by time.
+    if (!this._applyExplicitHistorySnapshot(window.from, window.to + 1, bars, input.generation, "history-patched", true, true)) return;
+    this.indicatorWarmupCoverage = {
+      generation: input.generation,
+      market: input.market,
+      intervalMs: input.intervalMs,
+      from: window.from,
+      before: input.before,
+      bars: window.bars,
+    };
+    incrementPerformanceCounter("pipeline.history.warmup.applied", bars.length);
+    if (input.traceId) logLoadTrace(input.traceId, "pipeline.warmup.applied", { bars: bars.length, requested: window.requestedBars, truncated: window.truncated });
+  }
+
+  /**
+   * Adds OHLC-only warm-up bars in front of the loaded history after the load (CE #541), e.g.
+   * when an indicator's definition loads later or a new indicator needs more history. It never
+   * runs alongside a history load and never requests footprint cells. Resolves to true when it
+   * applied bars.
+   */
+  async loadIndicatorWarmup(warmupBars: number, maxBars?: number): Promise<boolean> {
+    if (this.host.isDisposed() || this.historyController || this.explicitHistoryReconcile) return false;
+    if (!(warmupBars > 0) || this.series.length === 0) return false;
+    const market = this.host.getMarket();
+    const intervalMs = this.host.getIntervalMs();
+    const generation = this.host.getGeneration();
+    const baseSpec = selectBaseTimeframe(intervalMs);
+    const fetchIntervalMs = baseSpec?.baseMs ?? intervalMs;
+    const aggregationFactor = baseSpec?.factor ?? 1;
+    const budget = this.warmupBudget(maxBars, aggregationFactor);
+    const wanted = Math.min(Math.ceil(warmupBars), budget);
+    const loaded = this.indicatorWarmupLoadedBars();
+    if (loaded >= wanted) return false;
+    const coverage = loaded > 0 ? this.indicatorWarmupCoverage! : null;
+    const oldest = this.series.listReadonly()[0]!.startTime;
+    // Step back from what is already covered; the bars still wanted are the difference.
+    const before = coverage ? Math.min(coverage.from, oldest) : oldest;
+    const window = planIndicatorWarmupWindow(before, intervalMs, wanted - loaded, budget - loaded);
+    if (!window) return false;
+    this.indicatorWarmupController?.abort();
+    const controller = new AbortController();
+    this.indicatorWarmupController = controller;
+    try {
+      const bars = await this.fetchIndicatorWarmupBars({
+        market, fetchIntervalMs, intervalMs, isAggregated: aggregationFactor > 1,
+        from: window.from, to: window.to, signal: controller.signal,
+      });
+      if (this.host.isDisposed() || controller.signal.aborted || generation !== this.host.getGeneration()
+        || this.historyController || this.explicitHistoryReconcile) return false;
+      const first = this.series.listReadonly()[0];
+      // Only bars strictly older than everything on the series: nothing here can meet live trades.
+      const limit = first ? first.startTime : window.to + 1;
+      const older = bars.filter((bar) => bar.startTime < limit);
+      this.indicatorWarmupCoverage = {
+        generation, market, intervalMs,
+        from: window.from,
+        before: coverage?.before ?? oldest,
+        bars: loaded + window.bars,
+      };
+      if (older.length === 0) return false;
+      // Bars land in front of the series: let the viewport anchor itself by time first.
+      if (!this.host.beforeUpdateKeepsPlan("history-patched", generation)) return false;
+      if (this.host.isDisposed() || generation !== this.host.getGeneration() || this.historyController || this.explicitHistoryReconcile) return false;
+      const previous = snapshotFromSeries(this.series);
+      this.series.replaceRange(window.from, Math.min(limit, window.to + 1), older, { preserveCells: true });
+      incrementPerformanceCounter("pipeline.history.warmup.applied", older.length);
+      this.host.emitUpdate("history-patched", "history", previous);
+      return true;
+    } catch {
+      incrementPerformanceCounter("pipeline.history.warmup.error");
+      return false;
+    } finally {
+      if (this.indicatorWarmupController === controller) this.indicatorWarmupController = null;
     }
   }
 

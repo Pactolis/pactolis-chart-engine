@@ -64,6 +64,7 @@ import type { AggTrade, FootprintBar, FootprintCell } from "../../../core/types.
 import { ChartHeatmapGpuCoordinator } from "../ChartHeatmapGpuCoordinator.js";
 import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
+import { seedHigherTimeframeCandles } from "../../indicators/higherTimeframeOhlc.js";
 import type {
   OrderbookHeatmapRequest,
   OrderbookHeatmapResponse,
@@ -343,6 +344,8 @@ export class ChartWorkerPanelRuntime {
   private renderer: FootprintRenderer | null = null;
   private overlay: Overlay | null = null;
   private indicatorManager: IndicatorManager | null = null;
+  /** Indicator warm-up mode (CE #541), mirrored from the host. */
+  private indicatorWarmup = false;
   private orderbookHeatmap: OrderbookHeatmapOverlay | null = null;
   private readonly memoryPeaks = new ChartMemoryPeakTracker();
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
@@ -474,6 +477,7 @@ export class ChartWorkerPanelRuntime {
         market: this.marketId,
         timeframe: this.timeframe,
         intervalMs: this.series.config.intervalMs,
+        ...(this.indicatorWarmup ? { indicatorWarmup: true } : {}),
         ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
       }),
       queuePriceLabel: (price, text, color, priority) => {
@@ -1196,6 +1200,15 @@ export class ChartWorkerPanelRuntime {
     const indicatorsReady = patch.indicators === undefined
       ? undefined
       : this.indicatorManager?.restore([...patch.indicators]);
+    if (patch.higherTimeframeCandles !== undefined) {
+      const { market, timeframe, candles } = patch.higherTimeframeCandles;
+      seedHigherTimeframeCandles(market, timeframe, candles);
+      if (market === this.marketId) this.indicatorManager?.invalidatePreparedData();
+    }
+    if (patch.indicatorWarmup !== undefined && (patch.indicatorWarmup === true) !== this.indicatorWarmup) {
+      this.indicatorWarmup = patch.indicatorWarmup === true;
+      this.indicatorManager?.invalidatePreparedData();
+    }
     if (patch.telemetryEnabled !== undefined) {
       configurePerformanceTelemetry({ enabled: patch.telemetryEnabled });
     }

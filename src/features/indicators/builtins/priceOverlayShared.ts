@@ -1,6 +1,7 @@
 import type { IndicatorDrawContext, IndicatorPreparedData, IndicatorSettings } from "../types.js";
 import type { FootprintBar } from "../../../core/types.js";
 import type { PlotSeries, SeriesPoint } from "./taShared.js";
+import { readWarmupMeta, warmingUpLabel } from "../warmup.js";
 
 export interface OverlayPreparedMeta extends Record<string, unknown> {
   series: Array<PlotSeries & { chartLabel?: string }>;
@@ -66,6 +67,8 @@ export function drawPriceOverlayLines(ctx: IndicatorDrawContext<IndicatorSetting
   canvas.clip();
   canvas.lineJoin = "round";
   canvas.lineCap = "round";
+  // CE #541: the legend says so while part of the visible range is still warming up.
+  const warmingSuffix = readWarmupMeta(prepared)?.visibleUnwarmed ? ` · ${warmingUpLabel()}` : "";
   for (const series of data.meta.series) {
     canvas.strokeStyle = series.color;
     canvas.lineWidth = Math.max(1, Number(ctx.settings.lineWidth ?? 1.5));
@@ -88,10 +91,10 @@ export function drawPriceOverlayLines(ctx: IndicatorDrawContext<IndicatorSetting
     canvas.stroke();
     const last = lastValue(series.points);
     if (last && ctx.queuePriceLabel && ctx.settings.showLastValueLabel !== false) {
-      ctx.queuePriceLabel(last.value, `${series.label} ${formatPrice(last.value)}`, series.color, 60);
+      ctx.queuePriceLabel(last.value, `${series.label} ${formatPrice(last.value)}${warmingSuffix}`, series.color, 60);
     }
     if (last && series.chartLabel && ctx.settings.showChartLabels === true) {
-      const text = series.chartLabel;
+      const text = `${series.chartLabel}${warmingSuffix}`;
       canvas.font = "10px ui-monospace, monospace";
       canvas.fillStyle = series.color;
       const x = Math.min(view.xOfIndex(last.index) + view.colWidth / 2 + 6, view.area.left + view.area.width - canvas.measureText(text).width - 4);

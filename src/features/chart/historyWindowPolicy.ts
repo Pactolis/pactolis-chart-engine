@@ -143,3 +143,46 @@ export function splitHistoryCellBudgetWindow(query: HistoryQuery): HistoryWindow
     older: { ...query, to: split - 1 },
   };
 }
+
+/** Most OHLC-only bars one history load adds to the left for indicator warm-up (CE #541). */
+export const INDICATOR_WARMUP_MAX_BARS = 5_000;
+
+export interface IndicatorWarmupWindow {
+  /** First bucket of the warm-up window. */
+  from: number;
+  /** Last millisecond of the window: the bucket before `before`. */
+  to: number;
+  /** Bars the window covers after the budget. */
+  bars: number;
+  /** Bars the active indicators asked for. */
+  requestedBars: number;
+  /** True when the budget clipped the request, so part of the line stays unwarmed. */
+  truncated: boolean;
+}
+
+/**
+ * The OHLC-only window that gives the active indicators their warm-up history: `warmupBars`
+ * bucket starts before `before`, clipped to `maxBars`. Footprint cells are never requested for it.
+ * Bucket starts come from the interval's own calendar, so weekly and monthly intervals step exactly.
+ */
+export function planIndicatorWarmupWindow(
+  before: number,
+  intervalMs: number,
+  warmupBars: number,
+  maxBars = INDICATOR_WARMUP_MAX_BARS,
+): IndicatorWarmupWindow | null {
+  if (!Number.isFinite(before) || !Number.isFinite(intervalMs) || intervalMs <= 0) return null;
+  if (!Number.isFinite(warmupBars) || warmupBars < 1 || !Number.isFinite(maxBars) || maxBars < 1) return null;
+  const requestedBars = Math.ceil(warmupBars);
+  const bars = Math.min(requestedBars, Math.floor(maxBars));
+  const end = bucketStart(before, intervalMs);
+  let from = end;
+  let stepped = 0;
+  while (stepped < bars && from > 0) {
+    from = previousBucketStart(from, intervalMs);
+    stepped++;
+  }
+  from = Math.max(0, from);
+  if (!(from < end)) return null;
+  return { from, to: end - 1, bars: stepped, requestedBars, truncated: stepped < requestedBars };
+}

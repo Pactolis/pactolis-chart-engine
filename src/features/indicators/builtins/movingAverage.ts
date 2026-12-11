@@ -8,6 +8,8 @@ import { seriesPalette } from "../../../core/ui/seriesPalette.js";
 import { incrementPerformanceCounter, measurePerformance } from "../../../core/performanceTelemetry.js";
 import { indicatorPriceSeriesMutation } from "../seriesMutationSummary.js";
 import { createIndicatorSeriesStateStore } from "./stateRegistry.js";
+import { attachWarmupMeta, maskUnwarmedPoints, warmupDrawFloor } from "../warmup.js";
+import { higherTimeframeCandlesRevision, peekHigherTimeframeCandles } from "../higherTimeframeOhlc.js";
 
 export interface MovingAverageIndicatorSettings extends IndicatorSettings {
   lines: MaLineConfig[];
@@ -33,6 +35,11 @@ function normalizeLines(settings: MovingAverageIndicatorSettings): MaLineConfig[
   return periods.map((period, i) => ({ id: `legacy-${i}`, method, period, timeframe: timeframe as MaLineConfig["timeframe"], color: String(legacy[`color${i + 1}`] ?? COLORS[i]), enabled: true }));
 }
 
+/** Bars one line needs before its value is trusted: SMA its period, EMA three periods. */
+function lineWarmupBars(line: Pick<MaLineConfig, "method" | "period">): number {
+  return line.method === "ema" ? line.period * 3 : line.period;
+}
+
 function chartLabelFor(line: MaLineConfig): string { const method = line.method === "sma" ? "MA" : "EMA"; const unit = line.timeframe === "daily" ? " Day" : line.timeframe === "weekly" ? " Week" : ""; return `${line.period}${unit} ${method}`; }
 
 interface MovingAverageIncrementalState {
@@ -43,6 +50,10 @@ interface MovingAverageIncrementalState {
   end: number;
   lines: MaLineConfig[];
   values: Array<Array<number | null>>;
+  /** Per line: first index drawn (warm-up floor, CE #541). */
+  floors: number[];
+  /** Higher-timeframe candle cache revision the HTF lines were computed from. */
+  htfRevision: number;
   plotSeries: PlotSeries[];
   prepared: ReturnType<typeof prepareOverlayData>;
 }
@@ -64,14 +75,41 @@ function makeMovingAveragePlotSeries(
   bars: readonly FootprintBar[],
   start: number,
   end: number,
+  floors: readonly number[],
 ): PlotSeries[] {
   return lines.map((line, index) => ({
     key: `ma-${line.id}`,
     label: `${line.method.toUpperCase()} ${line.period}${line.timeframe === "chart" ? "" : line.timeframe === "daily" ? "D" : "W"}`,
     color: line.color,
     chartLabel: chartLabelFor(line),
-    points: makeOverlayPoints(values[index], bars, start, end),
+    points: maskUnwarmedPoints(makeOverlayPoints(values[index], bars, start, end), floors[index] ?? 0),
   }));
+}
+
+/** Per line warm-up floor: chart lines by their own bar count, HTF lines by their first value. */
+function lineFloors(
+  ctx: IndicatorDrawContext<MovingAverageIndicatorSettings>,
+  lines: readonly MaLineConfig[],
+  values: ReadonlyArray<ReadonlyArray<number | null>>,
+): number[] {
+  const warmupOn = ctx.chart?.indicatorWarmup === true;
+  return lines.map((line, index) => {
+    if (!warmupOn) return 0;
+    if (line.timeframe === "chart") return warmupDrawFloor(ctx, lineWarmupBars(line));
+    const first = values[index]?.findIndex((value) => value !== null && Number.isFinite(value)) ?? -1;
+    return first < 0 ? (values[index]?.length ?? 0) : first;
+  });
+}
+
+function withWarmupMeta(
+  prepared: ReturnType<typeof prepareOverlayData>,
+  lines: readonly MaLineConfig[],
+  floors: readonly number[],
+  start: number,
+): ReturnType<typeof prepareOverlayData> {
+  const floor = floors.reduce((max, value) => Math.max(max, value), 0);
+  const bars = lines.reduce((max, line) => Math.max(max, line.timeframe === "chart" ? lineWarmupBars(line) : 0), 0);
+  return attachWarmupMeta(prepared, bars, floor, start);
 }
 
 function rebuildMovingAverageGeometry(
@@ -83,8 +121,8 @@ function rebuildMovingAverageGeometry(
 ): ReturnType<typeof prepareOverlayData> {
   cached.start = start;
   cached.end = end;
-  cached.plotSeries = makeMovingAveragePlotSeries(cached.lines, cached.values, bars, start, end);
-  cached.prepared = prepareOverlayData(ctx, cached.plotSeries);
+  cached.plotSeries = makeMovingAveragePlotSeries(cached.lines, cached.values, bars, start, end, cached.floors);
+  cached.prepared = withWarmupMeta(prepareOverlayData(ctx, cached.plotSeries), cached.lines, cached.floors, start);
   return cached.prepared;
 }
 
@@ -95,7 +133,15 @@ function prepareMovingAverage(ctx: IndicatorDrawContext<MovingAverageIndicatorSe
   const incrementalEligible = lines.length > 0 && lines.every((line) => line.timeframe === "chart");
   const cached = movingAverageIncrementalStates.get(ctx.series, ctx.instance.id);
   const sameLines = sameCalculationLines(cached, lines);
-  const sameConfig = Boolean(cached) && cached!.instance === ctx.instance && sameLines;
+  const hasHigherTimeframe = lines.some((line) => line.timeframe !== "chart");
+  const warmupOn = ctx.chart?.indicatorWarmup === true;
+  const htfRevision = hasHigherTimeframe ? higherTimeframeCandlesRevision() : 0;
+  const sameWarmup = Boolean(cached)
+    && cached!.htfRevision === htfRevision
+    && cached!.floors.length === lines.length
+    && lines.every((line, index) => line.timeframe !== "chart" || cached!.floors[index] === (warmupOn ? warmupDrawFloor(ctx, lineWarmupBars(line)) : 0))
+    && (warmupOn || cached!.floors.every((floor) => floor === 0));
+  const sameConfig = Boolean(cached) && cached!.instance === ctx.instance && sameLines && sameWarmup;
   const sameShape = Boolean(cached)
     && cached!.values.length === lines.length
     && cached!.values.every((values) => values.length === bars.length);
@@ -128,6 +174,7 @@ function prepareMovingAverage(ctx: IndicatorDrawContext<MovingAverageIndicatorSe
   let fallbackReason: string;
   if (!cached) fallbackReason = "initial";
   else if (cached.instance !== ctx.instance || !sameLines) fallbackReason = "settings";
+  else if (!sameWarmup) fallbackReason = "warmup";
   else if (!sameShape) fallbackReason = "shape";
   else if (!incrementalEligible) fallbackReason = "ineligible";
   else if (mutation.kind === "structure") fallbackReason = "structure";
@@ -138,10 +185,11 @@ function prepareMovingAverage(ctx: IndicatorDrawContext<MovingAverageIndicatorSe
     const chartCloses = lines.some((line) => line.timeframe === "chart") ? bars.map((bar) => bar.close) : [];
     const values = lines.map((line) => line.timeframe === "chart"
       ? movingAverageValues(chartCloses, line.period, line.method)
-      : higherTimeframeValues(bars, line.timeframe, line.period, line.method, ctx.series.config.intervalMs));
-    const plotSeries = makeMovingAveragePlotSeries(lines, values, bars, start, end);
-    const prepared = prepareOverlayData(ctx, plotSeries);
-    movingAverageIncrementalStates.set(ctx.series, ctx.instance.id, { instance: ctx.instance, seriesRevision: ctx.series.revision, structureRevision: ctx.series.structureRevision, start, end, lines, values, plotSeries, prepared });
+      : higherTimeframeValues(bars, line.timeframe, line.period, line.method, ctx.series.config.intervalMs, ctx.chart?.market ?? "", warmupOn));
+    const floors = lineFloors(ctx, lines, values);
+    const plotSeries = makeMovingAveragePlotSeries(lines, values, bars, start, end, floors);
+    const prepared = withWarmupMeta(prepareOverlayData(ctx, plotSeries), lines, floors, start);
+    movingAverageIncrementalStates.set(ctx.series, ctx.instance.id, { instance: ctx.instance, seriesRevision: ctx.series.revision, structureRevision: ctx.series.structureRevision, start, end, lines, values, floors, htfRevision, plotSeries, prepared });
     incrementPerformanceCounter("indicator.incremental.full.moving-average");
     return prepared;
   });
@@ -172,11 +220,59 @@ function movingAverageValues(values: readonly number[], period: number, method: 
 
 function higherTimeframeValues(
   bars: readonly FootprintBar[],
-  periodName: AnalysisPeriod,
+  periodName: "daily" | "weekly",
   length: number,
   method: string,
   sourceIntervalMs: number,
+  market: string,
+  warmupOn: boolean,
 ): Array<number | null> {
+  const closes = higherTimeframeCloses(bars, periodName, sourceIntervalMs, market);
+  const ma = movingAverageValues(closes.map((item) => item.close), length, method);
+  if (warmupOn) {
+    // The HTF line's own warm-up, counted in its own candles.
+    const floor = lineWarmupBars({ method: method === "ema" ? "ema" : "sma", period: length }) - 1;
+    for (let i = 0; i < Math.min(floor, ma.length); i++) ma[i] = null;
+  }
+  const byEnd = closes.map((candle, index) => ({ end: candle.end, value: ma[index] }));
+  const result: Array<number | null> = [];
+  let cursor = 0;
+  let last: number | null = null;
+  for (const bar of bars) {
+    while (cursor < byEnd.length && byEnd[cursor].end <= bar.startTime) {
+      last = byEnd[cursor].value;
+      cursor++;
+    }
+    result.push(last);
+  }
+  return result;
+}
+
+/**
+ * Closed higher-timeframe candles: the host's own OHLC for that timeframe when it supplied them,
+ * otherwise (the fallback) candles aggregated from the chart's bars.
+ */
+function higherTimeframeCloses(
+  bars: readonly FootprintBar[],
+  periodName: "daily" | "weekly",
+  sourceIntervalMs: number,
+  market: string,
+): Array<{ end: number; close: number }> {
+  const source = market ? peekHigherTimeframeCandles(market, periodName) : null;
+  if (source && source.length > 0) {
+    const now = Date.now();
+    incrementPerformanceCounter("indicator.htf.source");
+    return source.filter((candle) => candle.endTime <= now).map((candle) => ({ end: candle.endTime, close: candle.close }));
+  }
+  incrementPerformanceCounter("indicator.htf.derived");
+  return derivedHigherTimeframeCandles(bars, periodName, sourceIntervalMs);
+}
+
+function derivedHigherTimeframeCandles(
+  bars: readonly FootprintBar[],
+  periodName: AnalysisPeriod,
+  sourceIntervalMs: number,
+): Array<{ end: number; close: number }> {
   const candles = aggregatePeriodCandles(bars.map((bar) => ({
     startTime: bar.startTime,
     open: bar.open,
@@ -190,19 +286,7 @@ function higherTimeframeValues(
     hasRef: true,
     completeness: "complete" as const,
   })), periodName, Date.now(), sourceIntervalMs).filter((item) => item.complete && Number.isFinite(item.close));
-  const ma = movingAverageValues(candles.map((item) => item.close), length, method);
-  const byEnd = candles.map((candle, index) => ({ end: candle.end, value: ma[index] }));
-  const result: Array<number | null> = [];
-  let cursor = 0;
-  let last: number | null = null;
-  for (const bar of bars) {
-    while (cursor < byEnd.length && byEnd[cursor].end <= bar.startTime) {
-      last = byEnd[cursor].value;
-      cursor++;
-    }
-    result.push(last);
-  }
-  return result;
+  return candles.map((candle) => ({ end: candle.end, close: candle.close }));
 }
 
 export const movingAverageIndicatorDefinition: IndicatorDefinition<MovingAverageIndicatorSettings> = {
@@ -238,6 +322,12 @@ export const movingAverageIndicatorDefinition: IndicatorDefinition<MovingAverage
     const lines = normalizeLines(settings).filter((line) => line.enabled);
     return lines.length > 4 ? `MA ×${lines.length}` : lines.map((line) => `${line.method.toUpperCase()} ${line.period}${line.timeframe === "chart" ? "" : line.timeframe === "daily" ? "D" : "W"}`).join(" · ");
   },
+  warmupBars: (settings) => normalizeLines(settings)
+    .filter((line) => line.enabled && line.timeframe === "chart")
+    .reduce((max, line) => Math.max(max, lineWarmupBars(line)), 0),
+  higherTimeframeRequests: (settings) => normalizeLines(settings)
+    .filter((line) => line.enabled && line.timeframe !== "chart")
+    .map((line) => ({ timeframe: line.timeframe as "daily" | "weekly", warmupBars: lineWarmupBars(line) })),
   prepareCache: { mode: "series-range", maxAgeMs: 1_000 },
   prepareData: prepareMovingAverage,
   drawPriceOverlay: drawPriceOverlayLines,
