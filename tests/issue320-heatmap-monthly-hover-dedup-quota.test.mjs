@@ -99,6 +99,8 @@ test("#320: monthly hover shares overlapping ranges, aborts unshared old request
       const hoverRequests = [];
       const historyRequests = [];
       const abortedHoverRequests = [];
+      let regularInvalidations = 0;
+      let hoverInvalidations = 0;
 
       overlay = new OrderbookHeatmapOverlay({
         fetch: (req, signal) => new Promise((resolve, reject) => {
@@ -114,7 +116,8 @@ test("#320: monthly hover shares overlapping ranges, aborts unshared old request
             historyRequests.push(entry);
           }
         }),
-        invalidate: () => {},
+        invalidate: () => { regularInvalidations++; },
+        invalidateHover: () => { hoverInvalidations++; },
         getMarket: () => MARKET_BTC,
         now: () => currentTime,
       });
@@ -142,6 +145,8 @@ test("#320: monthly hover shares overlapping ranges, aborts unshared old request
       );
 
       // Resolve remaining hover requests and verify hover table renders values cleanly.
+      regularInvalidations = 0;
+      hoverInvalidations = 0;
       for (const entry of hoverRequests) {
         if (entry.signal?.aborted) continue;
         entry.resolve({
@@ -158,6 +163,8 @@ test("#320: monthly hover shares overlapping ranges, aborts unshared old request
         });
       }
       await flushMicrotasks();
+      assert.ok(hoverInvalidations > 0, "resolved hover window must use the interaction-only invalidation callback");
+      assert.equal(regularInvalidations, 0, "resolved hover window must not invalidate the broader heatmap surfaces");
 
       // Resolve main history requests too.
       for (const entry of historyRequests) {
