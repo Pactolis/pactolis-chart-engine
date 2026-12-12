@@ -175,9 +175,3 @@ export interface GpuSurfaceInit {
   readonly canvas: CanvasTarget;
   readonly options?: unknown;
 }
-
-export interface GpuBackend {
-  readonly kind: GpuBackendKind;
-  probe(win?: Window | null): GpuProbe | Promise<GpuProbe>;
-  createSurface(init: GpuSurfaceInit): GpuSurface | Promise<GpuSurface>;
-}
