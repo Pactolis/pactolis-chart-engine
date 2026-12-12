@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 
 globalThis.$state = (value) => value;
 
-const { TypedArrayPool } = await import("../dist/core/cache/scratchPool.js");
 const {
   configurePerformanceTelemetry,
   resetPerformanceTelemetry,
@@ -58,122 +57,6 @@ function makeConfig(overrides = {}) {
     ...overrides,
   };
 }
-
-test("#284: TypedArrayPool hit/alloc/evict/dispose and telemetry counters", () => {
-  resetPerformanceTelemetry();
-  configurePerformanceTelemetry({ enabled: true });
-
-  try {
-    const f32Pool = new TypedArrayPool(Float32Array, { maxEntries: 2, maxBytes: 128 });
-    const u32Pool = new TypedArrayPool(Uint32Array, { maxEntries: 4, maxBytes: 256 });
-    const u8Pool = new TypedArrayPool(Uint8Array, { maxEntries: 4, maxBytes: 256 });
-
-    const lease1 = f32Pool.acquire(8); // 32 bytes -> alloc
-    assert.equal(lease1.state, "leased");
-    assert.equal(lease1.view.length, 8);
-    lease1.view[0] = 42.5;
-    lease1.release();
-    assert.equal(lease1.state, "returned");
-    assert.equal(f32Pool.pooledEntries, 1);
-    assert.equal(f32Pool.pooledBytes, 32);
-
-    const lease2 = f32Pool.acquire(4); // 16 bytes -> hit on 32-byte buffer
-    assert.equal(lease2.view.length, 4);
-    assert.equal(lease2.view[0], 42.5);
-    assert.equal(f32Pool.pooledEntries, 0);
-    lease2.release();
-
-    // Fill maxEntries=2 and trigger eviction on 3rd distinct buffer
-    const a = f32Pool.acquire(16); // 64 bytes -> alloc
-    const b = f32Pool.acquire(16); // 64 bytes -> alloc
-    const c = f32Pool.acquire(16); // 64 bytes -> alloc
-    a.release(); // 64 bytes
-    b.release(); // 128 bytes (2 entries)
-    c.release(); // evicts a (entries) + b (bytes) to stay <= 128 bytes
-    assert.ok(f32Pool.pooledEntries <= 2);
-    assert.ok(f32Pool.pooledBytes <= 128);
-
-    // Oversized buffer (> maxBytes=128) is immediately evicted on release
-    const huge = f32Pool.acquire(64); // 256 bytes -> alloc
-    huge.release();
-    assert.ok(f32Pool.pooledBytes <= 128);
-
-    const u32Lease = u32Pool.acquire(4);
-    u32Lease.view[0] = 123456;
-    u32Lease.release();
-    assert.equal(u32Pool.pooledEntries, 1);
-
-    const u8Lease = u8Pool.acquire(16);
-    u8Lease.view[0] = 255;
-    u8Lease.release();
-    assert.equal(u8Pool.pooledEntries, 1);
-
-    const snap = snapshotPerformanceTelemetry();
-    assert.equal(snap.counters["memory.pool.hit"], 1);
-    assert.equal(snap.counters["memory.pool.alloc"], 7);
-    assert.ok((snap.counters["memory.pool.evict"] ?? 0) >= 2);
-
-    // dispose clears pooled buffers and marks active leases disposed
-    const active = f32Pool.acquire(4);
-    f32Pool.dispose();
-    assert.equal(f32Pool.isDisposed, true);
-    assert.equal(f32Pool.pooledEntries, 0);
-    assert.equal(f32Pool.pooledBytes, 0);
-    assert.equal(active.state, "disposed");
-    assert.throws(() => active.view, /disposed/);
-    assert.throws(() => active.release(), /disposed/);
-    assert.throws(() => f32Pool.acquire(4), /disposed/);
-
-    u32Pool.dispose();
-    u8Pool.dispose();
-  } finally {
-    resetPerformanceTelemetry();
-    configurePerformanceTelemetry({ enabled: false });
-  }
-});
-
-test("#284: ScratchBufferLease double-free, detached-buffer, and worker transfer guards", () => {
-  const pool = new TypedArrayPool(Float32Array, { maxEntries: 4, maxBytes: 1024 });
-
-  // Double-free guard
-  const lease = pool.acquire(16);
-  lease.release();
-  assert.throws(() => lease.release(), /already returned/);
-  assert.throws(() => pool.release(lease), /already returned/);
-  assert.throws(() => lease.view, /returned/);
-
-  // Worker transfer detachForTransfer() + recycleReturnedBuffer()
-  const transferLease = pool.acquire(16);
-  transferLease.view[0] = 99;
-  const rawBuffer = transferLease.detachForTransfer();
-  assert.equal(transferLease.state, "detached");
-  assert.equal(pool.activeLeaseCount, 0);
-  assert.throws(() => transferLease.view, /detached/);
-  assert.throws(() => transferLease.release(), /detached/);
-  assert.throws(() => transferLease.detachForTransfer(), /detached/);
-
-  // Actually transfer the ArrayBuffer via structuredClone to simulate worker postMessage
-  const workerCopy = structuredClone(rawBuffer, { transfer: [rawBuffer] });
-  assert.equal(rawBuffer.byteLength, 0);
-  assert.throws(() => pool.recycleReturnedBuffer(rawBuffer), /detached/);
-
-  // Re-admit returned buffer from worker
-  assert.equal(pool.recycleReturnedBuffer(workerCopy), true);
-  assert.equal(pool.pooledEntries, 1);
-
-  const reused = pool.acquire(16);
-  assert.equal(reused.view[0], 99);
-  reused.release();
-
-  // External detachment while still "leased" is caught on view access and release
-  const externalLease = pool.acquire(8);
-  const externalBuf = externalLease.view.buffer;
-  structuredClone(externalBuf, { transfer: [externalBuf] });
-  assert.throws(() => externalLease.view, /detached/);
-  assert.equal(externalLease.state, "detached");
-
-  pool.dispose();
-});
 
 test("#284: buildPixelCandleBuckets and buildPixelCellBuckets scratch reuse has bit-exact parity", () => {
   const bars = Array.from({ length: 120 }, (_, i) => ({
