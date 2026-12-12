@@ -13,7 +13,7 @@ import {
   resolveHeatmapPaletteUpdate,
   type HeatmapPaletteDefinition,
 } from "../../../core/orderbookHeatmap/heatmapPalette.js";
-import { ChartChange, ChartSurfaceDirty, invalidateHeatmapHover, surfaceDirtyForChanges } from "../../../core/render/scene/chartScene.js";
+import { ChartChange, ChartSurfaceDirty, surfaceDirtyForChanges } from "../../../core/render/scene/chartScene.js";
 import { resolveBuiltInLayerPreset, type BuiltInChartType } from "../../../core/render/scene/chartLayerPreset.js";
 import { View } from "../../../core/engine/view.js";
 import type { Canvas2dContext, CanvasTarget } from "../../../core/gpu/canvasTarget.js";
@@ -451,7 +451,7 @@ export class ChartWorkerPanelRuntime {
     envelope?: { generation: number; seq: number };
   }> = [];
   private pendingChanges: number = ChartChange.None;
-  /** Surfaces to redraw without a semantic change (mirrors `ChartSession.invalidateSurface`). */
+  /** Surfaces dirty without data changes. */
   private pendingSurfaces: number = ChartSurfaceDirty.None;
   /** Order book profile (CE #537); its controller loads when the profile is first enabled (CE #574). */
   private bookProfile: BookProfileController | null = null;
@@ -1473,20 +1473,8 @@ export class ChartWorkerPanelRuntime {
             to: req.to,
             bars: [],
           })),
-          invalidate: () => {
-            if (!this.disposed) {
-              this.invalidate(this.heatmapGpuCoordinator?.getFrame() !== null ? ChartChange.GpuContext : ChartChange.Data);
-            }
-          },
-          invalidateHover: () => {
-            if (!this.disposed) {
-              invalidateHeatmapHover(
-                this.heatmapGpuCoordinator?.getFrame() !== null,
-                (changes) => this.invalidate(changes),
-                (surfaces) => this.invalidateSurface(surfaces),
-              );
-            }
-          },
+          invalidate: () => this.invalidate(this.heatmapGpuCoordinator?.getFrame() ? ChartChange.GpuContext : ChartChange.Data),
+          invalidateHover: () => this.invalidate(this.heatmapGpuCoordinator?.getFrame() ? ChartChange.Interaction : ChartChange.Data),
           getMarket: () => this.marketId,
           getPanelId: () => this.panelId,
           getIntervalMs: () => this.series.config.intervalMs,
