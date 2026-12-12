@@ -5,6 +5,7 @@
  * Strictly DOM-free: must never reference browser global DOM or window objects.
  */
 
+import type { TradeBarWire } from "../../../core/tradeBars/tradeBarContract.js";
 import type { FootprintCellConsumer } from "../../../core/footprintCellDemand.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../../orderbook/bookProfileContracts.js";
 import type { HeatmapPaletteInput } from "../../../core/orderbookHeatmap/heatmapPalette.js";
@@ -103,6 +104,12 @@ export interface WorkerChartStatePatch {
   tpoOrderFlowProfile?: Partial<TpoOrderFlowProfileSettings>;
   /** Candlestick sub-mode (CE #534); absent leaves the current style. */
   candleStyle?: CandlestickStyle;
+  /**
+   * Bar type (CE #533): `"time"`, `"tick:N"`, `"volume:V"` or `"range:R"`; absent leaves
+   * the current one. Only candlestick and footprint draw trade bars; other chart types
+   * keep time bars. Trade-bar history then comes as `history:trade-bars`.
+   */
+  barType?: string;
   /** Per-panel TPO markers (CE #535); merged into the worker's current markers. */
   tpoMarkers?: Partial<TpoMarkerSettings>;
   /** OFP/TPO gap and OFP width share (CE #531); merged into the worker's current layout. */
@@ -376,6 +383,19 @@ export type HistoryWorkerMessage =
         from?: number;
         to?: number;
         bars: ReadonlyArray<HeatmapProtocolBar> | ArrayBuffer;
+      }
+    >
+  | WorkerEnvelopeBase<
+      "history",
+      "history:trade-bars",
+      {
+        /** The bar type the page was built for; a page for another type is dropped. */
+        barType: string;
+        /** `latest` replaces the series, `older` goes in front, `none` builds from live trades only. */
+        placement: "latest" | "older" | "none";
+        /** Bars in the backend's `GET /history/trade-bars` shape, oldest first. */
+        bars: ReadonlyArray<TradeBarWire>;
+        priceStep: number;
       }
     >
   | WorkerEnvelopeBase<"history", "history:credit", { granted: number }>

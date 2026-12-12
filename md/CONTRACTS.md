@@ -133,3 +133,19 @@ Kaynak: [src/features/indicators/builtins/liveTradeBubbles.ts](../src/features/i
 - `LiveTradeBubblesSettings`: `kinds` (`"both" | "trades" | "liquidations"`), `scope` (`"base" | "market"`), `thresholdMode?: "fixed" | "auto"` (varsayılan `"fixed"`), `minTradeNotionalUsd`, `minLiquidationNotionalUsd`, `scaleMode` (`"relative" | "fixed"`).
 - `thresholdMode === "auto"` iken işlem (`"trade"`) olayları için `IndicatorDataSource.evaluateLiveTradeThresholds` opsiyonel port metodu çağrılır (`LiveTradeThresholdRequest` → `LiveTradeThresholdEvaluation`); değerlendirme sonucu baloncuk meta verisinde (`thresholdMode`, `appliedThresholdUsd`, `appliedMultiplier`) ve readout çıktısında taşınır.
 - Halka tamponlar piyasa/kapsam başına `MAX_LIVE_TRADE_EVENTS_PER_MARKET = 5_000` kayıt ve en fazla `MAX_LIVE_TRADE_MARKETS = 16` aktif tampon ile LRU sınırlıdır.
+
+## Trade bar sözleşmesi (CE #533)
+
+Kaynak: [src/core/tradeBars/](../src/core/tradeBars/), testler `tests/tradeBars533.test.mjs`,
+`tests/tradeBarSeries533.test.mjs`, `tests/tradeBarRuntime533.test.mjs`, `tests/tradeBarAxisDuration533.test.mjs`.
+
+- Tel biçimi backend fixture'ındaki `GET /history/trade-bars` vakalarıyla aynıdır
+  (`tests/fixtures/tradeBars/backendHttpTradeBars.json`): bar alanları `ot, ct, o, h, l, c, v, bv, sv, n, tc,
+  fid, lid, close (threshold | session | open), cells`; hücre satırı `[fiyat, buy, sell, 0, 0, fills, buyFills,
+  sellFills]`. Yanıt `market, barType, priceStep, from, to, bars, truncated, nextTo, degraded, days, limits`.
+- Sınırlar: tek istekte en çok 3 UTC gün ve 5000 bar (`TRADE_BARS_MAX_DAYS`, `TRADE_BARS_MAX_BARS`).
+- Seri anahtarı `max(ot, öncekiAnahtar + 1)` olur; gerçek açılış zamanı `bar.tradeBar.openTime` içindedir.
+  Anahtarlar benzersiz ve artandır, eksen bar indeksine göre çizilir.
+- Canlı ve geçmiş aynı sınırda kapanır: `TradeBarBuilder` backend kurallarını uygular, agg trade id'leri
+  kesin artar, boşluklar sayılır. Ana iş parçacığı ve worker aynı girdiyle aynı barları üretir.
+- Zaman modunda davranış ve istekler değişmez; mevcut testler değiştirilmedi.

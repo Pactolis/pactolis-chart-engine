@@ -1,6 +1,7 @@
 import type { FootprintBar } from "../../core/types.js";
 import type { EnvelopeMeta } from "../../core/envelope.js";
 import type { HistoryBatch, HistoryQuery, HistoryStreamSummary, RefreshStatus } from "./historyContracts.js";
+import type { TradeBarsHttpResult, TradeBarsQuery } from "../../core/tradeBars/tradeBarContract.js";
 
 /** A reconnect-repair read: trade-id-exact footprint for one market and range. */
 export interface RepairHistoryQuery {
@@ -50,6 +51,13 @@ export interface ChartDataSource {
   isDirectCandleMarket(market: string): boolean;
   /** How many bars of history a chart loads when it opens. */
   readonly initialHistoryBars: number;
+  /**
+   * Optional (CE #533): one `GET /history/trade-bars` read for tick, volume or range bars.
+   * Resolve with the HTTP status and the parsed JSON body, also for error statuses,
+   * plus `Retry-After` in seconds on a 429. Without this port, tick, volume and range
+   * bars are built from live trades only and the chart reports history as unsupported.
+   */
+  fetchTradeBars?(query: TradeBarsQuery): Promise<TradeBarsHttpResult>;
 }
 
 let configured: ChartDataSource | null = null;

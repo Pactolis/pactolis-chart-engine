@@ -1,4 +1,5 @@
 import type { FootprintBar } from "../../../core/types.js";
+import { barOpenTime } from "../../../core/tradeBars/barType.js";
 import type { IndicatorDefinition, IndicatorDrawContext, IndicatorPreparedData, IndicatorSettings } from "../types.js";
 import { compactNumber, drawIndicatorMessage } from "../render/indicatorPaneUi.js";
 import { boolSetting, numericSetting, stringSetting } from "./taShared.js";
@@ -129,7 +130,7 @@ function prepareBarStats(ctx: IndicatorDrawContext<BarStatsSettings>): BarStatsP
       return cached.prepared;
     }
     const last = bars[end - 1];
-    const prepared = preparedFromBarRange(new Date(last.startTime).toLocaleString(chartLocale().locale()), bars, end - 1, end);
+    const prepared = preparedFromBarRange(new Date(barOpenTime(last)).toLocaleString(chartLocale().locale()), bars, end - 1, end);
     prepared.meta.perBar = buildPerBarTable(bars, start, end, barStatsRows(ctx.settings));
     perBarCache.set(ctx.instance, { series: ctx.series, revision: ctx.series.revision, start, end, prepared });
     return prepared;
@@ -277,7 +278,7 @@ function prepareBarStats(ctx: IndicatorDrawContext<BarStatsSettings>): BarStatsP
 
   const bar = bars[index];
   return bar
-    ? preparedFromBarRange(new Date(bar.startTime).toLocaleString(chartLocale().locale()), bars, index, index + 1)
+    ? preparedFromBarRange(new Date(barOpenTime(bar)).toLocaleString(chartLocale().locale()), bars, index, index + 1)
     : emptyPrepared("no-data", t("indicator.barStats.noSelectedBar"));
 }
 

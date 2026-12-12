@@ -92,6 +92,12 @@ export interface ChartPanelState {
   tpoOrderFlowProfile?: TpoOrderFlowProfileSettings;
   /** Candlestick sub-mode (CE #534). Absent in old layouts, which keep the standard candle. */
   candleStyle?: CandlestickStyle;
+  /**
+   * Bar type (CE #533): `"time"` (the default), `"tick:N"`, `"volume:V"` or `"range:R"`.
+   * Absent in old layouts, which open as time bars. Tick, volume and range bars apply to
+   * candlestick and footprint charts only; other chart types keep time bars.
+   */
+  barType?: string;
   /** TPO single print / poor high-low / Initial Balance markers (CE #535); absent means all off. */
   tpoMarkers?: TpoMarkerSettings;
   /** OFP/TPO gap and OFP width share (CE #531); absent keeps the default layout. */

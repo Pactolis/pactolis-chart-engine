@@ -636,6 +636,11 @@ export interface WorkerEndpointHandlers {
     payload: Extract<HistoryWorkerMessage, { kind: "history:heatmap-chunk" }>["payload"],
     envelope: HistoryWorkerMessage,
   ) => void;
+  /** A trade-bar history page (CE #533). */
+  onTradeBarsHistory?: (
+    payload: Extract<HistoryWorkerMessage, { kind: "history:trade-bars" }>["payload"],
+    envelope: HistoryWorkerMessage,
+  ) => void;
   onCapture?: (
     payload: Extract<MainWorkerMessage, { kind: "main:capture-request" }>["payload"],
     envelope: MainWorkerMessage,
@@ -999,6 +1004,11 @@ export class WorkerChartEndpoint {
     if (msg.kind === "history:heatmap-chunk") {
       this.processedHistory++;
       this.handlers.onHeatmapChunk?.(msg.payload, msg);
+      return;
+    }
+    if (msg.kind === "history:trade-bars") {
+      this.processedHistory++;
+      this.handlers.onTradeBarsHistory?.(msg.payload, msg);
       return;
     }
     this.processedHistory++;

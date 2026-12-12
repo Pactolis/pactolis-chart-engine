@@ -38,6 +38,7 @@ function cellCounts(bars) {
  *   refreshStatus?: () => any,
  *   directCandleMarkets?: string[],
  *   initialHistoryBars?: number,
+ *   tradeBars?: (query: Record<string, any>) => any,
  * }} [options]
  *   `history` answers stream, collect and one-shot history reads; `liveOhlc` and
  *   `repair` default to it. A handler returns bars, `{ bars, meta }`, or
@@ -125,6 +126,14 @@ export function createFakeChartDataSource(options = {}) {
     isDirectCandleMarket: (market) => directCandleMarkets.has(market),
     initialHistoryBars: options.initialHistoryBars ?? 4000,
   };
+  // CE #533: the optional trade-bar port exists only when a test supplies it.
+  if (options.tradeBars) {
+    const tradeBars = options.tradeBars;
+    /** @type {any} */ (source).fetchTradeBars = async (/** @type {any} */ query) => {
+      queries.push({ kind: "tradeBars", ...query });
+      return tradeBars(query);
+    };
+  }
   return source;
 }
 

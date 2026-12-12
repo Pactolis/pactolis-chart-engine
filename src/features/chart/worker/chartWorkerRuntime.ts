@@ -6,6 +6,9 @@
  * with zero main-thread tick/history relay.
  */
 
+import { formatBarType, panelTradeBarType, parseBarType, sameBarType } from "../../../core/tradeBars/barType.js";
+import type { TradeBarModules } from "../../../core/tradeBars/tradeBarModules.js";
+import { loadWorkerTradeBarModules } from "../tradeBarModuleLoader.js";
 import {
   resolveHeatmapPaletteUpdate,
   type HeatmapPaletteDefinition,
@@ -109,6 +112,7 @@ import {
   INGRESS_TICKS_STRIDE,
   type HeatmapProtocolBar,
   type HistoryPackedSchema2,
+  type HistoryWorkerMessage,
   type WorkerChartInit,
   type WorkerChartStatePatch,
   type WorkerHistoryBar,
@@ -203,6 +207,8 @@ export interface ChartWorkerDiagnostics {
   readonly tpoPriceView: TpoPriceView;
   readonly tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings;
   readonly candleStyle: CandlestickStyle;
+  /** Bar type the series draws (CE #533): `"time"`, or `"tick:N"`, `"volume:V"`, `"range:R"`. */
+  readonly barType: string;
   readonly tpoMarkers: Required<TpoMarkerSettings>;
   readonly tpoLayout: Required<TpoLayoutSettings>;
   /** Current bar spacing in CSS px. */
@@ -410,6 +416,8 @@ export class ChartWorkerPanelRuntime {
   private tpoPriceView: TpoPriceView = LEGACY_TPO_PRICE_VIEW;
   private tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings = resolveTpoOrderFlowProfileSettings(settings.tpoOrderFlowProfile);
   private candleStyle: CandlestickStyle = DEFAULT_CANDLESTICK_STYLE;
+  /** The panel's saved bar type (CE #533); absent means time. */
+  private barTypeSetting: string | undefined = undefined;
   private tpoMarkers: Required<TpoMarkerSettings> = resolveTpoMarkerSettings(undefined);
   private tpoLayout: Required<TpoLayoutSettings> = resolveTpoLayoutSettings(undefined);
   /** Candle-family and TPO bar spacing, kept apart like the main-thread runtime (CE #531). */
@@ -434,6 +442,14 @@ export class ChartWorkerPanelRuntime {
   private frameCount = 0;
   private paused = false;
   private disposed = false;
+  /** Tick, volume and range bar code (CE #533), loaded the first time this panel uses it. */
+  private tradeBarModules: TradeBarModules | null = null;
+  private tradeBarModulesLoading = false;
+  /** Trade-bar history pages that came while that code loaded, applied in order once it has. */
+  private queuedTradeBarPages: Array<{
+    payload: Extract<HistoryWorkerMessage, { kind: "history:trade-bars" }>["payload"];
+    envelope?: { generation: number; seq: number };
+  }> = [];
   private pendingChanges: number = ChartChange.None;
   /** Surfaces to redraw without a semantic change (mirrors `ChartSession.invalidateSurface`). */
   private pendingSurfaces: number = ChartSurfaceDirty.None;
@@ -517,6 +533,7 @@ export class ChartWorkerPanelRuntime {
         intervalMs: this.series.config.intervalMs,
         ...(this.indicatorWarmup ? { indicatorWarmup: true } : {}),
         ...(this.sessionWindows ? { sessionWindows: this.sessionWindows } : {}),
+        ...(this.series.tradeBarType ? { barType: formatBarType(this.series.tradeBarType) } : {}),
       }),
       queuePriceLabel: (price, text, color, priority) => {
         this.overlay?.queuePriceAxisLabel(price, text, color, priority);
@@ -547,7 +564,7 @@ export class ChartWorkerPanelRuntime {
     const self = this;
     this.heatmapGpuCoordinator = new ChartHeatmapGpuCoordinator({
       get backendKind() { return self.gpuSurface?.kind ?? "canvas2d"; },
-      get orderbookHeatmap() { return self.orderbookHeatmap; },
+      get orderbookHeatmap() { return self.drawnOrderbookHeatmap; },
       get renderCoordinator() {
         return {
           getAnnotationLayerOrder: () => resolveBuiltInLayerPreset(self.chartType).annotation,
@@ -595,6 +612,9 @@ export class ChartWorkerPanelRuntime {
         },
         onHeatmapChunk: (payload) => {
           this.handleHeatmapChunk(payload);
+        },
+        onTradeBarsHistory: (payload, envelope) => {
+          this.handleTradeBarsHistory(payload, envelope);
         },
         onHitTest: (payload) => this.handleHitTest(payload.x, payload.y),
         onTooltip: (payload) => this.handleTooltip(payload.x, payload.y),
@@ -664,7 +684,7 @@ export class ChartWorkerPanelRuntime {
       try {
         heatmapFrame = this.heatmapGpuCoordinator?.prepareHeatmapGpuCells(this.view, this.series) ?? null;
         const isOrderbookHeatmapActive =
-          this.orderbookHeatmap !== null
+          this.drawnOrderbookHeatmap !== null
           && isOrderbookHeatmapMarket(this.marketId)
           && this.orderbookHeatmapMode !== "off";
         this.renderer.setAllowNativeFootprintText(!isOrderbookHeatmapActive);
@@ -800,6 +820,7 @@ export class ChartWorkerPanelRuntime {
       tpoPriceView: this.tpoPriceView,
       tpoOrderFlowProfile: { ...this.tpoOrderFlowProfile },
       candleStyle: this.candleStyle,
+      barType: this.series.tradeBarType ? formatBarType(this.series.tradeBarType) : "time",
       tpoMarkers: { ...this.tpoMarkers },
       tpoLayout: { ...this.tpoLayout },
       barSpacing: this.view.colWidth,
@@ -1122,16 +1143,17 @@ export class ChartWorkerPanelRuntime {
               this.orderbookHeatmap?.releaseRasterCache();
               return false;
             }
-            if (!this.orderbookHeatmap) return false;
+            const heatmap = this.drawnOrderbookHeatmap;
+            if (!heatmap) return false;
             incrementPerformanceCounter("chart.cpu.heatmap.annotation.fallback");
-            this.orderbookHeatmap.draw(ctx, activeView, activeSeries, range);
+            heatmap.draw(ctx, activeView, activeSeries, range);
             return this.chartType !== "tpo" || (
               isOrderbookHeatmapMarket(this.marketId)
               && this.orderbookHeatmapMode !== "off"
             );
           },
           (ctx, activeView, activeSeries, activeCrosshair) => {
-            this.orderbookHeatmap?.drawHover(ctx, activeView, activeSeries, activeCrosshair);
+            this.drawnOrderbookHeatmap?.drawHover(ctx, activeView, activeSeries, activeCrosshair);
           },
         );
       } else {
@@ -1210,6 +1232,12 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.candleStyle !== undefined) {
       this.candleStyle = resolveCandlestickStyle(patch.candleStyle);
+    }
+    if (patch.barType !== undefined) {
+      this.barTypeSetting = patch.barType;
+    }
+    if (patch.barType !== undefined || patch.chartType !== undefined) {
+      this.applyTradeBarType();
     }
     if (patch.tpoMarkers !== undefined) {
       this.tpoMarkers = resolveTpoMarkerSettings({ ...this.tpoMarkers, ...patch.tpoMarkers });
@@ -1412,6 +1440,14 @@ export class ChartWorkerPanelRuntime {
     controller.setSnapshot(this.bookProfileSnapshot);
     this.bookProfile = controller;
     this.overlay?.setBookProfileLayer(controller);
+  }
+
+  /**
+   * The orderbook heatmap that draws this frame: none on tick, volume or range bars
+   * (CE #533), where its time buckets do not line up with the bars.
+   */
+  private get drawnOrderbookHeatmap(): OrderbookHeatmapOverlay | null {
+    return this.series.tradeBarType ? null : this.orderbookHeatmap;
   }
 
   private async ensureOrderbookHeatmap(): Promise<OrderbookHeatmapOverlay | null> {
@@ -1694,6 +1730,91 @@ export class ChartWorkerPanelRuntime {
       this.autoFitVisiblePrices();
     }
     this.invalidate(ChartChange.Data | ChartChange.DataTail);
+  }
+
+  /**
+   * Switches the series between time bars and the panel's trade-bar type (CE #533), as
+   * the main thread does: only candlestick and footprint draw trade bars.
+   */
+  private applyTradeBarType(): void {
+    const next = panelTradeBarType(this.chartType, this.barTypeSetting);
+    if (sameBarType(next, this.series.tradeBarType)) return;
+    this.series.setTradeBarType(next, this.tradeBarModules?.builder.tradeBarBuilderKit ?? null);
+    if (next !== null) this.ensureTradeBarModules();
+    this.hasInitialFit = false;
+    this.indicatorManager?.invalidatePreparedData();
+    this.invalidate(ChartChange.All);
+  }
+
+  /**
+   * A trade-bar history page from the host (CE #533), in the backend's wire shape. Pages
+   * for another bar type than the series draws are dropped; `none` starts the bars from
+   * live trades alone (the backend endpoint is off or failed).
+   */
+  private handleTradeBarsHistory(
+    payload: Extract<HistoryWorkerMessage, { kind: "history:trade-bars" }>["payload"],
+    envelope?: { generation: number; seq: number },
+  ): void {
+    if (this.disposed) return;
+    const activeGeneration = this.endpoint.getStats().generation;
+    if (envelope && envelope.generation < activeGeneration) return;
+    const parsed = parseBarType(payload.barType);
+    const current = this.series.tradeBarType;
+    if (current === null || !parsed.ok || !sameBarType(parsed.barType, current)) return;
+    const modules = this.tradeBarModules;
+    if (modules === null || this.queuedTradeBarPages.length > 0) {
+      // The trade-bar code is still loading: the page waits, unacknowledged, and applies in order.
+      this.queuedTradeBarPages.push({ payload, envelope });
+      this.ensureTradeBarModules();
+      return;
+    }
+    if (payload.placement === "none") {
+      this.series.startTradeBarsWithoutHistory();
+    } else {
+      const step = payload.priceStep > 0 ? payload.priceStep : this.series.config.priceStep;
+      this.series.loadTradeBars(payload.bars.map((wire) => modules.contract.tradeBarFromWire(wire, step)), payload.placement);
+    }
+    if (this.series.length > 0) {
+      if (!this.hasInitialFit) this.fitViewToSeries();
+      else if (this.view.isPriceAutoScale()) this.autoFitVisiblePrices();
+    }
+    this.indicatorManager?.invalidatePreparedData();
+    this.invalidate(ChartChange.Data);
+    if (envelope) this.endpoint.sendHistoryAck(envelope.seq, envelope.generation);
+  }
+
+  /**
+   * Loads the trade-bar code once (CE #533). The series holds live trades meanwhile; when
+   * the code has loaded it gets its builder and the pages that waited apply in order. A
+   * failed load is logged, the waiting pages are acknowledged without bars, and the next
+   * page tries again.
+   */
+  private ensureTradeBarModules(): void {
+    if (this.tradeBarModules !== null || this.tradeBarModulesLoading) return;
+    this.tradeBarModulesLoading = true;
+    loadWorkerTradeBarModules().then(
+      (modules) => {
+        this.tradeBarModulesLoading = false;
+        if (this.disposed) return;
+        this.tradeBarModules = modules;
+        this.series.attachTradeBarBuilder(modules.builder.tradeBarBuilderKit);
+        const queued = this.queuedTradeBarPages;
+        this.queuedTradeBarPages = [];
+        for (const page of queued) this.handleTradeBarsHistory(page.payload, page.envelope);
+        this.indicatorManager?.invalidatePreparedData();
+        this.invalidate(ChartChange.All);
+      },
+      (error: unknown) => {
+        this.tradeBarModulesLoading = false;
+        if (this.disposed) return;
+        console.error("[chart worker] trade-bar modules failed to load", error);
+        const queued = this.queuedTradeBarPages;
+        this.queuedTradeBarPages = [];
+        for (const page of queued) {
+          if (page.envelope) this.endpoint.sendHistoryAck(page.envelope.seq, page.envelope.generation);
+        }
+      },
+    );
   }
 
   private handleHistoryChunk(

@@ -2,7 +2,8 @@ import type { View } from "../engine/view.js";
 import type { FootprintSeries } from "../model/footprint.js";
 import { TickMarkWeight, TimeScaleModel } from "../model/timeScale.js";
 import { alignLabelCenter, axisLayoutForChartView } from "../model/axisLayout.js";
-import { tzDateTimeHud, tzDay, tzHM, tzMonth, tzYear } from "../tzFormat.js";
+import { tzDateTimeHud, tzDateTimeSeconds, tzDay, tzHM, tzMonth, tzYear } from "../tzFormat.js";
+import { barOpenTime } from "../tradeBars/barType.js";
 import type { Crosshair } from "./overlay.js";
 import { uiColor, axisMajorLabelColor, axisLabelBorderColor, axisMajorTickColor, timeAxisCrosshairLabelBg } from "../ui/seriesPalette.js";
 
@@ -130,8 +131,7 @@ export function drawCrosshairTimeLabel(
   if (axis.width <= 0 || axis.height <= 0) return;
   const hovIdx = Math.floor(view.indexOfX(crosshair.x));
   const hx = view.xOfIndex(hovIdx) + view.colWidth / 2;
-  const time = series.timeOfIndex(hovIdx);
-  const timeLabel = Number.isFinite(time) ? tzDateTimeHud(time, series.config.intervalMs) : null;
+  const timeLabel = crosshairTimeLabel(series, hovIdx);
   if (!timeLabel || hx < axis.left || hx > axis.left + axis.width) return;
 
   ctx.save();
@@ -160,6 +160,19 @@ export function drawCrosshairTimeLabel(
   ctx.textBaseline = "top";
   ctx.fillText(timeLabel, labelX, labelY + 3);
   ctx.restore();
+}
+
+/**
+ * The crosshair's time: the bucket time on time bars; on tick, volume and range bars
+ * (CE #533) the hovered bar's open time to the second, and nothing past the bars.
+ */
+export function crosshairTimeLabel(series: FootprintSeries, index: number): string | null {
+  if (series.tradeBarType !== null) {
+    const bar = series.at(index);
+    return bar ? tzDateTimeSeconds(barOpenTime(bar)) : null;
+  }
+  const time = series.timeOfIndex(index);
+  return Number.isFinite(time) ? tzDateTimeHud(time, series.config.intervalMs) : null;
 }
 
 function drawTimeMarkers(

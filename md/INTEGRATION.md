@@ -138,6 +138,51 @@ Varsayılan olarak kapalıdır; açılmadıkça yükleme, istekler ve çizim esk
   `sendHigherTimeframeCandles(market, timeframe, candles)` worker'a aynı durumu taşır; host ısınma barlarını
   `maxIndicatorWarmupBars(instances)` (`features/indicators/warmup`) ile boyutlandırabilir.
 
+## Tick, hacim ve range barlar (CE #533)
+
+Varsayılan kapalıdır: `barType` alanı olmayan panel (eski layout'lar dahil) zaman barlarıyla açılır ve
+hiçbir istek değişmez.
+
+- Panel durumu `barType?: string` taşır: `"time"`, `"tick:N"`, `"volume:V"` veya `"range:R"`.
+  `runtime.setBarType(value)` geçersiz değerde `false` döner ve hiçbir şey değiştirmez; geçerli değeri panel
+  durumuna yazar (`onStateChange` ile kaydedilir). `getBarType()` grafiğin o an çizdiği tipi okur.
+  Yalnız `candlestick` ve `footprint` trade bar çizer; diğer grafik tipleri kayıtlı değeri tutar ama zaman
+  barı çizer.
+- Geçmiş, opsiyonel `ChartDataSource.fetchTradeBars(query)` portundan gelir. Port `{ status, body,
+  retryAfterSeconds? }` döndürür; `body` backend'in `GET /history/trade-bars` yanıtıdır, olduğu gibi.
+  Sorgu `{ market, barType, from, to, priceStep?, signal? }` ve tek istek en fazla 3 UTC gün kapsar.
+  İlk yükleme 1 saatlik pencereyle başlar, görünür bar sayısı ve pay kadar bar dolana dek 3 gün içinde
+  genişler; daha eskisi kaydırınca sol kenara 20 bar kala `nextTo` ile istenir.
+- `404 TRADE_BARS_DISABLED` ve `403 SYMBOL_NOT_ALLOWED` yeniden denenmez: `getTradeBarStatus()`
+  `{ mode: "trade", history: "unsupported", code }` verir ve barlar canlı işlemlerden kurulur. Port yoksa
+  kod `TRADE_BARS_UNAVAILABLE` olur. `429 RATE_LIMITED` `Retry-After` kadar beklenir, sonra üstel
+  backoff (en çok 60 sn, en çok 6 deneme). Hook elemanı `data-bar-type` ve `data-trade-bar-history`
+  özniteliklerini taşır.
+- Canlı uçta barlar işlem akışından istemcide, backend kurallarıyla kapanır: tick `n >= N`, hacim
+  `v >= V` (işlem bölünmez), range `high - low >= R`; her UTC gün 00:00'da açık bar `session` olarak
+  kapanır. İlk geçmiş sayfası gelene kadar canlı işlemler bekletilir (en çok 100 000), sonra geçmişte
+  olanlar atlanarak sürdürülür.
+- Saatle hizalanan göstergeler bu modda çizilmez, başlıkta "Not supported on tick, volume or range bars"
+  yazar ve analiz özetinde `status: "unsupported"` olur: `vwap`, `volume-profile`, open interest,
+  funding, likidasyon, pozisyonlanma, `new-money`, `whale-vs-crowd`, `options-expected-move`,
+  `live-trade-bubbles` ve günlük ya da haftalık çizgisi olan `moving-average`. Emir defteri heatmap'i
+  de çizilmez. Liste `core/tradeBars/tradeBarSupport` içinde (`TRADE_BAR_UNSUPPORTED_INDICATORS`,
+  `TRADE_BAR_UNSUPPORTED_OVERLAYS`, `tradeBarIndicatorSupport`); host seçicide bunları kapalı gösterebilir.
+- Eksen bar indeksine göredir: etiketler barın açılış zamanıdır, crosshair saniyesiyle gösterir, son
+  barın ötesine zaman uydurulmaz.
+- Bar süresi paneli `bar-duration` göstergesidir. Zaman barı kataloğunda yer almaz;
+  `listTradeBarIndicatorDefinitions()` ile listelenir ve diğer göstergeler gibi yüklenir. Başlıktaki
+  toplam görünür barların süresidir ve aralığın gerçek süresine eşittir (bar kendi açılışından bir
+  sonrakinin açılışına kadar sürer).
+- Worker: `sendStateUpdate({ barType })` aynı kuralla bar tipini değiştirir; host geçmişi history
+  portuna `history:trade-bars` (`{ barType, placement: "latest" | "older" | "none", bars, priceStep }`,
+  `bars` backend tel biçiminde) olarak gönderir. Başka bar tipi için gelen sayfa atılır; `none`
+  barları yalnız canlı işlemlerden kurar. Tanılamada `barType` alanı vardır.
+- Footprint hücre ertelemesi (CE #549) iki aşamalı zaman geçmişi yüklemesine aittir. Trade bar modunda bu
+  yükleme çalışmaz: hiçbir hücre ertelenmez, 2. aşama hücre isteği yapılmaz ve footprint grafiği
+  hücrelerini trade bar sayfalarından alır. Trade bar moduna geçiş, zaman yüklemesinin ertelediği hücreleri
+  bırakır; zaman barlarına dönünce yeni yükleme CE #549 kuralını yeniden uygular.
+
 ## Hücre okuyan yokken footprint hücrelerini erteleme (CE #549)
 
 Varsayılan olarak açıktır (`deferFootprintCells: true`). İki aşamalı geçmiş yüklemesinde 1. aşama
