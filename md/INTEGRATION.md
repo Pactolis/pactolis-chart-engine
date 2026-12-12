@@ -159,15 +159,18 @@ hiçbir istek değişmez.
   backoff (en çok 60 sn, en çok 6 deneme). Hook elemanı `data-bar-type` ve `data-trade-bar-history`
   özniteliklerini taşır.
 - Canlı uçta barlar işlem akışından istemcide, backend kurallarıyla kapanır: tick `n >= N`, hacim
-  `v >= V` (işlem bölünmez), range `high - low >= R`; her UTC gün 00:00'da açık bar `session` olarak
-  kapanır. İlk geçmiş sayfası gelene kadar canlı işlemler bekletilir (en çok 100 000), sonra geçmişte
+  `v >= V - min(max(v, V) * 1e-12, V * 1e-6)` (işlem bölünmez), range
+  `high - low >= R - min(max(|high|, |low|, R) * 1e-12, R * 1e-6)`. Tolerans yalnız f64 yuvarlamasını
+  karşılar, `priceStep`'e bağlı değildir; kural `tests/fixtures/trade-bars-close-rule.json` ile backend'le
+  aynı tutulur. Her UTC gün 00:00'da açık bar `session` olarak kapanır. İlk geçmiş sayfası gelene kadar canlı işlemler bekletilir (en çok 100 000), sonra geçmişte
   olanlar atlanarak sürdürülür.
 - Saatle hizalanan göstergeler bu modda çizilmez, başlıkta "Not supported on tick, volume or range bars"
   yazar ve analiz özetinde `status: "unsupported"` olur: `vwap`, `volume-profile`, open interest,
   funding, likidasyon, pozisyonlanma, `new-money`, `whale-vs-crowd`, `options-expected-move`,
   `live-trade-bubbles` ve günlük ya da haftalık çizgisi olan `moving-average`. Emir defteri heatmap'i
-  de çizilmez. Liste `core/tradeBars/tradeBarSupport` içinde (`TRADE_BAR_UNSUPPORTED_INDICATORS`,
-  `TRADE_BAR_UNSUPPORTED_OVERLAYS`, `tradeBarIndicatorSupport`); host seçicide bunları kapalı gösterebilir.
+  de çizilmez. Gösterge listesi `core/tradeBars/tradeBarSupport` içinde (`TRADE_BAR_UNSUPPORTED_INDICATORS`,
+  `tradeBarIndicatorSupport`); host seçicide bunları kapalı gösterebilir. Bu modda kapalı olan katmanlar
+  `TradeBarOverlay` tipinde adlandırılır: seanslar, funding, open interest, emir defteri heatmap'i.
 - Eksen bar indeksine göredir: etiketler barın açılış zamanıdır, crosshair saniyesiyle gösterir, son
   barın ötesine zaman uydurulmaz.
 - Bar süresi paneli `bar-duration` göstergesidir. Zaman barı kataloğunda yer almaz;
