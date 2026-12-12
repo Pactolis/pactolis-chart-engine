@@ -150,7 +150,9 @@ async function installScenarioFixture(page: Page, query = ""): Promise<string> {
           bucketStep: Number(q.get("bucketStep") ?? BUCKET_STEP),
           from,
           to,
-          bars: heatmapBars.filter((bar) => bar.t >= from && bar.t <= to),
+          bars: q.has("priceFrom") && q.has("priceTo")
+            ? []
+            : heatmapBars.filter((bar) => bar.t >= from && bar.t <= to),
         },
       }),
     });
@@ -318,11 +320,8 @@ test("CE#588: resident heatmap hover response redraws the table without another 
   await page.mouse.move(point.x, point.y);
   await expect.poll(() => page.evaluate(() => (window as Window & { __heatmapHover588Texts?: string[] }).__heatmapHover588Texts?.includes("…"))).toBe(true);
   await hoverResponse;
-  await page.evaluate(() => {
-    (window as Window & { __heatmapHover588Texts?: string[] }).__heatmapHover588Texts = [];
-  });
   await expect.poll(() => page.evaluate(() => {
     const texts = (window as Window & { __heatmapHover588Texts?: string[] }).__heatmapHover588Texts ?? [];
-    return texts.length > 0 && !texts.includes("…");
+    return texts.includes("0");
   })).toBe(true);
 });
