@@ -480,3 +480,43 @@ test("#410: transferable ArrayBuffer heatmap protocol round-trips identically an
   runtime.dispose();
   bridge.dispose();
 });
+
+test("#583: binary heatmap decoder validates barCount against available headers before allocating", () => {
+  const magic = new DataView(encodeHeatmapBarsToBuffer([])).getUint32(0, true);
+  const makePayload = (byteLength, barCount, cellCount = 0) => {
+    const buffer = new ArrayBuffer(byteLength);
+    const view = new DataView(buffer);
+    view.setUint32(0, magic, true);
+    view.setUint32(4, barCount, true);
+    if (byteLength >= 20) {
+      view.setFloat64(8, 1_700_000_000_000, true);
+      view.setUint32(16, cellCount, true);
+    }
+    return buffer;
+  };
+
+  assert.deepEqual(decodeHeatmapBarsFromBuffer(makePayload(8, 0)), []);
+  assert.deepEqual(decodeHeatmapBarsFromBuffer(encodeHeatmapBarsToBuffer([{ t: 1, cells: [] }])), [
+    { t: 1, cells: [] },
+  ]);
+  assert.throws(() => decodeHeatmapBarsFromBuffer(new ArrayBuffer(7)), {
+    message: "Heatmap binary payload truncated: missing header",
+  });
+  assert.throws(() => decodeHeatmapBarsFromBuffer(makePayload(8, 1)), {
+    message: "Heatmap binary payload truncated: bar header",
+  });
+  assert.throws(() => decodeHeatmapBarsFromBuffer(makePayload(20, 1, 1)), {
+    message: "Heatmap binary payload truncated: cells",
+  });
+  assert.throws(() => decodeHeatmapBarsFromBuffer(makePayload(8, 0xffff_ffff)), {
+    message: "Heatmap binary payload truncated: bar header",
+  });
+
+  // For a 32-byte buffer the 12-byte minimum bar header fits twice; one is below
+  // that limit, two are exactly at it, and three must fail before Array allocation.
+  assert.equal(decodeHeatmapBarsFromBuffer(makePayload(32, 1)).length, 1);
+  assert.equal(decodeHeatmapBarsFromBuffer(makePayload(32, 2)).length, 2);
+  assert.throws(() => decodeHeatmapBarsFromBuffer(makePayload(32, 3)), {
+    message: "Heatmap binary payload truncated: bar header",
+  });
+});

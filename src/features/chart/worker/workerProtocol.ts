@@ -246,12 +246,12 @@ export function decodeHeatmapBarsFromBuffer(buffer: ArrayBuffer): Array<{ t: num
     throw new Error(`Heatmap binary payload invalid magic: 0x${magic.toString(16)}`);
   }
   const barCount = view.getUint32(4, true);
+  if (barCount * 12 > buffer.byteLength - 8) {
+    throw new Error("Heatmap binary payload truncated: bar header");
+  }
   const bars: Array<{ t: number; cells: Array<[number, number, number]> }> = new Array(barCount);
   let offset = 8;
   for (let i = 0; i < barCount; i++) {
-    if (offset + 12 > buffer.byteLength) {
-      throw new Error("Heatmap binary payload truncated: bar header");
-    }
     const t = view.getFloat64(offset, true);
     const cellCount = view.getUint32(offset + 8, true);
     offset += 12;
