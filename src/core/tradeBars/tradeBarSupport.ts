@@ -35,13 +35,6 @@ export const TRADE_BAR_UNSUPPORTED_INDICATORS: Readonly<Record<string, TradeBarU
 /** Chart overlays that are off in trade-bar mode. */
 export type TradeBarOverlay = "sessions" | "funding" | "open-interest" | "orderbook-heatmap";
 
-export const TRADE_BAR_UNSUPPORTED_OVERLAYS: Readonly<Record<TradeBarOverlay, TradeBarUnsupportedReason>> = Object.freeze({
-  sessions: "session",
-  funding: "time-series-data",
-  "open-interest": "time-series-data",
-  "orderbook-heatmap": "time-alignment",
-});
-
 /**
  * Whether an indicator runs on trade bars. `settings` lets a setting that needs clock
  * time switch it off: a moving average with a daily or weekly line reads candles of that

@@ -251,12 +251,3 @@ export interface AnalysisSnapshotOptions {
   visiblePriceRange?: { low: number; high: number };
   now?: number;
 }
-
-/** IDs the model can actually see in the serialized snapshot. */
-export function analysisEvidenceIds(snapshot: ChartAnalysisSnapshot): Set<string> {
-  return new Set([
-    ...snapshot.levels.filter((item) => item.status === "ok").map((item) => item.id),
-    ...snapshot.drawings.filter((item) => item.status === "ok").map((item) => item.id),
-    ...snapshot.indicators.filter((item) => item.status === "ok").map((item) => item.instanceId),
-  ]);
-}

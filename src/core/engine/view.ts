@@ -11,7 +11,7 @@ import {
   type ScaleMode,
 } from "../model/priceScale.js";
 import { PriceRange } from "../model/priceRange.js";
-import { DEFAULT_TIME_SCALE_OPTIONS, normalizeTimeScaleOptions, type TimeScaleOptions } from "../model/timeScaleOptions.js";
+import { normalizeTimeScaleOptions, type TimeScaleOptions } from "../model/timeScaleOptions.js";
 import { DEFAULT_CHART_LAYOUT_OPTIONS, normalizeChartLayoutOptions, type ChartLayoutOptions } from "../model/chartLayoutOptions.js";
 
 export { PriceScaleModel, PriceScaleMode, normalizePriceScaleMode } from "../model/priceScale.js";
@@ -28,12 +28,7 @@ export interface ChartArea {
   /** Plotting height (px), excludes the time axis gutter. */
   height: number;
 }
-
-
-export const DEFAULT_COL_WIDTH = DEFAULT_TIME_SCALE_OPTIONS.barSpacing;
 export const MAX_VISIBLE_BARS = 4000;
-/** Target full candle columns for the default/reset horizontal fit (Settings/250). */
-export const DEFAULT_FIT_COLUMNS = DEFAULT_TIME_SCALE_OPTIONS.defaultFitColumns;
 
 export class View {
   private _timeScaleOptions: TimeScaleOptions;
