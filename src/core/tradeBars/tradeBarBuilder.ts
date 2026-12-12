@@ -207,11 +207,24 @@ function addTrade(bar: FootprintBar, trade: TradeBarInput, step: number): { cell
   return { cell, created };
 }
 
+export function tradeBarThresholdReached(value: number, threshold: number, scale: number): boolean {
+  const tolerance = Math.min(
+    Math.max(Math.abs(threshold), Math.abs(scale)) * 1e-12,
+    Math.abs(threshold) * 1e-6,
+  );
+  return value >= threshold - tolerance;
+}
+
 function reached(bar: FootprintBar, barType: TradeBarType): boolean {
   switch (barType.kind) {
     case "tick": return bar.tradeBar!.aggTrades >= barType.count;
-    case "volume": return bar.volume >= barType.amount;
-    case "range": return bar.high - bar.low >= barType.amount;
+    case "volume": return tradeBarThresholdReached(bar.volume, barType.amount, bar.volume);
+    case "range":
+      return tradeBarThresholdReached(
+        bar.high - bar.low,
+        barType.amount,
+        Math.max(Math.abs(bar.high), Math.abs(bar.low)),
+      );
   }
 }
 
