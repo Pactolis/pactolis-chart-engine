@@ -28,12 +28,7 @@ export interface ChartArea {
   /** Plotting height (px), excludes the time axis gutter. */
   height: number;
 }
-
-
-export const DEFAULT_COL_WIDTH = DEFAULT_TIME_SCALE_OPTIONS.barSpacing;
 export const MAX_VISIBLE_BARS = 4000;
-/** Target full candle columns for the default/reset horizontal fit (Settings/250). */
-export const DEFAULT_FIT_COLUMNS = DEFAULT_TIME_SCALE_OPTIONS.defaultFitColumns;
 
 export class View {
   private _timeScaleOptions: TimeScaleOptions;
