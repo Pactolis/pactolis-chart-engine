@@ -43,16 +43,6 @@ export enum ChartSurfaceDirty {
   All = GpuScene | Annotation | Interaction,
 }
 
-/** A resolved heatmap hover changes only the interaction layer while a GPU frame is resident. */
-export function invalidateHeatmapHover(
-  hasGpuFrame: boolean,
-  invalidate: (changes: ChartChange) => void,
-  invalidateSurface: (surfaces: ChartSurfaceDirty) => void,
-): void {
-  if (hasGpuFrame) invalidateSurface(ChartSurfaceDirty.Interaction);
-  else invalidate(ChartChange.Data);
-}
-
 export const STAGE_RANK: Readonly<Record<RenderStage, number>> = {
   "gpu-background": 0,
   "gpu-series": 1,
