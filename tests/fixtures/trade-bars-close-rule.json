@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "range-decimal-10-15-to-10-25",
+      "barType": "range:0.1",
+      "priceStep": 0.01,
+      "trades": [
+        { "id": 1, "time": 100, "price": 10.15, "qty": 0.1, "isBuy": true },
+        { "id": 2, "time": 200, "price": 10.25, "qty": 0.2, "isBuy": false }
+      ],
+      "expected": [{ "ot": 100, "ct": 200, "close": "threshold" }]
+    },
+    {
+      "id": "range-decimal-large-price",
+      "barType": "range:0.1",
+      "priceStep": 0.01,
+      "trades": [
+        { "id": 1, "time": 300, "price": 3401.17, "qty": 1, "isBuy": true },
+        { "id": 2, "time": 400, "price": 3401.27, "qty": 1, "isBuy": false }
+      ],
+      "expected": [{ "ot": 300, "ct": 400, "close": "threshold" }]
+    },
+    {
+      "id": "volume-decimal-0-7-plus-0-1",
+      "barType": "volume:0.8",
+      "priceStep": 0.01,
+      "trades": [
+        { "id": 1, "time": 500, "price": 10, "qty": 0.7, "isBuy": true },
+        { "id": 2, "time": 600, "price": 10, "qty": 0.1, "isBuy": false }
+      ],
+      "expected": [{ "ot": 500, "ct": 600, "close": "threshold" }]
+    },
+    {
+      "id": "range-one-price-step-short",
+      "barType": "range:0.1",
+      "priceStep": 0.01,
+      "trades": [
+        { "id": 1, "time": 700, "price": 10.15, "qty": 1, "isBuy": true },
+        { "id": 2, "time": 800, "price": 10.24, "qty": 1, "isBuy": false }
+      ],
+      "expected": [{ "ot": 700, "ct": 800, "close": "session" }]
+    },
+    {
+      "id": "range-non-step-multiple",
+      "barType": "range:0.105",
+      "priceStep": 0.01,
+      "trades": [
+        { "id": 1, "time": 900, "price": 10.15, "qty": 1, "isBuy": true },
+        { "id": 2, "time": 1000, "price": 10.255, "qty": 1, "isBuy": false }
+      ],
+      "expected": [{ "ot": 900, "ct": 1000, "close": "threshold" }]
+    }
+  ]
+}
