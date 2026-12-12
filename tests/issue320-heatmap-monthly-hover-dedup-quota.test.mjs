@@ -99,6 +99,8 @@ test("#320: monthly hover shares overlapping ranges, aborts unshared old request
       const hoverRequests = [];
       const historyRequests = [];
       const abortedHoverRequests = [];
+      let regularInvalidations = 0;
+      let hoverInvalidations = 0;
 
       overlay = new OrderbookHeatmapOverlay({
         fetch: (req, signal) => new Promise((resolve, reject) => {
@@ -114,7 +116,8 @@ test("#320: monthly hover shares overlapping ranges, aborts unshared old request
             historyRequests.push(entry);
           }
         }),
-        invalidate: () => {},
+        invalidate: () => { regularInvalidations++; },
+        invalidateHover: () => { hoverInvalidations++; },
         getMarket: () => MARKET_BTC,
         now: () => currentTime,
       });
@@ -142,6 +145,8 @@ test("#320: monthly hover shares overlapping ranges, aborts unshared old request
       );
 
       // Resolve remaining hover requests and verify hover table renders values cleanly.
+      regularInvalidations = 0;
+      hoverInvalidations = 0;
       for (const entry of hoverRequests) {
         if (entry.signal?.aborted) continue;
         entry.resolve({
@@ -158,6 +163,8 @@ test("#320: monthly hover shares overlapping ranges, aborts unshared old request
         });
       }
       await flushMicrotasks();
+      assert.ok(hoverInvalidations > 0, "resolved hover window must use the interaction-only invalidation callback");
+      assert.equal(regularInvalidations, 0, "resolved hover window must not invalidate the broader heatmap surfaces");
 
       // Resolve main history requests too.
       for (const entry of historyRequests) {
@@ -251,6 +258,63 @@ test("#320: market switch aborts pending hover requests and ignores stale respon
       });
       await flushMicrotasks();
       assert.equal(overlay.cachedBarsCount(), 0);
+    });
+  } finally {
+    overlay?.dispose();
+    mock.timers.reset();
+  }
+});
+
+test("#588: live-slot rollover schedules fresh hover data and invalidates the table without waiting 20 seconds", async () => {
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let overlay;
+  try {
+    await withSettings(async () => {
+      let now = 19_999;
+      let hoverInvalidations = 0;
+      const requests = [];
+      const series = makeSeries(MINUTE_MS, 6, 0);
+      const view = makeView(40);
+      overlay = new OrderbookHeatmapOverlay({
+        fetch: (req) => new Promise((resolve) => requests.push({ req, resolve })),
+        invalidate: () => {},
+        invalidateHover: () => { hoverInvalidations++; },
+        getMarket: () => MARKET_BTC,
+        now: () => now,
+      });
+
+      const crosshair = { visible: true, x: 5 * view.colWidth + view.colWidth / 2, y: 100 };
+      const resolveHover = async (entry) => {
+        entry.resolve({
+          schemaVersion: 1,
+          generatedAt: now,
+          base: "BTC",
+          source: entry.req.source,
+          resolution: entry.req.resolution,
+          bucketStep: entry.req.bucketStep,
+          from: entry.req.from,
+          to: entry.req.to,
+          bars: [{ t: entry.req.from, cells: [[50_000, 2_500_000, 0]] }],
+          complete: true,
+        });
+        await flushMicrotasks();
+      };
+
+      overlay.drawHover(mockCtx, view, series, crosshair);
+      mock.timers.tick(145);
+      await flushMicrotasks();
+      assert.equal(requests.length, 1, "the current live slot requests hover data");
+      await resolveHover(requests[0]);
+      assert.equal(hoverInvalidations, 1);
+
+      // Move the injected clock across LIVE_REFRESH_MS without sleeping in real time.
+      now = 20_000;
+      overlay.drawHover(mockCtx, view, series, crosshair);
+      mock.timers.tick(145);
+      await flushMicrotasks();
+      assert.equal(requests.length, 2, "a new live slot requests fresh hover data");
+      await resolveHover(requests[1]);
+      assert.equal(hoverInvalidations, 2, "the refreshed live-slot response invalidates the hover table");
     });
   } finally {
     overlay?.dispose();

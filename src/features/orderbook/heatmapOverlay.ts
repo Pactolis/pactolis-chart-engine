@@ -322,6 +322,8 @@ export function getOrderbookHeatmapBrowserSourceLabel(): string {
 export interface OrderbookHeatmapOverlayOptions {
   fetch?: OrderbookHeatmapFetch;
   invalidate: () => void;
+  /** Invalidates only the surface that draws the hover table when GPU rendering is active. */
+  invalidateHover?: () => void;
   /** The chart's current market; the overlay only draws on the BTCUSDT perp chart. */
   getMarket: () => string;
   /** Optional stable panel identifier for panel-scoped heatmap settings and live-tail routing. */
@@ -362,6 +364,7 @@ export class OrderbookHeatmapOverlay {
   private static readonly MAX_EMPTY_CHUNK_KEYS = 64;
   private readonly fetchHeatmap?: OrderbookHeatmapFetch;
   private readonly invalidate: () => void;
+  private readonly invalidateHover: () => void;
   /** Validated custom palette (CE #540); null draws the settings palette. */
   private customPalette: HeatmapPaletteDefinition | null = null;
   private readonly now: () => number;
@@ -483,6 +486,7 @@ export class OrderbookHeatmapOverlay {
   constructor(options: OrderbookHeatmapOverlayOptions) {
     this.fetchHeatmap = options.fetch;
     this.invalidate = options.invalidate;
+    this.invalidateHover = options.invalidateHover ?? options.invalidate;
     this.getMarket = options.getMarket;
     this.getPanelId = options.getPanelId;
     this.getIntervalMs = options.getIntervalMs;
@@ -5342,7 +5346,7 @@ export class OrderbookHeatmapOverlay {
           this.hoverConsumerRanges.delete(hoverKey);
           if (this.pendingHoverKey === hoverKey) this.pendingHoverKey = "";
           if (key === this.dataKey && market === this.getMarket() && !this.disposed && this.hoverWindows.get(hoverKey) === hover) {
-            this.invalidate();
+            this.invalidateHover();
           }
         });
     }, HOVER_DEBOUNCE_MS);

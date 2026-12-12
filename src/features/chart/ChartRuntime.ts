@@ -754,14 +754,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         if (this.disposed) return null;
         return new mod.OrderbookHeatmapOverlay({
           fetch: fetchOrderbookHeatmap,
-          invalidate: () => {
-            if (this.disposed) return;
-            if (this.heatmapGpuCoordinator.getFrame() !== null) {
-              this.session?.invalidate(ChartChange.GpuContext);
-            } else {
-              this.session?.invalidate(ChartChange.Data);
-            }
-          },
+          invalidate: () => !this.disposed && this.session?.invalidate(this.heatmapGpuCoordinator.getFrame() ? ChartChange.GpuContext : ChartChange.Data),
+          invalidateHover: () => this.session?.invalidate(this.heatmapGpuCoordinator.getFrame() ? ChartChange.Interaction : ChartChange.Data),
           getMarket: () => this.state.market,
           getPanelId: () => this.panelId,
           getIntervalMs: () => this.pipeline.intervalMs,

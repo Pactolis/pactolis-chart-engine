@@ -51,5 +51,16 @@
       ],
       "expected": [{ "ot": 900, "ct": 1000, "close": "threshold" }]
     }
+,
+    {
+      "id": "range-tiny-r-high-price",
+      "barType": "range:0.000001",
+      "priceStep": 0.01,
+      "trades": [
+        { "id": 1, "time": 1100, "price": 10000000, "qty": 1, "isBuy": true },
+        { "id": 2, "time": 1200, "price": 10000000, "qty": 1, "isBuy": false }
+      ],
+      "expected": [{ "ot": 1100, "ct": 1200, "close": "session" }]
+    }
   ]
 }

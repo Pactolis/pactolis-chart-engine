@@ -16,6 +16,7 @@ test("CE#587 range and volume thresholds use scale-relative f64 tolerance", () =
 
   assert.equal(tradeBarThresholdReached(10.24 - 10.15, 0.1, Math.max(10.24, 10.15)), false);
   assert.ok(tradeBarThresholdReached(10.255 - 10.15, 0.105, Math.max(10.255, 10.15)));
+  assert.equal(tradeBarThresholdReached(0, 1e-8, 100_000), false);
 });
 
 test("CE#587 shared close-rule fixture matches expected ot/ct/close boundaries", () => {

@@ -208,7 +208,11 @@ function addTrade(bar: FootprintBar, trade: TradeBarInput, step: number): { cell
 }
 
 export function tradeBarThresholdReached(value: number, threshold: number, scale: number): boolean {
-  return value >= threshold - Math.max(Math.abs(threshold), Math.abs(scale)) * 1e-12;
+  const tolerance = Math.min(
+    Math.max(Math.abs(threshold), Math.abs(scale)) * 1e-12,
+    Math.abs(threshold) * 1e-6,
+  );
+  return value >= threshold - tolerance;
 }
 
 function reached(bar: FootprintBar, barType: TradeBarType): boolean {
