@@ -20,6 +20,7 @@ type RuntimeProbe = {
   setVisibleTimeRange(range: { from: number; to: number }): void;
   invalidate(): void;
   whenHeatmapGpuRendererReady(): Promise<void>;
+  whenOrderbookHeatmapReady?(): Promise<void>;
   getHeatmapGpuDiagnostics(): {
     enabled: boolean;
     backend: string;
@@ -45,6 +46,7 @@ type RuntimeProbe = {
     };
   };
   session: {
+    interactionCanvas: HTMLCanvasElement;
     captureCompositePng(): Promise<{ blob: Blob; width: number; height: number }>;
   };
 };
@@ -60,7 +62,7 @@ function makeHeatmapCells(barIndex: number): Array<[number, number, number]> {
   return cells;
 }
 
-async function installScenarioFixture(page: Page): Promise<string> {
+async function installScenarioFixture(page: Page, query = ""): Promise<string> {
   await page.addInitScript(() => {
     const UNMASKED_RENDERER = 0x9246;
     const UNMASKED_VENDOR = 0x9245;
@@ -154,7 +156,7 @@ async function installScenarioFixture(page: Page): Promise<string> {
     });
   });
 
-  await openHarness(page, "?chart=BINANCE_FUTURES:btcusdt&timeframe=15m&priceStep=25&priceStepResolved=0");
+  await openHarness(page, `?chart=BINANCE_FUTURES:btcusdt&timeframe=15m&priceStep=25&priceStepResolved=0${query}`);
   const hook = page.locator(HOOK_SELECTOR);
   await expect(hook).toHaveAttribute("data-history-loading", "false");
   await expect(hook).toHaveAttribute("data-series-len", String(BARS_COUNT));
@@ -266,3 +268,61 @@ for (const theme of ["dark", "light"] as const) {
     expect(summary.cpuDensityCells).toBe(0);
   });
 }
+
+test("CE#588: resident heatmap hover response redraws the table without another pointer event", async ({ page }) => {
+  test.setTimeout(60_000);
+  const id = await installScenarioFixture(page, "&residentHeatmap=1");
+  const point = await page.evaluate(async ({ panelId, basePrice, bucketStep, levelsPerBar }) => {
+    const { getChartRuntime, updateOrderbookHeatmapSettings, setOrderbookHeatmapModeFor } =
+      await import("/harness/chart.ts");
+    const r = getChartRuntime(panelId) as unknown as RuntimeProbe;
+    r.updateState({ ...r.getState(), chartType: "candlestick", scaleMode: "linear" });
+    r.view.colWidth = 32;
+    r.view.offsetX = r.view.area.width - (r.pipeline.series.length + 2) * 32;
+    r.view.fitPriceRange(basePrice, basePrice + levelsPerBar * bucketStep, 0.05);
+    updateOrderbookHeatmapSettings({
+      unit: "btc",
+      bucketStep,
+      single: { usd: 0, btc: 50 },
+      aggregated: { usd: 0, btc: 50 },
+      scaleMode: "fixed",
+      fixedCeiling: { usd: 0, btc: 500 },
+      opacity: 0.85,
+    });
+    setOrderbookHeatmapModeFor("BINANCE_FUTURES:btcusdt", "single");
+    await Promise.all([r.whenOrderbookHeatmapReady?.(), r.whenHeatmapGpuRendererReady()]);
+
+    const canvas = r.session.interactionCanvas;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Fixture: interaction canvas context unavailable");
+    const state = window as Window & { __heatmapHover588Texts?: string[] };
+    state.__heatmapHover588Texts = [];
+    const originalFillText = ctx.fillText.bind(ctx);
+    ctx.fillText = (text, ...args) => {
+      state.__heatmapHover588Texts?.push(String(text));
+      originalFillText(text, ...args);
+    };
+
+    const rect = canvas.getBoundingClientRect();
+    const localX = r.view.xOfIndex(r.pipeline.series.length - 6);
+    const localY = r.view.yOfPrice(basePrice + bucketStep * 20);
+    return { x: rect.left + localX, y: rect.top + localY };
+  }, { panelId: id, basePrice: BASE_PRICE, bucketStep: BUCKET_STEP, levelsPerBar: LEVELS_PER_BAR });
+
+  const hoverResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname.endsWith("/api/orderbook/heatmap")
+      && url.searchParams.has("priceFrom")
+      && url.searchParams.has("priceTo");
+  });
+  await page.mouse.move(point.x, point.y);
+  await expect.poll(() => page.evaluate(() => (window as Window & { __heatmapHover588Texts?: string[] }).__heatmapHover588Texts?.includes("…"))).toBe(true);
+  await hoverResponse;
+  await page.evaluate(() => {
+    (window as Window & { __heatmapHover588Texts?: string[] }).__heatmapHover588Texts = [];
+  });
+  await expect.poll(() => page.evaluate(() => {
+    const texts = (window as Window & { __heatmapHover588Texts?: string[] }).__heatmapHover588Texts ?? [];
+    return texts.length > 0 && !texts.includes("…");
+  })).toBe(true);
+});
