@@ -505,6 +505,9 @@ test("#583: binary heatmap decoder validates barCount against available headers 
   assert.throws(() => decodeHeatmapBarsFromBuffer(makePayload(8, 1)), {
     message: "Heatmap binary payload truncated: bar header",
   });
+  assert.throws(() => decodeHeatmapBarsFromBuffer(makePayload(44, 2, 1)), {
+    message: "Heatmap binary payload truncated: bar header",
+  });
   assert.throws(() => decodeHeatmapBarsFromBuffer(makePayload(20, 1, 1)), {
     message: "Heatmap binary payload truncated: cells",
   });
