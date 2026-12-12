@@ -59,7 +59,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       invalidate(): void;
       setBookProfile(snapshot: Snapshot | null): void;
       setBookProfileSettings(settings: Record<string, unknown>): void;
-      bookProfile: { whenReady(): Promise<void> };
+      whenBookProfileReady(): Promise<void>;
     };
     let runtime: Runtime | undefined;
     await waitUntil(() => {
@@ -149,7 +149,8 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       chart.setBookProfile(makeSnapshot());
       const firstOff = (await settle()).image;
       chart.setBookProfileSettings(condition.settings);
-      await chart.bookProfile.whenReady();
+      // CE #574: the controller loads on first enable; this waits for it and its renderer.
+      await chart.whenBookProfileReady();
       for (let i = 0; i < warmupFrames; i++) { chart.invalidate(); await waitNextFrame(); }
       if (condition.settings.enabled) {
         // Pixel check: the same frame with the strip on, then off again. Both captures come

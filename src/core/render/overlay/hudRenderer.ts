@@ -8,7 +8,7 @@ import { bucketEnd, bucketStart } from "../../time.js";
 import { uiColor } from "../../ui/seriesPalette.js";
 import { HUD_ROW_HEIGHT, hudMaxRows, layoutHud, type HudPart } from "../hudLayout.js";
 import { TOUCH_MENU_BUTTON_RESERVE, touchMenuButtonRect } from "../touchControlsRenderer.js";
-import { heikinAshiFor } from "../../analysis/heikinAshi.js";
+import { loadedHeikinAshiFor } from "../../analysis/heikinAshiSlot.js";
 import type { Crosshair } from "./interactionOverlayRenderer.js";
 
 export interface HudRendererDeps {
@@ -187,7 +187,8 @@ export function drawHud(
   const reserved = crosshair.touch && touchMenuButtonRect(view) !== null ? TOUCH_MENU_BUTTON_RESERVE : 0;
   const maxWidth = view.area.width - 16 - reserved;
   const font = ctx.font;
-  const ha = deps.heikinAshi ? heikinAshiFor(series).at(barIndex) : undefined;
+  // No HA part until the module has loaded (CE #574); the runtime redraws when it arrives.
+  const ha = deps.heikinAshi ? loadedHeikinAshiFor(series)?.at(barIndex) : undefined;
   const haPart = ha
     ? `HA O ${fmtFixed(ha.open, pd, locale)} H ${fmtFixed(ha.high, pd, locale)} L ${fmtFixed(ha.low, pd, locale)} C ${fmtFixed(ha.close, pd, locale)}`
     : "";

@@ -22,6 +22,7 @@ import {
   orderbookHeatmapSettingsSource,
 } from "../dist/features/orderbook/heatmapSettingsSource.js";
 import { DEFAULT_BOOK_PROFILE_SETTINGS } from "../dist/features/orderbook/bookProfileContracts.js";
+import { optionalModuleStates, overrideOptionalModuleLoaderForTest } from "../dist/features/chart/optionalModules.js";
 import {
   BookProfileController,
   resolveBookProfileStep,
@@ -790,6 +791,7 @@ test("CE#537: the renderer module stays out of the static import graph", () => {
 });
 
 test("CE#537: a chart that never enables the profile draws nothing and loads nothing", async (t) => {
+  overrideOptionalModuleLoaderForTest("book-profile", null); // forget a load by an earlier test file
   const counter = withTelemetry(t);
   useHeatmapOff(t);
   const bars = makeBars(40);
@@ -797,8 +799,11 @@ test("CE#537: a chart that never enables the profile draws nothing and loads not
   try {
     for (let i = 0; i < 4; i++) main.runtime.setBookProfile(makeSnapshot({ ts: i }));
     main.flushRafs();
-    assert.equal(main.runtime.bookProfile.renderer, null, "renderer module not loaded");
-    assert.equal(main.runtime.bookProfile.loading, null);
+    // CE #574: the controller itself now loads on first enable, so a chart that never enables
+    // the profile has no controller (and so no renderer) at all.
+    assert.equal(main.runtime.bookProfile, null, "controller module not loaded");
+    assert.equal(optionalModuleStates()["book-profile"].loaded, false);
+    assert.equal(optionalModuleStates()["book-profile"].loading, false);
     assert.equal(counter("chart.bookProfile.layout"), 0);
     assert.equal(counter("chart.bookProfile.group"), 0);
   } finally {
@@ -827,8 +832,9 @@ test("CE#537: main-thread and worker runtimes lay out the same profile", async (
       main.runtime.setBookProfile(snapshot);
       worker.bridge.sendBookProfileSettings(settings);
       worker.bridge.sendBookProfile(snapshot);
-      await main.runtime.bookProfile.whenReady();
-      await worker.runtime.bookProfile.whenReady();
+      // CE #574: the controller loads on first enable; wait for it and its renderer.
+      await main.runtime.whenBookProfileReady();
+      await worker.runtime.whenBookProfileReady();
       main.runtime.invalidate(ChartChange.Style);
       main.flushRafs();
       assert.equal(worker.runtime.renderNow(), true);
@@ -837,7 +843,7 @@ test("CE#537: main-thread and worker runtimes lay out the same profile", async (
       const workerBars = worker.runtime.bookProfile.renderer.lastBars();
       assert.ok(mainBars.length > 0, "main draws the profile");
       assert.deepEqual(workerBars, mainBars, `same bars for ${settings.position}`);
-      assert.deepEqual(worker.runtime.bookProfile.getSettings(), main.runtime.getBookProfileSettings());
+      assert.deepEqual(worker.runtime.getBookProfileSettings(), main.runtime.getBookProfileSettings());
     }
   } finally {
     worker.runtime.dispose();

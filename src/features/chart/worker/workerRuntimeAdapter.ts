@@ -437,11 +437,14 @@ export class WorkerChartHostBridge {
    * `resetPeaks` forgets the peaks after this answer is built.
    */
   requestMemoryDiagnostics(options: { resetPeaks?: boolean } = {}): Promise<ChartMemoryDiagnostics> {
-    return this.sendCorrelatedRequest(
+    return this.sendCorrelatedRequest<ChartMemoryDiagnostics | { error: string }>(
       "memory-diagnostics",
       "main:memory-diagnostics-request",
       options.resetPeaks === true ? { resetPeaks: true } : {},
-    );
+    ).then((result) => {
+      if ("error" in result) throw new Error(result.error);
+      return result;
+    });
   }
 
   /**
@@ -659,7 +662,7 @@ export interface WorkerEndpointHandlers {
   onMemoryDiagnostics?: (
     payload: Extract<MainWorkerMessage, { kind: "main:memory-diagnostics-request" }>["payload"],
     envelope: MainWorkerMessage,
-  ) => ChartMemoryDiagnostics | null;
+  ) => ChartMemoryDiagnostics | Promise<ChartMemoryDiagnostics> | null;
 }
 
 export interface WorkerEndpointOptions {
@@ -1091,13 +1094,18 @@ export class WorkerChartEndpoint {
     }
 
     if (msg.kind === "main:memory-diagnostics-request" && this.mainPort) {
-      const result = this.handlers.onMemoryDiagnostics?.(msg.payload, msg) ?? null;
-      this.postMainResponse(
-        "main:memory-diagnostics-response",
-        msg.requestId,
-        msg.generation,
-        result ?? { estimated: true, totalBytes: 0, peakTotalBytes: 0, resources: [] },
-      );
+      const send = (payload: ChartMemoryDiagnostics | { error: string }): void => {
+        if (this.disposed || !this.mainPort) return;
+        this.postMainResponse("main:memory-diagnostics-response", msg.requestId, msg.generation, payload);
+      };
+      const empty: ChartMemoryDiagnostics = { estimated: true, totalBytes: 0, peakTotalBytes: 0, resources: [] };
+      // The memory module may load first (CE #574); a failed load is answered as an error.
+      Promise.resolve()
+        .then(() => this.handlers.onMemoryDiagnostics?.(msg.payload, msg) ?? null)
+        .then(
+          (result) => send(result ?? empty),
+          (error: unknown) => send({ error: error instanceof Error ? error.message : String(error) }),
+        );
     }
   }
 

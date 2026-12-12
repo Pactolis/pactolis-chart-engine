@@ -10,6 +10,7 @@ import { drawHud } from "../dist/core/render/overlay/hudRenderer.js";
 import { resolveChartDisplayOptions } from "../dist/core/model/chartDisplayOptions.js";
 import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
 import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
+import { loadOptionalModule } from "../dist/features/chart/optionalModules.js";
 import { mountRuntimeForTest } from "./support/mountedChartRuntime.mjs";
 
 const INTERVAL_1M = 60_000;
@@ -258,7 +259,10 @@ function candleQuads(renderer, surface, series, cfg, colWidth = 12) {
   return surface.quads.map((q) => ({ ...q }));
 }
 
-test("CE#534 renderer draws Heikin Ashi bodies and wicks on candlestick only; footprint and TPO are untouched", () => {
+test("CE#534 renderer draws Heikin Ashi bodies and wicks on candlestick only; footprint and TPO are untouched", async () => {
+  // CE #574: the Heikin Ashi module loads on first use; the runtimes start that load, this
+  // test drives the renderer directly, so it loads the module first.
+  await loadOptionalModule("heikin-ashi");
   const series = fixtureSeries();
   const surface = makeMockGpuSurface();
   const renderer = new FootprintRenderer(surface);
@@ -300,7 +304,9 @@ test("CE#534 renderer draws Heikin Ashi bodies and wicks on candlestick only; fo
   }
 });
 
-test("CE#534 legend keeps real OHLC and adds an HA label with the drawn values; price data stays real", () => {
+test("CE#534 legend keeps real OHLC and adds an HA label with the drawn values; price data stays real", async () => {
+  // CE #574: as above, the module is loaded before drawing the legend directly.
+  await loadOptionalModule("heikin-ashi");
   const series = fixtureSeries();
   const view = makeView(12, 1600, 360);
   const deps = (heikinAshi) => {

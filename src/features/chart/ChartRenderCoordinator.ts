@@ -1,16 +1,19 @@
 import type { FootprintRenderer } from "../../core/render/footprintRenderer.js";
 import type { Overlay } from "../../core/render/overlay.js";
 import { resolveLayerOrder } from "../../core/render/scene/chartLayerPreset.js";
-import type { ChartViewConfig } from "../../core/settings.js";
+import { usesHeikinAshiCandles, type ChartViewConfig } from "../../core/settings.js";
 import type { IndicatorInstance } from "../indicators/types.js";
 import type { ChartSession } from "./ChartSession.js";
 import type { ChartRenderPriority } from "./globalRenderScheduler.js";
+import { requestOptionalModule } from "./optionalModules.js";
 
 export interface ChartRenderCoordinatorHost {
   readonly session: ChartSession;
   readonly overlay: Overlay;
   getRenderer(): FootprintRenderer;
   listIndicators(): IndicatorInstance[];
+  /** A module the config needs has finished loading (CE #574); redraw with it. */
+  onOptionalModuleReady?(): void;
 }
 
 /** Owns layer ordering and render-surface invalidation policy. */
@@ -30,6 +33,8 @@ export class ChartRenderCoordinator {
   applyConfig(config: ChartViewConfig): void {
     this.host.getRenderer().setChartConfig(config);
     this.host.overlay.setChartConfig(config);
+    // Heikin Ashi (CE #534) loads on first use (CE #574); the next frame draws it.
+    if (usesHeikinAshiCandles(config)) requestOptionalModule("heikin-ashi", () => this.host.onOptionalModuleReady?.());
 
     const indicators = this.host.listIndicators();
     const indicatorKey = indicators

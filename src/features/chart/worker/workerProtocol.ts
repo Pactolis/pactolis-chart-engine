@@ -458,7 +458,8 @@ export type MainWorkerMessage =
       }
     >
   | WorkerEnvelopeBase<"main", "main:memory-diagnostics-request", { resetPeaks?: boolean }>
-  | WorkerEnvelopeBase<"main", "main:memory-diagnostics-response", ChartMemoryDiagnostics>
+  /** `error` when the worker could not load its memory module (CE #574); the bridge rejects with it. */
+  | WorkerEnvelopeBase<"main", "main:memory-diagnostics-response", ChartMemoryDiagnostics | { error: string }>
   | WorkerEnvelopeBase<"main", "main:tooltip-request", { x: number; y: number }>
   | WorkerEnvelopeBase<
       "main",

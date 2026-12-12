@@ -217,6 +217,10 @@ test("FE#1484 worker runtime: memory section only on request, same estimate as t
     const plain = runtime.getDiagnostics();
     assert.equal("memory" in plain, false, "default diagnostics stay unchanged");
 
+    // CE #574: the memory module loads on first use. Wait for it, then forget the peak that
+    // call recorded so the synchronous answers below start from a fresh tracker as before.
+    await runtime.requestMemoryDiagnostics();
+    runtime.resetMemoryPeaks();
     const diag = runtime.getDiagnostics({ memory: true });
     assert.ok(diag.memory);
     assert.equal(diag.memory.estimated, true);

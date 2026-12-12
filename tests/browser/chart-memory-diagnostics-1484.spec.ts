@@ -25,6 +25,9 @@ test("FE#1484 main-thread getDiagnostics memory section", async ({ page }) => {
     const series = runtime.pipeline.series;
     let cells = 0;
     for (let i = 0; i < series.length; i++) cells += series.at(i)?.cells.size ?? 0;
+    // CE #574: the memory module loads on first use; wait for it, then start from fresh peaks.
+    await runtime.requestMemoryDiagnostics();
+    runtime.resetMemoryPeaks();
     const withMemory = runtime.getDiagnostics({ memory: true });
     runtime.resetMemoryPeaks();
     const afterReset = runtime.getDiagnostics({ memory: true }).memory;
