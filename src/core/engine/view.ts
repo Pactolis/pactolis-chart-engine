@@ -11,7 +11,7 @@ import {
   type ScaleMode,
 } from "../model/priceScale.js";
 import { PriceRange } from "../model/priceRange.js";
-import { DEFAULT_TIME_SCALE_OPTIONS, normalizeTimeScaleOptions, type TimeScaleOptions } from "../model/timeScaleOptions.js";
+import { normalizeTimeScaleOptions, type TimeScaleOptions } from "../model/timeScaleOptions.js";
 import { DEFAULT_CHART_LAYOUT_OPTIONS, normalizeChartLayoutOptions, type ChartLayoutOptions } from "../model/chartLayoutOptions.js";
 
 export { PriceScaleModel, PriceScaleMode, normalizePriceScaleMode } from "../model/priceScale.js";
