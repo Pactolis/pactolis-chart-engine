@@ -243,6 +243,30 @@
       "types": "./dist/core/timeframes.d.ts",
       "default": "./dist/core/timeframes.js"
     },
+    "./core/tradeBars/barDuration": {
+      "types": "./dist/core/tradeBars/barDuration.d.ts",
+      "default": "./dist/core/tradeBars/barDuration.js"
+    },
+    "./core/tradeBars/barType": {
+      "types": "./dist/core/tradeBars/barType.d.ts",
+      "default": "./dist/core/tradeBars/barType.js"
+    },
+    "./core/tradeBars/tradeBarBuilder": {
+      "types": "./dist/core/tradeBars/tradeBarBuilder.d.ts",
+      "default": "./dist/core/tradeBars/tradeBarBuilder.js"
+    },
+    "./core/tradeBars/tradeBarContract": {
+      "types": "./dist/core/tradeBars/tradeBarContract.d.ts",
+      "default": "./dist/core/tradeBars/tradeBarContract.js"
+    },
+    "./core/tradeBars/tradeBarHistory": {
+      "types": "./dist/core/tradeBars/tradeBarHistory.d.ts",
+      "default": "./dist/core/tradeBars/tradeBarHistory.js"
+    },
+    "./core/tradeBars/tradeBarSupport": {
+      "types": "./dist/core/tradeBars/tradeBarSupport.d.ts",
+      "default": "./dist/core/tradeBars/tradeBarSupport.js"
+    },
     "./core/types": {
       "types": "./dist/core/types.d.ts",
       "default": "./dist/core/types.js"

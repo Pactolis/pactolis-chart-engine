@@ -99,6 +99,11 @@ export interface ChartHistoryControllerHost {
    */
   getIndicatorWarmup?(): { bars: number; maxBars?: number } | null;
   /**
+   * Loads tick, volume or range bar history (CE #533) when the pipeline is in trade-bar
+   * mode; time-bucket history loads are skipped in that mode.
+   */
+  reloadTradeBars?(): Promise<void>;
+  /**
    * Asked after phase 1 of a two-phase load (CE #549): true when cell deferral is on and nothing
    * on the chart reads footprint cells, so phase 2 waits for a consumer.
    */
@@ -159,7 +164,16 @@ export class ChartHistoryController {
     this.syncLiveOhlcRefresh();
   }
 
-  handleSelectionChange(previous: ChartPanelState, next: ChartPanelState): void {
+  /** True while the chart draws tick, volume or range bars (CE #533). */
+  private tradeBarMode(): boolean {
+    return (this.host.pipeline as { tradeBarMode?: unknown } | undefined)?.tradeBarMode != null;
+  }
+
+  /**
+   * `force` reloads even when market and timeframe are unchanged: the bar type changed
+   * (CE #533) and the series was emptied.
+   */
+  handleSelectionChange(previous: ChartPanelState, next: ChartPanelState, options: { force?: boolean } = {}): void {
     const marketChanged = next.market !== previous.market;
     const timeframeChanged = next.timeframe !== previous.timeframe;
 
@@ -172,7 +186,7 @@ export class ChartHistoryController {
       );
     }
 
-    if (!marketChanged && !timeframeChanged) return;
+    if (!marketChanged && !timeframeChanged && options.force !== true) return;
 
     this.cancelRecentCoverageRetry();
     this.cancelLiveRepairRetry();
@@ -234,7 +248,7 @@ export class ChartHistoryController {
    * chart (CE #541). It waits for running history loads, which carry their own warm-up.
    */
   ensureIndicatorWarmup(): Promise<boolean> {
-    if (this.host.isDisposed() || this.loadInFlight > 0) return Promise.resolve(false);
+    if (this.host.isDisposed() || this.loadInFlight > 0 || this.tradeBarMode()) return Promise.resolve(false);
     const warmup = this.host.getIndicatorWarmup?.() ?? null;
     if (!warmup || !(warmup.bars > 0)) return Promise.resolve(false);
     return this.host.pipeline.loadIndicatorWarmup(warmup.bars, warmup.maxBars);
@@ -254,6 +268,11 @@ export class ChartHistoryController {
   ): Promise<void> {
     this.cancelRecentCoverageRetry();
     this.cancelCandleGapRetry();
+    if (this.tradeBarMode()) {
+      // Trade bars (CE #533) have their own history; a reload (e.g. after a price step reset) loads that.
+      await this.host.reloadTradeBars?.();
+      return;
+    }
     this.loadInFlight++;
     const viewportLoadToken = ++this.viewportLoadToken;
     this.preserveViewportLoadToken = options.preserveViewport ? viewportLoadToken : null;
@@ -424,7 +443,7 @@ export class ChartHistoryController {
 
   async focusTradingDay(dayStart: number): Promise<void> {
     // Replay owns the series; a day focus would overwrite the replayed prefix.
-    if (this.host.isDisposed() || this.host.replay.isActive()) return;
+    if (this.host.isDisposed() || this.host.replay.isActive() || this.tradeBarMode()) return;
     const dayMs = 24 * 60 * 60 * 1000;
     const generation = this.refreshGeneration;
     const { market, timeframe } = this.host.getState();
@@ -448,7 +467,7 @@ export class ChartHistoryController {
   }
 
   refreshDay(dayTs: number): void {
-    if (this.host.isDisposed()) return;
+    if (this.host.isDisposed() || this.tradeBarMode()) return;
     const state = this.host.getState();
     if (this.host.replay.isActive()) {
       const dayStart = bucketStart(dayTs, DAY_MS);
@@ -473,6 +492,7 @@ export class ChartHistoryController {
   }
 
   private runDayRefresh(dayTs: number, market: string, timeframe: string): void {
+    if (this.tradeBarMode()) return;
     const generation = this.refreshGeneration;
     void this.host.pipeline.patchDay(dayTs).then(() => {
       if (this.host.isDisposed() || this.host.replay.isActive() || generation !== this.refreshGeneration) return;
@@ -774,6 +794,16 @@ export class ChartHistoryController {
 
     await this.host.pipeline.changeConfig(config);
     if (this.host.isDisposed() || generation !== this.refreshGeneration) return;
+    if (this.tradeBarMode()) {
+      // Tick, volume and range bars (CE #533): a timeframe change keeps the bars; a market or
+      // bar type change emptied the series, so its trade-bar history loads now.
+      this.syncLiveOhlcRefresh();
+      if (this.host.pipeline.series.tradeBarsAwaitingHistory) await this.host.reloadTradeBars?.();
+      if (coverSeq === this.initialCoverSeq && !this.host.isDisposed() && generation === this.refreshGeneration) {
+        this.host.setLoading(false);
+      }
+      return;
+    }
     if (config.intervalMs !== undefined && config.intervalMs !== previousIntervalMs) {
       this.host.timeViewport.rescaleForIntervalChange(previousIntervalMs, config.intervalMs);
     }
@@ -980,7 +1010,7 @@ export class ChartHistoryController {
       clearInterval(this.liveOhlcTimer);
       this.liveOhlcTimer = null;
     }
-    if (this.host.isDisposed() || this.host.pipeline.intervalMs < DAY_MS) return;
+    if (this.host.isDisposed() || this.host.pipeline.intervalMs < DAY_MS || this.tradeBarMode()) return;
     this.liveOhlcTimer = setInterval(() => {
       if (this.host.isDisposed() || this.host.replay.isActive()) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;

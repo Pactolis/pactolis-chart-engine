@@ -87,4 +87,32 @@ export interface FootprintBar {
    * bar against its own previous value. Never serialized.
    */
   cellRevision?: number;
+  /**
+   * Set only on tick, volume and range bars (CE #533). Absent on time bars.
+   * In that mode `startTime` is the series key: it equals `tradeBar.openTime`
+   * unless two bars opened in the same millisecond, when the later one moves
+   * forward by whole milliseconds so every key stays unique.
+   */
+  tradeBar?: TradeBarInfo;
+}
+
+/** How a tick, volume or range bar ended. */
+export type TradeBarCloseReason = "threshold" | "session" | "open";
+
+/** Trade-bar facts that a time bar does not have (CE #533). */
+export interface TradeBarInfo {
+  /** Time of the first trade (ms epoch). Axis labels show this. */
+  openTime: number;
+  /** Time of the last trade so far (ms epoch). */
+  closeTime: number;
+  /** First and last aggregate trade id; null when the trades carried no numeric id. */
+  firstId: number | null;
+  lastId: number | null;
+  /** Aggregate trades in the bar. Tick bars count these. */
+  aggTrades: number;
+  /** Taker-buy and taker-sell volume. */
+  buyVolume: number;
+  sellVolume: number;
+  /** `threshold`: the size was reached; `session`: closed at 00:00 UTC; `open`: still filling. */
+  close: TradeBarCloseReason;
 }

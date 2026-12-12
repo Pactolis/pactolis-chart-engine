@@ -62,6 +62,16 @@ export function tzParts(ms: number): { year: string; month: string; day: string;
   return { year: get("year"), month: get("month"), day: get("day"), hour: get("hour"), minute: get("minute") };
 }
 
+/**
+ * Date and time to the second, for the open time of a tick, volume or range bar
+ * (CE #533), which can last only a few seconds.
+ */
+export function tzDateTimeSeconds(ms: number): string {
+  const d = tzParts(ms);
+  const second = getFmt({ second: "2-digit" }).format(ms).padStart(2, "0");
+  return `${d.day} ${getFmt({ month: "short" }).format(ms)} ${d.year} ${d.hour}:${d.minute}:${second}`;
+}
+
 /** Format for HUD overlay (date + time). */
 export function tzDateTimeHud(ms: number, intervalMs: number): string {
   const d = tzParts(ms);

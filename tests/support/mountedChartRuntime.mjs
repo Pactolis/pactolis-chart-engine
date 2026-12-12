@@ -221,14 +221,16 @@ async function flushMicrotasks(n = 6) {
 
 /**
  * Mount a ChartRuntime on `panelState` with `bars` as its history.
+ * `history` replaces the default answer (every read gets `bars`), `tradeBars` answers trade-bar
+ * history reads (CE #533), `mountOptions` goes to `mountChartRuntime`, and `services` overrides
+ * or adds service methods.
  * @param {import("node:test").TestContext} t
- * `history` replaces the default answer (every read gets `bars`), `mountOptions` goes to
- * `mountChartRuntime`, and `services` overrides or adds service methods.
  * @param {{ market: string, priceStep: number, bars: any[], panelState: Record<string, any>, panelId?: string,
- *   history?: (query: Record<string, any>) => any, mountOptions?: Record<string, any>, services?: Record<string, any> }} options
+ *   history?: (query: Record<string, any>) => any, tradeBars?: (query: Record<string, any>) => any,
+ *   mountOptions?: Record<string, any>, services?: Record<string, any> }} options
  */
 export async function mountRuntimeForTest(t, {
-  market, priceStep, bars, panelState, panelId = "mounted-runtime-test", history, mountOptions, services: serviceOverrides,
+  market, priceStep, bars, panelState, panelId = "mounted-runtime-test", history, tradeBars, mountOptions, services: serviceOverrides,
 }) {
   let prevHost = null;
   try { prevHost = chartHost(); } catch { prevHost = null; }
@@ -238,6 +240,7 @@ export async function mountRuntimeForTest(t, {
       bars: bars.map((bar) => ({ ...bar, cells: new Map(bar.cells) })),
       meta: { schemaVersion: 2, footprint: { allowed: true, available: true } },
     })),
+    tradeBars,
   });
 
   const env = makeFakeDomEnv();
@@ -341,6 +344,7 @@ export async function mountRuntimeForTest(t, {
     dataSource,
     drawings,
     runtime: registeredRuntime,
+    dataSource,
     handle,
     stateChanges,
     async settle() {

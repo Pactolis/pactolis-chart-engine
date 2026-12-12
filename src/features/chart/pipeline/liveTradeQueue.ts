@@ -115,6 +115,8 @@ export interface LiveTradeQueueHost {
   getIntervalMs(): number;
   getGeneration(): number;
   isBlockingMaintenance(): boolean;
+  /** Tick, volume or range bars (CE #533): live trades skip time-bucket repair and history reconcile. */
+  isTradeBarMode?(): boolean;
   recordRecentRepairTrade(trade: AggTrade): boolean;
   handleRepairTrade(trade: AggTrade): void;
   getExplicitHistoryReconcile(): ExplicitHistoryReconcileState | null;
@@ -233,6 +235,11 @@ export class LiveTradeQueueCoordinator {
     this.identityConflict = null;
   }
 
+  /** Forgets the newest bar seen, so a rebuilt series (CE #533 bar type switch) reports no stale bar closes. */
+  resetBarCloseTracking(): void {
+    this.lastBarStart = -1;
+  }
+
   markReconciled(): void {
     this.pendingTradeDataLoss = false;
     this.pendingTradeOverloaded = false;
@@ -272,6 +279,10 @@ export class LiveTradeQueueCoordinator {
     this.unsubscribe = this.host.services.subscribeToTrades(market, (trade: AggTrade) => {
       if (this.host.isDisposed() || this.paused || market !== this.host.getMarket()) return;
       if (trade.market !== undefined && trade.market !== market) return;
+      if (this.host.isTradeBarMode?.() === true) {
+        if (!this._enqueuePendingTrade(trade)) this.host._scheduleFlush();
+        return;
+      }
       if (this.host.recordRecentRepairTrade(trade)) {
         if (!this._enqueuePendingTrade(trade)) this.host._scheduleFlush();
         return;

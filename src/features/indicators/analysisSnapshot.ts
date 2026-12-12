@@ -8,7 +8,9 @@ import type {
 } from "../../core/analysisSnapshot.js";
 import { AI_ANALYSIS_POLICY } from "../../core/analysisSnapshotPolicy.js";
 import { IndicatorPrepareCache } from "./prepareCache.js";
+import { tradeBarUnsupportedPrepared } from "./tradeBarGateSlot.js";
 import type {
+  IndicatorChartContext,
   IndicatorDefinition,
   IndicatorDrawContext,
   IndicatorInstance,
@@ -239,7 +241,7 @@ function prepareForAnalysis(
   instance: IndicatorInstance,
   definition: IndicatorDefinition,
   series: FootprintSeries,
-  chart: { market: string; timeframe: string; intervalMs: number },
+  chart: IndicatorChartContext,
   range: [number, number],
   context: IndicatorDrawContext<IndicatorSettings>,
 ): IndicatorPreparedData | undefined {
@@ -291,7 +293,7 @@ export function buildIndicatorAnalysisSnapshot(
   instance: IndicatorInstance,
   definition: IndicatorDefinition | undefined,
   series: FootprintSeries,
-  chart: { market: string; timeframe: string; intervalMs: number },
+  chart: IndicatorChartContext,
   range: [number, number],
   maxSamples: number = AI_ANALYSIS_POLICY.indicatorSamples,
 ): AnalysisIndicatorSnapshot {
@@ -304,6 +306,8 @@ export function buildIndicatorAnalysisSnapshot(
     warnings: [] as string[],
   };
   if (instance.visible === false || !visibleAtTimeframe(instance.settings, chart)) return { ...base, status: "hidden", series: [], summary: {} };
+  const tradeBarUnsupported = tradeBarUnsupportedPrepared(instance.type, chart, instance.settings);
+  if (tradeBarUnsupported) return { ...base, status: "unsupported", series: [], summary: {}, warnings: [tradeBarUnsupported.message ?? ""] };
   if (definition?.inputSource === "view") return { ...base, status: "unsupported", series: [], summary: {}, warnings: ["view-adapter-unavailable"] };
   if (!definition?.prepareData) return { ...base, status: "unsupported", series: [], summary: {}, warnings: ["Indicator does not expose numeric analysis data"] };
 

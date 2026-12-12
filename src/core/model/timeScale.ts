@@ -110,6 +110,11 @@ export class TimeScaleModel {
     private readonly times: readonly number[],
     readonly intervalMs: number,
     private readonly calendar: TimeScaleCalendar,
+    /**
+     * False on tick, volume and range bars (CE #533): bars have no fixed duration, so no
+     * time is projected before the first or after the last bar.
+     */
+    readonly projectsWhitespace: boolean = true,
   ) {}
 
   static fromSeries(series: FootprintSeries, calendar: TimeScaleCalendar = continuousTimeScaleCalendar): TimeScaleModel {
@@ -117,7 +122,8 @@ export class TimeScaleModel {
       const cached = defaultCalendarCache.get(series);
       if (cached &&
           cached.structureRevision === series.structureRevision &&
-          cached.intervalMs === series.config.intervalMs) {
+          cached.intervalMs === series.config.intervalMs &&
+          cached.model.projectsWhitespace === (series.tradeBarType === null)) {
         return cached.model;
       }
     }
@@ -127,7 +133,9 @@ export class TimeScaleModel {
       const bar = series.at(i);
       if (bar) times.push(bar.startTime);
     }
-    const model = new TimeScaleModel(times, series.config.intervalMs, calendar);
+    // Trade-bar keys are the bars' open times (bumped by 1 ms only when two bars open in
+    // the same millisecond), so labels read the bar's open time on an index-based axis.
+    const model = new TimeScaleModel(times, series.config.intervalMs, calendar, series.tradeBarType === null);
     if (calendar === continuousTimeScaleCalendar) {
       defaultCalendarCache.set(series, {
         structureRevision: series.structureRevision,
@@ -210,6 +218,7 @@ export class TimeScaleModel {
     const roundedIndex = Math.round(index);
     const exact = this.times[roundedIndex];
     if (exact !== undefined) return exact;
+    if (!this.projectsWhitespace) return null;
     if (roundedIndex < 0) {
       return this.calendar.timeAtIndex(this.times[0], 0, roundedIndex, this.intervalMs);
     }

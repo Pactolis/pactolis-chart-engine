@@ -1,0 +1,227 @@
+{
+  "source": "Backend contract fixture contracts/fixtures/market-data/http.json, trade-bars cases (copied unchanged).",
+  "cases": [
+    {
+      "id": "history-trade-bars-success",
+      "request": {
+        "method": "GET",
+        "path": "/history/trade-bars",
+        "query": {
+          "market": "BINANCE_FUTURES:btcusdt",
+          "barType": "tick:2",
+          "from": "1796083200000",
+          "to": "1796169600000",
+          "priceStep": "0.5"
+        }
+      },
+      "status": 200,
+      "response": {
+        "ok": true,
+        "data": {
+          "barType": "tick:2",
+          "bars": [
+            {
+              "bv": 0.5,
+              "c": 42000.4,
+              "cells": [
+                [
+                  42000.0,
+                  0.5,
+                  0.25,
+                  0.0,
+                  0.0,
+                  3.0,
+                  2.0,
+                  1.0
+                ]
+              ],
+              "close": "threshold",
+              "ct": 1796083201000,
+              "fid": 101,
+              "h": 42000.4,
+              "l": 42000.0,
+              "lid": 102,
+              "n": 2,
+              "o": 42000.0,
+              "ot": 1796083200000,
+              "sv": 0.25,
+              "tc": 3,
+              "v": 0.75
+            },
+            {
+              "bv": 1.0,
+              "c": 42001.0,
+              "cells": [
+                [
+                  41999.5,
+                  1.0,
+                  0.0,
+                  0.0,
+                  0.0,
+                  3.0,
+                  3.0,
+                  0.0
+                ],
+                [
+                  42001.0,
+                  0.0,
+                  0.75,
+                  0.0,
+                  0.0,
+                  1.0,
+                  0.0,
+                  1.0
+                ]
+              ],
+              "close": "threshold",
+              "ct": 1796083203000,
+              "fid": 103,
+              "h": 42001.0,
+              "l": 41999.5,
+              "lid": 104,
+              "n": 2,
+              "o": 41999.5,
+              "ot": 1796083202000,
+              "sv": 0.75,
+              "tc": 4,
+              "v": 1.75
+            },
+            {
+              "bv": 0.1,
+              "c": 42002.0,
+              "cells": [
+                [
+                  42002.0,
+                  0.1,
+                  0.0,
+                  0.0,
+                  0.0,
+                  1.0,
+                  1.0,
+                  0.0
+                ]
+              ],
+              "close": "session",
+              "ct": 1796083204000,
+              "fid": 105,
+              "h": 42002.0,
+              "l": 42002.0,
+              "lid": 105,
+              "n": 1,
+              "o": 42002.0,
+              "ot": 1796083204000,
+              "sv": 0.0,
+              "tc": 1,
+              "v": 0.1
+            }
+          ],
+          "days": [
+            {
+              "bars": 3,
+              "date": "2026-12-01",
+              "source": "vision-archive",
+              "status": "complete",
+              "trades": 5
+            }
+          ],
+          "degraded": false,
+          "from": 1796083200000,
+          "limits": {
+            "maxBars": 5000,
+            "maxDays": 3
+          },
+          "market": "BINANCE_FUTURES:btcusdt",
+          "nextTo": null,
+          "priceStep": 0.5,
+          "to": 1796169600000,
+          "truncated": false
+        }
+      }
+    },
+    {
+      "id": "history-trade-bars-invalid-bar-type",
+      "request": {
+        "method": "GET",
+        "path": "/history/trade-bars",
+        "query": {
+          "market": "BINANCE_FUTURES:btcusdt",
+          "barType": "tick:0",
+          "from": "1796083200000",
+          "to": "1796169600000"
+        }
+      },
+      "status": 400,
+      "response": {
+        "error": {
+          "code": "INVALID_BAR_TYPE",
+          "message": "tick:N must be between 1 and 1000000"
+        },
+        "ok": false
+      }
+    },
+    {
+      "id": "history-trade-bars-market-not-allowed",
+      "request": {
+        "method": "GET",
+        "path": "/history/trade-bars",
+        "query": {
+          "market": "BINANCE_FUTURES:dogeusdt",
+          "barType": "tick:1000",
+          "from": "1796083200000",
+          "to": "1796169600000"
+        }
+      },
+      "status": 403,
+      "response": {
+        "error": {
+          "code": "SYMBOL_NOT_ALLOWED",
+          "message": "Trade bars are served only for footprint-allowlisted Binance perpetual markets"
+        },
+        "ok": false
+      }
+    },
+    {
+      "id": "history-trade-bars-disabled",
+      "request": {
+        "method": "GET",
+        "path": "/history/trade-bars",
+        "query": {
+          "market": "BINANCE_FUTURES:btcusdt",
+          "barType": "tick:2",
+          "from": "1796083200000",
+          "to": "1796169600000",
+          "priceStep": "0.5"
+        }
+      },
+      "status": 404,
+      "response": {
+        "ok": false,
+        "error": {
+          "code": "TRADE_BARS_DISABLED",
+          "message": "Trade bars are off on this server; TRADE_BARS_ENABLED=on turns them on"
+        }
+      }
+    },
+    {
+      "id": "history-trade-bars-range-too-large",
+      "request": {
+        "method": "GET",
+        "path": "/history/trade-bars",
+        "query": {
+          "market": "BINANCE_FUTURES:btcusdt",
+          "barType": "range:50",
+          "from": "1796083200000",
+          "to": "1796428800000"
+        }
+      },
+      "status": 400,
+      "response": {
+        "error": {
+          "code": "RANGE_TOO_LARGE",
+          "message": "A request may cover at most 3 UTC days"
+        },
+        "ok": false
+      }
+    }
+  ]
+}

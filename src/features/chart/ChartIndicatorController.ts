@@ -6,6 +6,7 @@ import { IndicatorManager } from "../indicators/IndicatorManager.js";
 import { getIndicatorDefinition } from "../indicators/registry.js";
 import type { IndicatorPaneHeadersModel } from "../indicators/indicatorPaneHeaders.js";
 import type {
+  IndicatorChartContext,
   IndicatorCrosshair,
   IndicatorDrawContext,
   IndicatorInstance,
@@ -21,7 +22,7 @@ interface IndicatorControllerOptions {
   onChange(instances: IndicatorInstance[]): void;
   onLayoutChange(): void;
   onInvalidate(changes?: ChartChange): void;
-  getChartContext(): { market: string; timeframe: string; intervalMs: number };
+  getChartContext(): IndicatorChartContext;
   queuePriceLabel(price: number, text: string, color: string, priority?: number): void;
   headers: IndicatorPaneHeadersModel;
 }
