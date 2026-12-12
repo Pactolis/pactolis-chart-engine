@@ -6,6 +6,7 @@ import {
   ChartSurfaceDirty,
   chartChangeForDataUpdate,
   invalidationScopeForChanges,
+  invalidateHeatmapHover,
   surfaceDirtyForChanges,
   surfaceForStage,
 } from "../dist/core/render/scene/chartScene.js";
@@ -32,6 +33,21 @@ test("interaction-only changes dirty only the interaction surface", () => {
     surfaceDirtyForChanges(ChartChange.Data),
     ChartSurfaceDirty.GpuScene | ChartSurfaceDirty.Annotation | ChartSurfaceDirty.Interaction,
   );
+});
+
+test("heatmap hover invalidates only interaction with a GPU frame and preserves CPU invalidation", () => {
+  const changes = [];
+  const surfaces = [];
+  const invalidate = (change) => changes.push(change);
+  const invalidateSurface = (surface) => surfaces.push(surface);
+
+  invalidateHeatmapHover(true, invalidate, invalidateSurface);
+  assert.deepEqual(surfaces, [ChartSurfaceDirty.Interaction]);
+  assert.deepEqual(changes, []);
+
+  invalidateHeatmapHover(false, invalidate, invalidateSurface);
+  assert.deepEqual(changes, [ChartChange.Data]);
+  assert.deepEqual(surfaces, [ChartSurfaceDirty.Interaction]);
 });
 
 test("tail narrowing requires explicit dependency evidence and never overrides other changes", () => {
