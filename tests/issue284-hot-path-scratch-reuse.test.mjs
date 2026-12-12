@@ -4,11 +4,6 @@ import assert from "node:assert/strict";
 globalThis.$state = (value) => value;
 
 const {
-  configurePerformanceTelemetry,
-  resetPerformanceTelemetry,
-  snapshotPerformanceTelemetry,
-} = await import("../dist/core/performanceTelemetry.js");
-const {
   buildPixelCandleBuckets,
   buildPixelCellBuckets,
 } = await import("../dist/core/render/chartLod.js");
