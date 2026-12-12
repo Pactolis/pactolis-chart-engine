@@ -13,7 +13,7 @@ import {
   resolveHeatmapPaletteUpdate,
   type HeatmapPaletteDefinition,
 } from "../../../core/orderbookHeatmap/heatmapPalette.js";
-import { ChartChange, ChartSurfaceDirty, surfaceDirtyForChanges } from "../../../core/render/scene/chartScene.js";
+import { ChartChange, ChartSurfaceDirty, invalidateHeatmapHover, surfaceDirtyForChanges } from "../../../core/render/scene/chartScene.js";
 import { resolveBuiltInLayerPreset, type BuiltInChartType } from "../../../core/render/scene/chartLayerPreset.js";
 import { View } from "../../../core/engine/view.js";
 import type { Canvas2dContext, CanvasTarget } from "../../../core/gpu/canvasTarget.js";
@@ -1476,6 +1476,15 @@ export class ChartWorkerPanelRuntime {
           invalidate: () => {
             if (!this.disposed) {
               this.invalidate(this.heatmapGpuCoordinator?.getFrame() !== null ? ChartChange.GpuContext : ChartChange.Data);
+            }
+          },
+          invalidateHover: () => {
+            if (!this.disposed) {
+              invalidateHeatmapHover(
+                this.heatmapGpuCoordinator?.getFrame() !== null,
+                (changes) => this.invalidate(changes),
+                (surfaces) => this.invalidateSurface(surfaces),
+              );
             }
           },
           getMarket: () => this.marketId,
