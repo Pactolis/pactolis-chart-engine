@@ -36,7 +36,7 @@ import {
   InteractionQualityController,
   type InteractionQualityPolicy,
 } from "../../core/render/interactionQuality.js";
-import { ChartChange, ChartSurfaceDirty } from "../../core/render/scene/chartScene.js";
+import { ChartChange, ChartSurfaceDirty, invalidateHeatmapHover } from "../../core/render/scene/chartScene.js";
 import { onExtendedDrawingToolsLoaded } from "../drawings/extendedDrawingToolsLoader.js";
 import { TIMEFRAMES, resolveTimeframeSpec } from "../../core/timeframes.js";
 import type { NakedPocLevel } from "../../core/analysis/nakedPoc.js";
@@ -761,6 +761,14 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
             } else {
               this.session?.invalidate(ChartChange.Data);
             }
+          },
+          invalidateHover: () => {
+            if (this.disposed) return;
+            invalidateHeatmapHover(
+              this.heatmapGpuCoordinator.getFrame() !== null,
+              (changes) => this.session?.invalidate(changes),
+              (surfaces) => this.session?.invalidateSurface(surfaces),
+            );
           },
           getMarket: () => this.state.market,
           getPanelId: () => this.panelId,
