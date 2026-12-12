@@ -246,6 +246,9 @@ export function decodeHeatmapBarsFromBuffer(buffer: ArrayBuffer): Array<{ t: num
     throw new Error(`Heatmap binary payload invalid magic: 0x${magic.toString(16)}`);
   }
   const barCount = view.getUint32(4, true);
+  if (barCount * 12 > buffer.byteLength - 8) {
+    throw new Error("Heatmap binary payload truncated: bar header");
+  }
   const bars: Array<{ t: number; cells: Array<[number, number, number]> }> = new Array(barCount);
   let offset = 8;
   for (let i = 0; i < barCount; i++) {
@@ -595,15 +598,7 @@ function isCoalescibleInputKind(msg: WorkerProtocolMessage): msg is WorkerEnvelo
   );
 }
 
-/**
- * Bounded credit/backpressure queue for worker MessagePort envelopes.
- *
- * - Drops messages from stale generations (`generation < currentGeneration`)
- * - Coalesces consecutive high-frequency `pointermove` and `wheel` events
- *   without ever reordering across ordered barriers (`pointerdown`, `pointerup`,
- *   `keydown`, `blur`, `main:capture-request`, `main:resize`, `main:lifecycle`).
- * - Enforces bounded capacity and credit-based flow control.
- */
+/** Bounded credit queue: drops stale generations, coalesces motion input, preserves barriers. */
 export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProtocolMessage> {
   private readonly ring: (T | undefined)[];
   private head = 0;
