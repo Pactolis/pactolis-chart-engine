@@ -525,6 +525,19 @@ async function runBackendChartTypeSuite(page: Page, backend: "webgl2" | "canvas2
     for (const type of ["footprint", "footprintProfile", "tpo", "candlestick"] as const) {
       r.setChartType(type);
       await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+      if (type !== "tpo") continue;
+      // The TPO probe reads an analysis snapshot, which makes the chart a footprint cell
+      // reader from then on (CE #549). TPO's own horizontal zoom (CE #531) shows older bars
+      // than the candle view, so their deferred cells load here, in the warm-up, and not
+      // inside a measured step.
+      r.getAnalysisSnapshot({ now: frozenNow + 86_400_000 });
+      const coordinator = Reflect.get(Reflect.get(r, "pipeline") as object, "historyCoordinator") as object;
+      const runningCellLoad = () => Reflect.get(coordinator, "deferredCellsPromise") as Promise<unknown> | null;
+      await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+      for (let load = runningCellLoad(); load !== null; load = runningCellLoad()) {
+        await load;
+        await new Promise((res) => requestAnimationFrame(res));
+      }
     }
   }, { frozenNow: FROZEN_NOW, intervalMs: INTERVAL_MS });
 
