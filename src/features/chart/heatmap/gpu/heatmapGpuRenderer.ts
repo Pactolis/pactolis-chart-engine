@@ -81,6 +81,8 @@ export interface HeatmapGpuCellFrame {
   /** Price axis the cell rects were prepared at (motion reuse anchor). */
   readonly anchorPriceTop?: number;
   readonly anchorPricePerPx?: number;
+  /** WebGL2 prepare already snapped overlapping subpixel buckets to the device grid. */
+  readonly pixelAlignedRows?: boolean;
   /**
    * Production prepare only: lease covering the prepared lists' known
    * logical payload, held by the caller while it retains the frame. When

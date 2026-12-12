@@ -633,6 +633,9 @@ export class ChartHeatmapGpuCoordinator {
     // WebGL2 shifts/scales a cached frame in the shader, so it may reuse a
     // wider motion-window prepare across pan frames; WebGPU keys on offsetX.
     const motionReuse = !isWebGpu && !isLogScale;
+    const runPixelRatio = !isWebGpu
+      ? (v.pixelRatio && v.pixelRatio > 0 ? v.pixelRatio : globalThis.devicePixelRatio || 1)
+      : undefined;
     const rawCacheKey = hasCacheKeyFn ? overlay.getPrepareCacheKey(v, s, range, false, motionReuse) : null;
     if (hasCacheKeyFn && rawCacheKey === null) {
       this.clearPreparedCache();
@@ -640,13 +643,17 @@ export class ChartHeatmapGpuCoordinator {
     }
     const cacheKey = rawCacheKey === null
       ? null
-      : (isWebGpu ? `${rawCacheKey}|offsetX:${v.offsetX}` : rawCacheKey);
+      : (isWebGpu ? `${rawCacheKey}|offsetX:${v.offsetX}` : `${rawCacheKey}|dpr:${runPixelRatio}`);
 
     const prepareStartedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
-      if (cacheKey !== null && cacheKey === this.cachedPrepareKey && this.cachedPrepareFrame) {
+      const anchor = this.cachedPrepareFrame;
+      // Snapped rows need a fresh reduction after vertical pan or zoom.
+      const canReuseRows = !anchor?.pixelAlignedRows
+        || (anchor.anchorPriceTop === v.priceTop && anchor.anchorPricePerPx === v.pricePerPx);
+      if (cacheKey !== null && cacheKey === this.cachedPrepareKey && anchor && canReuseRows) {
         incrementPerformanceCounter("chart.gpu.heatmap.prepare.hit");
-        const cached = this.cachedPrepareFrame;
+        const cached = anchor;
         this.lastPreparedCells = (cached as { cellCount?: number }).cellCount ?? cached.main?.length ?? 0;
         let panScaleX = 1;
         let panOffsetX = 0;
@@ -706,6 +713,7 @@ export class ChartHeatmapGpuCoordinator {
         range,
         reserve,
         motionReuse,
+        runPixelRatio,
       );
       this.lastPreparedCells = (prepared as { cellCount?: number } | null)?.cellCount ?? prepared?.main?.length ?? 0;
       if (!prepared) {

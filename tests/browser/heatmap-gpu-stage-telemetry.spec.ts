@@ -163,6 +163,7 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
         if (r.heatmapGpuFrame === null) await new Promise((resolve) => setTimeout(resolve, 25));
       }
       const runPath = await run();
+      const runRenderMs = telemetry.snapshotPerformanceTelemetry().metrics["chart.gpu.heatmap.render.ms"];
       r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
       const texturePath = await run();
       const snapshot = telemetry.snapshotPerformanceTelemetry().metrics;
@@ -170,6 +171,7 @@ test("GPU heatmap stage times reach performance telemetry only while it is on", 
         - liveTicksHeldBefore;
       return {
         ...runPath,
+        runRenderMs,
         texturePath,
         liveTicksHeld,
         snapshot: Object.fromEntries(metrics.map((metric) => [metric, snapshot[metric]])),
