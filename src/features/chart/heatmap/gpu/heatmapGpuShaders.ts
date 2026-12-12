@@ -44,16 +44,40 @@ uniform sampler2D u_paletteLut; // RGBA32F 1001x1 per q = round(k * 1000): packe
 in float v_row;
 flat in vec3 v_run;
 out vec4 fragColor;
-void main() {
-  // A run is a vertical stack of equal-height cells with consecutive grid
-  // indices; the fragment's row inside the run selects its own cell, so it
-  // paints exactly the pixels that cell's own quad would.
-  int runCount = int(abs(v_run.y));
-  int runRow = clamp(int(floor(v_row)), 0, runCount - 1);
+float readRunValue(int runRow, int runCount, int gridWidth) {
   int cellIndex = int(v_run.x) + (v_run.y > 0.0 ? runRow : runCount - 1 - runRow);
-  int gridWidth = textureSize(u_density, 0).x;
   ivec2 texel = ivec2(cellIndex % gridWidth, cellIndex / gridWidth);
-  float value = texelFetch(u_density, texel, 0).r;
+  return texelFetch(u_density, texel, 0).r;
+}
+
+void main() {
+  const int MAX_RUN_SAMPLES = 64;
+  int runCount = int(abs(v_run.y));
+  int center = clamp(int(floor(v_row)), 0, runCount - 1);
+  int gridWidth = textureSize(u_density, 0).x;
+  float dRow = fwidth(v_row);
+  float value;
+  // Keep the original center sample for full-size buckets, single cells and EXT.
+  // The small tolerance absorbs interpolation error at exactly one row per pixel.
+  if (runCount == 1 || dRow <= 1.00001) {
+    value = readRunValue(center, runCount, gridWidth);
+  } else {
+    int first = clamp(int(floor(v_row - 0.5 * dRow)), 0, runCount - 1);
+    int last = clamp(int(floor(v_row + 0.5 * dRow)), 0, runCount - 1);
+    int count = last - first + 1;
+    value = -1.0;
+    for (int i = 0; i < MAX_RUN_SAMPLES; i++) {
+      if (i >= count) break;
+      // Above the cap, sample evenly across the footprint, including both ends.
+      int row = count <= MAX_RUN_SAMPLES
+        ? first + i
+        : first + int(round(float(last - first) * float(i) / float(MAX_RUN_SAMPLES - 1)));
+      float sampleValue = readRunValue(row, runCount, gridWidth);
+      if (sampleValue < 0.0) continue;
+      // A present NaN has zero intensity, just as on the center-sample path.
+      value = max(value, sampleValue > 0.0 ? sampleValue : 0.0);
+    }
+  }
   // Present values are uploaded clamped to >= 0 (NaN stays present), so only an
   // absent bucket's sentinel is negative.
   if (value < 0.0) discard;

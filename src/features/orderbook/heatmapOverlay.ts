@@ -3480,7 +3480,7 @@ export class OrderbookHeatmapOverlay {
     series: FootprintSeries,
     frame: { settings: OrderbookHeatmapSettings; tier: HeatmapTier; bucketStep?: number; threshold: number; first: number; last: number },
     cellLimit: number | null,
-    visit: (x: number, yTop: number, cellHeight: number, value: number, live: boolean) => void,
+    visit: (x: number, yTop: number, cellHeight: number, value: number, live: boolean, bucketHeight: number) => void,
     barFirst = frame.first,
     barLast = frame.last,
     clipTop = view.area.top,
@@ -3542,7 +3542,8 @@ export class OrderbookHeatmapOverlay {
         if (threshold > 0 && value < threshold) continue;
         if (value > ceiling) ceiling = value;
         if (cellLimit !== null && emitted >= cellLimit) return ceiling;
-        visit(x, yTop, Math.max(1, yBottom - yTop), value, live);
+        const bucketHeight = yBottom - yTop;
+        visit(x, yTop, Math.max(1, bucketHeight), value, live, bucketHeight);
         emitted++;
       }
     }
@@ -3561,6 +3562,7 @@ export class OrderbookHeatmapOverlay {
     range: [number, number],
     reserve?: (logicalBytes: number) => { release(): void } | null,
     motionReuse = false,
+    runPixelRatio?: number,
   ): HeatmapGpuCellFrame | null {
     this.lastGpuPrepareRejectReason = null;
     if (!reserve) {
@@ -3579,14 +3581,14 @@ export class OrderbookHeatmapOverlay {
       // The window is the one `getPrepareCacheKey(..., motionReuse)` resolved for this frame.
       const window = motionReuse ? this.gpuMotionWindow : null;
       if (window) {
-        const prepared = this.prepareReservedGpuCells(preamble, view, series, reserve, window);
+        const prepared = this.prepareReservedGpuCells(preamble, view, series, reserve, window, runPixelRatio);
         if (prepared) return prepared;
         // Too many cells or no budget for the wider window: exact prepares until the motion settles.
         this.gpuMotionWindow = null;
         this.gpuMotionWindowDisabled = true;
         this.lastGpuPrepareRejectReason = null;
       }
-      return this.prepareReservedGpuCells(preamble, view, series, reserve);
+      return this.prepareReservedGpuCells(preamble, view, series, reserve, null, runPixelRatio);
     } finally {
       if (startedAt !== null) recordPerformanceDuration("chart.gpu.heatmap.prepare.ms", performance.now() - startedAt);
     }
@@ -3603,6 +3605,7 @@ export class OrderbookHeatmapOverlay {
     series: FootprintSeries,
     reserve: (logicalBytes: number) => { release(): void } | null,
     window: HeatmapGpuMotionWindow | null = null,
+    runPixelRatio?: number,
   ): HeatmapGpuCellFrame | null {
     // Scale and chunk scheduling follow the visible preamble; only the
     // collected cells widen to the motion window.
@@ -3720,15 +3723,63 @@ export class OrderbookHeatmapOverlay {
     try {
       const mainWidth = Math.max(1, view.colWidth);
       const main: HeatmapGpuCellFrame["main"] = [];
-      this.forEachVisibleCell(view, series, preamble, GPU_MAX_PREPARED_CELLS, (x, yTop, cellHeight, value) => {
-        main.push({ x, yTop, width: mainWidth, height: cellHeight, value });
+      let pixelRows: Map<number, number> | undefined;
+      let columnX = 0;
+      let visited = 0;
+      const flushPixelRows = (): void => {
+        if (!pixelRows?.size || runPixelRatio === undefined) return;
+        const rows = [...pixelRows.keys()].sort((a, b) => b - a);
+        let bottom = rows[0];
+        let first = bottom;
+        let peak = pixelRows.get(first)!;
+        const emit = (): void => {
+          main.push({
+            x: columnX, yTop: first / runPixelRatio, width: mainWidth,
+            height: (bottom - first + 1) / runPixelRatio, value: peak,
+          });
+        };
+        for (let index = 1; index < rows.length; index++) {
+          const row = rows[index];
+          const value = pixelRows.get(row)!;
+          if (row !== first - 1 || value !== peak) {
+            emit();
+            bottom = row;
+            peak = value;
+          }
+          first = row;
+        }
+        emit();
+        pixelRows.clear();
+      };
+      this.forEachVisibleCell(view, series, preamble, GPU_MAX_PREPARED_CELLS, (x, yTop, cellHeight, value, _live, bucketHeight) => {
+        visited++;
+        if (runPixelRatio === undefined || bucketHeight >= 1) {
+          if (pixelRows) flushPixelRows();
+          main.push({ x, yTop, width: mainWidth, height: cellHeight, value });
+          return;
+        }
+        // The 1 CSS px minimum makes subpixel buckets overlap as separate
+        // quads, especially on a log axis. Reduce their original device-pixel
+        // coverage by column before it reaches the alpha-blended run renderer.
+        if (columnX !== x) {
+          flushPixelRows();
+          columnX = x;
+        }
+        pixelRows ??= new Map();
+        const first = Math.ceil(yTop * runPixelRatio - 0.5);
+        const end = Math.ceil((yTop + cellHeight) * runPixelRatio - 0.5);
+        for (let row = first; row < end; row++) {
+          pixelRows.set(row, Math.max(pixelRows.get(row) ?? 0, value > 0 ? value : 0));
+        }
       }, cellFirst, cellLast, top, height);
-      if (main.length !== mainCount || main.length >= GPU_MAX_PREPARED_CELLS) {
+      flushPixelRows();
+      if (visited !== mainCount || main.length > mainCount) {
         lease.release();
         this.lastGpuPrepareRejectReason = "cell-cap";
         return null;
       }
       const frame = this.wrapGpuFrame(main, view);
+      if (pixelRows) return { ...frame, preparedLease: lease, pixelAlignedRows: true };
       frame.preparedLease = lease;
       return frame;
     } catch (error) {
