@@ -42,11 +42,6 @@ export function runIndicatorCleanup(id: string): void {
   fn();
 }
 
-/** Returns whether a cleanup callback is currently registered for `id`. */
-export function hasIndicatorCleanup(id: string): boolean {
-  return cleanupCallbacks.has(id);
-}
-
 export function createIndicatorSeriesStateStore<S>(): IndicatorSeriesStateStore<S> {
   const bySeries = new WeakMap<object, Map<string, S>>();
   const activeMaps = new Set<WeakRef<Map<string, S>>>();
