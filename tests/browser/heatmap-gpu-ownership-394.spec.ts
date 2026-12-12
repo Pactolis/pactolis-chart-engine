@@ -319,8 +319,10 @@ test("CE#588: resident heatmap hover response redraws the table without another 
   });
   await page.mouse.move(point.x, point.y);
   await expect.poll(() => page.evaluate(() => (window as Window & { __heatmapHover588Texts?: string[] }).__heatmapHover588Texts?.includes("…"))).toBe(true);
-  await hoverResponse;
-  await expect.poll(() => page.evaluate(() => {
+  const response = await hoverResponse;
+  await response.finished();
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  expect(await page.evaluate(() => {
     const texts = (window as Window & { __heatmapHover588Texts?: string[] }).__heatmapHover588Texts ?? [];
     return texts.includes("0");
   })).toBe(true);
