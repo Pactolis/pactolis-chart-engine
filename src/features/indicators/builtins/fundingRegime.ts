@@ -182,13 +182,15 @@ let nativeFundingCacheHitCount = 0;
 let nativeFundingLiveEntries = 0;
 let nativeFundingReplayEntries = 0;
 let nativeFundingReplayBytes = 0;
+let fundingCacheGeneration = 0;
 
 function estimateFundingNativeBytes(hourlyZ: readonly HourlyZFunding[]): number {
   return 64 + hourlyZ.length * APPROX_FUNDING_POINT_BYTES;
 }
 
 const fundingBucketRegistry = typeof FinalizationRegistry !== "undefined"
-  ? new FinalizationRegistry<{ bucket: FundingNativeCacheBucket }>((held) => {
+  ? new FinalizationRegistry<{ bucket: FundingNativeCacheBucket; generation: number }>((held) => {
+      if (held.generation !== fundingCacheGeneration) return;
       nativeFundingLiveEntries = Math.max(0, nativeFundingLiveEntries - held.bucket.live.size);
       nativeFundingReplayEntries = Math.max(0, nativeFundingReplayEntries - held.bucket.replay.size);
       nativeFundingReplayBytes = Math.max(0, nativeFundingReplayBytes - held.bucket.replayBytes);
@@ -213,6 +215,7 @@ export function getFundingRegimeNativeCacheStats(): {
 
 export function resetFundingRegimeCachesForTests(): void {
   preparedCache.clear();
+  fundingCacheGeneration += 1;
   nativeFundingZCache = new WeakMap<object, FundingNativeCacheBucket>();
   nativeFundingComputeCount = 0;
   nativeFundingCacheHitCount = 0;
@@ -1073,7 +1076,7 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
     if (!responseCache) {
       responseCache = { live: new Map(), replay: new Map(), replayBytes: 0 };
       nativeFundingZCache.set(response, responseCache);
-      fundingBucketRegistry?.register(response, { bucket: responseCache });
+      fundingBucketRegistry?.register(response, { bucket: responseCache, generation: fundingCacheGeneration });
     }
     if (isReplay) {
       const approxBytes = estimateFundingNativeBytes(hourlyZ);

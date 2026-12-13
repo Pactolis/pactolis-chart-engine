@@ -139,3 +139,32 @@ test("#611: incremental CCI matches full CCI on constant series, zero deviation 
   const switched = cciIndicatorDefinition.prepareData(makeCtx(varSeries, 28, "cci-switch"));
   assert.equal(switched.points.at(-1)?.value, fullCciTail(varSeries, 28));
 });
+
+test("#611 rework: fractional CCI period (e.g. 20.5) on live tail matches full cci() without returning null", () => {
+  const barCount = 50;
+  const bars = Array.from({ length: barCount }, (_, i) => {
+    const close = 100 + Math.sin(i * 0.35) * 4;
+    return { high: close + 2, low: close - 2, close };
+  });
+  const series = makeSeries(bars);
+  const period = 20.5;
+  const initial = cciIndicatorDefinition.prepareData(makeCtx(series, period, "cci-fractional"));
+  assert.equal(initial.points.at(-1)?.value, fullCciTail(series, period));
+  assert.ok(Number.isFinite(initial.points.at(-1)?.value));
+
+  for (let k = 0; k < 5; k++) {
+    series.addTrade({
+      time: T0 + (barCount - 1) * MIN_5 + (k + 1) * 1000,
+      price: 103 + k * 0.5,
+      qty: 1,
+      isBuy: k % 2 === 0,
+      source: "live",
+      id: `frac-${k}`,
+    });
+    const updated = cciIndicatorDefinition.prepareData(makeCtx(series, period, "cci-fractional"));
+    const actual = updated.points.at(-1)?.value ?? null;
+    const expected = fullCciTail(series, period);
+    assert.ok(Number.isFinite(actual), `expected finite CCI for fractional period step=${k}, got ${actual}`);
+    assert.equal(actual, expected);
+  }
+});

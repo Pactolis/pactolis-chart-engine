@@ -219,3 +219,41 @@ test("#610: sparse active range and lazy scaling match brute-force reference on 
   assertClose(fSweep.liqS, rSweep.liqS, 1e-11, "sweep liqS");
   assertBookParity(fast, ref);
 });
+
+test("#610 rework: rawTotL/rawTotS resync prevents drift across 400 small partial liquidations and decays", () => {
+  const nbk = 2048;
+  const initialLong = new Array(nbk).fill(0);
+  const initialShort = new Array(nbk).fill(0);
+  for (let i = 600; i <= 900; i += 2) {
+    initialLong[i] = 1_000;
+    initialShort[i + 200] = 1_000;
+  }
+
+  const state = {
+    schemaVersion: 1,
+    modelVersion: 1,
+    symbol: "BTCUSDT",
+    params: { lev: [5, 10, 20, 50], lw: [0.25, 0.25, 0.25, 0.25], mmr: 0.005, bw: 1 / nbk, p0: 30_000, nbk },
+    asOf: 1_700_000_000_000,
+    lastOi: 10_000,
+    longb: initialLong,
+    shortb: initialShort,
+    v1: { passed: true, tested: true, fallingBp: 10, risingBp: 10, bestPlaceboBp: 2, days: 200 },
+    seam: [{ t: 1_700_000_000_000, h: 50_050, l: 49_950, c: 50_000, v: 100, tb: 50, oi: 10_000 }],
+  };
+
+  const fast = createLiquidationModel(state);
+  const ref = createReferenceModel(state);
+
+  for (let i = 0; i < 400; i++) {
+    const low = 46_000 - (i % 10) * 150;
+    const high = 54_000 + (i % 10) * 150;
+    const bar = { t: 1_700_000_000_000 + (i + 1) * 300_000, h: high, l: low, c: 50_000, v: 100, tb: 50, oi: 10_000 };
+    const dOi = i % 3 === 0 ? 0.25 : -0.15;
+    const fRes = fast.stepWithDoi(bar, dOi);
+    const rRes = ref.stepWithDoi(bar, dOi);
+    assertClose(fRes.liqL, rRes.liqL, 1e-11, `step ${i} liqL`);
+    assertClose(fRes.liqS, rRes.liqS, 1e-11, `step ${i} liqS`);
+  }
+  assertBookParity(fast, ref);
+});

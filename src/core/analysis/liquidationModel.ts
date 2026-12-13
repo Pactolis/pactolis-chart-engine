@@ -170,6 +170,39 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
   let rawTotS = 0;
   let longScale = 1;
   let shortScale = 1;
+  let decayOps = 0;
+  const resyncLong = (): void => {
+    if (longMin > longMax) return;
+    let exact = 0;
+    for (let i = longMin; i <= longMax; i += 1) {
+      const scaled = longb[i] * longScale;
+      longb[i] = scaled;
+      exact += scaled;
+    }
+    longScale = 1;
+    rawTotL = exact;
+    if (rawTotL <= 0) {
+      longMin = Infinity;
+      longMax = -1;
+      rawTotL = 0;
+    }
+  };
+  const resyncShort = (): void => {
+    if (shortMin > shortMax) return;
+    let exact = 0;
+    for (let i = shortMin; i <= shortMax; i += 1) {
+      const scaled = shortb[i] * shortScale;
+      shortb[i] = scaled;
+      exact += scaled;
+    }
+    shortScale = 1;
+    rawTotS = exact;
+    if (rawTotS <= 0) {
+      shortMin = Infinity;
+      shortMax = -1;
+      rawTotS = 0;
+    }
+  };
   for (let i = 0; i < rawLongUsd.length; i += 1) {
     const val = rawLongUsd[i] / prevLastClose;
     longb[i] = val;
@@ -389,20 +422,8 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
             longScale = 1;
           } else {
             longScale *= factorL;
-            if (longScale < 1e-6 && longMin <= longMax) {
-              let exact = 0;
-              for (let i = longMin; i <= longMax; i += 1) {
-                const scaled = longb[i] * longScale;
-                longb[i] = scaled;
-                exact += scaled;
-              }
-              longScale = 1;
-              rawTotL = exact;
-              if (rawTotL <= 0) {
-                longMin = Infinity;
-                longMax = -1;
-                rawTotL = 0;
-              }
+            if (longScale < 1e-6) {
+              resyncLong();
             }
           }
         }
@@ -419,22 +440,16 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
             shortScale = 1;
           } else {
             shortScale *= factorS;
-            if (shortScale < 1e-6 && shortMin <= shortMax) {
-              let exact = 0;
-              for (let i = shortMin; i <= shortMax; i += 1) {
-                const scaled = shortb[i] * shortScale;
-                shortb[i] = scaled;
-                exact += scaled;
-              }
-              shortScale = 1;
-              rawTotS = exact;
-              if (rawTotS <= 0) {
-                shortMin = Infinity;
-                shortMax = -1;
-                rawTotS = 0;
-              }
+            if (shortScale < 1e-6) {
+              resyncShort();
             }
           }
+        }
+
+        decayOps += 1;
+        if ((decayOps & 63) === 0) {
+          resyncLong();
+          resyncShort();
         }
       }
     }

@@ -556,16 +556,17 @@ export function kdj(bars: readonly OhlcvInput[], period: number, kSmoothing: num
 }
 
 export function cci(bars: readonly OhlcvInput[], period: number): NumberPoint[] {
+  const n = positivePeriod(period, 1);
   const typical = bars.map((bar) => (bar.high + bar.low + bar.close) / 3);
-  const sma = simpleMovingAverage(typical, period);
+  const sma = simpleMovingAverage(typical, n);
   return bars.map((bar, index) => {
     const middle = sma[index];
-    if (middle === null || index + 1 < period) return { time: bar.time, value: null };
+    if (middle === null || index + 1 < n) return { time: bar.time, value: null };
     // In-place loop (no per-bar slice allocation); same left-to-right summation order as
     // the former slice().reduce(), so results are bit-identical.
     let deviationSum = 0;
-    for (let k = index + 1 - period; k <= index; k++) deviationSum += Math.abs(typical[k] - middle);
-    const meanDeviation = deviationSum / period;
+    for (let k = index + 1 - n; k <= index; k++) deviationSum += Math.abs(typical[k] - middle);
+    const meanDeviation = deviationSum / n;
     // meanDeviation === 0 means the window is undefined for CCI (division by zero), not a
     // genuine "exactly on the mean" reading of 0 -- return null so it renders as a gap
     // rather than an indistinguishable real zero.

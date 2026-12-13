@@ -190,3 +190,66 @@ test("#608: cursor & merged-gap binary search match reference on unsorted, overl
   assert.equal(shortNative.isWarming, true);
   assert.equal(shortNative.hasFinitePercentile, false);
 });
+
+test("#608 rework: flat spread (std=0) produces identical ready status regardless of mode call order and uncached calls do not skew percentileComputes", () => {
+  const count = 2_400; // >8 days @ 5m
+  const makeFlatResponse = () => ({
+    status: "ready",
+    source: "coinalyze",
+    venues: [
+      {
+        venue: "binance",
+        status: "ready",
+        points: Array.from({ length: count }, (_, i) => ({
+          t: T0 + i * MIN_5,
+          whaleRatio: 1.5,
+          crowdRatio: 1.0,
+          resolution: "5m",
+        })),
+      },
+      { venue: "okx", status: "disabled", points: [] },
+      { venue: "hyperliquid", status: "disabled", points: [] },
+    ],
+  });
+
+  let prev = null;
+  try { prev = indicatorDataSource(); } catch {}
+  try {
+    // Order A: zScore -> percentile
+    resetWhaleCrowdCachesForTests();
+    const respA = makeFlatResponse();
+    configureIndicatorDataSource({ requestWhaleCrowdSeries: () => ({ status: "ready", data: respA }) });
+    const seriesA = makeSeries(T0 + (count - 80) * MIN_5, 80);
+    const zFirst = whaleVsCrowdIndicatorDefinition.prepareData(makeCtx(seriesA, "flat-z-first", { mode: "zScore" }));
+    const pAfterZ = whaleVsCrowdIndicatorDefinition.prepareData(makeCtx(seriesA, "flat-z-first", { mode: "percentile" }));
+    assert.equal(zFirst.meta.venues.binance.isWarming, false);
+    assert.equal(zFirst.meta.venues.binance.status, "ready");
+    assert.equal(pAfterZ.meta.venues.binance.isWarming, false);
+    assert.equal(pAfterZ.meta.venues.binance.status, "ready");
+
+    // Uncached direct call does not inflate cached percentileComputes metric
+    const beforeUncached = getWhaleCrowdNativeCacheStats().percentileComputes;
+    const directFlat = computeVenueNativeZSeries(respA.venues[0], 30, undefined, { includePercentile: true });
+    assert.equal(directFlat.isWarming, false);
+    assert.equal(directFlat.hasFinitePercentile, true);
+    assert.equal(getWhaleCrowdNativeCacheStats().percentileComputes, beforeUncached);
+
+    // Order B: percentile -> zScore
+    resetWhaleCrowdCachesForTests();
+    const respB = makeFlatResponse();
+    configureIndicatorDataSource({ requestWhaleCrowdSeries: () => ({ status: "ready", data: respB }) });
+    const seriesB = makeSeries(T0 + (count - 80) * MIN_5, 80);
+    const pFirst = whaleVsCrowdIndicatorDefinition.prepareData(makeCtx(seriesB, "flat-p-first", { mode: "percentile" }));
+    const zAfterP = whaleVsCrowdIndicatorDefinition.prepareData(makeCtx(seriesB, "flat-p-first", { mode: "zScore" }));
+    assert.equal(pFirst.meta.venues.binance.isWarming, false);
+    assert.equal(pFirst.meta.venues.binance.status, "ready");
+    assert.equal(zAfterP.meta.venues.binance.isWarming, false);
+    assert.equal(zAfterP.meta.venues.binance.status, "ready");
+    assert.deepEqual(
+      { zW: zFirst.meta.venues.binance.isWarming, pW: pAfterZ.meta.venues.binance.isWarming },
+      { zW: zAfterP.meta.venues.binance.isWarming, pW: pFirst.meta.venues.binance.isWarming },
+    );
+  } finally {
+    if (prev) configureIndicatorDataSource(prev);
+  }
+});
