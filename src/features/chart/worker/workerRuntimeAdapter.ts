@@ -215,7 +215,9 @@ export class WorkerChartHostBridge {
     this.maxCredits =
       options.maxCredits !== undefined && Number.isFinite(options.maxCredits)
         ? Math.max(1, Math.floor(options.maxCredits))
-        : Math.max(64, initialCredits);
+        : initialCredits > 0
+          ? initialCredits
+          : 64;
     this.maxPendingRequests = Math.max(1, Math.floor(options.maxPendingRequests ?? Math.max(64, options.maxQueueSize ?? 256)));
     this.requestTimeoutMs =
       options.requestTimeoutMs !== undefined && Number.isFinite(options.requestTimeoutMs)
