@@ -991,8 +991,14 @@ export class WebGpuNativeScenePipeline {
   private syncedTailKeysRevision = -1;
   private syncedTailCellRevs = new Uint32Array(256);
 
-  private overflowSeries: FootprintSeries | null = null;
-  private overflowResetEpoch = -1;
+  private barOverflowSeries: FootprintSeries | null = null;
+  private barOverflowResetEpoch = -1;
+  private barOverflowBarCount = -1;
+  private cellOverflowSeries: FootprintSeries | null = null;
+  private cellOverflowResetEpoch = -1;
+  private cellOverflowNonTailRevision = -1;
+  private cellOverflowBarCount = -1;
+  private cellOverflowTailCells = -1;
 
   private activeBarCount = 0;
   private activeCellCount = 0;
@@ -1529,16 +1535,37 @@ export class WebGpuNativeScenePipeline {
     this.dirtyStart = 0;
     this.dirtyCount = 0;
 
-    if (this.overflowSeries === series && this.overflowResetEpoch === series.resetEpoch) {
-      return false;
-    }
-
     const needCells = drawFootprint;
     const barCount = series.length;
 
+    if (
+      this.barOverflowSeries === series
+      && this.barOverflowResetEpoch === series.resetEpoch
+      && barCount >= this.barOverflowBarCount
+    ) {
+      return false;
+    }
+
+    if (
+      needCells
+      && this.cellOverflowSeries === series
+      && this.cellOverflowResetEpoch === series.resetEpoch
+      && this.cellOverflowNonTailRevision === series.nonTailRevision
+      && barCount >= this.cellOverflowBarCount
+      && (barCount === 0 || (series.at(barCount - 1)?.cells.size ?? 0) >= this.cellOverflowTailCells)
+    ) {
+      return false;
+    }
+
     if (barCount === 0) {
-      this.overflowSeries = null;
-      this.overflowResetEpoch = -1;
+      this.barOverflowSeries = null;
+      this.barOverflowResetEpoch = -1;
+      this.barOverflowBarCount = -1;
+      this.cellOverflowSeries = null;
+      this.cellOverflowResetEpoch = -1;
+      this.cellOverflowNonTailRevision = -1;
+      this.cellOverflowBarCount = -1;
+      this.cellOverflowTailCells = -1;
       this.syncedSeries = series;
       this.syncedResetEpoch = series.resetEpoch;
       this.syncedNonTailRevision = series.nonTailRevision;
@@ -1878,14 +1905,31 @@ export class WebGpuNativeScenePipeline {
 
     // Full rebuild path (initial load, resetEpoch, prefix mutation, shrink, or capacity overflow).
     let totalCells = 0;
-    for (let i = 0; i < barCount; i++) {
-      const bar = series.at(i);
-      if (bar) totalCells += bar.cells.size;
+    if (needCells) {
+      for (let i = 0; i < barCount; i++) {
+        const bar = series.at(i);
+        if (bar) totalCells += bar.cells.size;
+      }
+    }
+
+    const maxBarsFit = Math.floor(this.maxBufferSize / BAR_RECORD_BYTES);
+    const maxCellsFit = Math.floor(this.maxBufferSize / CELL_RECORD_BYTES);
+    if (barCount > maxBarsFit) {
+      this.barOverflowSeries = series;
+      this.barOverflowResetEpoch = series.resetEpoch;
+      this.barOverflowBarCount = barCount;
+      return false;
+    }
+    if (needCells && totalCells > maxCellsFit) {
+      this.cellOverflowSeries = series;
+      this.cellOverflowResetEpoch = series.resetEpoch;
+      this.cellOverflowNonTailRevision = series.nonTailRevision;
+      this.cellOverflowBarCount = barCount;
+      this.cellOverflowTailCells = series.at(barCount - 1)?.cells.size ?? 0;
+      return false;
     }
 
     if (!this.ensureStorageCapacity(barCount, needCells ? totalCells : 0)) {
-      this.overflowSeries = series;
-      this.overflowResetEpoch = series.resetEpoch;
       return false;
     }
 
@@ -1916,8 +1960,16 @@ export class WebGpuNativeScenePipeline {
     incrementPerformanceCounter("gpu.native.upload.dataBytes", dataBytes);
 
     const lastBar = series.at(barCount - 1);
-    this.overflowSeries = null;
-    this.overflowResetEpoch = -1;
+    this.barOverflowSeries = null;
+    this.barOverflowResetEpoch = -1;
+    this.barOverflowBarCount = -1;
+    if (needCells) {
+      this.cellOverflowSeries = null;
+      this.cellOverflowResetEpoch = -1;
+      this.cellOverflowNonTailRevision = -1;
+      this.cellOverflowBarCount = -1;
+      this.cellOverflowTailCells = -1;
+    }
     if (this.syncedSeries !== series || this.syncedResetEpoch !== series.resetEpoch) {
       this.pendingDirtyStart = 0;
       this.pendingDirtyCount = 0;
@@ -2752,8 +2804,14 @@ export class WebGpuNativeScenePipeline {
     if (this.disposed) return;
     this.disposed = true;
     this.syncedSeries = null;
-    this.overflowSeries = null;
-    this.overflowResetEpoch = -1;
+    this.barOverflowSeries = null;
+    this.barOverflowResetEpoch = -1;
+    this.barOverflowBarCount = -1;
+    this.cellOverflowSeries = null;
+    this.cellOverflowResetEpoch = -1;
+    this.cellOverflowNonTailRevision = -1;
+    this.cellOverflowBarCount = -1;
+    this.cellOverflowTailCells = -1;
     this.pendingDirtyStart = 0;
     this.pendingDirtyCount = 0;
     this.dirtyCount = 0;
