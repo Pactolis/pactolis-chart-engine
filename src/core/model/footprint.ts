@@ -35,23 +35,19 @@ function indexRepairTailByBucket(
   return byBucket;
 }
 
-  /**
-   * Fixed-capacity O(1) FIFO ring buffer keeping the newest `cap` entries without `Array.shift()`.
-   */
+/** Fixed-capacity O(1) FIFO ring buffer keeping the newest `cap` entries without `Array.shift()`. */
 interface BoundedTradeRing<T> {
   items: T[];
   head: number;
-  size: number;
 }
 
 function createBoundedTradeRing<T>(): BoundedTradeRing<T> {
-  return { items: [], head: 0, size: 0 };
+  return { items: [], head: 0 };
 }
 
 function pushBoundedTradeRing<T>(ring: BoundedTradeRing<T>, value: T, cap: number): boolean {
   if (ring.items.length < cap) {
     ring.items.push(value);
-    ring.size++;
     return false;
   }
   ring.items[ring.head] = value;
@@ -62,9 +58,9 @@ function pushBoundedTradeRing<T>(ring: BoundedTradeRing<T>, value: T, cap: numbe
 
 function forEachBoundedTradeRing<T>(ring: BoundedTradeRing<T>, visit: (item: T) => void): void {
   const len = ring.items.length;
-  if (ring.size === 0 || len === 0) return;
+  if (len === 0) return;
   if (ring.head === 0) {
-    for (let i = 0; i < ring.size; i++) visit(ring.items[i]!);
+    for (let i = 0; i < len; i++) visit(ring.items[i]!);
     return;
   }
   for (let i = ring.head; i < len; i++) visit(ring.items[i]!);
@@ -1127,7 +1123,7 @@ export class FootprintSeries {
     return {
       gaps: mode.builder?.gaps ?? 0,
       trades: mode.builder?.trades ?? 0,
-      pending: mode.pending.size + mode.held.size,
+      pending: mode.pending.items.length + mode.held.items.length,
       droppedPending: mode.droppedPending,
     };
   }

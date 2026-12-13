@@ -8,8 +8,12 @@ export abstract class DrawingNotifications {
   protected abstract selectedIds: Set<string>;
   protected abstract displayNameCache: Map<string, string> | null;
   protected abstract summaryRevision: number;
+  protected lastNotifiedSelectionKey = "|";
 
-
+  /**
+   * @param onSelectionChange Invoked only for pointer-driven selection changes;
+   *   mutating/programmatic paths (`clearSelection`, `select`, `requestText`, `undo`/`redo`/`delete`) still emit via `onChange`.
+   */
   constructor(
     protected readonly onChange: (drawings: Drawing[], transient: boolean) => void,
     protected readonly onToolChange?: (tool: DrawingType | null) => void,
@@ -18,14 +22,22 @@ export abstract class DrawingNotifications {
     protected readonly onSelectionChange?: (selectedIds: string[], selectedId: string | null) => void,
   ) {}
 
+  protected currentSelectionKey(): string {
+    return `${this.selectedId ?? ""}|${[...this.selectedIds].join(",")}`;
+  }
+
   protected changed(transient = false): void {
     this.displayNameCache = null;
     this.summaryRevision++;
+    if (!transient) {
+      this.lastNotifiedSelectionKey = this.currentSelectionKey();
+    }
     this.onChange(structuredClone(this.drawings.filter((drawing) => drawing.id !== this.draft?.id)), transient);
   }
 
   protected selectionChanged(): void {
     this.summaryRevision++;
+    this.lastNotifiedSelectionKey = this.currentSelectionKey();
     if (this.onSelectionChange) {
       this.onSelectionChange([...this.selectedIds], this.selectedId);
       return;

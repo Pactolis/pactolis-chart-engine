@@ -548,7 +548,10 @@ export abstract class DrawingState extends DrawingNotifications {
   get undoCount(): number { return this.undoStack.length; }
   get redoCount(): number { return this.redoStack.length; }
 
+  protected cancelActiveGesture(): void {}
+
   undo(): void {
+    this.cancelActiveGesture();
     const entry = this.undoStack.pop();
     if (!entry) return;
     this.applyHistoryEntry(entry, "undo");
@@ -558,6 +561,7 @@ export abstract class DrawingState extends DrawingNotifications {
   }
 
   redo(): void {
+    this.cancelActiveGesture();
     const entry = this.redoStack.pop();
     if (!entry) return;
     this.applyHistoryEntry(entry, "redo");

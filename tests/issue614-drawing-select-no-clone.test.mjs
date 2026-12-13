@@ -149,3 +149,64 @@ test("CE#614 real single and multi-selection drag record 1 undo step, respect lo
   manager.undo();
   assert.equal(manager.list()[1].points[0].price, 1_001);
 });
+
+test("CE#614 rework: left-clicking a drawing silently selected via hitTestAt notifies host once", () => {
+  const selectionEvents = [];
+  const manager = new DrawingManager(
+    () => {},
+    undefined,
+    undefined,
+    undefined,
+    (ids, primary) => selectionEvents.push({ ids, primary }),
+  );
+  manager.setMarket(MARKET);
+  manager.replace(makeTrendLines(5));
+  selectionEvents.length = 0;
+
+  // Context menu / double-click pre-hit selects silently without notifying host
+  const pt = { time: 100 + 2 * 10, price: 1_000 + 2 };
+  const hit = manager.hitTestAt(pt);
+  assert.equal(hit?.id, "t-2");
+  assert.equal(selectionEvents.length, 0);
+
+  // Closing menu and left-clicking the same drawing notifies host since host wasn't notified yet
+  assert.equal(manager.pointerDown(pt), true);
+  assert.equal(manager.pointerUp(), true);
+  assert.deepEqual(selectionEvents, [{ ids: ["t-2"], primary: "t-2" }]);
+
+  // Subsequent click on already-notified drawing does not emit duplicate notification
+  assert.equal(manager.pointerDown(pt), true);
+  assert.equal(manager.pointerUp(), true);
+  assert.equal(selectionEvents.length, 1);
+});
+
+test("CE#614/#615 rework: undo mid-drag cancels active gesture and keeps undo/redo chain consistent", () => {
+  const manager = new DrawingManager(() => {});
+  manager.setMarket(MARKET);
+  manager.replace(makeTrendLines(3));
+
+  // Commit one color change so undo stack has 1 entry
+  manager.setColor("t-1", "#ff0000");
+  assert.equal(manager.undoCount, 1);
+  assert.equal(manager.list()[1].color, "#ff0000");
+  const initialPrice = manager.list()[1].points[0].price;
+
+  // Start dragging t-1 (move mid-drag, do NOT release pointer yet), then press undo mid-drag
+  const pStart = { time: 100 + 1 * 10, price: initialPrice };
+  assert.equal(manager.pointerDown(pStart), true);
+  assert.equal(manager.pointerMove({ time: pStart.time + 15, price: pStart.price + 50 }), true);
+  assert.equal(manager.list()[1].points[0].price, initialPrice + 50);
+
+  manager.undo();
+  // Active gesture is cancelled; release pointerUp must NOT commit detached drag points
+  assert.equal(manager.pointerUp(), false);
+  assert.equal(manager.undoCount, 0);
+  assert.equal(manager.redoCount, 1);
+  assert.equal(manager.list()[1].points[0].price, initialPrice);
+  assert.notEqual(manager.list()[1].color, "#ff0000");
+
+  // Redo must restore the committed color change WITHOUT phantom mid-drag coordinates
+  manager.redo();
+  assert.equal(manager.list()[1].color, "#ff0000");
+  assert.equal(manager.list()[1].points[0].price, initialPrice);
+});

@@ -178,15 +178,14 @@ export class DrawingGestures extends DrawingSelection {
         this.selectionChanged();
         return true;
       }
-      const selectionBefore = this.selectionKey();
       if (!this.selectedIds.has(selectable.id) || this.selectedIds.size <= 1) {
         this.setSelection([selectable.id], selectable.id, false);
       } else {
         this.selectedId = selectable.id;
       }
       // A locked drawing gets no drag, so no pointerUp change follows: report the selection now.
-      if (selectable.locked) { if (this.selectionKey() !== selectionBefore) this.selectionChanged(); return true; }
-      this.gestureSelectionChanged = this.selectionKey() !== selectionBefore;
+      if (selectable.locked) { if (this.selectionKey() !== this.lastNotifiedSelectionKey) this.selectionChanged(); return true; }
+      this.gestureSelectionChanged = this.selectionKey() !== this.lastNotifiedSelectionKey;
       this.gestureMoved = false;
       this.editingPointBeforePoints = null;
       if (this.selectedIds.size > 1 && this.selectedIds.has(selectable.id)) {
@@ -386,6 +385,15 @@ export class DrawingGestures extends DrawingSelection {
     if (isTextEditableTool(completedType)) this.onRequestText?.(completedId, true);
   }
 
+  protected override cancelActiveGesture(): void {
+    this.draggingSelection = null;
+    this.editingPoint = null;
+    this.editingDrawing = null;
+    this.editingPointBeforePoints = null;
+    this.gestureMoved = false;
+    this.gestureSelectionChanged = false;
+  }
+
   /** A drag is one undo step; a click that only selects adds none and keeps the redo stack. */
   protected commitGesture(
     drag: { start: DrawingPoint; before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[] }> } | null,
@@ -399,8 +407,7 @@ export class DrawingGestures extends DrawingSelection {
         const drawing = item.drawing;
         if (!drawing || drawing.locked) continue;
         if (pointsEqual(item.points, drawing.points)) continue;
-        let index = this.drawings.indexOf(drawing);
-        if (index < 0) index = this.drawings.findIndex((d) => d.id === item.id);
+        const index = this.drawings.indexOf(drawing);
         if (index < 0) continue;
         const after = structuredClone(drawing);
         const before = structuredClone(after);
