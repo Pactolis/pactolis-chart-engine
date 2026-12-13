@@ -236,6 +236,8 @@ export class FootprintSeries {
   private revisionValue = 0;
   private structureRevisionValue = 0;
   private nonTailRevisionValue = 0;
+  private historicalMutationRevisionValue = 0;
+  private headEvictionCountValue = 0;
   private orderedSnapshotStructureRevision = -1;
   private orderedSnapshot: readonly FootprintBar[] = [];
   private pricePrecisionExplicit: boolean;
@@ -271,6 +273,10 @@ export class FootprintSeries {
   get revision(): number { return this.revisionValue; }
   get structureRevision(): number { return this.structureRevisionValue; }
   get nonTailRevision(): number { return this.nonTailRevisionValue; }
+  /** Advances on historical mutations, insertions before tail, replacements, or resets (not pure tail appends or head evictions). */
+  get historicalMutationRevision(): number { return this.historicalMutationRevisionValue; }
+  /** Cumulative count of oldest bars evicted when capping at MAX_SERIES_BARS. */
+  get headEvictionCount(): number { return this.headEvictionCountValue; }
   /** Deliveries that reused an already-applied trade identity with a different payload. */
   get identityConflictCount(): number { return this.identityConflictCountValue; }
   /** Advances whenever the series is cleared and rebuilt (config change, full load). */
@@ -327,6 +333,7 @@ export class FootprintSeries {
     this.revisionValue++;
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
+    this.historicalMutationRevisionValue++;
   }
 
   /** Bulk upsert sorted/chunked bars with one merge and one overlap pass. */
@@ -340,6 +347,7 @@ export class FootprintSeries {
     const incomingStarts: number[] = [];
     const seenIncoming = new Set<number>();
     let tailOnlyUpdate = true;
+    let historicalMutated = false;
     const prevLast = this.order[this.order.length - 1];
 
     for (const b of bars) {
@@ -347,6 +355,7 @@ export class FootprintSeries {
       validateBar(safeBar, this.cfg.intervalMs);
       if (this.repairOwnership.has(safeBar.startTime) || this.repairFences.has(safeBar.startTime)) continue;
       if (prevLast === undefined || safeBar.startTime !== prevLast) tailOnlyUpdate = false;
+      if (prevLast !== undefined && safeBar.startTime < prevLast) historicalMutated = true;
       if (!this.bars.has(safeBar.startTime) && !seenIncoming.has(safeBar.startTime)) {
         seenIncoming.add(safeBar.startTime);
         incomingStarts.push(safeBar.startTime);
@@ -370,6 +379,9 @@ export class FootprintSeries {
     this.structureRevisionValue++;
     if (!tailOnlyUpdate || prunedCalendar || prunedOldest) {
       this.nonTailRevisionValue++;
+    }
+    if (historicalMutated || prunedCalendar) {
+      this.historicalMutationRevisionValue++;
     }
     return prepared.length;
   }
@@ -399,6 +411,7 @@ export class FootprintSeries {
     this.revisionValue++;
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
+    this.historicalMutationRevisionValue++;
   }
 
   list(): FootprintBar[] { return [...this.listReadonly()]; }
@@ -543,6 +556,7 @@ export class FootprintSeries {
     const lastStart = this.order[this.order.length - 1];
     if (lastStart === undefined || startTime !== lastStart) {
       this.nonTailRevisionValue++;
+      this.historicalMutationRevisionValue++;
     }
     const takeIncomingClose = options.preferIncomingClose === true && options.close !== undefined;
     const close = takeIncomingClose ? options.close! : bar.close;
@@ -585,6 +599,9 @@ export class FootprintSeries {
     this.structureRevisionValue++;
     if (!isTail || prunedCalendar || prunedOldest) {
       this.nonTailRevisionValue++;
+    }
+    if ((!isTail && lastStartBefore !== undefined && safeBar.startTime < lastStartBefore) || prunedCalendar) {
+      this.historicalMutationRevisionValue++;
     }
     return true;
   }
@@ -726,6 +743,7 @@ export class FootprintSeries {
     this.revisionValue++;
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
+    this.historicalMutationRevisionValue++;
   }
 
   addTrade(trade: AggTrade): void { this.addTradeInternal(trade, true, true, true); }
@@ -897,10 +915,12 @@ export class FootprintSeries {
 
     const lastStartBefore = this.order[this.order.length - 1];
     let nonTailChanged = false;
+    let historicalMutated = false;
     let bar = this.bars.get(start);
     let structureChanged = false;
     if (!bar) {
       nonTailChanged = true;
+      if (lastStartBefore !== undefined && start < lastStartBefore) historicalMutated = true;
       bar = {
         startTime: start,
         open: price,
@@ -923,10 +943,14 @@ export class FootprintSeries {
       this.bars.set(start, bar);
       this.insertOrdered(start);
       structureChanged = true;
-      if (this.reconcileCalendarOverlapForStart(start)) structureChanged = true;
+      if (this.reconcileCalendarOverlapForStart(start)) {
+        structureChanged = true;
+        historicalMutated = true;
+      }
       if (this.pruneOldestBars()) nonTailChanged = true;
     } else if (lastStartBefore === undefined || start !== lastStartBefore) {
       nonTailChanged = true;
+      historicalMutated = true;
     }
 
     if (!includeCandle) {
@@ -1007,6 +1031,7 @@ export class FootprintSeries {
     this.revisionValue++;
     if (structureChanged) this.structureRevisionValue++;
     if (nonTailChanged) this.nonTailRevisionValue++;
+    if (historicalMutated) this.historicalMutationRevisionValue++;
   }
 
   private isRefOutlier(price: number): boolean {
@@ -1187,6 +1212,7 @@ export class FootprintSeries {
     this.revisionValue++;
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
+    this.historicalMutationRevisionValue++;
     return older.length;
   }
 
@@ -1314,6 +1340,7 @@ export class FootprintSeries {
   private pruneOldestBars(): boolean {
     const excess = this.order.length - MAX_SERIES_BARS;
     if (excess <= 0) return false;
+    this.headEvictionCountValue += excess;
     for (const start of this.order.splice(0, excess)) {
       this.bars.delete(start);
       this.refTradeBounds.delete(start);
