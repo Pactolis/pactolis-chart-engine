@@ -162,11 +162,65 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
   const rawShortUsd = decodeBuckets(state.shortb, params.nbk);
   let longb = new Float64Array(rawLongUsd.length);
   let shortb = new Float64Array(rawShortUsd.length);
+  let longMin = Infinity;
+  let longMax = -1;
+  let shortMin = Infinity;
+  let shortMax = -1;
+  let rawTotL = 0;
+  let rawTotS = 0;
+  let longScale = 1;
+  let shortScale = 1;
+  let partialLiqOpsL = 0;
+  let partialLiqOpsS = 0;
+  const materializeLong = (): void => {
+    if (longMin > longMax) return;
+    let exact = 0;
+    for (let i = longMin; i <= longMax; i += 1) {
+      const scaled = longb[i] * longScale;
+      longb[i] = scaled;
+      exact += scaled;
+    }
+    longScale = 1;
+    rawTotL = exact;
+    if (rawTotL <= 0) {
+      longMin = Infinity;
+      longMax = -1;
+      rawTotL = 0;
+    }
+  };
+  const materializeShort = (): void => {
+    if (shortMin > shortMax) return;
+    let exact = 0;
+    for (let i = shortMin; i <= shortMax; i += 1) {
+      const scaled = shortb[i] * shortScale;
+      shortb[i] = scaled;
+      exact += scaled;
+    }
+    shortScale = 1;
+    rawTotS = exact;
+    if (rawTotS <= 0) {
+      shortMin = Infinity;
+      shortMax = -1;
+      rawTotS = 0;
+    }
+  };
   for (let i = 0; i < rawLongUsd.length; i += 1) {
-    longb[i] = rawLongUsd[i] / prevLastClose;
+    const val = rawLongUsd[i] / prevLastClose;
+    longb[i] = val;
+    if (val !== 0) {
+      if (i < longMin) longMin = i;
+      longMax = i;
+      rawTotL += val;
+    }
   }
   for (let i = 0; i < rawShortUsd.length; i += 1) {
-    shortb[i] = rawShortUsd[i] / prevLastClose;
+    const val = rawShortUsd[i] / prevLastClose;
+    shortb[i] = val;
+    if (val !== 0) {
+      if (i < shortMin) shortMin = i;
+      shortMax = i;
+      rawTotS += val;
+    }
   }
 
   let lastClose = prevLastClose;
@@ -195,6 +249,15 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
       newShort.set(shortb, prepend);
       shortb = newShort;
 
+      if (longMin <= longMax) {
+        longMin += prepend;
+        longMax += prepend;
+      }
+      if (shortMin <= shortMax) {
+        shortMin += prepend;
+        shortMax += prepend;
+      }
+
       p0 *= Math.exp(-prepend * bw);
       return 0;
     }
@@ -217,26 +280,89 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
     }
     lastClose = bar.c;
 
-    const nbk = longb.length;
-    let liqL = 0;
+    let rawLiqL = 0;
     const jl = bucketIndex(bar.l);
-    if (jl < nbk) {
-      const start = Math.max(0, jl);
-      for (let i = start; i < nbk; i += 1) {
-        liqL += longb[i];
+    if (longMin <= longMax && jl <= longMax) {
+      const start = Math.max(longMin, jl);
+      for (let i = start; i <= longMax; i += 1) {
+        rawLiqL += longb[i];
         longb[i] = 0;
       }
-    }
-
-    let liqS = 0;
-    const js = bucketIndex(bar.h) + 1;
-    if (js > 0) {
-      const end = Math.min(js, nbk);
-      for (let i = 0; i < end; i += 1) {
-        liqS += shortb[i];
-        shortb[i] = 0;
+      if (start <= longMin) {
+        longMin = Infinity;
+        longMax = -1;
+        rawTotL = 0;
+        longScale = 1;
+      } else {
+        longMax = start - 1;
+        while (longMax >= longMin && longb[longMax] === 0) {
+          longMax -= 1;
+        }
+        if (longMax < longMin) {
+          longMin = Infinity;
+          longMax = -1;
+          rawTotL = 0;
+          longScale = 1;
+        } else if (rawLiqL > 0) {
+          rawTotL -= rawLiqL;
+          partialLiqOpsL += 1;
+          if (rawTotL <= 0 || rawLiqL > 0.5 * (rawTotL + rawLiqL) || (partialLiqOpsL & 63) === 0) {
+            let exact = 0;
+            for (let i = longMin; i <= longMax; i += 1) exact += longb[i];
+            rawTotL = exact;
+            if (rawTotL <= 0) {
+              longMin = Infinity;
+              longMax = -1;
+              rawTotL = 0;
+              longScale = 1;
+            }
+          }
+        }
       }
     }
+    const liqL = rawLiqL * longScale;
+
+    let rawLiqS = 0;
+    const js = bucketIndex(bar.h) + 1;
+    if (shortMin <= shortMax && js > shortMin) {
+      const end = Math.min(js, shortMax + 1);
+      for (let i = shortMin; i < end; i += 1) {
+        rawLiqS += shortb[i];
+        shortb[i] = 0;
+      }
+      if (end > shortMax) {
+        shortMin = Infinity;
+        shortMax = -1;
+        rawTotS = 0;
+        shortScale = 1;
+      } else {
+        shortMin = end;
+        while (shortMin <= shortMax && shortb[shortMin] === 0) {
+          shortMin += 1;
+        }
+        if (shortMin > shortMax) {
+          shortMin = Infinity;
+          shortMax = -1;
+          rawTotS = 0;
+          shortScale = 1;
+        } else if (rawLiqS > 0) {
+          rawTotS -= rawLiqS;
+          partialLiqOpsS += 1;
+          if (rawTotS <= 0 || rawLiqS > 0.5 * (rawTotS + rawLiqS) || (partialLiqOpsS & 63) === 0) {
+            let exact = 0;
+            for (let i = shortMin; i <= shortMax; i += 1) exact += shortb[i];
+            rawTotS = exact;
+            if (rawTotS <= 0) {
+              shortMin = Infinity;
+              shortMax = -1;
+              rawTotS = 0;
+              shortScale = 1;
+            }
+          }
+        }
+      }
+    }
+    const liqS = rawLiqS * shortScale;
 
     const rawB = bar.tb / bar.v;
     const b = Number.isFinite(rawB) ? Math.min(1, Math.max(0, rawB)) : 0.5;
@@ -248,31 +374,79 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
         const lp = pe * lfac[k];
         if (lp > 0 && Number.isFinite(lp)) {
           const idx = ensureBucket(lp);
-          longb[idx] += dOi * b * w;
+          const deltaL = dOi * b * w;
+          if (deltaL > 0) {
+            if (longScale === 0) {
+              if (longMin <= longMax) longb.fill(0, longMin, longMax + 1);
+              longMin = Infinity;
+              longMax = -1;
+              rawTotL = 0;
+              longScale = 1;
+            }
+            const rawDelta = deltaL / longScale;
+            longb[idx] += rawDelta;
+            rawTotL += rawDelta;
+            if (idx < longMin) longMin = idx;
+            if (idx > longMax) longMax = idx;
+          }
         }
         const sp = pe * sfac[k];
         if (sp > 0 && Number.isFinite(sp)) {
           const idx = ensureBucket(sp);
-          shortb[idx] += dOi * (1 - b) * w;
+          const deltaS = dOi * (1 - b) * w;
+          if (deltaS > 0) {
+            if (shortScale === 0) {
+              if (shortMin <= shortMax) shortb.fill(0, shortMin, shortMax + 1);
+              shortMin = Infinity;
+              shortMax = -1;
+              rawTotS = 0;
+              shortScale = 1;
+            }
+            const rawDelta = deltaS / shortScale;
+            shortb[idx] += rawDelta;
+            rawTotS += rawDelta;
+            if (idx < shortMin) shortMin = idx;
+            if (idx > shortMax) shortMax = idx;
+          }
         }
       }
     } else if (dOi < 0) {
       const rem = Math.min(0, dOi + liqL + liqS);
       if (rem < 0) {
         const amtL = -rem * (1 - b);
-        let totL = 0;
-        for (let i = 0; i < longb.length; i += 1) totL += longb[i];
+        const totL = rawTotL * longScale;
         if (totL > 0) {
-          const scale = Math.max(0, 1 - amtL / totL);
-          for (let i = 0; i < longb.length; i += 1) longb[i] *= scale;
+          const factorL = Math.max(0, 1 - amtL / totL);
+          if (factorL === 0) {
+            if (longMin <= longMax) longb.fill(0, longMin, longMax + 1);
+            longMin = Infinity;
+            longMax = -1;
+            rawTotL = 0;
+            longScale = 1;
+          } else {
+            longScale *= factorL;
+            if (longScale < 1e-6) {
+              materializeLong();
+            }
+          }
         }
 
         const amtS = -rem * b;
-        let totS = 0;
-        for (let i = 0; i < shortb.length; i += 1) totS += shortb[i];
+        const totS = rawTotS * shortScale;
         if (totS > 0) {
-          const scale = Math.max(0, 1 - amtS / totS);
-          for (let i = 0; i < shortb.length; i += 1) shortb[i] *= scale;
+          const factorS = Math.max(0, 1 - amtS / totS);
+          if (factorS === 0) {
+            if (shortMin <= shortMax) shortb.fill(0, shortMin, shortMax + 1);
+            shortMin = Infinity;
+            shortMax = -1;
+            rawTotS = 0;
+            shortScale = 1;
+          } else {
+            shortScale *= factorS;
+            if (shortScale < 1e-6) {
+              materializeShort();
+            }
+          }
         }
       }
     }
@@ -294,10 +468,12 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
     const centers = new Array<number>(n);
     const longUsd = new Array<number>(n);
     const shortUsd = new Array<number>(n);
+    const multL = longScale * lastClose;
+    const multS = shortScale * lastClose;
     for (let i = 0; i < n; i += 1) {
       centers[i] = p0 * Math.exp((i + 0.5) * bw);
-      longUsd[i] = longb[i] * lastClose;
-      shortUsd[i] = shortb[i] * lastClose;
+      longUsd[i] = longb[i] * multL;
+      shortUsd[i] = shortb[i] * multS;
     }
     return { p0, bw, lastClose, centers, longUsd, shortUsd };
   };

@@ -155,20 +155,73 @@ interface HourlyZFunding extends HourlyAlignedFunding {
 const MIN_EFFECTIVE_Z_SAMPLES = 14;
 const MAX_EVENT_DURATION_MS = 24 * HOUR_MS;
 
+interface NativeFundingEntry {
+  hourlyZ: HourlyZFunding[];
+  zFallbackToVenues: boolean;
+}
+
+interface NativeFundingReplayEntry extends NativeFundingEntry {
+  approxBytes: number;
+}
+
+interface FundingNativeCacheBucket {
+  live: Map<string, NativeFundingEntry>;
+  replay: Map<string, NativeFundingReplayEntry>;
+  replayBytes: number;
+}
+
+const MAX_FUNDING_LIVE_ENTRIES = 8;
+const MAX_FUNDING_REPLAY_ENTRIES = 8;
+const MAX_FUNDING_REPLAY_BYTES = 4 * 1024 * 1024;
+const APPROX_FUNDING_POINT_BYTES = 176;
+
 const preparedCache = new BoundedCache<FundingRegimeData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
-let nativeFundingZCache = new WeakMap<object, Map<string, { hourlyZ: HourlyZFunding[]; zFallbackToVenues: boolean }>>();
+let nativeFundingZCache = new WeakMap<object, FundingNativeCacheBucket>();
 let nativeFundingComputeCount = 0;
 let nativeFundingCacheHitCount = 0;
+let nativeFundingLiveEntries = 0;
+let nativeFundingReplayEntries = 0;
+let nativeFundingReplayBytes = 0;
+let fundingCacheGeneration = 0;
 
-export function getFundingRegimeNativeCacheStats(): { computes: number; hits: number } {
-  return { computes: nativeFundingComputeCount, hits: nativeFundingCacheHitCount };
+function estimateFundingNativeBytes(hourlyZ: readonly HourlyZFunding[]): number {
+  return 64 + hourlyZ.length * APPROX_FUNDING_POINT_BYTES;
+}
+
+const fundingBucketRegistry = typeof FinalizationRegistry !== "undefined"
+  ? new FinalizationRegistry<{ bucket: FundingNativeCacheBucket; generation: number }>((held) => {
+      if (held.generation !== fundingCacheGeneration) return;
+      nativeFundingLiveEntries = Math.max(0, nativeFundingLiveEntries - held.bucket.live.size);
+      nativeFundingReplayEntries = Math.max(0, nativeFundingReplayEntries - held.bucket.replay.size);
+      nativeFundingReplayBytes = Math.max(0, nativeFundingReplayBytes - held.bucket.replayBytes);
+    })
+  : null;
+
+export function getFundingRegimeNativeCacheStats(): {
+  computes: number;
+  hits: number;
+  liveEntries: number;
+  replayEntries: number;
+  replayBytes: number;
+} {
+  return {
+    computes: nativeFundingComputeCount,
+    hits: nativeFundingCacheHitCount,
+    liveEntries: nativeFundingLiveEntries,
+    replayEntries: nativeFundingReplayEntries,
+    replayBytes: nativeFundingReplayBytes,
+  };
 }
 
 export function resetFundingRegimeCachesForTests(): void {
   preparedCache.clear();
-  nativeFundingZCache = new WeakMap<object, Map<string, { hourlyZ: HourlyZFunding[]; zFallbackToVenues: boolean }>>();
+  fundingCacheGeneration += 1;
+  nativeFundingZCache = new WeakMap<object, FundingNativeCacheBucket>();
   nativeFundingComputeCount = 0;
   nativeFundingCacheHitCount = 0;
+  nativeFundingLiveEntries = 0;
+  nativeFundingReplayEntries = 0;
+  nativeFundingReplayBytes = 0;
 }
 
 function rememberPreparedData(key: string, value: FundingRegimeData): FundingRegimeData {
@@ -285,27 +338,51 @@ function isCurrentHourBucket(currentT: number, hourEnd: number): boolean {
   return Number.isFinite(currentT) && Math.ceil(currentT / HOUR_MS) * HOUR_MS === hourEnd;
 }
 
-function settledRateAtHourEnd(
-  settled: readonly VenueFundingSettledPoint[],
-  defaultIntervalHours: number,
+function alignResolvedLastSettled(
+  defaultHours: number,
+  current: VenueFundingSeries["current"],
+  lastSettled: VenueFundingSettledPoint | null,
   hourEnd: number,
   asOfTime: number | undefined,
-): { rate8h: number; settledEnd: number; intervalHours: number; isExactSettlement: boolean } | null {
-  for (let i = settled.length - 1; i >= 0; i--) {
-    const pt = settled[i];
-    if (!asOfAllowed(pt.t, asOfTime) || pt.t > hourEnd) continue;
-    const hours = Number.isFinite(pt.intervalHours) && pt.intervalHours > 0 ? pt.intervalHours : defaultIntervalHours;
-    const carryMs = Math.max(hours, defaultIntervalHours) * HOUR_MS;
-    if (hourEnd - pt.t <= carryMs) {
+): {
+  rate8h: number;
+  settledRate8h: number;
+  currentRate8h: number;
+  isCurrent: boolean;
+  isExactSettlement?: boolean;
+  intervalHours?: number;
+} | null {
+  const validCurrent = current && asOfAllowed(current.t, asOfTime) ? current : null;
+  const isLiveBucket = validCurrent !== null && isCurrentHourBucket(validCurrent.t, hourEnd);
+  const afterLastSettled = !lastSettled || hourEnd > lastSettled.t;
+  if (isLiveBucket && afterLastSettled && validCurrent) {
+    return {
+      rate8h: validCurrent.rate8h,
+      settledRate8h: lastSettled ? lastSettled.rate8h : Number.NaN,
+      currentRate8h: validCurrent.rate8h,
+      isCurrent: true,
+      isExactSettlement: false,
+      intervalHours: defaultHours,
+    };
+  }
+
+  if (lastSettled) {
+    const hours = Number.isFinite(lastSettled.intervalHours) && lastSettled.intervalHours > 0
+      ? lastSettled.intervalHours
+      : defaultHours;
+    const carryMs = Math.max(hours, defaultHours) * HOUR_MS;
+    if (hourEnd - lastSettled.t <= carryMs) {
       return {
-        rate8h: pt.rate8h,
-        settledEnd: pt.t,
+        rate8h: lastSettled.rate8h,
+        settledRate8h: lastSettled.rate8h,
+        currentRate8h: isLiveBucket && validCurrent ? validCurrent.rate8h : Number.NaN,
+        isCurrent: false,
+        isExactSettlement: hourEnd - lastSettled.t < HOUR_MS,
         intervalHours: hours,
-        isExactSettlement: hourEnd - pt.t < HOUR_MS,
       };
     }
-    break;
   }
+
   return null;
 }
 
@@ -333,33 +410,70 @@ export function alignVenueSeriesToHourEnd(
     }
   }
 
-  const current = series.current && asOfAllowed(series.current.t, asOfTime) ? series.current : null;
-  const isLiveBucket = current !== null && isCurrentHourBucket(current.t, hourEnd);
-  const afterLastSettled = !lastSettled || hourEnd > lastSettled.t;
-  if (isLiveBucket && afterLastSettled && current) {
-    return {
-      rate8h: current.rate8h,
-      settledRate8h: lastSettled ? lastSettled.rate8h : Number.NaN,
-      currentRate8h: current.rate8h,
-      isCurrent: true,
-      isExactSettlement: false,
-      intervalHours: defaultHours,
-    };
-  }
+  return alignResolvedLastSettled(defaultHours, series.current, lastSettled, hourEnd, asOfTime);
+}
 
-  const hit = settledRateAtHourEnd(settledSorted, defaultHours, hourEnd, asOfTime);
-  if (hit) {
-    return {
-      rate8h: hit.rate8h,
-      settledRate8h: hit.rate8h,
-      currentRate8h: isLiveBucket ? current.rate8h : Number.NaN,
-      isCurrent: false,
-      isExactSettlement: hit.isExactSettlement,
-      intervalHours: hit.intervalHours,
-    };
-  }
+interface VenueTimelineCursor {
+  venueSeries: VenueFundingSeries;
+  settled: readonly VenueFundingSettledPoint[];
+  defaultHours: number;
+  sorted: boolean;
+  effectiveLen: number;
+  cursor: number;
+}
 
-  return null;
+function createVenueTimelineCursor(
+  venueSeries: VenueFundingSeries,
+  asOfTime: number | undefined,
+): VenueTimelineCursor {
+  const settled = venueSeries.settled;
+  const defaultHours = Number.isFinite(venueSeries.intervalHours) && (venueSeries.intervalHours ?? 0) > 0
+    ? Number(venueSeries.intervalHours)
+    : 8;
+  let sorted = true;
+  let prevT = -Infinity;
+  let effectiveLen = 0;
+  for (let i = 0; i < settled.length; i++) {
+    const t = settled[i].t;
+    if (!Number.isFinite(t) || t < prevT) {
+      sorted = false;
+      break;
+    }
+    prevT = t;
+    if (asOfAllowed(t, asOfTime)) {
+      effectiveLen = i + 1;
+    }
+  }
+  return {
+    venueSeries,
+    settled,
+    defaultHours,
+    sorted,
+    effectiveLen,
+    cursor: -1,
+  };
+}
+
+function advanceVenueTimelineCursor(
+  state: VenueTimelineCursor,
+  hourEnd: number,
+  asOfTime: number | undefined,
+): ReturnType<typeof alignVenueSeriesToHourEnd> {
+  if (!state.sorted) {
+    return alignVenueSeriesToHourEnd(state.venueSeries, hourEnd, asOfTime);
+  }
+  const { settled, effectiveLen } = state;
+  while (state.cursor + 1 < effectiveLen && settled[state.cursor + 1].t <= hourEnd) {
+    state.cursor++;
+  }
+  const lastSettled = state.cursor >= 0 ? settled[state.cursor] : null;
+  return alignResolvedLastSettled(
+    state.defaultHours,
+    state.venueSeries.current,
+    lastSettled,
+    hourEnd,
+    asOfTime,
+  );
 }
 
 export function buildHourlyFundingTimeline(
@@ -385,11 +499,14 @@ export function buildHourlyFundingTimeline(
 
   let minSettledT = Infinity;
   let maxSettledT = -Infinity;
-  for (const venueSeries of activeSeries) {
-    for (const pt of venueSeries.settled) {
-      if (!asOfAllowed(pt.t, asOfTime)) continue;
-      if (pt.t < minSettledT) minSettledT = pt.t;
-      if (pt.t > maxSettledT) maxSettledT = pt.t;
+  const checkVenueSpan = zSource === "aggregate" && aggPoints.length > 0 && aggSpanMs < DEFAULT_ZSCORE_MIN_SPAN_MS;
+  if (checkVenueSpan) {
+    for (const venueSeries of activeSeries) {
+      for (const pt of venueSeries.settled) {
+        if (!asOfAllowed(pt.t, asOfTime)) continue;
+        if (pt.t < minSettledT) minSettledT = pt.t;
+        if (pt.t > maxSettledT) maxSettledT = pt.t;
+      }
     }
   }
   const seriesSpanMs = Number.isFinite(minSettledT) && Number.isFinite(maxSettledT)
@@ -451,6 +568,7 @@ export function buildHourlyFundingTimeline(
   }
 
   if (!activeSeries.length) return [];
+  const venueCursors = activeSeries.map((venueSeries) => createVenueTimelineCursor(venueSeries, asOfTime));
 
   for (let hourEnd = startHourEnd; hourEnd <= endHourEnd; hourEnd += HOUR_MS) {
     let rateSum = 0;
@@ -463,8 +581,8 @@ export function buildHourlyFundingTimeline(
     let hasSettledRow = false;
     let minIntervalHours = 8;
 
-    for (const venueSeries of activeSeries) {
-      const aligned = alignVenueSeriesToHourEnd(venueSeries, hourEnd, asOfTime);
+    for (const venueCursor of venueCursors) {
+      const aligned = advanceVenueTimelineCursor(venueCursor, hourEnd, asOfTime);
       if (!aligned) continue;
       if (aligned.isExactSettlement) hasEvent = true;
       if (!aligned.isCurrent) hasSettledRow = true;
@@ -920,8 +1038,26 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
     venueSignature,
     aggSignature,
   ].join("|");
+  const isReplay = chart.asOfTime !== undefined;
   let responseCache = nativeFundingZCache.get(response);
-  let cachedNative = responseCache?.get(innerKey);
+  let cachedNative: NativeFundingEntry | undefined;
+  if (responseCache) {
+    if (isReplay) {
+      const hit = responseCache.replay.get(innerKey);
+      if (hit) {
+        responseCache.replay.delete(innerKey);
+        responseCache.replay.set(innerKey, hit);
+        cachedNative = hit;
+      }
+    } else {
+      const hit = responseCache.live.get(innerKey);
+      if (hit) {
+        responseCache.live.delete(innerKey);
+        responseCache.live.set(innerKey, hit);
+        cachedNative = hit;
+      }
+    }
+  }
   if (cachedNative) {
     nativeFundingCacheHitCount += 1;
   } else {
@@ -937,12 +1073,42 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
     const hourlyZ = attachRollingZScores(hourly, zWindowDays);
     const aggCount = response.aggregate?.points?.length ?? 0;
     const zFallbackToVenues = zSource === "aggregate" && (aggCount === 0 || (hourlyZ.length > 0 && hourlyZ[0]?.eventDurationMs !== HOUR_MS));
-    cachedNative = { hourlyZ, zFallbackToVenues };
     if (!responseCache) {
-      responseCache = new Map();
+      responseCache = { live: new Map(), replay: new Map(), replayBytes: 0 };
       nativeFundingZCache.set(response, responseCache);
+      fundingBucketRegistry?.register(response, { bucket: responseCache, generation: fundingCacheGeneration });
     }
-    responseCache.set(innerKey, cachedNative);
+    if (isReplay) {
+      const approxBytes = estimateFundingNativeBytes(hourlyZ);
+      const replayEntry: NativeFundingReplayEntry = { hourlyZ, zFallbackToVenues, approxBytes };
+      cachedNative = replayEntry;
+      responseCache.replay.set(innerKey, replayEntry);
+      responseCache.replayBytes += approxBytes;
+      nativeFundingReplayEntries += 1;
+      nativeFundingReplayBytes += approxBytes;
+      while (
+        responseCache.replay.size > MAX_FUNDING_REPLAY_ENTRIES
+        || (responseCache.replay.size > 1 && responseCache.replayBytes > MAX_FUNDING_REPLAY_BYTES)
+      ) {
+        const oldestKey = responseCache.replay.keys().next().value as string | undefined;
+        if (oldestKey === undefined) break;
+        const evicted = responseCache.replay.get(oldestKey)!;
+        responseCache.replay.delete(oldestKey);
+        responseCache.replayBytes -= evicted.approxBytes;
+        nativeFundingReplayEntries = Math.max(0, nativeFundingReplayEntries - 1);
+        nativeFundingReplayBytes = Math.max(0, nativeFundingReplayBytes - evicted.approxBytes);
+      }
+    } else {
+      cachedNative = { hourlyZ, zFallbackToVenues };
+      responseCache.live.set(innerKey, cachedNative);
+      nativeFundingLiveEntries += 1;
+      while (responseCache.live.size > MAX_FUNDING_LIVE_ENTRIES) {
+        const oldestKey = responseCache.live.keys().next().value as string | undefined;
+        if (oldestKey === undefined) break;
+        responseCache.live.delete(oldestKey);
+        nativeFundingLiveEntries = Math.max(0, nativeFundingLiveEntries - 1);
+      }
+    }
   }
   const hourlyZ = cachedNative.hourlyZ;
   const points = mapToVisibleChartCandles(ctx, hourlyZ);

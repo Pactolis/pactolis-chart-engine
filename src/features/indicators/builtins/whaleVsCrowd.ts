@@ -148,26 +148,101 @@ type WhaleCrowdPreparedData = IndicatorPreparedData<ChartWhaleCrowdVenuePoint, W
 
 type NativeVenueZSeriesResult = ReturnType<typeof computeVenueNativeZSeries>;
 
+interface NativeZEntry {
+  result: NativeVenueZSeriesResult;
+  percentilesComputed: boolean;
+  elapsedMs: number;
+  seriesStatus: WhaleCrowdVenueSeries["status"];
+  approxBytes: number;
+}
+
+interface NativeZSeriesBucket {
+  live: Map<string, NativeZEntry>;
+  replay: Map<string, NativeZEntry>;
+  replayBytes: number;
+}
+
+const MAX_NATIVE_LIVE_ENTRIES = 8;
+const MAX_NATIVE_REPLAY_ENTRIES = 8;
+const MAX_NATIVE_REPLAY_BYTES = 4 * 1024 * 1024;
+const APPROX_NATIVE_WHALE_POINT_BYTES = 160;
+
 const preparedCache = new BoundedCache<WhaleCrowdPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
-let nativeZSeriesCache = new WeakMap<object, Map<string, NativeVenueZSeriesResult>>();
+let nativeZSeriesCache = new WeakMap<object, NativeZSeriesBucket>();
 let nativeZSeriesComputeCount = 0;
 let nativeZSeriesCacheHitCount = 0;
+let nativeZSeriesPercentileComputeCount = 0;
+let nativeZSeriesLiveEntries = 0;
+let nativeZSeriesReplayEntries = 0;
+let nativeZSeriesReplayBytes = 0;
+let nativeCacheGeneration = 0;
 
-export function getWhaleCrowdNativeCacheStats(): { computes: number; hits: number } {
-  return { computes: nativeZSeriesComputeCount, hits: nativeZSeriesCacheHitCount };
+function estimateWhaleNativeBytes(result: NativeVenueZSeriesResult): number {
+  return 64 + result.points.length * APPROX_NATIVE_WHALE_POINT_BYTES;
+}
+
+const nativeBucketRegistry = typeof FinalizationRegistry !== "undefined"
+  ? new FinalizationRegistry<{ bucket: NativeZSeriesBucket; generation: number }>((held) => {
+      if (held.generation !== nativeCacheGeneration) return;
+      nativeZSeriesLiveEntries = Math.max(0, nativeZSeriesLiveEntries - held.bucket.live.size);
+      nativeZSeriesReplayEntries = Math.max(0, nativeZSeriesReplayEntries - held.bucket.replay.size);
+      nativeZSeriesReplayBytes = Math.max(0, nativeZSeriesReplayBytes - held.bucket.replayBytes);
+    })
+  : null;
+
+export function getWhaleCrowdNativeCacheStats(): {
+  computes: number;
+  hits: number;
+  percentileComputes: number;
+  liveEntries: number;
+  replayEntries: number;
+  replayBytes: number;
+} {
+  return {
+    computes: nativeZSeriesComputeCount,
+    hits: nativeZSeriesCacheHitCount,
+    percentileComputes: nativeZSeriesPercentileComputeCount,
+    liveEntries: nativeZSeriesLiveEntries,
+    replayEntries: nativeZSeriesReplayEntries,
+    replayBytes: nativeZSeriesReplayBytes,
+  };
 }
 
 export function resetWhaleCrowdCachesForTests(): void {
   preparedCache.clear();
-  nativeZSeriesCache = new WeakMap<object, Map<string, NativeVenueZSeriesResult>>();
+  nativeCacheGeneration += 1;
+  nativeZSeriesCache = new WeakMap<object, NativeZSeriesBucket>();
   nativeZSeriesComputeCount = 0;
   nativeZSeriesCacheHitCount = 0;
+  nativeZSeriesPercentileComputeCount = 0;
+  nativeZSeriesLiveEntries = 0;
+  nativeZSeriesReplayEntries = 0;
+  nativeZSeriesReplayBytes = 0;
+}
+
+function fillLazyPercentiles(entry: NativeZEntry, zWindowDays: number): void {
+  if (entry.percentilesComputed) return;
+  nativeZSeriesPercentileComputeCount += 1;
+  const inputs = entry.result.points.map((pt) => ({ t: pt.t, value: pt.spread }));
+  const pctResults = rollingPercentile(inputs, {
+    windowMs: zWindowDays * DAY_MS,
+    minSpanMs: DEFAULT_ZSCORE_MIN_SPAN_MS,
+  });
+  let hasFinitePercentile = false;
+  for (let i = 0; i < entry.result.points.length; i++) {
+    const pct = pctResults[i]?.percentile ?? Number.NaN;
+    entry.result.points[i].percentile = pct;
+    if (Number.isFinite(pct)) hasFinitePercentile = true;
+  }
+  entry.result.hasFinitePercentile = hasFinitePercentile;
+  entry.percentilesComputed = true;
 }
 
 function getOrComputeVenueNativeZSeries(
   rawSeries: WhaleCrowdVenueSeries,
   zWindowDays: number,
   asOfTime: number | undefined,
+  includePercentile = true,
 ): NativeVenueZSeriesResult {
   const firstT = rawSeries.points.length ? rawSeries.points[0].t : "empty";
   const lastPoint = rawSeries.points.length ? rawSeries.points[rawSeries.points.length - 1] : undefined;
@@ -175,6 +250,7 @@ function getOrComputeVenueNativeZSeries(
   const lastWhale = lastPoint ? lastPoint.whaleRatio : "empty";
   const lastCrowd = lastPoint ? lastPoint.crowdRatio : "empty";
   const gapsKey = rawSeries.gaps?.map((g) => `${g.from}-${g.to}`).join(",") ?? "";
+  const isReplay = asOfTime !== undefined;
   const innerKey = [
     rawSeries.venue,
     rawSeries.status ?? "ready",
@@ -189,19 +265,61 @@ function getOrComputeVenueNativeZSeries(
     asOfTime ?? "live",
   ].join("|");
   let seriesCache = nativeZSeriesCache.get(rawSeries);
-  const cached = seriesCache?.get(innerKey);
-  if (cached) {
-    nativeZSeriesCacheHitCount += 1;
-    return cached;
+  if (seriesCache) {
+    const targetMap = isReplay ? seriesCache.replay : seriesCache.live;
+    const cached = targetMap.get(innerKey);
+    if (cached) {
+      targetMap.delete(innerKey);
+      targetMap.set(innerKey, cached);
+      nativeZSeriesCacheHitCount += 1;
+      if (includePercentile && !cached.percentilesComputed) {
+        fillLazyPercentiles(cached, zWindowDays);
+      }
+      return cached.result;
+    }
   }
   nativeZSeriesComputeCount += 1;
-  const computed = computeVenueNativeZSeries(rawSeries, zWindowDays, asOfTime);
+  const computed = computeVenueNativeZSeriesCore(rawSeries, zWindowDays, asOfTime, includePercentile, true);
   if (!seriesCache) {
-    seriesCache = new Map<string, NativeVenueZSeriesResult>();
+    seriesCache = { live: new Map(), replay: new Map(), replayBytes: 0 };
     nativeZSeriesCache.set(rawSeries, seriesCache);
+    nativeBucketRegistry?.register(rawSeries, { bucket: seriesCache, generation: nativeCacheGeneration });
   }
-  seriesCache.set(innerKey, computed);
-  return computed;
+  const entry: NativeZEntry = {
+    result: computed.result,
+    percentilesComputed: includePercentile,
+    elapsedMs: computed.elapsedMs,
+    seriesStatus: rawSeries.status,
+    approxBytes: estimateWhaleNativeBytes(computed.result),
+  };
+  if (isReplay) {
+    seriesCache.replay.set(innerKey, entry);
+    seriesCache.replayBytes += entry.approxBytes;
+    nativeZSeriesReplayEntries += 1;
+    nativeZSeriesReplayBytes += entry.approxBytes;
+    while (
+      seriesCache.replay.size > MAX_NATIVE_REPLAY_ENTRIES
+      || (seriesCache.replay.size > 1 && seriesCache.replayBytes > MAX_NATIVE_REPLAY_BYTES)
+    ) {
+      const oldestKey = seriesCache.replay.keys().next().value as string | undefined;
+      if (oldestKey === undefined) break;
+      const evicted = seriesCache.replay.get(oldestKey)!;
+      seriesCache.replay.delete(oldestKey);
+      seriesCache.replayBytes -= evicted.approxBytes;
+      nativeZSeriesReplayEntries = Math.max(0, nativeZSeriesReplayEntries - 1);
+      nativeZSeriesReplayBytes = Math.max(0, nativeZSeriesReplayBytes - evicted.approxBytes);
+    }
+  } else {
+    seriesCache.live.set(innerKey, entry);
+    nativeZSeriesLiveEntries += 1;
+    while (seriesCache.live.size > MAX_NATIVE_LIVE_ENTRIES) {
+      const oldestKey = seriesCache.live.keys().next().value as string | undefined;
+      if (oldestKey === undefined) break;
+      seriesCache.live.delete(oldestKey);
+      nativeZSeriesLiveEntries = Math.max(0, nativeZSeriesLiveEntries - 1);
+    }
+  }
+  return computed.result;
 }
 
 function rememberPreparedData(key: string, value: WhaleCrowdPreparedData): WhaleCrowdPreparedData {
@@ -310,28 +428,36 @@ export function computeWhaleCrowdSpread(
 
 function normalizeGaps(gaps: readonly WhaleCrowdGap[] | undefined): WhaleCrowdGap[] {
   if (!Array.isArray(gaps) || !gaps.length) return [];
-  return gaps
+  const sorted = gaps
     .filter((g) => g && Number.isFinite(g.from) && Number.isFinite(g.to) && g.to >= g.from)
-    .sort((a, b) => a.from - b.from);
-}
-
-function isTimeInGap(t: number, gaps: readonly WhaleCrowdGap[]): boolean {
-  for (const gap of gaps) {
-    if (t >= gap.from && t <= gap.to) return true;
-    if (gap.from > t) break;
+    .map((g) => ({ from: g.from, to: g.to }))
+    .sort((a, b) => a.from - b.from || a.to - b.to);
+  if (sorted.length <= 1) return sorted;
+  const merged: WhaleCrowdGap[] = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const last = merged[merged.length - 1];
+    if (cur.from <= last.to) {
+      if (cur.to > last.to) last.to = cur.to;
+    } else {
+      merged.push(cur);
+    }
   }
-  return false;
+  return merged;
 }
 
 function hasGapBetween(fromTime: number, toTime: number, gaps: readonly WhaleCrowdGap[]): boolean {
   if (!gaps.length) return false;
   const lo = Math.min(fromTime, toTime);
   const hi = Math.max(fromTime, toTime);
-  for (const gap of gaps) {
-    if (gap.from <= hi && gap.to >= lo) return true;
-    if (gap.from > hi) break;
+  let left = 0;
+  let right = gaps.length;
+  while (left < right) {
+    const mid = (left + right) >>> 1;
+    if (gaps[mid].to < lo) left = mid + 1;
+    else right = mid;
   }
-  return false;
+  return left < gaps.length && gaps[left].from <= hi;
 }
 
 function inferNativeCadenceMs(points: readonly WhaleCrowdPoint[], venue: WhaleCrowdVenue): number {
@@ -350,19 +476,24 @@ function inferNativeCadenceMs(points: readonly WhaleCrowdPoint[], venue: WhaleCr
   return venue === "hyperliquid" ? 900_000 : 300_000;
 }
 
-export function computeVenueNativeZSeries(
+function computeVenueNativeZSeriesCore(
   series: WhaleCrowdVenueSeries,
   zWindowDays: number,
-  asOfTime?: number,
+  asOfTime: number | undefined,
+  includePercentile: boolean,
+  countPercentileMetric = false,
 ): {
-  points: NativeWhaleCrowdPoint[];
-  gaps: WhaleCrowdGap[];
-  cadenceMs: number;
-  warmingDays: number;
-  isWarming: boolean;
-  lastValidT: number | null;
-  hasFiniteZ: boolean;
-  hasFinitePercentile: boolean;
+  result: {
+    points: NativeWhaleCrowdPoint[];
+    gaps: WhaleCrowdGap[];
+    cadenceMs: number;
+    warmingDays: number;
+    isWarming: boolean;
+    lastValidT: number | null;
+    hasFiniteZ: boolean;
+    hasFinitePercentile: boolean;
+  };
+  elapsedMs: number;
 } {
   const gaps = normalizeGaps(series.gaps);
   const filtered = series.points
@@ -371,29 +502,43 @@ export function computeVenueNativeZSeries(
     .sort((a, b) => a.t - b.t);
 
   const cadenceMs = inferNativeCadenceMs(filtered, series.venue);
-  const zInputs = filtered.map((pt) => {
-    const inGap = isTimeInGap(pt.t, gaps);
-    const spread = inGap ? Number.NaN : computeWhaleCrowdSpread(pt);
-    return { t: pt.t, value: spread };
-  });
+  const inGapFlags = new Uint8Array(filtered.length);
+  const zInputs: { t: number; value: number }[] = new Array(filtered.length);
+  let gapCursor = 0;
+  for (let i = 0; i < filtered.length; i++) {
+    const pt = filtered[i];
+    while (gapCursor < gaps.length && gaps[gapCursor].to < pt.t) {
+      gapCursor += 1;
+    }
+    const inGap = gapCursor < gaps.length && pt.t >= gaps[gapCursor].from;
+    inGapFlags[i] = inGap ? 1 : 0;
+    zInputs[i] = { t: pt.t, value: inGap ? Number.NaN : computeWhaleCrowdSpread(pt) };
+  }
 
   const zResults = rollingZScore(zInputs, {
     windowMs: zWindowDays * DAY_MS,
     minSpanMs: DEFAULT_ZSCORE_MIN_SPAN_MS,
   });
-  const pctResults = rollingPercentile(zInputs, {
-    windowMs: zWindowDays * DAY_MS,
-    minSpanMs: DEFAULT_ZSCORE_MIN_SPAN_MS,
-  });
+  let pctResults: ReturnType<typeof rollingPercentile> | null = null;
+  if (includePercentile) {
+    if (countPercentileMetric) {
+      nativeZSeriesPercentileComputeCount += 1;
+    }
+    pctResults = rollingPercentile(zInputs, {
+      windowMs: zWindowDays * DAY_MS,
+      minSpanMs: DEFAULT_ZSCORE_MIN_SPAN_MS,
+    });
+  }
 
   let firstValidT: number | null = null;
   let lastValidT: number | null = null;
   let maxSpanMs = 0;
   let hasFiniteZ = false;
   let hasFinitePercentile = false;
+  let hasEligibleWindow = false;
 
   const nativePoints: NativeWhaleCrowdPoint[] = filtered.map((pt, idx) => {
-    const inGap = isTimeInGap(pt.t, gaps);
+    const inGap = inGapFlags[idx] === 1;
     const whaleRatio = !inGap && typeof pt.whaleRatio === "number" && Number.isFinite(pt.whaleRatio)
       ? pt.whaleRatio
       : Number.NaN;
@@ -402,7 +547,7 @@ export function computeVenueNativeZSeries(
       : Number.NaN;
     const spread = zInputs[idx].value;
     const z = zResults[idx];
-    const p = pctResults[idx];
+    const p = pctResults ? pctResults[idx] : undefined;
     const zScore = z?.zScore ?? Number.NaN;
     const percentile = p?.percentile ?? Number.NaN;
     const windowMean = z?.mean ?? Number.NaN;
@@ -413,6 +558,7 @@ export function computeVenueNativeZSeries(
       lastValidT = pt.t;
     }
     if (z && z.spanMs > maxSpanMs) maxSpanMs = z.spanMs;
+    if (z && z.mean !== null && Number.isFinite(z.mean)) hasEligibleWindow = true;
     if (Number.isFinite(zScore)) hasFiniteZ = true;
     if (Number.isFinite(percentile)) hasFinitePercentile = true;
 
@@ -437,18 +583,39 @@ export function computeVenueNativeZSeries(
   const warmingDays = Math.max(0, Math.min(zWindowDays, Math.floor(elapsedMs / DAY_MS)));
   const isWarming = series.status === "warming"
     || (series.status !== "unsupported" && series.status !== "unavailable" && series.status !== "disabled"
-      && ((!hasFiniteZ && !hasFinitePercentile) || elapsedMs < DEFAULT_ZSCORE_MIN_SPAN_MS));
+      && ((!hasFiniteZ && !hasFinitePercentile && !hasEligibleWindow) || elapsedMs < DEFAULT_ZSCORE_MIN_SPAN_MS));
 
   return {
-    points: nativePoints,
-    gaps,
-    cadenceMs,
-    warmingDays,
-    isWarming,
-    lastValidT,
-    hasFiniteZ,
-    hasFinitePercentile,
+    result: {
+      points: nativePoints,
+      gaps,
+      cadenceMs,
+      warmingDays,
+      isWarming,
+      lastValidT,
+      hasFiniteZ,
+      hasFinitePercentile,
+    },
+    elapsedMs,
   };
+}
+
+export function computeVenueNativeZSeries(
+  series: WhaleCrowdVenueSeries,
+  zWindowDays: number,
+  asOfTime?: number,
+  options?: { includePercentile?: boolean },
+): {
+  points: NativeWhaleCrowdPoint[];
+  gaps: WhaleCrowdGap[];
+  cadenceMs: number;
+  warmingDays: number;
+  isWarming: boolean;
+  lastValidT: number | null;
+  hasFiniteZ: boolean;
+  hasFinitePercentile: boolean;
+} {
+  return computeVenueNativeZSeriesCore(series, zWindowDays, asOfTime, options?.includePercentile !== false).result;
 }
 
 function findNativePointForCandle(
@@ -502,10 +669,12 @@ export function mapVenueSeriesToChartCandles(
   cadenceMs: number,
   gaps: readonly WhaleCrowdGap[],
   suppressNormalized: boolean,
+  gapsNormalized = false,
 ): ChartWhaleCrowdVenuePoint[] {
   const [from, to] = ctx.range;
   if (from >= to || ctx.series.length === 0 || !native.length) return [];
 
+  const normalizedGaps = gapsNormalized ? gaps : normalizeGaps(gaps);
   const points: ChartWhaleCrowdVenuePoint[] = [];
   const startIndex = Math.max(0, Math.floor(from) - 1);
   const endIndex = Math.min(ctx.series.length, Math.ceil(to) + 1);
@@ -516,7 +685,7 @@ export function mapVenueSeriesToChartCandles(
     if (!bar) continue;
     const candleStart = bar.startTime;
     const candleEnd = bucketEnd(candleStart, ctx.series.config.intervalMs);
-    const matched = findNativePointForCandle(native, cursorRef, candleStart, candleEnd, cadenceMs, gaps);
+    const matched = findNativePointForCandle(native, cursorRef, candleStart, candleEnd, cadenceMs, normalizedGaps);
     if (!matched) continue;
 
     const zScore = suppressNormalized ? Number.NaN : matched.zScore;
@@ -882,7 +1051,12 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
       continue;
     }
 
-    const native = getOrComputeVenueNativeZSeries(rawSeries, zWindowDays, chart.asOfTime);
+    const native = getOrComputeVenueNativeZSeries(
+      rawSeries,
+      zWindowDays,
+      chart.asOfTime,
+      ctx.settings.mode === "percentile",
+    );
     if (native.lastValidT !== null && (maxLastValidT === null || native.lastValidT > maxLastValidT)) {
       maxLastValidT = native.lastValidT;
     }
@@ -913,6 +1087,7 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
       native.cadenceMs,
       native.gaps,
       suppressNormalized,
+      true,
     );
     const hasFiniteValue = chartPoints.some((p) => Number.isFinite(p.value));
     const hasFiniteZ = native.hasFiniteZ && chartPoints.some((p) => Number.isFinite(p.zScore));
