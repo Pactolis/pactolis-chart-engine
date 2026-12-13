@@ -326,7 +326,7 @@ test("CE#597: historical correction, new bar rollover, replay, series switch, an
 
 test("CE#597 rework: replay updates arriving on the replay frontier bar invalidate key and re-prepare with latest data", async () => {
   const initialBars = makeHeatmapBars(900);
-  await withSetup(async ({ overlay, coord, setReplay, advanceClock }) => {
+  await withSetup({}, async ({ overlay, coord, setReplay, advanceClock }) => {
     const fullSeries = makeSeries(900);
     // Replay frontier is at bar index 499 (L = initialBars[499])
     const replaySeries = makeSeries(500);
