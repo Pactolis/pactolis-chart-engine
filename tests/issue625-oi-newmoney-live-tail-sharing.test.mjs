@@ -91,7 +91,7 @@ function makeCtx(def, series, id, overrides = {}, extra = {}) {
     view,
     series,
     rect: { top: 0, height: 120 },
-    range: [0, series.length],
+    range: extra.range ?? [0, series.length],
     instance: { id, type: def.id, title: def.name, visible: true, paneId: "pane-1", order: 0, settings },
     settings,
     chart: {
@@ -262,7 +262,7 @@ test("#625 rework: X -> Y (tail close/volume change + metadata step) -> X never 
     newMoneyIndicatorDefinition.prepareData(nmCtxY());
     series.addTrade({
       time: T0 + 999 * MIN_5 + 5_000,
-      price: 55_000,
+      price: 50_500,
       qty: 80,
       isBuy: true,
       source: "live",
@@ -270,7 +270,7 @@ test("#625 rework: X -> Y (tail close/volume change + metadata step) -> X never 
     });
     series.setPricePrecision(2);
 
-    // Return to range X: must reflect new close (55,000) and volume (50 + 80 = 130)
+    // Return to range X: must reflect new close (50,500) and volume (100 + 80 = 180)
     const oiX2 = crossExchangeOpenInterestIndicatorDefinition.prepareData(oiCtxX());
     const nmX2 = newMoneyIndicatorDefinition.prepareData(nmCtxX());
     const oiRef = crossExchangeOpenInterestIndicatorDefinition.prepareData(
