@@ -130,7 +130,10 @@ test("#611: incremental CCI matches full CCI on constant series, zero deviation 
   assert.equal(fullCciTail(shortSeries, 20), null);
 
   // 3. Period change triggers fresh calculation matching full CCI
-  const varBars = Array.from({ length: 60 }, (_, i) => ({ high: 102 + (i % 7), low: 98 + (i % 5), close: 100 + (i % 6) }));
+  const varBars = Array.from({ length: 60 }, (_, i) => {
+    const close = 100 + (i % 6);
+    return { high: close + 2 + (i % 3), low: close - 2 - (i % 2), close };
+  });
   const varSeries = makeSeries(varBars);
   cciIndicatorDefinition.prepareData(makeCtx(varSeries, 14, "cci-switch"));
   const switched = cciIndicatorDefinition.prepareData(makeCtx(varSeries, 28, "cci-switch"));
