@@ -277,9 +277,16 @@ export class WebGpuQuadPipeline {
   uploadInstances(data: Float32Array, quadCount: number): void {
     if (this.disposed || quadCount <= 0) return;
     if (quadCount > this.instanceCapacityQuads) {
-      this.instanceBuffer?.destroy?.();
-      this.instanceCapacityQuads = Math.max(quadCount, this.instanceCapacityQuads * 2);
-      this.instanceBuffer = this.allocateInstanceBuffer(this.instanceCapacityQuads);
+      const nextCap = Math.max(quadCount, this.instanceCapacityQuads * 2);
+      const nextBuffer = this.allocateInstanceBuffer(nextCap);
+      const oldBuffer = this.instanceBuffer;
+      this.instanceBuffer = nextBuffer;
+      this.instanceCapacityQuads = nextCap;
+      try {
+        oldBuffer?.destroy?.();
+      } catch {
+        // Mock safety
+      }
     }
     const byteLength = quadCount * BYTES_PER_INSTANCE;
     this.device.queue.writeBuffer(
@@ -309,6 +316,7 @@ export class WebGpuQuadPipeline {
     } catch {
       // Mock safety
     }
+    this.instanceBuffer = null;
     this.sharedLease?.release();
     this.sharedLease = null;
   }

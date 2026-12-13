@@ -41,6 +41,9 @@ export const LOD_UNIFORM_BYTES = LOD_UNIFORM_WORDS * 4;
 
 export const TAIL_BAR_HEADROOM = 64;
 export const TAIL_CELL_HEADROOM = 2048;
+const INITIAL_CELL_GPU_CAPACITY = 1024;
+const INITIAL_CELL_STAGING_CAPACITY = 256;
+const CELL_SHRINK_LOW_USAGE_FRAMES = 120;
 const COMPUTE_WORKGROUP_SIZE = 64;
 
 export const COMPUTE_STATS_WGSL = `
@@ -968,15 +971,24 @@ export class WebGpuNativeScenePipeline {
 
   private barCellOffsets = new Uint32Array(64);
   private barCellCounts = new Uint32Array(64);
-  private syncedBarRefs: Array<FootprintBar | undefined> = [];
-  private syncedBarCellRevs = new Uint32Array(64);
-  private syncedBarOhlc = new Float64Array(64 * 4);
+  private barBaseOffset = 0;
+  private syncedFirstBarRef: FootprintBar | undefined = undefined;
+  private syncedFirstCellRev = 0;
+  private syncedFirstCellCount = 0;
+  private syncedFirstOpen = Number.NaN;
+  private syncedFirstHigh = Number.NaN;
+  private syncedFirstLow = Number.NaN;
+  private syncedFirstClose = Number.NaN;
   private syncedFirstStartTime = Number.NaN;
   private syncedLastStartTime = Number.NaN;
 
   private syncedSeries: FootprintSeries | null = null;
   private syncedResetEpoch = -1;
   private syncedNonTailRevision = -1;
+  private syncedHistoricalMutationRevision = -1;
+  private syncedPrevTailMutationRevision = -1;
+  private syncedPrevTailMutationEpoch = -1;
+  private syncedHeadEvictionCount = -1;
   private syncedRevision = -1;
   private syncedBarCount = -1;
   private syncedTailCellRevision = -1;
@@ -991,13 +1003,22 @@ export class WebGpuNativeScenePipeline {
   private syncedTailKeysRevision = -1;
   private syncedTailCellRevs = new Uint32Array(256);
 
-  private overflowSeries: FootprintSeries | null = null;
-  private overflowResetEpoch = -1;
+  private barOverflowSeries: FootprintSeries | null = null;
+  private barOverflowResetEpoch = -1;
+  private barOverflowBarCount = -1;
+  private cellOverflowSeries: FootprintSeries | null = null;
+  private cellOverflowResetEpoch = -1;
+  private cellOverflowNonTailRevision = -1;
+  private cellOverflowBarCount = -1;
+  private cellOverflowTailCells = -1;
 
   private activeBarCount = 0;
   private activeCellCount = 0;
   private dirtyStart = 0;
   private dirtyCount = 0;
+  private pendingDirtyStart = 0;
+  private pendingDirtyCount = 0;
+  private lowCellUsageFrames = 0;
   private priceOriginValue = 0;
 
   private sceneBaseLease: SharedWebGpuLease<SharedSceneBaseBundle> | null = null;
@@ -1278,44 +1299,51 @@ export class WebGpuNativeScenePipeline {
     });
   }
 
-  private rebuildBindGroups(): void {
-    this.computeBindGroup = this.device.createBindGroup({
+  private createStorageBindGroups(barBuffer: any, cellBuffer: any): { computeBindGroup: any; renderBindGroup: any } {
+    const computeBindGroup = this.device.createBindGroup({
       label: "NativeSceneComputeBindGroup",
       layout: this.computeBindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: this.computeUniformBuffer } },
-        { binding: 1, resource: { buffer: this.barBuffer } },
-        { binding: 2, resource: { buffer: this.cellBuffer } },
+        { binding: 1, resource: { buffer: barBuffer } },
+        { binding: 2, resource: { buffer: cellBuffer } },
       ],
     });
-    this.renderBindGroup = this.device.createBindGroup({
+    const renderBindGroup = this.device.createBindGroup({
       label: "NativeSceneRenderBindGroup",
       layout: this.renderBindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-        { binding: 1, resource: { buffer: this.barBuffer } },
-        { binding: 2, resource: { buffer: this.cellBuffer } },
+        { binding: 1, resource: { buffer: barBuffer } },
+        { binding: 2, resource: { buffer: cellBuffer } },
       ],
     });
+    return { computeBindGroup, renderBindGroup };
+  }
+
+  private rebuildBindGroups(): void {
+    const groups = this.createStorageBindGroups(this.barBuffer, this.cellBuffer);
+    this.computeBindGroup = groups.computeBindGroup;
+    this.renderBindGroup = groups.renderBindGroup;
     this.pixelBucketComputeBindGroup = null;
     this.mergedCellsComputeBindGroup = null;
     this.mergedCellsRenderBindGroup = null;
   }
 
-  private recordBarMetadata(index: number, bar: FootprintBar | undefined): void {
-    this.syncedBarRefs[index] = bar;
-    this.syncedBarCellRevs[index] = bar ? (bar.cellRevision ?? 0) : 0;
-    const ohlcBase = index * 4;
+  private recordFirstBarAnchor(bar: FootprintBar | undefined): void {
+    this.syncedFirstBarRef = bar;
+    this.syncedFirstCellRev = bar ? (bar.cellRevision ?? 0) : 0;
+    this.syncedFirstCellCount = bar ? bar.cells.size : 0;
     if (bar) {
-      this.syncedBarOhlc[ohlcBase] = bar.open;
-      this.syncedBarOhlc[ohlcBase + 1] = bar.high;
-      this.syncedBarOhlc[ohlcBase + 2] = bar.low;
-      this.syncedBarOhlc[ohlcBase + 3] = bar.close;
+      this.syncedFirstOpen = bar.open;
+      this.syncedFirstHigh = bar.high;
+      this.syncedFirstLow = bar.low;
+      this.syncedFirstClose = bar.close;
     } else {
-      this.syncedBarOhlc[ohlcBase] = Number.NaN;
-      this.syncedBarOhlc[ohlcBase + 1] = Number.NaN;
-      this.syncedBarOhlc[ohlcBase + 2] = Number.NaN;
-      this.syncedBarOhlc[ohlcBase + 3] = Number.NaN;
+      this.syncedFirstOpen = Number.NaN;
+      this.syncedFirstHigh = Number.NaN;
+      this.syncedFirstLow = Number.NaN;
+      this.syncedFirstClose = Number.NaN;
     }
   }
 
@@ -1363,7 +1391,6 @@ export class WebGpuNativeScenePipeline {
       this.barStagingU32[barBase + 7] = 0;
       this.barCellOffsets[gpuBarIndex] = gpuCellOffset;
       this.barCellCounts[gpuBarIndex] = 0;
-      this.recordBarMetadata(gpuBarIndex, undefined);
       return stagingCellCursor;
     }
 
@@ -1378,7 +1405,6 @@ export class WebGpuNativeScenePipeline {
     this.barStagingU32[barBase + 7] = cellCount;
     this.barCellOffsets[gpuBarIndex] = gpuCellOffset;
     this.barCellCounts[gpuBarIndex] = cellCount;
-    this.recordBarMetadata(gpuBarIndex, bar);
 
     if (!packCells || cellCount === 0) {
       return stagingCellCursor;
@@ -1398,17 +1424,17 @@ export class WebGpuNativeScenePipeline {
     return cursor;
   }
 
-  private ensureStagingCapacity(barCount: number, cellCount: number): void {
-    if (barCount * BAR_RECORD_BYTES > this.barStagingBuffer.byteLength) {
+  private ensureStagingCapacity(stagingBars: number, metadataSlots: number, cellCount: number): void {
+    if (stagingBars * BAR_RECORD_BYTES > this.barStagingBuffer.byteLength) {
       let cap = Math.max(64, this.barStagingBuffer.byteLength / BAR_RECORD_BYTES);
-      while (cap < barCount) cap *= 2;
+      while (cap < stagingBars) cap *= 2;
       this.barStagingBuffer = new ArrayBuffer(cap * BAR_RECORD_BYTES);
       this.barStagingF32 = new Float32Array(this.barStagingBuffer);
       this.barStagingU32 = new Uint32Array(this.barStagingBuffer);
     }
-    if (barCount > this.barCellOffsets.length) {
+    if (metadataSlots > this.barCellOffsets.length) {
       let cap = Math.max(64, this.barCellOffsets.length);
-      while (cap < barCount) cap *= 2;
+      while (cap < metadataSlots) cap *= 2;
 
       const nextOffsets = new Uint32Array(cap);
       nextOffsets.set(this.barCellOffsets);
@@ -1417,14 +1443,6 @@ export class WebGpuNativeScenePipeline {
       const nextCounts = new Uint32Array(cap);
       nextCounts.set(this.barCellCounts);
       this.barCellCounts = nextCounts;
-
-      const nextRevs = new Uint32Array(cap);
-      nextRevs.set(this.syncedBarCellRevs);
-      this.syncedBarCellRevs = nextRevs;
-
-      const nextOhlc = new Float64Array(cap * 4);
-      nextOhlc.set(this.syncedBarOhlc);
-      this.syncedBarOhlc = nextOhlc;
     }
     if (cellCount * CELL_RECORD_BYTES > this.cellStagingBuffer.byteLength) {
       let cap = Math.max(256, this.cellStagingBuffer.byteLength / CELL_RECORD_BYTES);
@@ -1445,34 +1463,132 @@ export class WebGpuNativeScenePipeline {
     const targetBarCap = Math.min(maxBarsFit, Math.max(1, barCount + TAIL_BAR_HEADROOM));
     const targetCellCap = Math.min(maxCellsFit, Math.max(1, totalCells + TAIL_CELL_HEADROOM));
 
-    let reallocated = false;
-    if (barCount > this.barCapacity) {
-      let nextCap = Math.max(64, this.barCapacity);
-      while (nextCap < targetBarCap) nextCap *= 2;
-      nextCap = Math.min(Math.max(barCount, nextCap), maxBarsFit);
-      this.barBuffer?.destroy?.();
-      this.barCapacity = nextCap;
-      this.barBuffer = this.allocateStorageBuffer("NativeSceneBarStorage", nextCap * BAR_RECORD_BYTES);
-      reallocated = true;
+    const growBars = barCount > this.barCapacity;
+    const growCells = totalCells > this.cellCapacity;
+    if (!growBars && !growCells) return true;
+
+    let nextBarCap = this.barCapacity;
+    let nextBarBuffer: any = null;
+    let nextCellCap = this.cellCapacity;
+    let nextCellBuffer: any = null;
+    let nextGroups: { computeBindGroup: any; renderBindGroup: any } | null = null;
+
+    try {
+      if (growBars) {
+        nextBarCap = Math.max(64, this.barCapacity);
+        while (nextBarCap < targetBarCap) nextBarCap *= 2;
+        nextBarCap = Math.min(Math.max(barCount, nextBarCap), maxBarsFit);
+        nextBarBuffer = this.allocateStorageBuffer("NativeSceneBarStorage", nextBarCap * BAR_RECORD_BYTES);
+      }
+
+      if (growCells) {
+        nextCellCap = Math.max(1024, this.cellCapacity);
+        while (nextCellCap < targetCellCap) nextCellCap *= 2;
+        nextCellCap = Math.min(Math.max(totalCells, nextCellCap), maxCellsFit);
+        nextCellBuffer = this.allocateStorageBuffer("NativeSceneCellStorage", nextCellCap * CELL_RECORD_BYTES);
+      }
+
+      nextGroups = this.createStorageBindGroups(
+        nextBarBuffer ?? this.barBuffer,
+        nextCellBuffer ?? this.cellBuffer,
+      );
+    } catch (error) {
+      try { nextBarBuffer?.destroy?.(); } catch {}
+      try { nextCellBuffer?.destroy?.(); } catch {}
+      throw error;
     }
 
-    if (totalCells > this.cellCapacity) {
-      let nextCap = Math.max(1024, this.cellCapacity);
-      while (nextCap < targetCellCap) nextCap *= 2;
-      nextCap = Math.min(Math.max(totalCells, nextCap), maxCellsFit);
-      this.cellBuffer?.destroy?.();
-      this.cellCapacity = nextCap;
-      this.cellBuffer = this.allocateStorageBuffer("NativeSceneCellStorage", nextCap * CELL_RECORD_BYTES);
+    const oldBarBuffer = nextBarBuffer ? this.barBuffer : null;
+    const oldCellBuffer = nextCellBuffer ? this.cellBuffer : null;
+
+    if (nextBarBuffer) {
+      this.barCapacity = nextBarCap;
+      this.barBuffer = nextBarBuffer;
+    }
+    if (nextCellBuffer) {
+      this.cellCapacity = nextCellCap;
+      this.cellBuffer = nextCellBuffer;
       this.cellsSynced = false;
       this.tailCellsDirty = false;
       this.syncedTailKeysRevision = -1;
-      reallocated = true;
+    }
+    this.computeBindGroup = nextGroups.computeBindGroup;
+    this.renderBindGroup = nextGroups.renderBindGroup;
+    this.pixelBucketComputeBindGroup = null;
+    this.mergedCellsComputeBindGroup = null;
+    this.mergedCellsRenderBindGroup = null;
+
+    try { oldBarBuffer?.destroy?.(); } catch {}
+    try { oldCellBuffer?.destroy?.(); } catch {}
+    return true;
+  }
+
+  private maybeShrinkCellBuffers(neededCells: number, immediate: boolean): boolean {
+    const maxCellsFit = Math.max(1, Math.floor(this.maxBufferSize / CELL_RECORD_BYTES));
+    const minGpuCap = Math.min(INITIAL_CELL_GPU_CAPACITY, maxCellsFit);
+    const stagingCap = this.cellStagingBuffer.byteLength / CELL_RECORD_BYTES;
+    const gpuOversized = this.cellCapacity > minGpuCap * 4 && neededCells * 4 < this.cellCapacity;
+    const stagingOversized = stagingCap > INITIAL_CELL_STAGING_CAPACITY * 4 && neededCells * 4 < stagingCap;
+
+    if (!gpuOversized && !stagingOversized) {
+      this.lowCellUsageFrames = 0;
+      return false;
     }
 
-    if (reallocated) {
-      this.rebuildBindGroups();
+    if (!immediate) {
+      this.lowCellUsageFrames += 1;
+      if (this.lowCellUsageFrames < CELL_SHRINK_LOW_USAGE_FRAMES) {
+        return false;
+      }
     }
-    return true;
+    this.lowCellUsageFrames = 0;
+
+    if (stagingOversized) {
+      let targetStaging = INITIAL_CELL_STAGING_CAPACITY;
+      while (targetStaging < neededCells * 2) targetStaging *= 2;
+      if (targetStaging < stagingCap) {
+        this.cellStagingBuffer = new ArrayBuffer(targetStaging * CELL_RECORD_BYTES);
+        this.cellStagingF32 = new Float32Array(this.cellStagingBuffer);
+        this.cellStagingU32 = new Uint32Array(this.cellStagingBuffer);
+      }
+    }
+
+    if (this.syncedTailCellRevs.length > INITIAL_CELL_STAGING_CAPACITY * 4 && neededCells * 4 < this.syncedTailCellRevs.length) {
+      this.syncedTailCellRevs = new Uint32Array(INITIAL_CELL_STAGING_CAPACITY);
+      this.syncedTailKeysRevision = -1;
+    }
+
+    if (!gpuOversized) return false;
+
+    let targetGpu = minGpuCap;
+    if (neededCells > 0) {
+      const want = Math.min(maxCellsFit, neededCells * 2 + TAIL_CELL_HEADROOM);
+      while (targetGpu < want && targetGpu < maxCellsFit) targetGpu *= 2;
+      targetGpu = Math.min(targetGpu, maxCellsFit);
+    }
+    if (targetGpu >= this.cellCapacity) return false;
+
+    let nextCellBuffer: any = null;
+    try {
+      nextCellBuffer = this.allocateStorageBuffer("NativeSceneCellStorage", targetGpu * CELL_RECORD_BYTES);
+      const nextGroups = this.createStorageBindGroups(this.barBuffer, nextCellBuffer);
+      const oldCellBuffer = this.cellBuffer;
+      this.cellCapacity = targetGpu;
+      this.cellBuffer = nextCellBuffer;
+      this.computeBindGroup = nextGroups.computeBindGroup;
+      this.renderBindGroup = nextGroups.renderBindGroup;
+      this.pixelBucketComputeBindGroup = null;
+      this.mergedCellsComputeBindGroup = null;
+      this.mergedCellsRenderBindGroup = null;
+      this.cellsSynced = false;
+      this.tailCellsDirty = false;
+      this.syncedTailKeysRevision = -1;
+      try { oldCellBuffer?.destroy?.(); } catch {}
+      return true;
+    } catch {
+      try { nextCellBuffer?.destroy?.(); } catch {}
+      return false;
+    }
   }
 
   private writeStorageBuffer(
@@ -1490,22 +1606,53 @@ export class WebGpuNativeScenePipeline {
     this.dirtyStart = 0;
     this.dirtyCount = 0;
 
-    if (this.overflowSeries === series && this.overflowResetEpoch === series.resetEpoch) {
-      return false;
-    }
-
     const needCells = drawFootprint;
     const barCount = series.length;
 
+    if (
+      this.barOverflowSeries === series
+      && this.barOverflowResetEpoch === series.resetEpoch
+      && barCount >= this.barOverflowBarCount
+    ) {
+      return false;
+    }
+
+    if (
+      needCells
+      && this.cellOverflowSeries === series
+      && this.cellOverflowResetEpoch === series.resetEpoch
+      && this.cellOverflowNonTailRevision === series.nonTailRevision
+      && barCount >= this.cellOverflowBarCount
+      && (barCount === 0 || (series.at(barCount - 1)?.cells.size ?? 0) >= this.cellOverflowTailCells)
+    ) {
+      return false;
+    }
+
+    const seriesOrEpochChanged =
+      this.syncedSeries !== null
+      && (this.syncedSeries !== series || this.syncedResetEpoch !== series.resetEpoch);
+
     if (barCount === 0) {
-      this.overflowSeries = null;
-      this.overflowResetEpoch = -1;
+      this.maybeShrinkCellBuffers(0, seriesOrEpochChanged);
+      this.barOverflowSeries = null;
+      this.barOverflowResetEpoch = -1;
+      this.barOverflowBarCount = -1;
+      this.cellOverflowSeries = null;
+      this.cellOverflowResetEpoch = -1;
+      this.cellOverflowNonTailRevision = -1;
+      this.cellOverflowBarCount = -1;
+      this.cellOverflowTailCells = -1;
       this.syncedSeries = series;
       this.syncedResetEpoch = series.resetEpoch;
       this.syncedNonTailRevision = series.nonTailRevision;
+      this.syncedHistoricalMutationRevision = series.historicalMutationRevision;
+      this.syncedPrevTailMutationRevision = series.prevTailMutationRevision;
+      this.syncedPrevTailMutationEpoch = series.prevTailMutationEpoch;
+      this.syncedHeadEvictionCount = series.headEvictionCount;
       this.syncedRevision = series.revision;
       this.syncedBarCount = 0;
-      this.syncedBarRefs.length = 0;
+      this.barBaseOffset = 0;
+      this.recordFirstBarAnchor(undefined);
       this.syncedFirstStartTime = Number.NaN;
       this.syncedLastStartTime = Number.NaN;
       this.syncedTailCellRevision = -1;
@@ -1520,6 +1667,8 @@ export class WebGpuNativeScenePipeline {
       this.syncedTailKeysRevision = -1;
       this.activeBarCount = 0;
       this.activeCellCount = 0;
+      this.pendingDirtyStart = 0;
+      this.pendingDirtyCount = 0;
       return true;
     }
 
@@ -1530,321 +1679,364 @@ export class WebGpuNativeScenePipeline {
       && this.syncedBarCount === barCount;
 
     if (sameStructure) {
-      if (
-        this.syncedRevision === series.revision
-        && (!needCells || (this.cellsSynced && !this.tailCellsDirty))
-      ) {
-        return true;
-      }
+      const shrunkGpu = needCells ? this.maybeShrinkCellBuffers(this.activeCellCount, false) : false;
+      if (!(shrunkGpu && needCells && this.activeCellCount > 0)) {
+        if (
+          this.syncedRevision === series.revision
+          && (!needCells || (this.cellsSynced && !this.tailCellsDirty))
+        ) {
+          return true;
+        }
 
-      if (!needCells || this.cellsSynced) {
-        const tailIdx = barCount - 1;
-        const tailBar = series.at(tailIdx);
-        if (tailBar) {
-          const tailCellRev = tailBar.cellRevision ?? 0;
-          const tailCellsSize = tailBar.cells.size;
-          const tailOhlcChanged =
-            this.syncedTailOpen !== tailBar.open
-            || this.syncedTailHigh !== tailBar.high
-            || this.syncedTailLow !== tailBar.low
-            || this.syncedTailClose !== tailBar.close;
-          const tailCellChanged =
-            this.syncedTailCellRevision !== tailCellRev
-            || this.syncedTailCellCount !== tailCellsSize;
+        if (!needCells || this.cellsSynced) {
+          const tailLogicalIdx = barCount - 1;
+          const tailGpuIdx = this.barBaseOffset + tailLogicalIdx;
+          const tailBar = series.at(tailLogicalIdx);
+          if (tailBar) {
+            const tailCellRev = tailBar.cellRevision ?? 0;
+            const tailCellsSize = tailBar.cells.size;
+            const tailOhlcChanged =
+              this.syncedTailOpen !== tailBar.open
+              || this.syncedTailHigh !== tailBar.high
+              || this.syncedTailLow !== tailBar.low
+              || this.syncedTailClose !== tailBar.close;
+            const tailCellChanged =
+              this.syncedTailCellRevision !== tailCellRev
+              || this.syncedTailCellCount !== tailCellsSize;
 
-          if (!tailOhlcChanged && !tailCellChanged && (!needCells || !this.tailCellsDirty)) {
-            this.syncedRevision = series.revision;
-            return true;
-          }
+            if (!tailOhlcChanged && !tailCellChanged && (!needCells || !this.tailCellsDirty)) {
+              this.syncedRevision = series.revision;
+              return true;
+            }
 
-          if (!needCells) {
-            let dataBytes = 0;
-            if (tailOhlcChanged || tailCellChanged) {
-              this.ensureStagingCapacity(barCount, 0);
+            if (!needCells) {
+              let dataBytes = 0;
+              if (tailOhlcChanged || tailCellChanged) {
+                this.ensureStagingCapacity(1, tailGpuIdx + 1, 0);
+                const origin = this.priceOriginValue;
+                this.tailBarF32[0] = tailBar.open - origin;
+                this.tailBarF32[1] = tailBar.high - origin;
+                this.tailBarF32[2] = tailBar.low - origin;
+                this.tailBarF32[3] = tailBar.close - origin;
+                this.tailBarF32[4] = 0;
+                this.tailBarF32[5] = 0;
+                this.tailBarU32[6] = this.tailCellOffset;
+                this.tailBarU32[7] = tailCellsSize;
+                if (tailOhlcChanged) {
+                  this.writeStorageBuffer(
+                    this.barBuffer,
+                    tailGpuIdx * BAR_RECORD_BYTES,
+                    this.tailBarBuffer,
+                    BAR_RECORD_BYTES,
+                  );
+                  dataBytes += BAR_RECORD_BYTES;
+                }
+                this.barCellOffsets[tailGpuIdx] = this.tailCellOffset;
+                this.barCellCounts[tailGpuIdx] = tailCellsSize;
+                if (tailLogicalIdx === 0) this.recordFirstBarAnchor(tailBar);
+                this.activeCellCount = this.tailCellOffset + tailCellsSize;
+              }
+              if (tailCellChanged && this.cellsSynced) {
+                this.tailCellsDirty = true;
+              }
+              if (dataBytes > 0) {
+                incrementPerformanceCounter("gpu.upload.bytes", dataBytes);
+                incrementPerformanceCounter("gpu.native.upload.dataBytes", dataBytes);
+              }
+              this.syncedRevision = series.revision;
+              this.syncedTailCellRevision = tailCellRev;
+              this.syncedTailOpen = tailBar.open;
+              this.syncedTailHigh = tailBar.high;
+              this.syncedTailLow = tailBar.low;
+              this.syncedTailClose = tailBar.close;
+              this.syncedTailCellCount = tailCellsSize;
+              return true;
+            }
+
+            if (this.tailCellOffset + tailCellsSize <= this.cellCapacity) {
+              this.ensureStagingCapacity(1, tailGpuIdx + 1, tailCellsSize);
               const origin = this.priceOriginValue;
-              this.tailBarF32[0] = tailBar.open - origin;
-              this.tailBarF32[1] = tailBar.high - origin;
-              this.tailBarF32[2] = tailBar.low - origin;
-              this.tailBarF32[3] = tailBar.close - origin;
-              this.tailBarF32[4] = 0;
-              this.tailBarF32[5] = 0;
-              this.tailBarU32[6] = this.tailCellOffset;
-              this.tailBarU32[7] = tailCellsSize;
-              if (tailOhlcChanged) {
+              const keysRev = getFootprintBarKeysRevision(tailBar) ?? 0;
+              const canPatchInPlace =
+                !this.tailCellsDirty
+                && keysRev === this.syncedTailKeysRevision
+                && tailCellsSize === this.syncedTailCellCount
+                && tailCellsSize > 0;
+
+              let dataBytes = 0;
+              let patchedInPlace = false;
+
+              if (canPatchInPlace) {
+                const sortedCells = getSortedFootprintBarCells(tailBar);
+                let changedCells = 0;
+                let runStart = -1;
+                const flushDirtyRun = (runEnd: number) => {
+                  if (runStart < 0) return;
+                  const byteLength = (runEnd - runStart) * CELL_RECORD_BYTES;
+                  this.writeStorageBuffer(
+                    this.cellBuffer,
+                    (this.tailCellOffset + runStart) * CELL_RECORD_BYTES,
+                    this.cellStagingBuffer,
+                    byteLength,
+                    runStart * CELL_RECORD_BYTES,
+                  );
+                  dataBytes += byteLength;
+                  runStart = -1;
+                };
+                for (let i = 0; i < sortedCells.length; i++) {
+                  const cell = sortedCells[i];
+                  const rev = getFootprintCellRevision(cell);
+                  if (rev !== this.syncedTailCellRevs[i]) {
+                    if (runStart < 0) runStart = i;
+                    const cellWord = i * CELL_RECORD_WORDS;
+                    this.cellStagingU32[cellWord] = tailGpuIdx;
+                    this.cellStagingF32[cellWord + 1] = cell.priceBin - origin;
+                    this.cellStagingF32[cellWord + 2] = cell.buyVol;
+                    this.cellStagingF32[cellWord + 3] = cell.sellVol;
+                    this.syncedTailCellRevs[i] = rev;
+                    changedCells++;
+                  } else {
+                    flushDirtyRun(i);
+                  }
+                }
+                flushDirtyRun(sortedCells.length);
+                if (changedCells > 0 || !tailCellChanged) {
+                  patchedInPlace = true;
+                }
+              }
+
+              if (!patchedInPlace) {
+                const sortedCells = getSortedFootprintBarCells(tailBar);
+                let cellWord = 0;
+                for (let i = 0; i < sortedCells.length; i++) {
+                  const cell = sortedCells[i];
+                  this.cellStagingU32[cellWord] = tailGpuIdx;
+                  this.cellStagingF32[cellWord + 1] = cell.priceBin - origin;
+                  this.cellStagingF32[cellWord + 2] = cell.buyVol;
+                  this.cellStagingF32[cellWord + 3] = cell.sellVol;
+                  cellWord += CELL_RECORD_WORDS;
+                }
+                if (tailCellsSize > 0) {
+                  this.writeStorageBuffer(
+                    this.cellBuffer,
+                    this.tailCellOffset * CELL_RECORD_BYTES,
+                    this.cellStagingBuffer,
+                    tailCellsSize * CELL_RECORD_BYTES,
+                  );
+                  dataBytes += tailCellsSize * CELL_RECORD_BYTES;
+                }
+                this.recordTailCellRevisions(tailBar);
+              }
+
+              if (tailOhlcChanged || !patchedInPlace) {
+                this.tailBarF32[0] = tailBar.open - origin;
+                this.tailBarF32[1] = tailBar.high - origin;
+                this.tailBarF32[2] = tailBar.low - origin;
+                this.tailBarF32[3] = tailBar.close - origin;
+                this.tailBarF32[4] = 0;
+                this.tailBarF32[5] = 0;
+                this.tailBarU32[6] = this.tailCellOffset;
+                this.tailBarU32[7] = tailCellsSize;
                 this.writeStorageBuffer(
                   this.barBuffer,
-                  tailIdx * BAR_RECORD_BYTES,
+                  tailGpuIdx * BAR_RECORD_BYTES,
                   this.tailBarBuffer,
                   BAR_RECORD_BYTES,
                 );
                 dataBytes += BAR_RECORD_BYTES;
               }
-              this.barCellOffsets[tailIdx] = this.tailCellOffset;
-              this.barCellCounts[tailIdx] = tailCellsSize;
-              this.recordBarMetadata(tailIdx, tailBar);
+
+              if (dataBytes > 0) {
+                incrementPerformanceCounter("gpu.upload.bytes", dataBytes);
+                incrementPerformanceCounter("gpu.native.upload.dataBytes", dataBytes);
+              }
+
+              this.barCellOffsets[tailGpuIdx] = this.tailCellOffset;
+              this.barCellCounts[tailGpuIdx] = tailCellsSize;
+              if (tailLogicalIdx === 0) this.recordFirstBarAnchor(tailBar);
               this.activeCellCount = this.tailCellOffset + tailCellsSize;
+              this.tailCellsDirty = false;
+              this.syncedRevision = series.revision;
+              this.syncedTailCellRevision = tailCellRev;
+              this.syncedTailOpen = tailBar.open;
+              this.syncedTailHigh = tailBar.high;
+              this.syncedTailLow = tailBar.low;
+              this.syncedTailClose = tailBar.close;
+              this.syncedTailCellCount = tailCellsSize;
+              this.dirtyStart = tailGpuIdx;
+              this.dirtyCount = 1;
+              return true;
             }
-            if (tailCellChanged && this.cellsSynced) {
-              this.tailCellsDirty = true;
-            }
-            if (dataBytes > 0) {
-              incrementPerformanceCounter("gpu.upload.bytes", dataBytes);
-              incrementPerformanceCounter("gpu.native.upload.dataBytes", dataBytes);
-            }
-            this.syncedRevision = series.revision;
-            this.syncedTailCellRevision = tailCellRev;
-            this.syncedTailOpen = tailBar.open;
-            this.syncedTailHigh = tailBar.high;
-            this.syncedTailLow = tailBar.low;
-            this.syncedTailClose = tailBar.close;
-            this.syncedTailCellCount = tailCellsSize;
-            return true;
-          }
-
-          if (this.tailCellOffset + tailCellsSize <= this.cellCapacity) {
-            this.ensureStagingCapacity(barCount, tailCellsSize);
-            const origin = this.priceOriginValue;
-            const keysRev = getFootprintBarKeysRevision(tailBar) ?? 0;
-            const canPatchInPlace =
-              !this.tailCellsDirty
-              && keysRev === this.syncedTailKeysRevision
-              && tailCellsSize === this.syncedTailCellCount
-              && tailCellsSize > 0;
-
-            let dataBytes = 0;
-            let patchedInPlace = false;
-
-            if (canPatchInPlace) {
-              const sortedCells = getSortedFootprintBarCells(tailBar);
-              let changedCells = 0;
-              let runStart = -1;
-              const flushDirtyRun = (runEnd: number) => {
-                if (runStart < 0) return;
-                const byteLength = (runEnd - runStart) * CELL_RECORD_BYTES;
-                this.writeStorageBuffer(
-                  this.cellBuffer,
-                  (this.tailCellOffset + runStart) * CELL_RECORD_BYTES,
-                  this.cellStagingBuffer,
-                  byteLength,
-                  runStart * CELL_RECORD_BYTES,
-                );
-                dataBytes += byteLength;
-                runStart = -1;
-              };
-              for (let i = 0; i < sortedCells.length; i++) {
-                const cell = sortedCells[i];
-                const rev = getFootprintCellRevision(cell);
-                if (rev !== this.syncedTailCellRevs[i]) {
-                  if (runStart < 0) runStart = i;
-                  const cellWord = i * CELL_RECORD_WORDS;
-                  this.cellStagingU32[cellWord] = tailIdx;
-                  this.cellStagingF32[cellWord + 1] = cell.priceBin - origin;
-                  this.cellStagingF32[cellWord + 2] = cell.buyVol;
-                  this.cellStagingF32[cellWord + 3] = cell.sellVol;
-                  this.syncedTailCellRevs[i] = rev;
-                  changedCells++;
-                } else {
-                  flushDirtyRun(i);
-                }
-              }
-              flushDirtyRun(sortedCells.length);
-              if (changedCells > 0 || !tailCellChanged) {
-                patchedInPlace = true;
-              }
-            }
-
-            if (!patchedInPlace) {
-              const sortedCells = getSortedFootprintBarCells(tailBar);
-              let cellWord = 0;
-              for (let i = 0; i < sortedCells.length; i++) {
-                const cell = sortedCells[i];
-                this.cellStagingU32[cellWord] = tailIdx;
-                this.cellStagingF32[cellWord + 1] = cell.priceBin - origin;
-                this.cellStagingF32[cellWord + 2] = cell.buyVol;
-                this.cellStagingF32[cellWord + 3] = cell.sellVol;
-                cellWord += CELL_RECORD_WORDS;
-              }
-              if (tailCellsSize > 0) {
-                this.writeStorageBuffer(
-                  this.cellBuffer,
-                  this.tailCellOffset * CELL_RECORD_BYTES,
-                  this.cellStagingBuffer,
-                  tailCellsSize * CELL_RECORD_BYTES,
-                );
-                dataBytes += tailCellsSize * CELL_RECORD_BYTES;
-              }
-              this.recordTailCellRevisions(tailBar);
-            }
-
-            if (tailOhlcChanged || !patchedInPlace) {
-              this.tailBarF32[0] = tailBar.open - origin;
-              this.tailBarF32[1] = tailBar.high - origin;
-              this.tailBarF32[2] = tailBar.low - origin;
-              this.tailBarF32[3] = tailBar.close - origin;
-              this.tailBarF32[4] = 0;
-              this.tailBarF32[5] = 0;
-              this.tailBarU32[6] = this.tailCellOffset;
-              this.tailBarU32[7] = tailCellsSize;
-              this.writeStorageBuffer(
-                this.barBuffer,
-                tailIdx * BAR_RECORD_BYTES,
-                this.tailBarBuffer,
-                BAR_RECORD_BYTES,
-              );
-              dataBytes += BAR_RECORD_BYTES;
-            }
-
-            if (dataBytes > 0) {
-              incrementPerformanceCounter("gpu.upload.bytes", dataBytes);
-              incrementPerformanceCounter("gpu.native.upload.dataBytes", dataBytes);
-            }
-
-            this.barCellOffsets[tailIdx] = this.tailCellOffset;
-            this.barCellCounts[tailIdx] = tailCellsSize;
-            this.recordBarMetadata(tailIdx, tailBar);
-            this.activeCellCount = this.tailCellOffset + tailCellsSize;
-            this.tailCellsDirty = false;
-            this.syncedRevision = series.revision;
-            this.syncedTailCellRevision = tailCellRev;
-            this.syncedTailOpen = tailBar.open;
-            this.syncedTailHigh = tailBar.high;
-            this.syncedTailLow = tailBar.low;
-            this.syncedTailClose = tailBar.close;
-            this.syncedTailCellCount = tailCellsSize;
-            this.dirtyStart = tailIdx;
-            this.dirtyCount = 1;
-            return true;
           }
         }
       }
     }
 
-    // Incremental append path on bar rollover (nonTailRevision advances when a new bar opens).
+    // O(1) incremental append and sliding-window head eviction path.
+    const evicted = series.headEvictionCount - this.syncedHeadEvictionCount;
+    const nextBaseOffset = this.barBaseOffset + evicted;
+    const prevTailLogicalIdx = this.syncedBarCount - 1 - evicted;
+    const prevTailSafe =
+      series.prevTailMutationRevision === this.syncedPrevTailMutationRevision
+      || (series.prevTailMutationEpoch === this.syncedPrevTailMutationEpoch + 1
+        && (series.prevTailMutationStartTime === this.syncedLastStartTime
+          || series.prevTailMutationStartTime > this.syncedLastStartTime));
     if (
       this.syncedSeries === series
       && this.syncedResetEpoch === series.resetEpoch
+      && this.syncedHistoricalMutationRevision === series.historicalMutationRevision
+      && prevTailSafe
+      && evicted >= 0
       && (!needCells || this.cellsSynced)
       && this.syncedBarCount >= 1
-      && barCount > this.syncedBarCount
-      && barCount <= this.barCapacity
+      && prevTailLogicalIdx >= 0
+      && barCount > prevTailLogicalIdx
+      && (evicted > 0 || barCount > this.syncedBarCount)
+      && nextBaseOffset + barCount <= this.barCapacity
     ) {
-      const prevTailIdx = this.syncedBarCount - 1;
       const firstBar = series.at(0);
-      const prevTailBar = series.at(prevTailIdx);
-      if (
-        firstBar?.startTime === this.syncedFirstStartTime
-        && prevTailBar?.startTime === this.syncedLastStartTime
-      ) {
-        let prefixUnchanged = true;
-        for (let i = 0; i < prevTailIdx; i++) {
-          const b = series.at(i);
-          const ohlcBase = i * 4;
-          if (
-            !b
-            || b !== this.syncedBarRefs[i]
-            || (b.cellRevision ?? 0) !== this.syncedBarCellRevs[i]
-            || b.cells.size !== this.barCellCounts[i]
-            || b.open !== this.syncedBarOhlc[ohlcBase]
-            || b.high !== this.syncedBarOhlc[ohlcBase + 1]
-            || b.low !== this.syncedBarOhlc[ohlcBase + 2]
-            || b.close !== this.syncedBarOhlc[ohlcBase + 3]
-          ) {
-            prefixUnchanged = false;
-            break;
-          }
+      const prevTailBar = series.at(prevTailLogicalIdx);
+      const firstBarIntact = evicted > 0
+        || (
+          firstBar !== undefined
+          && firstBar === this.syncedFirstBarRef
+          && firstBar.startTime === this.syncedFirstStartTime
+          && (firstBar.cellRevision ?? 0) === this.syncedFirstCellRev
+          && firstBar.cells.size === this.syncedFirstCellCount
+          && firstBar.open === this.syncedFirstOpen
+          && firstBar.high === this.syncedFirstHigh
+          && firstBar.low === this.syncedFirstLow
+          && firstBar.close === this.syncedFirstClose
+        );
+      if (firstBarIntact && prevTailBar?.startTime === this.syncedLastStartTime) {
+        const appendBarCount = barCount - prevTailLogicalIdx;
+        const appendBars: Array<FootprintBar | undefined> = new Array(appendBarCount);
+        let appendCellCount = 0;
+        for (let k = 0; k < appendBarCount; k++) {
+          const b = k === 0 ? prevTailBar : series.at(prevTailLogicalIdx + k);
+          appendBars[k] = b;
+          if (b) appendCellCount += b.cells.size;
         }
 
-        if (prefixUnchanged) {
-          const appendBarCount = barCount - prevTailIdx;
-          let appendCellCount = 0;
-          for (let i = prevTailIdx; i < barCount; i++) {
-            const b = series.at(i);
-            if (b) appendCellCount += b.cells.size;
-          }
+        if (!needCells || this.tailCellOffset + appendCellCount <= this.cellCapacity) {
+          this.ensureStagingCapacity(
+            appendBarCount,
+            nextBaseOffset + barCount,
+            needCells ? Math.max(appendCellCount, 1) : 0,
+          );
 
-          if (!needCells || this.tailCellOffset + appendCellCount <= this.cellCapacity) {
-            this.ensureStagingCapacity(barCount, needCells ? Math.max(appendCellCount, 1) : 0);
-            this.syncedBarRefs.length = barCount;
-
-            const origin = this.priceOriginValue;
-            let cellCursor = 0;
-            let runningCellOffset = this.tailCellOffset;
-            for (let i = prevTailIdx; i < barCount; i++) {
-              const bar = series.at(i);
-              cellCursor = this.packStagingBar(
-                i - prevTailIdx,
-                i,
-                bar,
-                origin,
-                runningCellOffset,
-                cellCursor,
-                needCells,
-              );
-              runningCellOffset += bar?.cells.size ?? 0;
-            }
-
-            const barSliceBytes = appendBarCount * BAR_RECORD_BYTES;
-            const cellSliceBytes = needCells ? appendCellCount * CELL_RECORD_BYTES : 0;
-            this.writeStorageBuffer(
-              this.barBuffer,
-              prevTailIdx * BAR_RECORD_BYTES,
-              this.barStagingBuffer,
-              barSliceBytes,
+          const origin = this.priceOriginValue;
+          let cellCursor = 0;
+          let runningCellOffset = this.tailCellOffset;
+          const prevTailGpuIdx = nextBaseOffset + prevTailLogicalIdx;
+          for (let k = 0; k < appendBarCount; k++) {
+            const bar = appendBars[k];
+            cellCursor = this.packStagingBar(
+              k,
+              prevTailGpuIdx + k,
+              bar,
+              origin,
+              runningCellOffset,
+              cellCursor,
+              needCells,
             );
-            if (cellSliceBytes > 0) {
-              this.writeStorageBuffer(
-                this.cellBuffer,
-                this.tailCellOffset * CELL_RECORD_BYTES,
-                this.cellStagingBuffer,
-                cellSliceBytes,
-              );
-            }
-
-            const dataBytes = barSliceBytes + cellSliceBytes;
-            incrementPerformanceCounter("gpu.upload.bytes", dataBytes);
-            incrementPerformanceCounter("gpu.native.upload.dataBytes", dataBytes);
-
-            const lastBar = series.at(barCount - 1);
-            this.syncedNonTailRevision = series.nonTailRevision;
-            this.syncedRevision = series.revision;
-            this.syncedBarCount = barCount;
-            this.activeBarCount = barCount;
-            this.activeCellCount = this.tailCellOffset + appendCellCount;
-            this.tailCellOffset = this.barCellOffsets[barCount - 1] ?? 0;
-            this.syncedLastStartTime = lastBar?.startTime ?? Number.NaN;
-            this.syncedTailCellRevision = lastBar?.cellRevision ?? 0;
-            this.syncedTailOpen = lastBar?.open ?? Number.NaN;
-            this.syncedTailHigh = lastBar?.high ?? Number.NaN;
-            this.syncedTailLow = lastBar?.low ?? Number.NaN;
-            this.syncedTailClose = lastBar?.close ?? Number.NaN;
-            this.syncedTailCellCount = lastBar?.cells.size ?? 0;
-            if (needCells) {
-              this.cellsSynced = true;
-              this.tailCellsDirty = false;
-              this.recordTailCellRevisions(lastBar);
-              this.dirtyStart = prevTailIdx;
-              this.dirtyCount = appendBarCount;
-            } else {
-              this.cellsSynced = false;
-              this.tailCellsDirty = false;
-              this.syncedTailKeysRevision = -1;
-            }
-            return true;
+            runningCellOffset += bar?.cells.size ?? 0;
           }
+
+          const barSliceBytes = appendBarCount * BAR_RECORD_BYTES;
+          const cellSliceBytes = needCells ? appendCellCount * CELL_RECORD_BYTES : 0;
+          this.writeStorageBuffer(
+            this.barBuffer,
+            prevTailGpuIdx * BAR_RECORD_BYTES,
+            this.barStagingBuffer,
+            barSliceBytes,
+          );
+          if (cellSliceBytes > 0) {
+            this.writeStorageBuffer(
+              this.cellBuffer,
+              this.tailCellOffset * CELL_RECORD_BYTES,
+              this.cellStagingBuffer,
+              cellSliceBytes,
+            );
+          }
+
+          const dataBytes = barSliceBytes + cellSliceBytes;
+          incrementPerformanceCounter("gpu.upload.bytes", dataBytes);
+          incrementPerformanceCounter("gpu.native.upload.dataBytes", dataBytes);
+
+          const lastBar = appendBars[appendBarCount - 1];
+          this.barBaseOffset = nextBaseOffset;
+          this.syncedHeadEvictionCount = series.headEvictionCount;
+          this.syncedHistoricalMutationRevision = series.historicalMutationRevision;
+          this.syncedPrevTailMutationRevision = series.prevTailMutationRevision;
+          this.syncedPrevTailMutationEpoch = series.prevTailMutationEpoch;
+          this.syncedNonTailRevision = series.nonTailRevision;
+          this.syncedRevision = series.revision;
+          this.syncedBarCount = barCount;
+          this.activeBarCount = barCount;
+          const firstLiveCellOffset = needCells && nextBaseOffset < this.barCellOffsets.length
+            ? this.barCellOffsets[nextBaseOffset]
+            : 0;
+          this.activeCellCount = needCells
+            ? Math.max(0, this.tailCellOffset + appendCellCount - firstLiveCellOffset)
+            : 0;
+          this.tailCellOffset = this.barCellOffsets[nextBaseOffset + barCount - 1] ?? 0;
+          if (evicted > 0) {
+            this.syncedFirstStartTime = firstBar?.startTime ?? Number.NaN;
+            this.recordFirstBarAnchor(firstBar);
+          }
+          this.syncedLastStartTime = lastBar?.startTime ?? Number.NaN;
+          this.syncedTailCellRevision = lastBar?.cellRevision ?? 0;
+          this.syncedTailOpen = lastBar?.open ?? Number.NaN;
+          this.syncedTailHigh = lastBar?.high ?? Number.NaN;
+          this.syncedTailLow = lastBar?.low ?? Number.NaN;
+          this.syncedTailClose = lastBar?.close ?? Number.NaN;
+          this.syncedTailCellCount = lastBar?.cells.size ?? 0;
+          if (needCells) {
+            this.cellsSynced = true;
+            this.tailCellsDirty = false;
+            this.recordTailCellRevisions(lastBar);
+            this.dirtyStart = prevTailGpuIdx;
+            this.dirtyCount = appendBarCount;
+          } else {
+            this.cellsSynced = false;
+            this.tailCellsDirty = false;
+            this.syncedTailKeysRevision = -1;
+          }
+          return true;
         }
       }
     }
 
     // Full rebuild path (initial load, resetEpoch, prefix mutation, shrink, or capacity overflow).
     let totalCells = 0;
-    for (let i = 0; i < barCount; i++) {
-      const bar = series.at(i);
-      if (bar) totalCells += bar.cells.size;
+    if (needCells) {
+      for (let i = 0; i < barCount; i++) {
+        const bar = series.at(i);
+        if (bar) totalCells += bar.cells.size;
+      }
     }
 
+    const maxBarsFit = Math.floor(this.maxBufferSize / BAR_RECORD_BYTES);
+    const maxCellsFit = Math.floor(this.maxBufferSize / CELL_RECORD_BYTES);
+    if (barCount > maxBarsFit) {
+      this.barOverflowSeries = series;
+      this.barOverflowResetEpoch = series.resetEpoch;
+      this.barOverflowBarCount = barCount;
+      return false;
+    }
+    if (needCells && totalCells > maxCellsFit) {
+      this.cellOverflowSeries = series;
+      this.cellOverflowResetEpoch = series.resetEpoch;
+      this.cellOverflowNonTailRevision = series.nonTailRevision;
+      this.cellOverflowBarCount = barCount;
+      this.cellOverflowTailCells = series.at(barCount - 1)?.cells.size ?? 0;
+      return false;
+    }
+
+    this.maybeShrinkCellBuffers(needCells ? totalCells : 0, seriesOrEpochChanged);
+
     if (!this.ensureStorageCapacity(barCount, needCells ? totalCells : 0)) {
-      this.overflowSeries = series;
-      this.overflowResetEpoch = series.resetEpoch;
       return false;
     }
 
@@ -1852,8 +2044,8 @@ export class WebGpuNativeScenePipeline {
     const firstLow = firstBar?.low ?? 0;
     const origin = Number.isFinite(firstLow) ? firstLow : 0;
 
-    this.ensureStagingCapacity(barCount, needCells ? Math.max(totalCells, 1) : 0);
-    this.syncedBarRefs.length = barCount;
+    this.barBaseOffset = 0;
+    this.ensureStagingCapacity(barCount, barCount, needCells ? Math.max(totalCells, 1) : 0);
 
     let cellCursor = 0;
     let runningCellOffset = 0;
@@ -1875,17 +2067,32 @@ export class WebGpuNativeScenePipeline {
     incrementPerformanceCounter("gpu.native.upload.dataBytes", dataBytes);
 
     const lastBar = series.at(barCount - 1);
-    this.overflowSeries = null;
-    this.overflowResetEpoch = -1;
+    this.barOverflowSeries = null;
+    this.barOverflowResetEpoch = -1;
+    this.barOverflowBarCount = -1;
+    if (needCells) {
+      this.cellOverflowSeries = null;
+      this.cellOverflowResetEpoch = -1;
+      this.cellOverflowNonTailRevision = -1;
+      this.cellOverflowBarCount = -1;
+      this.cellOverflowTailCells = -1;
+    }
+    this.pendingDirtyStart = 0;
+    this.pendingDirtyCount = 0;
     this.priceOriginValue = origin;
     this.syncedSeries = series;
     this.syncedResetEpoch = series.resetEpoch;
     this.syncedNonTailRevision = series.nonTailRevision;
+    this.syncedHistoricalMutationRevision = series.historicalMutationRevision;
+    this.syncedPrevTailMutationRevision = series.prevTailMutationRevision;
+    this.syncedPrevTailMutationEpoch = series.prevTailMutationEpoch;
+    this.syncedHeadEvictionCount = series.headEvictionCount;
     this.syncedRevision = series.revision;
     this.syncedBarCount = barCount;
     this.activeBarCount = barCount;
     this.activeCellCount = totalCells;
     this.tailCellOffset = this.barCellOffsets[barCount - 1] ?? 0;
+    this.recordFirstBarAnchor(firstBar);
     this.syncedFirstStartTime = firstBar?.startTime ?? Number.NaN;
     this.syncedLastStartTime = lastBar?.startTime ?? Number.NaN;
     this.syncedTailCellRevision = lastBar?.cellRevision ?? 0;
@@ -2168,39 +2375,60 @@ export class WebGpuNativeScenePipeline {
       this.pixelBucketRenderPipeline = lease.value.renderPipeline;
     }
 
-    if (needed > this.pixelBucketCapacity) {
-      const maxFit = Math.floor(this.maxBufferSize / PIXEL_BUCKET_RECORD_BYTES);
-      let nextCap = Math.max(256, this.pixelBucketCapacity);
-      while (nextCap < needed) nextCap *= 2;
-      nextCap = Math.min(Math.max(needed, nextCap), maxFit);
-      this.pixelBucketBuffer?.destroy?.();
-      this.pixelBucketCapacity = nextCap;
-      this.pixelBucketBuffer = this.allocateStorageBuffer("NativeScenePixelBucketStorage", nextCap * PIXEL_BUCKET_RECORD_BYTES);
-      this.pixelBucketComputeBindGroup = null;
-      this.pixelBucketRenderBindGroup = null;
+    let nextCap = this.pixelBucketCapacity;
+    let nextBuffer: any = null;
+    let nextComputeBg = this.pixelBucketComputeBindGroup;
+    let nextRenderBg = this.pixelBucketRenderBindGroup;
+
+    try {
+      if (needed > this.pixelBucketCapacity) {
+        const maxFit = Math.floor(this.maxBufferSize / PIXEL_BUCKET_RECORD_BYTES);
+        nextCap = Math.max(256, this.pixelBucketCapacity);
+        while (nextCap < needed) nextCap *= 2;
+        nextCap = Math.min(Math.max(needed, nextCap), maxFit);
+        nextBuffer = this.allocateStorageBuffer("NativeScenePixelBucketStorage", nextCap * PIXEL_BUCKET_RECORD_BYTES);
+        nextComputeBg = null;
+        nextRenderBg = null;
+      }
+
+      const targetBuffer = nextBuffer ?? this.pixelBucketBuffer;
+      if (!nextComputeBg) {
+        nextComputeBg = this.device.createBindGroup({
+          label: "NativeScenePixelBucketComputeBindGroup",
+          layout: this.pixelBucketComputeBindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.viewUniformBuffer } },
+            { binding: 1, resource: { buffer: lodUniform } },
+            { binding: 2, resource: { buffer: this.barBuffer } },
+            { binding: 3, resource: { buffer: targetBuffer } },
+          ],
+        });
+      }
+      if (!nextRenderBg) {
+        nextRenderBg = this.device.createBindGroup({
+          label: "NativeScenePixelBucketRenderBindGroup",
+          layout: this.pixelBucketRenderBindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.viewUniformBuffer } },
+            { binding: 1, resource: { buffer: targetBuffer } },
+          ],
+        });
+      }
+    } catch (error) {
+      try { nextBuffer?.destroy?.(); } catch {}
+      throw error;
     }
 
-    if (!this.pixelBucketComputeBindGroup) {
-      this.pixelBucketComputeBindGroup = this.device.createBindGroup({
-        label: "NativeScenePixelBucketComputeBindGroup",
-        layout: this.pixelBucketComputeBindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-          { binding: 1, resource: { buffer: lodUniform } },
-          { binding: 2, resource: { buffer: this.barBuffer } },
-          { binding: 3, resource: { buffer: this.pixelBucketBuffer } },
-        ],
-      });
-    }
-    if (!this.pixelBucketRenderBindGroup) {
-      this.pixelBucketRenderBindGroup = this.device.createBindGroup({
-        label: "NativeScenePixelBucketRenderBindGroup",
-        layout: this.pixelBucketRenderBindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-          { binding: 1, resource: { buffer: this.pixelBucketBuffer } },
-        ],
-      });
+    if (nextBuffer) {
+      const oldBuffer = this.pixelBucketBuffer;
+      this.pixelBucketCapacity = nextCap;
+      this.pixelBucketBuffer = nextBuffer;
+      this.pixelBucketComputeBindGroup = nextComputeBg;
+      this.pixelBucketRenderBindGroup = nextRenderBg;
+      try { oldBuffer?.destroy?.(); } catch {}
+    } else {
+      this.pixelBucketComputeBindGroup = nextComputeBg;
+      this.pixelBucketRenderBindGroup = nextRenderBg;
     }
     return true;
   }
@@ -2245,65 +2473,105 @@ export class WebGpuNativeScenePipeline {
     }
 
     const safeNeededBytes = Math.max(16, neededBytes);
-    if (safeNeededBytes > this.mergedRowCapacityBytes) {
-      const capMax = Math.min(MERGED_ROW_BUFFER_MAX_BYTES, this.maxBufferSize);
-      let nextBytes = Math.max(64 * 1024, this.mergedRowCapacityBytes);
-      while (nextBytes < safeNeededBytes) nextBytes *= 2;
-      nextBytes = Math.min(Math.max(safeNeededBytes, nextBytes), capMax);
-      this.mergedRowBuffer?.destroy?.();
-      this.mergedRowCapacityBytes = nextBytes;
-      this.mergedRowBuffer = this.allocateStorageBuffer("NativeSceneMergedRowStorage", nextBytes);
-      this.mergedCellsComputeBindGroup = null;
-      this.mergedCellsRenderBindGroup = null;
-    }
-
     const safeBars = Math.max(4, visibleBars);
-    if (safeBars > this.mergedBarMaxCapacity) {
-      const maxBarFit = Math.floor(this.maxBufferSize / 4);
-      let nextCap = Math.max(64, this.mergedBarMaxCapacity);
-      while (nextCap < safeBars) nextCap *= 2;
-      nextCap = Math.min(Math.max(safeBars, nextCap), maxBarFit);
-      this.mergedBarMaxBuffer?.destroy?.();
-      this.mergedBarMaxCapacity = nextCap;
-      this.mergedBarMaxBuffer = this.allocateStorageBuffer("NativeSceneMergedBarMaxStorage", nextCap * 4);
-      this.mergedCellsComputeBindGroup = null;
-      this.mergedCellsRenderBindGroup = null;
+    let nextRowCapBytes = this.mergedRowCapacityBytes;
+    let nextRowBuffer: any = null;
+    let nextBarMaxCap = this.mergedBarMaxCapacity;
+    let nextBarMaxBuffer: any = null;
+    let nextComputeBg = this.mergedCellsComputeBindGroup;
+    let nextRenderBg = this.mergedCellsRenderBindGroup;
+
+    try {
+      if (safeNeededBytes > this.mergedRowCapacityBytes) {
+        const capMax = Math.min(MERGED_ROW_BUFFER_MAX_BYTES, this.maxBufferSize);
+        nextRowCapBytes = Math.max(64 * 1024, this.mergedRowCapacityBytes);
+        while (nextRowCapBytes < safeNeededBytes) nextRowCapBytes *= 2;
+        nextRowCapBytes = Math.min(Math.max(safeNeededBytes, nextRowCapBytes), capMax);
+        nextRowBuffer = this.allocateStorageBuffer("NativeSceneMergedRowStorage", nextRowCapBytes);
+        nextComputeBg = null;
+        nextRenderBg = null;
+      }
+
+      if (safeBars > this.mergedBarMaxCapacity) {
+        const maxBarFit = Math.floor(this.maxBufferSize / 4);
+        nextBarMaxCap = Math.max(64, this.mergedBarMaxCapacity);
+        while (nextBarMaxCap < safeBars) nextBarMaxCap *= 2;
+        nextBarMaxCap = Math.min(Math.max(safeBars, nextBarMaxCap), maxBarFit);
+        nextBarMaxBuffer = this.allocateStorageBuffer("NativeSceneMergedBarMaxStorage", nextBarMaxCap * 4);
+        nextComputeBg = null;
+        nextRenderBg = null;
+      }
+
+      const targetRowBuffer = nextRowBuffer ?? this.mergedRowBuffer;
+      const targetBarMaxBuffer = nextBarMaxBuffer ?? this.mergedBarMaxBuffer;
+      if (!nextComputeBg) {
+        nextComputeBg = this.device.createBindGroup({
+          label: "NativeSceneMergedCellsComputeBindGroup",
+          layout: this.mergedCellsComputeBindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.viewUniformBuffer } },
+            { binding: 1, resource: { buffer: lodUniform } },
+            { binding: 2, resource: { buffer: this.barBuffer } },
+            { binding: 3, resource: { buffer: this.cellBuffer } },
+            { binding: 4, resource: { buffer: targetRowBuffer } },
+            { binding: 5, resource: { buffer: targetBarMaxBuffer } },
+          ],
+        });
+      }
+      if (!nextRenderBg) {
+        nextRenderBg = this.device.createBindGroup({
+          label: "NativeSceneMergedCellsRenderBindGroup",
+          layout: this.mergedCellsRenderBindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.viewUniformBuffer } },
+            { binding: 1, resource: { buffer: lodUniform } },
+            { binding: 2, resource: { buffer: this.barBuffer } },
+            { binding: 3, resource: { buffer: targetRowBuffer } },
+            { binding: 4, resource: { buffer: targetBarMaxBuffer } },
+          ],
+        });
+      }
+    } catch (error) {
+      try { nextRowBuffer?.destroy?.(); } catch {}
+      try { nextBarMaxBuffer?.destroy?.(); } catch {}
+      throw error;
     }
 
-    if (!this.mergedCellsComputeBindGroup) {
-      this.mergedCellsComputeBindGroup = this.device.createBindGroup({
-        label: "NativeSceneMergedCellsComputeBindGroup",
-        layout: this.mergedCellsComputeBindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-          { binding: 1, resource: { buffer: lodUniform } },
-          { binding: 2, resource: { buffer: this.barBuffer } },
-          { binding: 3, resource: { buffer: this.cellBuffer } },
-          { binding: 4, resource: { buffer: this.mergedRowBuffer } },
-          { binding: 5, resource: { buffer: this.mergedBarMaxBuffer } },
-        ],
-      });
+    const oldRowBuffer = nextRowBuffer ? this.mergedRowBuffer : null;
+    const oldBarMaxBuffer = nextBarMaxBuffer ? this.mergedBarMaxBuffer : null;
+    if (nextRowBuffer) {
+      this.mergedRowCapacityBytes = nextRowCapBytes;
+      this.mergedRowBuffer = nextRowBuffer;
     }
-    if (!this.mergedCellsRenderBindGroup) {
-      this.mergedCellsRenderBindGroup = this.device.createBindGroup({
-        label: "NativeSceneMergedCellsRenderBindGroup",
-        layout: this.mergedCellsRenderBindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-          { binding: 1, resource: { buffer: lodUniform } },
-          { binding: 2, resource: { buffer: this.barBuffer } },
-          { binding: 3, resource: { buffer: this.mergedRowBuffer } },
-          { binding: 4, resource: { buffer: this.mergedBarMaxBuffer } },
-        ],
-      });
+    if (nextBarMaxBuffer) {
+      this.mergedBarMaxCapacity = nextBarMaxCap;
+      this.mergedBarMaxBuffer = nextBarMaxBuffer;
     }
+    this.mergedCellsComputeBindGroup = nextComputeBg;
+    this.mergedCellsRenderBindGroup = nextRenderBg;
+    try { oldRowBuffer?.destroy?.(); } catch {}
+    try { oldBarMaxBuffer?.destroy?.(); } catch {}
     return true;
   }
 
+  private mergeDirtyRange(start: number, count: number): void {
+    if (count <= 0) return;
+    if (this.dirtyCount === 0) {
+      this.dirtyStart = start;
+      this.dirtyCount = count;
+      return;
+    }
+    const minStart = Math.min(this.dirtyStart, start);
+    const maxEnd = Math.max(this.dirtyStart + this.dirtyCount, start + count);
+    this.dirtyStart = minStart;
+    this.dirtyCount = maxEnd - minStart;
+  }
+
   prepareFrame(scene: GpuNativeSceneInput, logicalWidth: number, logicalHeight: number): PreparedNativeFrame {
+    const lodMode: GpuNativeSceneLodMode = scene.lodMode ?? "standard";
     const emptyFail: PreparedNativeFrame = {
       ok: false,
-      lodMode: scene.lodMode ?? "standard",
+      lodMode,
       visibleFrom: 0,
       visibleTo: 0,
       visibleCellOffset: 0,
@@ -2316,8 +2584,61 @@ export class WebGpuNativeScenePipeline {
       return emptyFail;
     }
 
+    const { area, offsetX, colWidth, priceTop, pricePerPx, candleWidth } = scene.view;
+    const safeColWidth = colWidth > 0 ? colWidth : 1;
+    const rawBarCount = scene.series.length;
+    const preVisibleFrom = rawBarCount > 0
+      ? Math.max(0, Math.floor(-offsetX / safeColWidth))
+      : 0;
+    const preVisibleTo = rawBarCount > 0
+      ? Math.min(rawBarCount, Math.ceil((area.width - offsetX) / safeColWidth) + 1)
+      : 0;
+
+    if (lodMode === "pixel-bucket" && scene.drawCandles && preVisibleTo > preVisibleFrom) {
+      const minPx = Math.floor(area.left + offsetX + preVisibleFrom * safeColWidth);
+      const maxPx = Math.floor(area.left + offsetX + (preVisibleTo - 1) * safeColWidth);
+      const bucketCount = Math.max(0, maxPx - minPx + 1);
+      if (bucketCount > 0 && bucketCount * PIXEL_BUCKET_RECORD_BYTES > this.maxBufferSize) {
+        this.dirtyCount = 0;
+        this.pendingPixelBucketCount = 0;
+        this.pendingMergedVisibleBars = 0;
+        return emptyFail;
+      }
+    } else if (lodMode === "merged-cells" && scene.drawFootprint && scene.drawHeat && preVisibleTo > preVisibleFrom) {
+      const mergedVisibleBars = preVisibleTo - preVisibleFrom;
+      const mergedPlotHeight = Math.max(1, Math.ceil(area.height));
+      const neededBytes = mergedVisibleBars * mergedPlotHeight * MERGED_ROW_RECORD_BYTES;
+      const barMaxBytes = mergedVisibleBars * 4;
+      if (
+        neededBytes > MERGED_ROW_BUFFER_MAX_BYTES
+        || neededBytes > this.maxBufferSize
+        || barMaxBytes > this.maxBufferSize
+      ) {
+        this.dirtyCount = 0;
+        this.pendingPixelBucketCount = 0;
+        this.pendingMergedVisibleBars = 0;
+        return emptyFail;
+      }
+    }
+
     if (!this.syncSeries(scene.series, scene.drawFootprint)) {
+      this.pendingDirtyStart = 0;
+      this.pendingDirtyCount = 0;
       return emptyFail;
+    }
+
+    if (this.pendingDirtyCount > 0) {
+      if (scene.drawFootprint && this.activeBarCount > 0) {
+        const minDirty = this.barBaseOffset;
+        const maxDirty = this.barBaseOffset + this.activeBarCount;
+        const clampedStart = Math.max(minDirty, Math.min(this.pendingDirtyStart, Math.max(minDirty, maxDirty - 1)));
+        const clampedEnd = Math.min(maxDirty, this.pendingDirtyStart + this.pendingDirtyCount);
+        if (clampedEnd > clampedStart) {
+          this.mergeDirtyRange(clampedStart, clampedEnd - clampedStart);
+        }
+      }
+      this.pendingDirtyStart = 0;
+      this.pendingDirtyCount = 0;
     }
 
     if (
@@ -2329,18 +2650,6 @@ export class WebGpuNativeScenePipeline {
       void this.prewarmLodPipelinesAsync();
     }
 
-    if (this.dirtyCount > 0) {
-      this.computeUniformU32[0] = this.dirtyStart;
-      this.computeUniformU32[1] = this.dirtyCount;
-      this.computeUniformU32[2] = 0;
-      this.computeUniformU32[3] = 0;
-      this.writeStorageBuffer(this.computeUniformBuffer, 0, this.computeUniformRaw, COMPUTE_UNIFORM_BYTES);
-      incrementPerformanceCounter("gpu.upload.bytes", COMPUTE_UNIFORM_BYTES);
-      incrementPerformanceCounter("gpu.native.upload.uniformBytes", COMPUTE_UNIFORM_BYTES);
-    }
-
-    const { area, offsetX, colWidth, priceTop, pricePerPx, candleWidth } = scene.view;
-    const safeColWidth = colWidth > 0 ? colWidth : 1;
     const barCount = this.activeBarCount;
     const visibleFrom = barCount > 0
       ? Math.max(0, Math.floor(-offsetX / safeColWidth))
@@ -2352,13 +2661,13 @@ export class WebGpuNativeScenePipeline {
     let visibleCellOffset = 0;
     let visibleCellCount = 0;
     if (visibleTo > visibleFrom && barCount > 0) {
-      visibleCellOffset = this.barCellOffsets[visibleFrom];
-      const lastIdx = visibleTo - 1;
-      const lastEnd = this.barCellOffsets[lastIdx] + this.barCellCounts[lastIdx];
+      const gpuVisFrom = this.barBaseOffset + visibleFrom;
+      const gpuLastIdx = this.barBaseOffset + visibleTo - 1;
+      visibleCellOffset = this.barCellOffsets[gpuVisFrom];
+      const lastEnd = this.barCellOffsets[gpuLastIdx] + this.barCellCounts[gpuLastIdx];
       visibleCellCount = Math.max(0, lastEnd - visibleCellOffset);
     }
 
-    const lodMode: GpuNativeSceneLodMode = scene.lodMode ?? "standard";
     this.activeLodMode = lodMode;
     this.pendingPixelBucketCount = 0;
     this.pendingMergedVisibleBars = 0;
@@ -2372,13 +2681,18 @@ export class WebGpuNativeScenePipeline {
       pixelBucketCount = Math.max(0, maxPx - minPx + 1);
       if (pixelBucketCount > 0) {
         if (!this.ensurePixelBucketResources(pixelBucketCount)) {
+          this.pendingDirtyStart = this.dirtyStart;
+          this.pendingDirtyCount = this.dirtyCount;
+          this.dirtyCount = 0;
+          this.pendingPixelBucketCount = 0;
+          this.pendingMergedVisibleBars = 0;
           return emptyFail;
         }
         this.lodUniformU32[0] = pixelBucketCount;
         this.lodUniformI32[1] = minPx;
         this.lodUniformU32[2] = 0;
         this.lodUniformU32[3] = 0;
-        this.lodUniformU32[4] = visibleTo;
+        this.lodUniformU32[4] = visibleTo + this.barBaseOffset;
         this.lodUniformU32[5] = 0;
         this.lodUniformU32[6] = 0;
         this.lodUniformU32[7] = 0;
@@ -2392,6 +2706,11 @@ export class WebGpuNativeScenePipeline {
       const areaTopInt = Math.floor(area.top);
       mergedPlotHeight = Math.max(1, Math.ceil(area.height));
       if (!this.ensureMergedCellsResources(mergedVisibleBars, mergedPlotHeight)) {
+        this.pendingDirtyStart = this.dirtyStart;
+        this.pendingDirtyCount = this.dirtyCount;
+        this.dirtyCount = 0;
+        this.pendingPixelBucketCount = 0;
+        this.pendingMergedVisibleBars = 0;
         return emptyFail;
       }
       this.mergedFrameGen = ((this.mergedFrameGen + 1) >>> 0) || 1;
@@ -2399,7 +2718,7 @@ export class WebGpuNativeScenePipeline {
       this.lodUniformI32[1] = areaTopInt;
       this.lodUniformU32[2] = mergedPlotHeight;
       this.lodUniformU32[3] = this.mergedFrameGen;
-      this.lodUniformU32[4] = visibleTo;
+      this.lodUniformU32[4] = visibleTo + this.barBaseOffset;
       this.lodUniformU32[5] = 0;
       this.lodUniformU32[6] = 0;
       this.lodUniformU32[7] = 0;
@@ -2409,18 +2728,28 @@ export class WebGpuNativeScenePipeline {
       this.pendingMergedVisibleBars = mergedVisibleBars;
     }
 
+    if (this.dirtyCount > 0) {
+      this.computeUniformU32[0] = this.dirtyStart;
+      this.computeUniformU32[1] = this.dirtyCount;
+      this.computeUniformU32[2] = 0;
+      this.computeUniformU32[3] = 0;
+      this.writeStorageBuffer(this.computeUniformBuffer, 0, this.computeUniformRaw, COMPUTE_UNIFORM_BYTES);
+      incrementPerformanceCounter("gpu.upload.bytes", COMPUTE_UNIFORM_BYTES);
+      incrementPerformanceCounter("gpu.native.upload.uniformBytes", COMPUTE_UNIFORM_BYTES);
+    }
+
     const flags = (scene.drawHeat ? 1 : 0) | (scene.drawPoc ? 2 : 0);
     const candleStyle = scene.candleStyle === "full" ? 2 : scene.candleStyle === "strip" ? 1 : 0;
 
     this.viewUniformF32[0] = logicalWidth > 0 ? logicalWidth : 1;
     this.viewUniformF32[1] = logicalHeight > 0 ? logicalHeight : 1;
-    this.viewUniformU32[2] = visibleFrom;
+    this.viewUniformU32[2] = visibleFrom + this.barBaseOffset;
     this.viewUniformU32[3] = flags;
     this.viewUniformF32[4] = area.left;
     this.viewUniformF32[5] = area.top;
     this.viewUniformF32[6] = area.width;
     this.viewUniformF32[7] = area.height;
-    this.viewUniformF32[8] = offsetX;
+    this.viewUniformF32[8] = offsetX - this.barBaseOffset * colWidth;
     this.viewUniformF32[9] = colWidth;
     this.viewUniformF32[10] = priceTop - this.priceOriginValue;
     this.viewUniformF32[11] = pricePerPx;
@@ -2588,9 +2917,24 @@ export class WebGpuNativeScenePipeline {
     if (this.disposed) return;
     this.disposed = true;
     this.syncedSeries = null;
-    this.overflowSeries = null;
-    this.overflowResetEpoch = -1;
-    this.syncedBarRefs.length = 0;
+    this.barOverflowSeries = null;
+    this.barOverflowResetEpoch = -1;
+    this.barOverflowBarCount = -1;
+    this.cellOverflowSeries = null;
+    this.cellOverflowResetEpoch = -1;
+    this.cellOverflowNonTailRevision = -1;
+    this.cellOverflowBarCount = -1;
+    this.cellOverflowTailCells = -1;
+    this.pendingDirtyStart = 0;
+    this.pendingDirtyCount = 0;
+    this.lowCellUsageFrames = 0;
+    this.dirtyCount = 0;
+    this.barBaseOffset = 0;
+    this.syncedHistoricalMutationRevision = -1;
+    this.syncedPrevTailMutationRevision = -1;
+    this.syncedPrevTailMutationEpoch = -1;
+    this.syncedHeadEvictionCount = -1;
+    this.recordFirstBarAnchor(undefined);
     try {
       this.viewUniformBuffer?.destroy?.();
       this.computeUniformBuffer?.destroy?.();
@@ -2608,6 +2952,17 @@ export class WebGpuNativeScenePipeline {
     } catch {
       // Mock safety
     }
+    this.barBuffer = null;
+    this.cellBuffer = null;
+    this.pixelBucketBuffer = null;
+    this.mergedRowBuffer = null;
+    this.mergedBarMaxBuffer = null;
+    this.computeBindGroup = null;
+    this.renderBindGroup = null;
+    this.pixelBucketComputeBindGroup = null;
+    this.pixelBucketRenderBindGroup = null;
+    this.mergedCellsComputeBindGroup = null;
+    this.mergedCellsRenderBindGroup = null;
     this.timestampSlots.length = 0;
     this.sceneBaseLease?.release();
     this.sceneBaseLease = null;
