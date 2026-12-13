@@ -367,18 +367,50 @@ export interface HeatmapColorRange {
 let colorRangeScratch = new Float64Array(1024);
 let colorRangeScratchLowCalls = 0;
 
+const quickselectStats = {
+  calls: 0,
+  partitionSteps: 0,
+  fallbacks: 0,
+};
+
+/** Test-only seam: resets cumulative partition work and fallback counters for `selectKthInPlace`. */
+export function resetHeatmapQuickselectStatsForTest(): void {
+  quickselectStats.calls = 0;
+  quickselectStats.partitionSteps = 0;
+  quickselectStats.fallbacks = 0;
+}
+
+/** Test-only seam: returns cumulative `selectKthInPlace` call, partition step, and fallback counts. */
+export function getHeatmapQuickselectStatsForTest(): { calls: number; partitionSteps: number; fallbacks: number } {
+  return { ...quickselectStats };
+}
+
 /**
- * Deterministic median-of-3 + 3-way Dutch National Flag Quickselect (`< pivot`, `== pivot`, `> pivot`).
- * Guarantees O(N) performance even on all-equal or heavily quantized distributions.
+ * Quarter-point median-of-3 + 3-way Dutch National Flag Introselect (`< pivot`, `== pivot`, `> pivot`).
+ * Expected O(N); switches to sorting the active `[left, right]` slice once cumulative partition work
+ * exceeds `max(64, 4 * N)`, guaranteeing an O(N log N) worst-case upper bound without O(N^2) blowups.
  */
-function selectKthInPlace(buf: Float64Array, leftStart: number, rightEnd: number, k: number): number {
+export function selectKthInPlace(buf: Float64Array, leftStart: number, rightEnd: number, k: number): number {
+  quickselectStats.calls++;
   let left = leftStart;
   let right = rightEnd;
+  let work = 0;
+  const maxWork = Math.max(64, (rightEnd - leftStart + 1) * 4);
   while (left < right) {
+    const span = right - left + 1;
+    if (work + span > maxWork) {
+      buf.subarray(left, right + 1).sort();
+      quickselectStats.partitionSteps += work;
+      quickselectStats.fallbacks++;
+      return buf[k];
+    }
+    work += span;
+
+    const quarter = (right - left) >> 2;
     const mid = left + ((right - left) >> 1);
-    let a = buf[left];
+    let a = buf[left + quarter];
     let b = buf[mid];
-    let c = buf[right];
+    let c = buf[right - quarter];
     if (a > b) {
       const t = a;
       a = b;
@@ -420,9 +452,11 @@ function selectKthInPlace(buf: Float64Array, leftStart: number, rightEnd: number
     } else if (k > gt) {
       left = gt + 1;
     } else {
+      quickselectStats.partitionSteps += work;
       return pivot;
     }
   }
+  quickselectStats.partitionSteps += work;
   return buf[k];
 }
 
