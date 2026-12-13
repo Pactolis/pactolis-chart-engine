@@ -986,6 +986,8 @@ export class WebGpuNativeScenePipeline {
   private syncedResetEpoch = -1;
   private syncedNonTailRevision = -1;
   private syncedHistoricalMutationRevision = -1;
+  private syncedPrevTailMutationRevision = -1;
+  private syncedPrevTailMutationEpoch = -1;
   private syncedHeadEvictionCount = -1;
   private syncedRevision = -1;
   private syncedBarCount = -1;
@@ -1553,6 +1555,7 @@ export class WebGpuNativeScenePipeline {
 
     if (this.syncedTailCellRevs.length > INITIAL_CELL_STAGING_CAPACITY * 4 && neededCells * 4 < this.syncedTailCellRevs.length) {
       this.syncedTailCellRevs = new Uint32Array(INITIAL_CELL_STAGING_CAPACITY);
+      this.syncedTailKeysRevision = -1;
     }
 
     if (!gpuOversized) return false;
@@ -1643,6 +1646,8 @@ export class WebGpuNativeScenePipeline {
       this.syncedResetEpoch = series.resetEpoch;
       this.syncedNonTailRevision = series.nonTailRevision;
       this.syncedHistoricalMutationRevision = series.historicalMutationRevision;
+      this.syncedPrevTailMutationRevision = series.prevTailMutationRevision;
+      this.syncedPrevTailMutationEpoch = series.prevTailMutationEpoch;
       this.syncedHeadEvictionCount = series.headEvictionCount;
       this.syncedRevision = series.revision;
       this.syncedBarCount = 0;
@@ -1674,7 +1679,7 @@ export class WebGpuNativeScenePipeline {
       && this.syncedBarCount === barCount;
 
     if (sameStructure) {
-      const shrunkGpu = this.maybeShrinkCellBuffers(needCells ? this.activeCellCount : 0, false);
+      const shrunkGpu = needCells ? this.maybeShrinkCellBuffers(this.activeCellCount, false) : false;
       if (!(shrunkGpu && needCells && this.activeCellCount > 0)) {
         if (
           this.syncedRevision === series.revision
@@ -1871,10 +1876,16 @@ export class WebGpuNativeScenePipeline {
     const evicted = series.headEvictionCount - this.syncedHeadEvictionCount;
     const nextBaseOffset = this.barBaseOffset + evicted;
     const prevTailLogicalIdx = this.syncedBarCount - 1 - evicted;
+    const prevTailSafe =
+      series.prevTailMutationRevision === this.syncedPrevTailMutationRevision
+      || (series.prevTailMutationEpoch === this.syncedPrevTailMutationEpoch + 1
+        && (series.prevTailMutationStartTime === this.syncedLastStartTime
+          || series.prevTailMutationStartTime > this.syncedLastStartTime));
     if (
       this.syncedSeries === series
       && this.syncedResetEpoch === series.resetEpoch
       && this.syncedHistoricalMutationRevision === series.historicalMutationRevision
+      && prevTailSafe
       && evicted >= 0
       && (!needCells || this.cellsSynced)
       && this.syncedBarCount >= 1
@@ -1957,11 +1968,18 @@ export class WebGpuNativeScenePipeline {
           this.barBaseOffset = nextBaseOffset;
           this.syncedHeadEvictionCount = series.headEvictionCount;
           this.syncedHistoricalMutationRevision = series.historicalMutationRevision;
+          this.syncedPrevTailMutationRevision = series.prevTailMutationRevision;
+          this.syncedPrevTailMutationEpoch = series.prevTailMutationEpoch;
           this.syncedNonTailRevision = series.nonTailRevision;
           this.syncedRevision = series.revision;
           this.syncedBarCount = barCount;
           this.activeBarCount = barCount;
-          this.activeCellCount = this.tailCellOffset + appendCellCount;
+          const firstLiveCellOffset = needCells && nextBaseOffset < this.barCellOffsets.length
+            ? this.barCellOffsets[nextBaseOffset]
+            : 0;
+          this.activeCellCount = needCells
+            ? Math.max(0, this.tailCellOffset + appendCellCount - firstLiveCellOffset)
+            : 0;
           this.tailCellOffset = this.barCellOffsets[nextBaseOffset + barCount - 1] ?? 0;
           if (evicted > 0) {
             this.syncedFirstStartTime = firstBar?.startTime ?? Number.NaN;
@@ -2059,15 +2077,15 @@ export class WebGpuNativeScenePipeline {
       this.cellOverflowBarCount = -1;
       this.cellOverflowTailCells = -1;
     }
-    if (this.syncedSeries !== series || this.syncedResetEpoch !== series.resetEpoch) {
-      this.pendingDirtyStart = 0;
-      this.pendingDirtyCount = 0;
-    }
+    this.pendingDirtyStart = 0;
+    this.pendingDirtyCount = 0;
     this.priceOriginValue = origin;
     this.syncedSeries = series;
     this.syncedResetEpoch = series.resetEpoch;
     this.syncedNonTailRevision = series.nonTailRevision;
     this.syncedHistoricalMutationRevision = series.historicalMutationRevision;
+    this.syncedPrevTailMutationRevision = series.prevTailMutationRevision;
+    this.syncedPrevTailMutationEpoch = series.prevTailMutationEpoch;
     this.syncedHeadEvictionCount = series.headEvictionCount;
     this.syncedRevision = series.revision;
     this.syncedBarCount = barCount;
@@ -2611,8 +2629,10 @@ export class WebGpuNativeScenePipeline {
 
     if (this.pendingDirtyCount > 0) {
       if (scene.drawFootprint && this.activeBarCount > 0) {
-        const clampedStart = Math.max(0, Math.min(this.pendingDirtyStart, Math.max(0, this.barCapacity - 1)));
-        const clampedEnd = Math.min(this.barCapacity, this.pendingDirtyStart + this.pendingDirtyCount);
+        const minDirty = this.barBaseOffset;
+        const maxDirty = this.barBaseOffset + this.activeBarCount;
+        const clampedStart = Math.max(minDirty, Math.min(this.pendingDirtyStart, Math.max(minDirty, maxDirty - 1)));
+        const clampedEnd = Math.min(maxDirty, this.pendingDirtyStart + this.pendingDirtyCount);
         if (clampedEnd > clampedStart) {
           this.mergeDirtyRange(clampedStart, clampedEnd - clampedStart);
         }
@@ -2911,6 +2931,8 @@ export class WebGpuNativeScenePipeline {
     this.dirtyCount = 0;
     this.barBaseOffset = 0;
     this.syncedHistoricalMutationRevision = -1;
+    this.syncedPrevTailMutationRevision = -1;
+    this.syncedPrevTailMutationEpoch = -1;
     this.syncedHeadEvictionCount = -1;
     this.recordFirstBarAnchor(undefined);
     try {

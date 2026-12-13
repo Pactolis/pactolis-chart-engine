@@ -237,6 +237,9 @@ export class FootprintSeries {
   private structureRevisionValue = 0;
   private nonTailRevisionValue = 0;
   private historicalMutationRevisionValue = 0;
+  private prevTailMutationRevisionValue = 0;
+  private prevTailMutationEpochValue = 0;
+  private prevTailMutationStartTimeValue = Number.NaN;
   private headEvictionCountValue = 0;
   private orderedSnapshotStructureRevision = -1;
   private orderedSnapshot: readonly FootprintBar[] = [];
@@ -275,6 +278,12 @@ export class FootprintSeries {
   get nonTailRevision(): number { return this.nonTailRevisionValue; }
   /** Advances on historical mutations, insertions before tail, replacements, or resets (not pure tail appends or head evictions). */
   get historicalMutationRevision(): number { return this.historicalMutationRevisionValue; }
+  /** Advances on out-of-order trades landing on the bar immediately before the tail bar. */
+  get prevTailMutationRevision(): number { return this.prevTailMutationRevisionValue; }
+  /** Advances once per distinct previous-tail start time targeted by late trades. */
+  get prevTailMutationEpoch(): number { return this.prevTailMutationEpochValue; }
+  /** Start time of the previous-tail bar last mutated by a late trade. */
+  get prevTailMutationStartTime(): number { return this.prevTailMutationStartTimeValue; }
   /** Cumulative count of oldest bars evicted when capping at MAX_SERIES_BARS. */
   get headEvictionCount(): number { return this.headEvictionCountValue; }
   /** Deliveries that reused an already-applied trade identity with a different payload. */
@@ -334,6 +343,7 @@ export class FootprintSeries {
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
     this.historicalMutationRevisionValue++;
+    this.prevTailMutationStartTimeValue = Number.NaN;
   }
 
   /** Bulk upsert sorted/chunked bars with one merge and one overlap pass. */
@@ -412,6 +422,7 @@ export class FootprintSeries {
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
     this.historicalMutationRevisionValue++;
+    this.prevTailMutationStartTimeValue = Number.NaN;
   }
 
   list(): FootprintBar[] { return [...this.listReadonly()]; }
@@ -744,6 +755,7 @@ export class FootprintSeries {
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
     this.historicalMutationRevisionValue++;
+    this.prevTailMutationStartTimeValue = Number.NaN;
   }
 
   addTrade(trade: AggTrade): void { this.addTradeInternal(trade, true, true, true); }
@@ -950,7 +962,15 @@ export class FootprintSeries {
       if (this.pruneOldestBars()) nonTailChanged = true;
     } else if (lastStartBefore === undefined || start !== lastStartBefore) {
       nonTailChanged = true;
-      historicalMutated = true;
+      if (this.order.length >= 2 && start === this.order[this.order.length - 2]) {
+        this.prevTailMutationRevisionValue++;
+        if (this.prevTailMutationStartTimeValue !== start) {
+          this.prevTailMutationStartTimeValue = start;
+          this.prevTailMutationEpochValue++;
+        }
+      } else {
+        historicalMutated = true;
+      }
     }
 
     if (!includeCandle) {

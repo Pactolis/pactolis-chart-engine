@@ -314,3 +314,73 @@ test("#621: historical edits, repairs, replaceRange, and series switches fall ba
 
   pipeline.dispose();
 });
+
+test("#621 rework: out-of-order late trade on previous tail after bar rollover stays O(1) incremental and matches fresh rebuild", () => {
+  const mock = makeFakeDevice();
+  const pipeline = new WebGpuNativeScenePipeline(mock.device, "rgba8unorm");
+  const series = makeLoadedSeries(2000, 2);
+
+  assert.equal(pipeline.prepareFrame(makeScene(series, true), 800, 400).ok, true);
+  const initialCellCount = pipeline.syncedCounts.cells;
+
+  const origAt = series.at.bind(series);
+  let atCalls = 0;
+  series.at = (idx) => {
+    atCalls++;
+    return origAt(idx);
+  };
+
+  mock.writtenBuffers.length = 0;
+
+  // Bar T+1 opens (rollover), followed by an out-of-order trade landing on bar T (now tail - 1)
+  series.addTrade({
+    time: T0 + 2000 * 60_000 + 1_000,
+    price: 101.25,
+    qty: 4,
+    isBuy: true,
+    source: "live",
+    id: "t-rollover-open",
+  });
+  series.addTrade({
+    time: T0 + 1999 * 60_000 + 55_000,
+    price: 100.75,
+    qty: 7,
+    isBuy: false,
+    source: "live",
+    id: "t-late-prev-tail",
+  });
+
+  const prep = pipeline.prepareFrame(makeScene(series, true), 800, 400);
+  assert.equal(prep.ok, true);
+  assert.ok(atCalls < 20, `expected O(1) series.at() reads on prev-tail late trade, got ${atCalls}`);
+
+  const cellWrites = mock.writtenBuffers.filter((w) => w.label === "NativeSceneCellStorage");
+  const totalCellWriteBytes = cellWrites.reduce((acc, w) => acc + w.byteLength, 0);
+  assert.ok(totalCellWriteBytes < 20 * CELL_RECORD_BYTES, `expected O(1) cell write bytes, got ${totalCellWriteBytes}`);
+  assert.equal(pipeline.syncedCounts.bars, 2001);
+  assert.ok(pipeline.syncedCounts.cells >= initialCellCount);
+
+  // Exact match against a fresh full rebuild
+  const fresh = makeFakeDevice();
+  const freshPipeline = new WebGpuNativeScenePipeline(fresh.device, "rgba8unorm");
+  assert.equal(freshPipeline.prepareFrame(makeScene(series, true), 800, 400).ok, true);
+  const barBufInc = new Uint8Array(activeBuf(mock.buffers, "NativeSceneBarStorage").data.buffer, 0, 2001 * BAR_RECORD_BYTES);
+  const barBufFresh = new Uint8Array(activeBuf(fresh.buffers, "NativeSceneBarStorage").data.buffer, 0, 2001 * BAR_RECORD_BYTES);
+  assert.deepEqual(barBufInc, barBufFresh);
+
+  // Older bar (T-1) mutation still triggers safe full rebuild
+  atCalls = 0;
+  series.addTrade({
+    time: T0 + 1998 * 60_000 + 30_000,
+    price: 101.5,
+    qty: 2,
+    isBuy: true,
+    source: "live",
+    id: "t-older-bar",
+  });
+  assert.equal(pipeline.prepareFrame(makeScene(series, true), 800, 400).ok, true);
+  assert.ok(atCalls >= 2000, "mutating bar T-1 must fall back to full rebuild");
+
+  freshPipeline.dispose();
+  pipeline.dispose();
+});

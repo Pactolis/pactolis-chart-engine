@@ -23,6 +23,7 @@ function makeFakeDevice() {
         size: desc.size,
         usage: desc.usage,
         data: new Uint8Array(desc.size),
+        writes: 0,
         destroyed: false,
         destroy() { this.destroyed = true; },
       };
@@ -43,6 +44,7 @@ function makeFakeDevice() {
           len,
         );
         buffer.data.set(bytes, dstOffset);
+        buffer.writes += 1;
       },
       submit() {},
     },
@@ -124,16 +126,31 @@ test("#620: brief toggle preserves large cell buffer without thrashing; sustaine
   assert.equal(allocsAfterToggle, allocsBeforeToggle, "brief toggle must not shrink/reallocate cell buffers");
   assert.equal(activeCellStorageBuffer(buffers)[0].size, peakBytes);
 
-  // 3. Sustained 120 frames in candle mode -> shrinks GPU cell buffer back down to initial cap
-  for (let i = 0; i < 120; i++) {
+  // 3. Sustained 200 frames with footprint hidden on the same dense series must NOT shrink resident cells;
+  //    re-enabling footprint reuses the existing buffer without reallocation or full cell upload
+  const writesBeforeHide = buffers.length;
+  for (let i = 0; i < 200; i++) {
     assert.equal(pipeline.prepareFrame(makeScene(denseSeries, false), 800, 400).ok, true);
   }
+  assert.equal(activeCellStorageBuffer(buffers)[0].size, peakBytes);
+  assert.equal(activeCellStorageBuffer(buffers)[0].destroyed, false);
+
+  const allocsBeforeShow = buffers.filter((b) => b.label === "NativeSceneCellStorage").length;
+  const cellWritesBeforeShow = activeCellStorageBuffer(buffers)[0].writes;
+  assert.equal(pipeline.prepareFrame(makeScene(denseSeries, true), 800, 400).ok, true);
+  assert.equal(buffers.filter((b) => b.label === "NativeSceneCellStorage").length, allocsBeforeShow);
+  assert.equal(activeCellStorageBuffer(buffers)[0].writes, cellWritesBeforeShow, "must not re-upload all cells after hiding footprint");
+  assert.ok(buffers.length >= writesBeforeHide);
+
+  // 4. Switching to a candle-only (needCells=false) or small series shrinks back down and recovers identically
+  const tinySeries = makeDenseSeries(2, 2);
+  assert.equal(pipeline.prepareFrame(makeScene(tinySeries, false), 800, 400).ok, true);
   const shrunkCellBufs = activeCellStorageBuffer(buffers);
   assert.equal(shrunkCellBufs.length, 1);
   assert.equal(shrunkCellBufs[0].size, 1024 * CELL_RECORD_BYTES, "GPU cell buffer must shrink to initial 1024-cell capacity");
   assert.ok(peakCellBufs[0].destroyed, "old oversized cell buffer must be destroyed after atomic swap");
 
-  // 4. Returning to footprint re-grows and reproduces identical cell buffer bytes as a fresh pipeline
+  // 5. Returning to dense footprint re-grows and reproduces identical cell buffer bytes as a fresh pipeline
   assert.equal(pipeline.prepareFrame(makeScene(denseSeries, true), 800, 400).ok, true);
   const recoveredBuf = activeCellStorageBuffer(buffers)[0];
 
