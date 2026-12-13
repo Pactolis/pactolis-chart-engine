@@ -233,7 +233,7 @@ test("#625: Cross Exchange OI and New Money share historical point objects acros
 
 test("#625 rework: X -> Y (tail close/volume change + metadata step) -> X never serves stale close or volume", () => {
   const series = makeSeries(1000);
-  const resp = makeOiResponse(1000, 1);
+  const resp = makeOiResp(1);
 
   withOi(() => resp, () => {
     const oiCtxX = () => makeCtx(
