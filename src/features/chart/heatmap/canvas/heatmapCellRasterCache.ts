@@ -94,6 +94,7 @@ export interface HeatmapCellRasterStats {
   readonly levelBuilds: number;
   readonly recolors: number;
   readonly columnUpdates: number;
+  readonly columnPaints?: number;
   readonly prepCells: number;
   readonly evictions: number;
   readonly residentChunks: number;
@@ -205,6 +206,7 @@ export class HeatmapCellRasterCache {
     levelBuilds: 0,
     recolors: 0,
     columnUpdates: 0,
+    columnPaints: 0,
     prepCells: 0,
     evictions: 0,
   };
@@ -392,7 +394,7 @@ export class HeatmapCellRasterCache {
     }
   }
 
-  /** Rewrites bars [from, to) of a chunk: values, then one 1 px column per built level. */
+  /** Rewrites bars [from, to) of a chunk: values, then one ranged bitmap write per built level. */
   private updateColumns(
     chunk: ChunkState,
     from: number,
@@ -423,12 +425,14 @@ export class HeatmapCellRasterCache {
       const texTo = ((to - 1 - chunk.startBar) >> level.lx) + 1;
       reduceHeatmapCellLevel(values, chunk.filledColumns, chunk.rowCount, level.lx, level.ly, level.values, texFrom, texTo);
       if (level.colorKey === "") continue;
+      const texCols = texTo - texFrom;
+      if (texCols <= 0) continue;
       const [floor, ceiling, threshold, lut] = this.colorParams(level.colorKey, frame);
-      for (let i = texFrom; i < texTo; i++) {
-        this.paint(level, i, i + 1, lut, floor, ceiling, threshold);
-        this.stats.columnUpdates++;
-        incrementPerformanceCounter("chart.cpu.heatmap.cellRaster.columnUpdates");
-      }
+      this.paint(level, texFrom, texTo, lut, floor, ceiling, threshold);
+      this.stats.columnUpdates += texCols;
+      this.stats.columnPaints++;
+      incrementPerformanceCounter("chart.cpu.heatmap.cellRaster.columnUpdates", texCols);
+      incrementPerformanceCounter("chart.cpu.heatmap.cellRaster.columnPaints");
     }
     return true;
   }
