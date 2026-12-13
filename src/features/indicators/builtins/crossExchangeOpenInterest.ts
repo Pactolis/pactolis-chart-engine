@@ -1,5 +1,6 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
+import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { bucketEnd } from "../../../core/time.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import type {
@@ -130,10 +131,23 @@ type CrossExchangeOpenInterestData = IndicatorPreparedData<ChartOpenInterestPoin
   meta: CrossExchangeOpenInterestMeta;
 };
 
-const preparedCache = new BoundedCache<CrossExchangeOpenInterestData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+const preparedCaches = new WeakMap<FootprintSeries, BoundedCache<CrossExchangeOpenInterestData>>();
 
-function rememberPreparedData(key: string, value: CrossExchangeOpenInterestData): CrossExchangeOpenInterestData {
-  preparedCache.set(key, value);
+function cacheForSeries(series: FootprintSeries): BoundedCache<CrossExchangeOpenInterestData> {
+  let cache = preparedCaches.get(series);
+  if (!cache) {
+    cache = new BoundedCache<CrossExchangeOpenInterestData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+    preparedCaches.set(series, cache);
+  }
+  return cache;
+}
+
+function rememberPreparedData(
+  series: FootprintSeries,
+  key: string,
+  value: CrossExchangeOpenInterestData,
+): CrossExchangeOpenInterestData {
+  cacheForSeries(series).set(key, value);
   return value;
 }
 
@@ -770,13 +784,14 @@ function prepareCrossExchangeOpenInterestData(
     settings.unit,
   ].join("|");
 
-  const cached = preparedCache.get(cacheKey);
+  const seriesCache = cacheForSeries(ctx.series);
+  const cached = seriesCache.get(cacheKey);
   if (cached) return cached;
 
   const resolutionMs = parseOiResolutionMs(response.resolution, intervalMs);
   const points = aggregateOpenInterestToChartCandles(ctx, response, settings);
   if (!points.length) {
-    return rememberPreparedData(cacheKey, {
+    return rememberPreparedData(ctx.series, cacheKey, {
       status: "no-data",
       points: [],
       range: { min: 0, max: 1 },
@@ -800,7 +815,7 @@ function prepareCrossExchangeOpenInterestData(
     resolutionMs,
   };
 
-  return rememberPreparedData(cacheKey, {
+  return rememberPreparedData(ctx.series, cacheKey, {
     status: "ok",
     points,
     range: rangeForPoints(points, settings.mode),

@@ -1,6 +1,7 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
 import { parseMarket } from "../../../core/domain/market.js";
+import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { bucketEnd } from "../../../core/time.js";
 import type { FootprintBar } from "../../../core/types.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
@@ -121,10 +122,23 @@ type NewMoneyPreparedData = IndicatorPreparedData<NewMoneyPoint, NewMoneyPrepare
   meta: NewMoneyPreparedMeta;
 };
 
-const preparedCache = new BoundedCache<NewMoneyPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+const preparedCaches = new WeakMap<FootprintSeries, BoundedCache<NewMoneyPreparedData>>();
 
-function rememberPreparedData(key: string, value: NewMoneyPreparedData): NewMoneyPreparedData {
-  preparedCache.set(key, value);
+function cacheForSeries(series: FootprintSeries): BoundedCache<NewMoneyPreparedData> {
+  let cache = preparedCaches.get(series);
+  if (!cache) {
+    cache = new BoundedCache<NewMoneyPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+    preparedCaches.set(series, cache);
+  }
+  return cache;
+}
+
+function rememberPreparedData(
+  series: FootprintSeries,
+  key: string,
+  value: NewMoneyPreparedData,
+): NewMoneyPreparedData {
+  cacheForSeries(series).set(key, value);
   return value;
 }
 
@@ -494,7 +508,8 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
     oiRevision,
     response.truncated === true ? "trunc" : "full",
   ].join("|");
-  const cached = preparedCache.get(cacheKey);
+  const seriesCache = cacheForSeries(ctx.series);
+  const cached = seriesCache.get(cacheKey);
   if (cached) return cached;
 
   const computed = computeNewMoneySeries(visibleBars, response, {
@@ -518,7 +533,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
   };
 
   if (!computed.points.some((p) => p.hasData)) {
-    return rememberPreparedData(cacheKey, {
+    return rememberPreparedData(ctx.series, cacheKey, {
       status: "no-data",
       points: [],
       range: { min: -10, max: 10, baseline: 0 },
@@ -527,7 +542,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
     });
   }
 
-  return rememberPreparedData(cacheKey, {
+  return rememberPreparedData(ctx.series, cacheKey, {
     status: "ok",
     points: computed.points,
     range: rangeForPoints(computed.points),
