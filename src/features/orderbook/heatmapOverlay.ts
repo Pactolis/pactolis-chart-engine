@@ -3695,11 +3695,12 @@ export class OrderbookHeatmapOverlay {
 
     let mainCount = histHit ? histHit.histCellCount : 0;
     let histCellCount = histHit ? histHit.histCellCount : 0;
+    let capped = false;
     const countStart = histHit ? liveIndex : cellFirst;
     const areaTop = view.area.top;
     const priceTop = view.priceTop;
     const pricePerPx = view.pricePerPx;
-    for (let index = countStart; index <= cellLast; index++) {
+    countLoop: for (let index = countStart; index <= cellLast; index++) {
       const live = index === liveIndex;
       const bar = (live ? liveHeatmapSubBar : lastHeatmapSubBar)(
         this.bars, series.timeOfIndex(index), series.timeOfIndex(index + 1), preamble.tier, sortedTimes);
@@ -3726,6 +3727,11 @@ export class OrderbookHeatmapOverlay {
         this.gpuPrepareStats.countedCells++;
         if (!histHit && !live) {
           histCellCount++;
+        }
+        if (mainCount >= GPU_MAX_PREPARED_CELLS) {
+          this.gpuPrepareStats.earlyCapStops++;
+          capped = true;
+          break countLoop;
         }
       }
     }
@@ -3761,7 +3767,7 @@ export class OrderbookHeatmapOverlay {
         anchorPricePerPx: view.pricePerPx,
       };
     }
-    if (mainCount >= GPU_MAX_PREPARED_CELLS) {
+    if (capped || mainCount >= GPU_MAX_PREPARED_CELLS) {
       this.lastGpuPrepareRejectReason = "cell-cap";
       return null;
     }
