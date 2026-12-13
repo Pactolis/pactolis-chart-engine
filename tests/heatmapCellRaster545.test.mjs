@@ -358,13 +358,15 @@ test("#545: a live update rewrites one 1 px column per built level; a new bar re
   assert.equal(cache.getStats().prepCells - prepBefore, 2, "only the live bar's cells are read");
   assert.equal(screenColor(target.calls, -300 + 299 * 2 + 1, 20 * 4 - 3 * 4 - 2), colorOf(70_000_000));
 
-  // A new bar: the closed bar and the new bar, one column each per level.
+  // A new bar: the closed bar and the new bar are painted as one ranged write per built level (CE #600).
   bars.set(barCount, [[ORIGIN + 5 * STEP, 2_000]]);
   const before2 = world.puts.length;
   cache.draw(makeTarget(), makeFrame(bars, barCount + 1, view, { tailSyncRevision: 2 }), PLOT);
   const puts2 = world.puts.slice(before2);
-  assert.ok(puts2.every((p) => p.w === 1));
-  assert.ok(puts2.length >= 2 && puts2.length <= 4, `closed + new bar per level (${puts2.length})`);
+  assert.equal(puts2.length, 2, `one ranged write per built level (${puts2.length})`);
+  assert.ok(puts2.every((p) => p.w >= 1 && p.w <= 2));
+  const totalCols2 = puts2.reduce((sum, p) => sum + p.w, 0);
+  assert.ok(totalCols2 >= 2 && totalCols2 <= 4, `closed + new bar columns per level (${totalCols2})`);
   assert.equal(cache.getStats().chunkBuilds, 1, "no chunk repacked");
 });
 

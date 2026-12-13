@@ -183,7 +183,7 @@ test("CE#600 batches adjacent dirty columns into one ImageData write per built l
 });
 
 test("CE#600 matches full rebuild RGBA SHA-256 across 1/9 bars, 511/512 boundary, decreasing max, deletions, zeros, and color changes", () => {
-  const barCount = 520; // Spans chunk 0 (0..511) and chunk 1 (512..519)
+  const barCount = 525; // Spans chunk 0 (0..511) and chunk 1 (512..524); 520..524 anchor full row bounds
   const bars = populateBars(barCount, 32);
   const viewZoomOut = { offsetX: 0, colWidth: 0.4, priceTop: ORIGIN + 32 * STEP, pricePerPx: STEP };
   const incWorld = makeCountingBitmapWorld();

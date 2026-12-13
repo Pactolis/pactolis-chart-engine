@@ -148,10 +148,11 @@ function assertChunkTexturesEqual(incChunks, freshChunks, label) {
 test("CE#601 keeps 1-column upload path with zero rect scratch and batches 2- and 9-bar repairs into 1 texSubImage2D", () => {
   const barCount = 900;
   const bars = populateBars(barCount, 200);
-  const view = { offsetX: -512, colWidth: 1, priceTop: ORIGIN + 200 * STEP, pricePerPx: STEP };
+  const view = { offsetX: -514, colWidth: 1, priceTop: ORIGIN + 200 * STEP, pricePerPx: STEP };
   const inc = makeScenePair();
 
   assert.equal(inc.scene.render(inc.gl, makeFrame(bars, barCount, view), PLOT), "drawn");
+  assert.equal(inc.chunkTextures().length, 1, "only chunk 1 should be resident when firstBar >= 512");
   inc.resetCalls();
 
   // 1-bar update: keeps existing 1-column path without allocating rectScratch.
@@ -211,18 +212,18 @@ test("CE#601 keeps 1-column upload path with zero rect scratch and batches 2- an
 });
 
 test("CE#601 splits 511/512 chunk boundary, handles zeros/deletes/decreasing max, and repacks out-of-row edits", () => {
-  const barCount = 517; // chunk 0: 0..511, chunk 1: 512..516
+  const barCount = 525; // chunk 0: 0..511, chunk 1: 512..524 (517..524 anchor full row bounds)
   const bars = populateBars(barCount, 24);
   const view = { offsetX: 0, colWidth: 2, priceTop: ORIGIN + 24 * STEP, pricePerPx: STEP };
   const inc = makeScenePair();
 
-  // Render full range so both chunk 0 and chunk 1 become resident (use wide plot = 1200 or zoom colWidth = 1.7 -> 517*1.7=879 <= 900).
+  // Render full range so both chunk 0 and chunk 1 become resident (525 * 1.7 = 892.5 <= 900).
   view.colWidth = 1.7;
   assert.equal(inc.scene.render(inc.gl, makeFrame(bars, barCount, view), PLOT), "drawn");
   assert.equal(inc.chunkTextures().length, 2);
 
-  // Repair crossing 511/512: bars 508..516 -> chunk 0 width 4 (508..511), chunk 1 width 5 (512..516).
-  // Include zero (0), missing/deleted ([]), and decreased max inside pyramid pairs.
+  // Repair crossing 511/512: bars 508..516 updated while dirtyFromBarIndex=508 covers chunk 0 [508..511] (w=4)
+  // and chunk 1 [512..524] (w=13). Include zero (0), missing/deleted ([]), and decreased max inside pyramid pairs.
   inc.resetCalls();
   for (let b = 508; b <= 516; b++) {
     if (b === 513) {
@@ -240,7 +241,7 @@ test("CE#601 splits 511/512 chunk boundary, handles zeros/deletes/decreasing max
   assert.deepEqual(
     inc.calls.texSubImage2D.map((c) => ({ xoffset: c.xoffset, width: c.width })).sort((a, b) => a.xoffset - b.xoffset),
     [
-      { xoffset: 0, width: 5 },
+      { xoffset: 0, width: 13 },
       { xoffset: 508, width: 4 },
     ],
   );
