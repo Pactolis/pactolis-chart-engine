@@ -464,6 +464,7 @@ export class ChartWorkerPanelRuntime {
     candles: ReadonlyArray<HigherTimeframeCandle>;
   }> = [];
   private scheduledFrame: { cancel: () => void } | null = null;
+  private flushingInputs = false;
   private initPromise: Promise<void> = Promise.resolve();
   private hasInitialFit = false;
   private expectedNextTickSeq: number | null = null;
@@ -592,6 +593,9 @@ export class ChartWorkerPanelRuntime {
         onInput: (event) => {
           this.handleInputEvent(event);
         },
+        onInputQueued: () => {
+          this.scheduleInputFlushFrame();
+        },
         onStateUpdate: (payload) => {
           void this.handleStateUpdate(payload);
         },
@@ -639,13 +643,31 @@ export class ChartWorkerPanelRuntime {
     await this.initPromise;
   }
 
-  renderNow(): boolean {
+  renderNow(fromScheduledFrame = false): boolean {
     if (this.disposed || this.paused || !this.gpuSurface || !this.renderer) {
       return false;
     }
 
     const frameStartedAt = performance.now();
-    this.endpoint.flushInputs();
+    this.flushingInputs = true;
+    try {
+      this.endpoint.flushInputs();
+    } finally {
+      this.flushingInputs = false;
+    }
+
+    if (
+      fromScheduledFrame
+      && this.pendingChanges === ChartChange.None
+      && this.pendingSurfaces === ChartSurfaceDirty.None
+    ) {
+      return false;
+    }
+
+    if (!fromScheduledFrame && this.scheduledFrame) {
+      this.scheduledFrame.cancel();
+      this.scheduledFrame = null;
+    }
 
     const surfaceOnly = this.pendingChanges === ChartChange.None && this.pendingSurfaces !== ChartSurfaceDirty.None;
     const changes = surfaceOnly
@@ -2233,23 +2255,40 @@ export class ChartWorkerPanelRuntime {
     }
   }
 
+  private scheduleInputFlushFrame(): void {
+    if (
+      this.disposed
+      || this.paused
+      || this.scheduledFrame
+      || this.flushingInputs
+      || !this.gpuSurface
+      || !this.renderer
+    ) {
+      return;
+    }
+    this.scheduledFrame = scheduleWorkerFrame(() => {
+      this.scheduledFrame = null;
+      this.renderNow(true);
+    });
+  }
+
   private invalidateSurface(surfaces: number): void {
     if (this.disposed) return;
     this.pendingSurfaces |= surfaces;
-    if (this.paused || this.scheduledFrame) return;
+    if (this.paused || this.scheduledFrame || this.flushingInputs) return;
     this.scheduledFrame = scheduleWorkerFrame(() => {
       this.scheduledFrame = null;
-      this.renderNow();
+      this.renderNow(true);
     });
   }
 
   private invalidate(changes: number): void {
     if (this.disposed) return;
     this.pendingChanges |= changes;
-    if (this.paused || this.scheduledFrame) return;
+    if (this.paused || this.scheduledFrame || this.flushingInputs) return;
     this.scheduledFrame = scheduleWorkerFrame(() => {
       this.scheduledFrame = null;
-      this.renderNow();
+      this.renderNow(true);
     });
   }
 }

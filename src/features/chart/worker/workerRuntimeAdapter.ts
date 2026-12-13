@@ -710,6 +710,7 @@ export interface WorkerEndpointHandlers {
     envelope: MainWorkerMessage,
   ) => void;
   onInput?: (event: WorkerInputEvent, envelope: MainWorkerMessage) => void;
+  onInputQueued?: () => void;
   onStateUpdate?: (
     payload: Extract<MainWorkerMessage, { kind: "main:state-update" }>["payload"],
     envelope: MainWorkerMessage,
@@ -1198,12 +1199,16 @@ export class WorkerChartEndpoint {
       return;
     }
     if (msg.kind === "main:input") {
+      const wasEmpty = this.inputQueue.size === 0;
       const res = this.inputQueue.enqueue(msg);
       if (res === "enqueued") {
         if (this.paused) {
           this.queueHostCreditReturn(1, msg.generation);
         } else {
           this.pendingInputCredits++;
+        }
+        if (wasEmpty) {
+          this.handlers.onInputQueued?.();
         }
       } else {
         this.queueHostCreditReturn(1, msg.generation);
