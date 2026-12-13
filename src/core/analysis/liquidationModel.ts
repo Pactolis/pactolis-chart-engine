@@ -171,7 +171,7 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
   let longScale = 1;
   let shortScale = 1;
   let decayOps = 0;
-  const resyncLong = (): void => {
+  const materializeLong = (): void => {
     if (longMin > longMax) return;
     let exact = 0;
     for (let i = longMin; i <= longMax; i += 1) {
@@ -187,7 +187,7 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
       rawTotL = 0;
     }
   };
-  const resyncShort = (): void => {
+  const materializeShort = (): void => {
     if (shortMin > shortMax) return;
     let exact = 0;
     for (let i = shortMin; i <= shortMax; i += 1) {
@@ -201,6 +201,30 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
       shortMin = Infinity;
       shortMax = -1;
       rawTotS = 0;
+    }
+  };
+  const resyncRawTotals = (): void => {
+    if (longMin <= longMax) {
+      let exact = 0;
+      for (let i = longMin; i <= longMax; i += 1) exact += longb[i];
+      rawTotL = exact;
+      if (rawTotL <= 0) {
+        longMin = Infinity;
+        longMax = -1;
+        rawTotL = 0;
+        longScale = 1;
+      }
+    }
+    if (shortMin <= shortMax) {
+      let exact = 0;
+      for (let i = shortMin; i <= shortMax; i += 1) exact += shortb[i];
+      rawTotS = exact;
+      if (rawTotS <= 0) {
+        shortMin = Infinity;
+        shortMax = -1;
+        rawTotS = 0;
+        shortScale = 1;
+      }
     }
   };
   for (let i = 0; i < rawLongUsd.length; i += 1) {
@@ -423,7 +447,7 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
           } else {
             longScale *= factorL;
             if (longScale < 1e-6) {
-              resyncLong();
+              materializeLong();
             }
           }
         }
@@ -441,15 +465,14 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
           } else {
             shortScale *= factorS;
             if (shortScale < 1e-6) {
-              resyncShort();
+              materializeShort();
             }
           }
         }
 
         decayOps += 1;
         if ((decayOps & 63) === 0) {
-          resyncLong();
-          resyncShort();
+          resyncRawTotals();
         }
       }
     }
