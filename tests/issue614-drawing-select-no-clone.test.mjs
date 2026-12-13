@@ -1,0 +1,151 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DrawingManager } from "../dist/features/drawings/drawingManager.js";
+
+const MARKET = "BINANCE_FUTURES:btcusdt";
+
+function makeTrendLines(count) {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `t-${i}`,
+    type: "trend",
+    points: [
+      { time: 100 + i * 10, price: 1_000 + i },
+      { time: 120 + i * 10, price: 1_010 + i },
+    ],
+    color: "#ffffff",
+    lineWidth: 1,
+    locked: false,
+    visible: true,
+    market: MARKET,
+  }));
+}
+
+function installCloneAndJsonSpies() {
+  const origClone = globalThis.structuredClone;
+  const origStringify = JSON.stringify;
+  let cloneCalls = 0;
+  let stringifyCalls = 0;
+  globalThis.structuredClone = function (value, options) {
+    cloneCalls++;
+    return origClone.call(this, value, options);
+  };
+  JSON.stringify = function (...args) {
+    stringifyCalls++;
+    return origStringify.apply(this, args);
+  };
+  return {
+    snapshot: () => ({ cloneCalls, stringifyCalls }),
+    restore: () => {
+      globalThis.structuredClone = origClone;
+      JSON.stringify = origStringify;
+    },
+  };
+}
+
+test("CE#614 press/release without movement skips scene clone, JSON.stringify, and persistent onChange while preserving redo", () => {
+  let persistentChanges = 0;
+  const selectionEvents = [];
+  const manager = new DrawingManager(
+    (_drawings, transient) => {
+      if (!transient) persistentChanges++;
+    },
+    undefined,
+    undefined,
+    undefined,
+    (ids, primary) => selectionEvents.push({ ids, primary }),
+  );
+
+  const lines = makeTrendLines(1_000);
+  lines[998].locked = true;
+  manager.replace(lines);
+  manager.setMarket(MARKET);
+
+  // Create one undo/redo step so we can verify selection preserves redoStack.
+  manager.updateWithHistory("t-0", { color: "#00ff00" });
+  manager.undo();
+  assert.equal(manager.canRedo, true);
+  assert.equal(manager.redoCount, 1);
+
+  // First click selects t-999
+  assert.equal(manager.pointerDown({ time: 100 + 999 * 10, price: 1_000 + 999 }), true);
+  assert.equal(manager.pointerUp(), true);
+  assert.deepEqual(manager.getSelectedIds(), ["t-999"]);
+
+  const spy = installCloneAndJsonSpies();
+  try {
+    persistentChanges = 0;
+    selectionEvents.length = 0;
+
+    // 50 re-clicks on already selected unlocked drawing -> 0 clone, 0 stringify, 0 onChange, 0 selection events
+    for (let i = 0; i < 50; i++) {
+      assert.equal(manager.pointerDown({ time: 100 + 999 * 10, price: 1_000 + 999 }), true);
+      assert.equal(manager.pointerUp(), true);
+    }
+    assert.deepEqual(spy.snapshot(), { cloneCalls: 0, stringifyCalls: 0 });
+    assert.equal(persistentChanges, 0);
+    assert.equal(selectionEvents.length, 0);
+    assert.equal(manager.redoCount, 1);
+
+    // Click another drawing, additive multi-select, locked drawing, and empty space
+    assert.equal(manager.pointerDown({ time: 100 + 500 * 10, price: 1_000 + 500 }), true);
+    assert.equal(manager.pointerUp(), true);
+    assert.equal(manager.pointerDown({ time: 100 + 501 * 10, price: 1_000 + 501 }, undefined, { additive: true }), true);
+    assert.equal(manager.pointerUp(), false);
+    assert.equal(manager.pointerDown({ time: 100 + 998 * 10, price: 1_000 + 998 }), true); // locked
+    assert.equal(manager.pointerUp(), false);
+    assert.equal(manager.pointerDown({ time: -9_999, price: -9_999 }), false); // empty space clears selection
+
+    assert.deepEqual(spy.snapshot(), { cloneCalls: 0, stringifyCalls: 0 });
+    assert.equal(persistentChanges, 0);
+    assert.deepEqual(selectionEvents, [
+      { ids: ["t-500"], primary: "t-500" },
+      { ids: ["t-500", "t-501"], primary: "t-501" },
+      { ids: ["t-998"], primary: "t-998" },
+      { ids: [], primary: null },
+    ]);
+    assert.equal(manager.redoCount, 1);
+
+    // Drag that returns back to its exact starting coordinate produces 0 undo steps and preserves redo
+    const startPt = { time: 100 + 500 * 10, price: 1_000 + 500 };
+    assert.equal(manager.pointerDown(startPt), true);
+    assert.equal(manager.pointerMove({ time: startPt.time + 20, price: startPt.price + 15 }), true);
+    assert.equal(manager.pointerMove(startPt), true);
+    assert.equal(manager.pointerUp(), true);
+    assert.equal(manager.undoCount, 0);
+    assert.equal(manager.redoCount, 1);
+    assert.equal(persistentChanges, 0);
+  } finally {
+    spy.restore();
+  }
+});
+
+test("CE#614 real single and multi-selection drag record 1 undo step, respect locks, and keep selection order", () => {
+  let persistentChanges = 0;
+  const manager = new DrawingManager((_drawings, transient) => {
+    if (!transient) persistentChanges++;
+  });
+  const lines = makeTrendLines(20);
+  lines[2].locked = true;
+  manager.replace(lines);
+  manager.setMarket(MARKET);
+  persistentChanges = 0;
+
+  // Multi-select lines 1, 2 (locked), 3 preserving order [t-1, t-2, t-3]
+  manager.selectMany(["t-1", "t-2", "t-3"]);
+  // Press on unlocked selected line -> drags selection; locked t-2 must stay fixed while t-1 and t-3 move
+  const pStart = { time: 100 + 1 * 10, price: 1_000 + 1 };
+  assert.equal(manager.pointerDown(pStart), true);
+  assert.deepEqual(manager.getSelectedIds(), ["t-1", "t-2", "t-3"]);
+  assert.equal(manager.pointerMove({ time: pStart.time + 5, price: pStart.price + 20 }), true);
+  assert.equal(manager.pointerUp(), true);
+
+  assert.equal(manager.undoCount, 1);
+  assert.equal(persistentChanges, 1);
+  const after = manager.list();
+  assert.equal(after[1].points[0].price, 1_001 + 20);
+  assert.equal(after[2].points[0].price, 1_002);
+  assert.equal(after[3].points[0].price, 1_003 + 20);
+
+  manager.undo();
+  assert.equal(manager.list()[1].points[0].price, 1_001);
+});
