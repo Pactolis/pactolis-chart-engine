@@ -455,6 +455,8 @@ export class OrderbookHeatmapOverlay {
   private lastRasterViewportKey = "";
   private rasterViewportChangedAt = Number.NEGATIVE_INFINITY;
   private gpuMotionLastColWidth = 0;
+  private gpuMotionLastPriceTop = Number.NaN;
+  private gpuMotionLastPricePerPx = Number.NaN;
   private scratchLowFrames = 0;
   private liveScratchLowFrames = 0;
   private autoScaleStats = {
@@ -1521,6 +1523,9 @@ export class OrderbookHeatmapOverlay {
     this.gpuMotionChangedAt = Number.NEGATIVE_INFINITY;
     this.gpuMotionWindow = null;
     this.gpuMotionWindowDisabled = false;
+    this.gpuMotionLastColWidth = 0;
+    this.gpuMotionLastPriceTop = Number.NaN;
+    this.gpuMotionLastPricePerPx = Number.NaN;
     this.lastGpuExactPrepareKey = "";
     this.gpuHistReuseCache = null;
     this.scratchLowFrames = 0;
@@ -3687,11 +3692,6 @@ export class OrderbookHeatmapOverlay {
     const histHit = canUseHistReuse && this.gpuHistReuseCache !== null && this.gpuHistReuseCache.sig === histReuseSig
       ? this.gpuHistReuseCache
       : null;
-    if (histHit) {
-      this.gpuPrepareStats.liveTailReuses++;
-    } else {
-      this.gpuPrepareStats.fullPrepares++;
-    }
 
     let mainCount = histHit ? histHit.histCellCount : 0;
     let histCellCount = histHit ? histHit.histCellCount : 0;
@@ -3751,6 +3751,11 @@ export class OrderbookHeatmapOverlay {
           pixelAlignedRows: false,
         };
       }
+      if (histHit) {
+        this.gpuPrepareStats.liveTailReuses++;
+      } else {
+        this.gpuPrepareStats.fullPrepares++;
+      }
       return {
         main: [],
         extension: [],
@@ -3768,17 +3773,20 @@ export class OrderbookHeatmapOverlay {
       };
     }
     if (capped || mainCount >= GPU_MAX_PREPARED_CELLS) {
+      this.gpuHistReuseCache = null;
       this.lastGpuPrepareRejectReason = "cell-cap";
       return null;
     }
     const logicalBytes = mainCount * (PREPARED_ENTRY_PAYLOAD_BYTES + PREPARED_MAIN_RECT_PAYLOAD_BYTES
       + PREPARED_INSTANCE_PAYLOAD_BYTES);
     if (!Number.isSafeInteger(logicalBytes) || logicalBytes <= 0) {
+      this.gpuHistReuseCache = null;
       this.lastGpuPrepareRejectReason = "budget-exceeded";
       return null;
     }
     const lease = reserve(logicalBytes);
     if (!lease) {
+      this.gpuHistReuseCache = null;
       this.lastGpuPrepareRejectReason = "budget-exceeded";
       return null;
     }
@@ -3849,8 +3857,14 @@ export class OrderbookHeatmapOverlay {
       const expectedVisited = histHit ? (mainCount - histHit.histCellCount) : mainCount;
       if (visited !== expectedVisited || main.length > mainCount) {
         lease.release();
+        this.gpuHistReuseCache = null;
         this.lastGpuPrepareRejectReason = "cell-cap";
         return null;
+      }
+      if (histHit) {
+        this.gpuPrepareStats.liveTailReuses++;
+      } else {
+        this.gpuPrepareStats.fullPrepares++;
       }
       if (!canUseHistReuse) {
         this.gpuHistReuseCache = null;
@@ -4227,6 +4241,12 @@ export class OrderbookHeatmapOverlay {
     const viewportKey = `${view.offsetX}|${view.colWidth}|${view.priceTop}|${view.pricePerPx}|${left}|${top}|${width}|${height}`;
     const colWidthChanged = this.gpuMotionLastColWidth > 0 && view.colWidth !== this.gpuMotionLastColWidth;
     this.gpuMotionLastColWidth = view.colWidth;
+    const yTransformChanged =
+      Number.isFinite(this.gpuMotionLastPriceTop) &&
+      Number.isFinite(this.gpuMotionLastPricePerPx) &&
+      (view.priceTop !== this.gpuMotionLastPriceTop || view.pricePerPx !== this.gpuMotionLastPricePerPx);
+    this.gpuMotionLastPriceTop = view.priceTop;
+    this.gpuMotionLastPricePerPx = view.pricePerPx;
     const now = this.now();
     if (this.gpuMotionViewportKey !== "" && this.gpuMotionViewportKey !== viewportKey) {
       this.gpuMotionChangedAt = now;
@@ -4241,6 +4261,10 @@ export class OrderbookHeatmapOverlay {
       return null;
     }
     const isLogScale = typeof view.isLogScale === "function" && view.isLogScale();
+    if (isLogScale && yTransformChanged) {
+      this.gpuMotionWindow = null;
+      return null;
+    }
     const hasCustomY = Object.hasOwn(view, "yOfPrice");
     const linear =
       !isLogScale &&
@@ -4762,8 +4786,9 @@ export class OrderbookHeatmapOverlay {
   }
 
   private dataRevisionPartForRange(series: FootprintSeries, rangeLast: number, replayActive: boolean): string {
-    const liveIndex = replayActive ? -1 : series.length - 1;
-    const includesLive = !replayActive && liveIndex >= 0 && rangeLast >= liveIndex;
+    if (replayActive) return `a:${this.barsRevision}`;
+    const liveIndex = series.length - 1;
+    const includesLive = liveIndex >= 0 && rangeLast >= liveIndex;
     return includesLive ? `a:${this.barsRevision}` : `h:${this.historicalBarsRevision}`;
   }
 

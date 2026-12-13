@@ -323,3 +323,47 @@ test("CE#597: historical correction, new bar rollover, replay, series switch, an
     });
   });
 });
+
+test("CE#597 rework: replay updates arriving on the replay frontier bar invalidate key and re-prepare with latest data", async () => {
+  const initialBars = makeHeatmapBars(900);
+  await withSetup(async ({ overlay, coord, setReplay, advanceClock }) => {
+    const fullSeries = makeSeries(900);
+    // Replay frontier is at bar index 499 (L = initialBars[499])
+    const replaySeries = makeSeries(500);
+    const replayTime = initialBars[499].t;
+    const view = makeView({ offsetX: -(500 * 3.6 - 900) });
+    overlay.ingestWorkerHeatmapChunk({ resolution: "15m", bucketStep: 25, bars: initialBars });
+    assert.ok(fullSeries.length === 900);
+
+    setReplay(true);
+    coord.beginFrameAttempt();
+    const f0 = coord.prepareHeatmapGpuCells(view, replaySeries);
+    coord.renderHeatmapGpuCells(f0, view, replaySeries);
+
+    const beforeChunk = overlay.getGpuPrepareStats().fullPrepares;
+    const chunkUsd = 777 * (57_500 + 12.5);
+    overlay.ingestWorkerHeatmapChunk({
+      resolution: "15m",
+      bucketStep: 25,
+      bars: [{ t: replayTime, cells: [[57_500, chunkUsd * 0.5, chunkUsd * 0.5]] }],
+    });
+    coord.beginFrameAttempt();
+    const fChunk = coord.prepareHeatmapGpuCells(view, replaySeries);
+    coord.renderHeatmapGpuCells(fChunk, view, replaySeries);
+    assert.equal(overlay.getGpuPrepareStats().fullPrepares, beforeChunk + 1);
+    assert.ok(fChunk.main.some((r) => Math.abs(r.value - chunkUsd) < 1e-3));
+
+    const beforeTail = overlay.getGpuPrepareStats().fullPrepares;
+    const tailUsd = 999 * (57_500 + 12.5);
+    advanceClock(16);
+    overlay.ingestWorkerHeatmapTail({
+      market: MARKET,
+      bars: [{ t: replayTime, cells: [[57_500, tailUsd * 0.5, tailUsd * 0.5]] }],
+    });
+    coord.beginFrameAttempt();
+    const fTail = coord.prepareHeatmapGpuCells(view, replaySeries);
+    coord.renderHeatmapGpuCells(fTail, view, replaySeries);
+    assert.equal(overlay.getGpuPrepareStats().fullPrepares, beforeTail + 1);
+    assert.ok(fTail.main.some((r) => Math.abs(r.value - tailUsd) < 1e-3));
+  });
+});

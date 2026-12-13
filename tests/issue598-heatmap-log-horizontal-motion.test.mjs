@@ -319,3 +319,31 @@ test("CE#598: falls back cleanly to narrow log viewport when motion window excee
     assert.equal(reserveCalls, 2);
   });
 });
+
+test("CE#598 rework: 48-step vertical drag on log axis never creates a 2x motion window", async () => {
+  const initialBars = makeHeatmapBars(900);
+  await withSetup(async ({ overlay, coord, advanceClock }) => {
+    const series = makeSeries(900);
+    const view = makeLogView({ offsetX: -360 });
+    overlay.ingestWorkerHeatmapChunk({ resolution: "15m", bucketStep: 25, bars: initialBars });
+
+    // Stationary settle baseline
+    const range0 = visibleRange(view, series.length);
+    const k0 = overlay.getPrepareCacheKey(view, series, range0, false, true);
+    assert.ok(k0 && !k0.startsWith("motion|"));
+    coord.beginFrameAttempt();
+    coord.renderHeatmapGpuCells(coord.prepareHeatmapGpuCells(view, series), view, series);
+
+    const beforeDragPrepares = overlay.getGpuPrepareStats().fullPrepares;
+    for (let step = 0; step < 48; step++) {
+      advanceClock(16);
+      view.priceTop += 0.002;
+      const key = overlay.getPrepareCacheKey(view, series, visibleRange(view, series.length), false, true);
+      assert.ok(key && !key.startsWith("motion|"), `step ${step}: vertical drag on log axis must not create motion window`);
+      coord.beginFrameAttempt();
+      coord.renderHeatmapGpuCells(coord.prepareHeatmapGpuCells(view, series), view, series);
+    }
+    // Exactly 1 exact prepare per step (48), never 2 from motion-window + fallback
+    assert.equal(overlay.getGpuPrepareStats().fullPrepares - beforeDragPrepares, 48);
+  });
+});
