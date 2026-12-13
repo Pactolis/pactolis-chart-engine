@@ -277,7 +277,7 @@ test("CE#603: falls back to full prepare on subpixel colWidth, log axis, rollove
     assert.equal(overlay.getGpuPrepareStats().fullPrepares, baseFull + 4);
 
     // 5. New bar rollover -> full prepare
-    series.appendBar({
+    series.upsertBar({
       startTime: BASE_TIME + 900 * INTERVAL_MS,
       open: 58_200,
       high: 58_300,

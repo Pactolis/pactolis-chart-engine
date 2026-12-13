@@ -268,7 +268,7 @@ test("CE#597: historical correction, new bar rollover, replay, series switch, an
 
     // New bar rollover on series -> invalidates when series.length changes
     const beforeRollover = overlay.getGpuPrepareStats().fullPrepares;
-    series.appendBar({
+    series.upsertBar({
       startTime: BASE_TIME + 900 * INTERVAL_MS,
       open: 58_200,
       high: 58_300,

@@ -182,7 +182,7 @@ test("CE#599: cell counting stops immediately at 95,325 across below/exact/over 
     assert.ok(okFrame && okFrame.main.length === GPU_MAX_PREPARED_CELLS - 1);
     assert.equal(overlay.getGpuPrepareStats().earlyCapStops, 0);
 
-    // Add 1 more cell -> exact 95,325 cap hit
+    // Add 1 more cell to live bar -> live-tail path checks 325 live cells against cached 95,000 -> cap hit
     overlay.ingestWorkerHeatmapChunk({
       resolution: "15m",
       bucketStep: 25,
@@ -192,7 +192,25 @@ test("CE#599: cell counting stops immediately at 95,325 across below/exact/over 
     const capFrame = overlay.prepareGpuCells(view, series, [0, 500], () => ({ release() {} }), false, 1);
     assert.equal(capFrame, null);
     assert.equal(overlay.getLastGpuPrepareRejectReason(), "cell-cap");
-    assert.equal(overlay.getGpuPrepareStats().countedCells - countedBefore, GPU_MAX_PREPARED_CELLS);
+    assert.equal(overlay.getGpuPrepareStats().countedCells - countedBefore, 325);
+    assert.equal(overlay.getGpuPrepareStats().earlyCapStops, 1);
+  });
+
+  // Cold full prepare hitting exact 95,325 boundary stops at exactly GPU_MAX_PREPARED_CELLS
+  await withSetup({}, async ({ overlay }) => {
+    const series = makeSeries(501);
+    const view = makeView({ colWidth: 2, width: 1002 });
+    const bars = Array.from({ length: 500 }, (_, i) => ({
+      t: BASE_TIME + i * INTERVAL_MS,
+      cells: makeCellsForBar(i, 190),
+    }));
+    bars.push({ t: BASE_TIME + 500 * INTERVAL_MS, cells: makeCellsForBar(500, 325) });
+    overlay.ingestWorkerHeatmapChunk({ resolution: "15m", bucketStep: 25, bars });
+
+    const capFrame = overlay.prepareGpuCells(view, series, [0, 500], () => ({ release() {} }), false, 1);
+    assert.equal(capFrame, null);
+    assert.equal(overlay.getLastGpuPrepareRejectReason(), "cell-cap");
+    assert.equal(overlay.getGpuPrepareStats().countedCells, GPU_MAX_PREPARED_CELLS);
     assert.equal(overlay.getGpuPrepareStats().earlyCapStops, 1);
   });
 
