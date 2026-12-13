@@ -126,6 +126,7 @@ type NewMoneyPreparedData = IndicatorPreparedData<NewMoneyPoint, NewMoneyPrepare
 interface CachedNewMoneyEntry {
   prepared: NewMoneyPreparedData;
   seriesRevision: number;
+  nonTailRevision: number;
   lastBarVolume: number;
   lastBarOpenEarly: boolean;
   resolutionMs: number;
@@ -511,6 +512,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
     response.truncated === true ? "trunc" : "full",
   ].join("|");
 
+  const mutation = indicatorSeriesMutation(ctx.series);
   const seriesCache = cacheForSeries(ctx.series);
   const cached = seriesCache.get(viewKey);
   if (cached) {
@@ -528,17 +530,19 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
       return cached.prepared;
     }
 
-    const mutation = cached.seriesRevision === ctx.series.revision
-      ? { kind: "metadata" as const }
-      : indicatorSeriesMutation(ctx.series);
+    const effectiveKind = cached.seriesRevision === ctx.series.revision
+      ? "metadata"
+      : cached.nonTailRevision === ctx.series.nonTailRevision
+        ? mutation.kind
+        : "non-tail";
 
-    if (mutation.kind === "metadata" && curEarly === cached.lastBarOpenEarly) {
+    if (effectiveKind === "metadata" && curEarly === cached.lastBarOpenEarly) {
       cached.seriesRevision = ctx.series.revision;
       return cached.prepared;
     }
 
     if (
-      mutation.kind === "tail"
+      effectiveKind === "tail"
       && cached.prepared.status === "ok"
       && intervalMs >= cached.resolutionMs
       && cachedLastPt
@@ -573,6 +577,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
           };
           cached.prepared = nextPrepared;
           cached.seriesRevision = ctx.series.revision;
+          cached.nonTailRevision = ctx.series.nonTailRevision;
           cached.lastBarVolume = tailVol;
           cached.lastBarOpenEarly = curEarly;
           return rememberPreparedEntry(ctx.series, viewKey, cached);
@@ -626,6 +631,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
         message: trText("indicator.newMoney.noDataInRange", "Bu aralıkta New Money verisi yok"),
       },
       seriesRevision: ctx.series.revision,
+      nonTailRevision: ctx.series.nonTailRevision,
       lastBarVolume,
       lastBarOpenEarly,
       resolutionMs: computed.meta.resolutionMs,
@@ -640,6 +646,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
       meta,
     },
     seriesRevision: ctx.series.revision,
+    nonTailRevision: ctx.series.nonTailRevision,
     lastBarVolume,
     lastBarOpenEarly,
     resolutionMs: computed.meta.resolutionMs,

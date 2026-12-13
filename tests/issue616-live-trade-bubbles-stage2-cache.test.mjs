@@ -225,9 +225,9 @@ test("#616: invalidations (new bar, backfill, replaceRange, reset, trade bars, p
       });
       assertParity();
 
-      // 3. replaceRange edits timestamp inside existing series
-      series.replaceRange(T0, T0 + MIN_MS, [{
-        startTime: T0 + 15_000,
+      // 3. replaceRange edits aligned history bar inside existing series
+      series.replaceRange(T0, T0 + 2 * MIN_MS, [{
+        startTime: T0,
         open: 50_040,
         high: 50_060,
         low: 50_020,

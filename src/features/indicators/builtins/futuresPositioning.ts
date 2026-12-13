@@ -111,11 +111,11 @@ function pointBoundarySignature(pt: FuturesPositioningPoint): string {
 }
 
 function sourceVersionKey(data: FuturesPositioningSeries): string {
-  const objId = sourceObjectId(data);
   if (data.revision !== undefined) {
-    return `rev:${data.revision}:${objId}`;
+    return `rev:${data.revision}`;
   }
-  const pts = data.points;
+  const objId = sourceObjectId(data);
+  const pts = data.points ?? [];
   const ptsId = sourceObjectId(pts);
   const len = pts.length;
   if (len === 0) return `obj:${objId}:${ptsId}:0`;
@@ -364,13 +364,13 @@ function prepareFuturesPositioningData(ctx: IndicatorDrawContext<FuturesPosition
     firstCandleStart,
     lastCandleStart,
     sourceVersionKey(state.data),
-    state.data.symbol,
-    state.data.interval,
-    state.data.from,
-    state.data.to,
-    state.data.points.length,
+    state.data.symbol ?? "",
+    state.data.interval ?? "",
+    state.data.from ?? "",
+    state.data.to ?? "",
+    state.data.points?.length ?? 0,
     state.data.truncated === true ? "trunc" : "full",
-    state.data.missingDays.join(","),
+    (state.data.missingDays ?? []).join(","),
     ctx.settings.mode,
   ].join("|");
   const seriesCache = cacheForSeries(ctx.series);

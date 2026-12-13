@@ -131,11 +131,11 @@ function pointBoundarySignature(pt: LiquidationPoint): string {
 }
 
 function sourceVersionKey(data: LiquidationMetricSeries): string {
-  const objId = sourceObjectId(data);
   if (data.revision !== undefined) {
-    return `rev:${data.revision}:${objId}`;
+    return `rev:${data.revision}`;
   }
-  const pts = data.points;
+  const objId = sourceObjectId(data);
+  const pts = data.points ?? [];
   const ptsId = sourceObjectId(pts);
   const len = pts.length;
   if (len === 0) return `obj:${objId}:${ptsId}:0`;
@@ -390,10 +390,10 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
     state.data.interval,
     state.data.from,
     state.data.to,
-    state.data.symbols.join(","),
-    state.data.selectedExchanges.join(","),
-    state.data.selectedMarketTypes.join(","),
-    state.data.points.length,
+    (state.data.symbols ?? []).join(","),
+    (state.data.selectedExchanges ?? []).join(","),
+    (state.data.selectedMarketTypes ?? []).join(","),
+    state.data.points?.length ?? 0,
     state.data.truncated === true ? "trunc" : "full",
     ctx.settings.showLong ? "L1" : "L0",
     ctx.settings.showShort ? "S1" : "S0",

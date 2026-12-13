@@ -135,6 +135,7 @@ type CrossExchangeOpenInterestData = IndicatorPreparedData<ChartOpenInterestPoin
 interface CachedOiEntry {
   prepared: CrossExchangeOpenInterestData;
   seriesRevision: number;
+  nonTailRevision: number;
   lastBarClose: number;
 }
 
@@ -800,18 +801,24 @@ function prepareCrossExchangeOpenInterestData(
     settings.unit,
   ].join("|");
 
+  const mutation = indicatorSeriesMutation(ctx.series);
   const seriesCache = cacheForSeries(ctx.series);
   const cached = seriesCache.get(viewKey);
   if (cached) {
     if (cached.seriesRevision === ctx.series.revision) {
       return cached.prepared;
     }
-    const mutation = indicatorSeriesMutation(ctx.series);
-    if (mutation.kind === "metadata") {
+    if (
+      cached.nonTailRevision === ctx.series.nonTailRevision
+      && mutation.kind === "metadata"
+    ) {
       cached.seriesRevision = ctx.series.revision;
       return cached.prepared;
     }
-    if (mutation.kind === "tail") {
+    if (
+      cached.nonTailRevision === ctx.series.nonTailRevision
+      && mutation.kind === "tail"
+    ) {
       if (cached.prepared.status !== "ok" || cached.prepared.points.length === 0 || settings.unit === "base") {
         cached.seriesRevision = ctx.series.revision;
         return cached.prepared;
@@ -847,6 +854,7 @@ function prepareCrossExchangeOpenInterestData(
       };
       cached.prepared = nextPrepared;
       cached.seriesRevision = ctx.series.revision;
+      cached.nonTailRevision = ctx.series.nonTailRevision;
       cached.lastBarClose = closePrice;
       return rememberPreparedEntry(ctx.series, viewKey, cached);
     }
@@ -868,6 +876,7 @@ function prepareCrossExchangeOpenInterestData(
         message: emptyRangeMessage(response, venues, intervalMs),
       },
       seriesRevision: ctx.series.revision,
+      nonTailRevision: ctx.series.nonTailRevision,
       lastBarClose: tailClose,
     });
   }
@@ -895,6 +904,7 @@ function prepareCrossExchangeOpenInterestData(
       meta: enrichedMeta,
     },
     seriesRevision: ctx.series.revision,
+    nonTailRevision: ctx.series.nonTailRevision,
     lastBarClose: tailClose,
   });
 }
