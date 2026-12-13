@@ -41,6 +41,7 @@ export interface LiquidationMetricSeries {
   selectedMarketTypes: string[];
   symbols: string[];
   points: LiquidationPoint[];
+  revision?: string | number;
   truncated?: boolean;
   cacheHit?: boolean;
 }
@@ -156,6 +157,7 @@ export interface FuturesPositioningSeries {
   points: FuturesPositioningPoint[];
   count: number;
   missingDays: string[];
+  revision?: string | number;
   truncated?: boolean;
   cacheHit?: boolean;
 }
@@ -359,6 +361,7 @@ export interface OpenInterestSeriesResponse {
   recordingStartedAt?: number | null;
   historyStartedAt?: number | null;
   gaps?: OpenInterestGap[];
+  revision?: string | number;
   source?: "backend" | "browser" | "instant-only";
   truncated?: boolean;
   message?: string;

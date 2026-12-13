@@ -1,7 +1,8 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
+import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import { bucketEnd } from "../../../core/time.js";
-import type { LiquidationPoint } from "../metricContracts.js";
+import type { LiquidationMetricSeries, LiquidationPoint } from "../metricContracts.js";
 import { indicatorDataSource } from "../indicatorDataSource.js";
 import { t } from "../../../core/chartLocale.js";
 import type {
@@ -94,15 +95,52 @@ type LiquidationsPreparedData = IndicatorPreparedData<ChartLiquidationPoint, Liq
   meta: LiquidationsPreparedMeta;
 };
 
-// Memoizes derived draw data per (instance x series revision x range x settings)
-// key; keys naturally rotate as the chart advances, so this is a size-bounded
-// LRU rather than a TTL concern (a generous TTL is just a safety net for a key
-// that stops rotating, e.g. a hidden/inactive instance).
-const preparedCache = new BoundedCache<LiquidationsPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+const preparedCaches = new WeakMap<FootprintSeries, BoundedCache<LiquidationsPreparedData>>();
+const sourceObjectIds = new WeakMap<object, number>();
+let nextSourceObjectId = 1;
 
-function rememberPreparedData(key: string, value: LiquidationsPreparedData): LiquidationsPreparedData {
-  preparedCache.set(key, value);
+function sourceObjectId(value: object): number {
+  let id = sourceObjectIds.get(value);
+  if (id === undefined) {
+    id = nextSourceObjectId++;
+    sourceObjectIds.set(value, id);
+  }
+  return id;
+}
+
+function cacheForSeries(series: FootprintSeries): BoundedCache<LiquidationsPreparedData> {
+  let cache = preparedCaches.get(series);
+  if (!cache) {
+    cache = new BoundedCache<LiquidationsPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+    preparedCaches.set(series, cache);
+  }
+  return cache;
+}
+
+function rememberPreparedData(
+  series: FootprintSeries,
+  key: string,
+  value: LiquidationsPreparedData,
+): LiquidationsPreparedData {
+  cacheForSeries(series).set(key, value);
   return value;
+}
+
+function pointBoundarySignature(pt: LiquidationPoint): string {
+  return `${pt.time},${pt.longLiquidationsUsd},${pt.shortLiquidationsUsd},${pt.liquidationDeltaUsd}`;
+}
+
+function sourceVersionKey(data: LiquidationMetricSeries): string {
+  const objId = sourceObjectId(data);
+  if (data.revision !== undefined) {
+    return `rev:${data.revision}:${objId}`;
+  }
+  const pts = data.points;
+  const ptsId = sourceObjectId(pts);
+  const len = pts.length;
+  if (len === 0) return `obj:${objId}:${ptsId}:0`;
+  const mid = len >> 1;
+  return `obj:${objId}:${ptsId}:${len}:${pointBoundarySignature(pts[0]!)}:${pointBoundarySignature(pts[mid]!)}:${pointBoundarySignature(pts[len - 1]!)}`;
 }
 
 function showLastValueLabel(settings: LiquidationsIndicatorSettings): boolean {
@@ -333,15 +371,19 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
 
   const cacheKey = [
     ctx.instance.id,
+    chart.market,
     ctx.series.revision,
     ctx.series.length,
     ctx.series.config.intervalMs,
     Math.floor(ctx.range[0]),
     Math.ceil(ctx.range[1]),
+    sourceVersionKey(state.data),
     state.data.interval,
     state.data.from,
     state.data.to,
-    state.data.symbols.length,
+    state.data.symbols.join(","),
+    state.data.selectedExchanges.join(","),
+    state.data.selectedMarketTypes.join(","),
     state.data.points.length,
     state.data.truncated === true ? "trunc" : "full",
     ctx.settings.showLong ? "L1" : "L0",
@@ -350,11 +392,12 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
     scaleMode,
     fullScaleOverride ? "F1" : "F0",
   ].join("|");
-  const cached = preparedCache.get(cacheKey);
+  const seriesCache = cacheForSeries(ctx.series);
+  const cached = seriesCache.get(cacheKey);
   if (cached) return cached;
 
   if (!state.data.symbols.length) {
-    return rememberPreparedData(cacheKey, {
+    return rememberPreparedData(ctx.series, cacheKey, {
       status: "no-data",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
@@ -365,7 +408,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
 
   const points = aggregateToChartCandles(ctx, state.data.points);
   if (!points.length) {
-    return rememberPreparedData(cacheKey, {
+    return rememberPreparedData(ctx.series, cacheKey, {
       status: "no-data",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
@@ -399,7 +442,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       : uncappedRange;
   }
 
-  return rememberPreparedData(cacheKey, {
+  return rememberPreparedData(ctx.series, cacheKey, {
     status: "ok",
     points,
     range,

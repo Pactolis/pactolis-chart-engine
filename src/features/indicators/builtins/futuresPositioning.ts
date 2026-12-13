@@ -1,9 +1,11 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
+import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { bucketEnd } from "../../../core/time.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import type {
   FuturesPositioningMode,
   FuturesPositioningPoint,
+  FuturesPositioningSeries,
 } from "../metricContracts.js";
 import { indicatorDataSource } from "../indicatorDataSource.js";
 import type {
@@ -73,15 +75,52 @@ type FuturesPositioningPreparedData = IndicatorPreparedData<ChartPositioningPoin
   meta: FuturesPositioningPreparedMeta;
 };
 
-// Memoizes derived draw data per (instance x series revision x range x settings)
-// key; keys naturally rotate as the chart advances, so this is a size-bounded
-// LRU rather than a TTL concern (a generous TTL is just a safety net for a key
-// that stops rotating, e.g. a hidden/inactive instance).
-const preparedCache = new BoundedCache<FuturesPositioningPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+const preparedCaches = new WeakMap<FootprintSeries, BoundedCache<FuturesPositioningPreparedData>>();
+const sourceObjectIds = new WeakMap<object, number>();
+let nextSourceObjectId = 1;
 
-function rememberPreparedData(key: string, value: FuturesPositioningPreparedData): FuturesPositioningPreparedData {
-  preparedCache.set(key, value);
+function sourceObjectId(value: object): number {
+  let id = sourceObjectIds.get(value);
+  if (id === undefined) {
+    id = nextSourceObjectId++;
+    sourceObjectIds.set(value, id);
+  }
+  return id;
+}
+
+function cacheForSeries(series: FootprintSeries): BoundedCache<FuturesPositioningPreparedData> {
+  let cache = preparedCaches.get(series);
+  if (!cache) {
+    cache = new BoundedCache<FuturesPositioningPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+    preparedCaches.set(series, cache);
+  }
+  return cache;
+}
+
+function rememberPreparedData(
+  series: FootprintSeries,
+  key: string,
+  value: FuturesPositioningPreparedData,
+): FuturesPositioningPreparedData {
+  cacheForSeries(series).set(key, value);
   return value;
+}
+
+function pointBoundarySignature(pt: FuturesPositioningPoint): string {
+  return `${pt.time},${pt.openInterest},${pt.openInterestUsd},${pt.globalLongShortRatio},${pt.topTraderPositionLongShortRatio},${pt.takerLongShortVolumeRatio}`;
+}
+
+function sourceVersionKey(data: FuturesPositioningSeries): string {
+  const objId = sourceObjectId(data);
+  if (data.revision !== undefined) {
+    return `rev:${data.revision}:${objId}`;
+  }
+  const pts = data.points;
+  const ptsId = sourceObjectId(pts);
+  const len = pts.length;
+  if (len === 0) return `obj:${objId}:${ptsId}:0`;
+  const mid = len >> 1;
+  return `obj:${objId}:${ptsId}:${len}:${pointBoundarySignature(pts[0]!)}:${pointBoundarySignature(pts[mid]!)}:${pointBoundarySignature(pts[len - 1]!)}`;
 }
 
 function showLastValueLabel(settings: FuturesPositioningIndicatorSettings): boolean {
@@ -309,18 +348,24 @@ function prepareFuturesPositioningData(ctx: IndicatorDrawContext<FuturesPosition
 
   const cacheKey = [
     ctx.instance.id,
+    chart.market,
     ctx.series.revision,
     ctx.series.length,
     ctx.series.config.intervalMs,
     Math.floor(ctx.range[0]),
     Math.ceil(ctx.range[1]),
+    sourceVersionKey(state.data),
     state.data.symbol,
+    state.data.interval,
     state.data.from,
     state.data.to,
     state.data.points.length,
+    state.data.truncated === true ? "trunc" : "full",
+    state.data.missingDays.join(","),
     ctx.settings.mode,
   ].join("|");
-  const cached = preparedCache.get(cacheKey);
+  const seriesCache = cacheForSeries(ctx.series);
+  const cached = seriesCache.get(cacheKey);
   if (cached) return cached;
 
   const points = aggregateToChartCandles(ctx, state.data.points);
@@ -332,7 +377,7 @@ function prepareFuturesPositioningData(ctx: IndicatorDrawContext<FuturesPosition
     missingDays: state.data.missingDays.length,
   };
   if (!points.length) {
-    return rememberPreparedData(cacheKey, {
+    return rememberPreparedData(ctx.series, cacheKey, {
       status: "no-data",
       points: [],
       range: { min: 0, max: 1 },
@@ -341,7 +386,7 @@ function prepareFuturesPositioningData(ctx: IndicatorDrawContext<FuturesPosition
     });
   }
 
-  return rememberPreparedData(cacheKey, {
+  return rememberPreparedData(ctx.series, cacheKey, {
     status: "ok",
     points,
     range: rangeForPoints(points, ctx.settings.mode),
