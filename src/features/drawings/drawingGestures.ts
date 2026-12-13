@@ -373,9 +373,10 @@ export class DrawingGestures extends DrawingSelection {
     const completedDraft = this.draft;
     completedDraft.dataState = "ready";
     this.drawings = this.drawings.filter((drawing) => drawing.id !== completedId);
-    this.snapshot();
+    const insertIndex = this.drawings.length;
     this.drawings.push(completedDraft);
     normalizeDrawingPointsInPlace(completedDraft, isThreePointTool(completedType) ? 2 : 1);
+    this.pushDeltaHistory([{ id: completedDraft.id, index: insertIndex, before: null, after: structuredClone(completedDraft) }]);
     this.setSelection([completedId], completedId, false);
     this.draft = null;
     this.draftStage = null;
@@ -393,21 +394,20 @@ export class DrawingGestures extends DrawingSelection {
     const beforeItems = this.gestureBeforeItems;
     this.gestureBeforeItems = null;
     if (!beforeItems || beforeItems.length === 0) return false;
-    let anyMoved = false;
+    const changes: Array<{ id: string; index: number; before: Drawing; after: Drawing }> = [];
     for (let i = 0; i < beforeItems.length; i++) {
       const entry = beforeItems[i]!;
-      const current = this.drawings[entry.index]?.id === entry.id
-        ? this.drawings[entry.index]
-        : this.drawings.find((d) => d.id === entry.id);
-      if (current && !pointsEqual(entry.before.points, current.points)) {
-        anyMoved = true;
-        break;
+      const index = this.drawings[entry.index]?.id === entry.id
+        ? entry.index
+        : this.drawings.findIndex((d) => d.id === entry.id);
+      if (index < 0) continue;
+      const current = this.drawings[index]!;
+      if (!pointsEqual(entry.before.points, current.points)) {
+        changes.push({ id: entry.id, index, before: entry.before, after: structuredClone(current) });
       }
     }
-    if (!anyMoved) return false;
-    const beforeById = new Map(beforeItems.map((item) => [item.id, item.before]));
-    const previous = this.drawings.map((drawing) => structuredClone(beforeById.get(drawing.id) ?? drawing));
-    this.pushHistory(previous);
+    if (changes.length === 0) return false;
+    this.pushDeltaHistory(changes);
     return true;
   }
 }
