@@ -335,27 +335,51 @@ function isCurrentHourBucket(currentT: number, hourEnd: number): boolean {
   return Number.isFinite(currentT) && Math.ceil(currentT / HOUR_MS) * HOUR_MS === hourEnd;
 }
 
-function settledRateAtHourEnd(
-  settled: readonly VenueFundingSettledPoint[],
-  defaultIntervalHours: number,
+function alignResolvedLastSettled(
+  defaultHours: number,
+  current: VenueFundingSeries["current"],
+  lastSettled: VenueFundingSettledPoint | null,
   hourEnd: number,
   asOfTime: number | undefined,
-): { rate8h: number; settledEnd: number; intervalHours: number; isExactSettlement: boolean } | null {
-  for (let i = settled.length - 1; i >= 0; i--) {
-    const pt = settled[i];
-    if (!asOfAllowed(pt.t, asOfTime) || pt.t > hourEnd) continue;
-    const hours = Number.isFinite(pt.intervalHours) && pt.intervalHours > 0 ? pt.intervalHours : defaultIntervalHours;
-    const carryMs = Math.max(hours, defaultIntervalHours) * HOUR_MS;
-    if (hourEnd - pt.t <= carryMs) {
+): {
+  rate8h: number;
+  settledRate8h: number;
+  currentRate8h: number;
+  isCurrent: boolean;
+  isExactSettlement?: boolean;
+  intervalHours?: number;
+} | null {
+  const validCurrent = current && asOfAllowed(current.t, asOfTime) ? current : null;
+  const isLiveBucket = validCurrent !== null && isCurrentHourBucket(validCurrent.t, hourEnd);
+  const afterLastSettled = !lastSettled || hourEnd > lastSettled.t;
+  if (isLiveBucket && afterLastSettled && validCurrent) {
+    return {
+      rate8h: validCurrent.rate8h,
+      settledRate8h: lastSettled ? lastSettled.rate8h : Number.NaN,
+      currentRate8h: validCurrent.rate8h,
+      isCurrent: true,
+      isExactSettlement: false,
+      intervalHours: defaultHours,
+    };
+  }
+
+  if (lastSettled) {
+    const hours = Number.isFinite(lastSettled.intervalHours) && lastSettled.intervalHours > 0
+      ? lastSettled.intervalHours
+      : defaultHours;
+    const carryMs = Math.max(hours, defaultHours) * HOUR_MS;
+    if (hourEnd - lastSettled.t <= carryMs) {
       return {
-        rate8h: pt.rate8h,
-        settledEnd: pt.t,
+        rate8h: lastSettled.rate8h,
+        settledRate8h: lastSettled.rate8h,
+        currentRate8h: isLiveBucket && validCurrent ? validCurrent.rate8h : Number.NaN,
+        isCurrent: false,
+        isExactSettlement: hourEnd - lastSettled.t < HOUR_MS,
         intervalHours: hours,
-        isExactSettlement: hourEnd - pt.t < HOUR_MS,
       };
     }
-    break;
   }
+
   return null;
 }
 
@@ -383,33 +407,70 @@ export function alignVenueSeriesToHourEnd(
     }
   }
 
-  const current = series.current && asOfAllowed(series.current.t, asOfTime) ? series.current : null;
-  const isLiveBucket = current !== null && isCurrentHourBucket(current.t, hourEnd);
-  const afterLastSettled = !lastSettled || hourEnd > lastSettled.t;
-  if (isLiveBucket && afterLastSettled && current) {
-    return {
-      rate8h: current.rate8h,
-      settledRate8h: lastSettled ? lastSettled.rate8h : Number.NaN,
-      currentRate8h: current.rate8h,
-      isCurrent: true,
-      isExactSettlement: false,
-      intervalHours: defaultHours,
-    };
-  }
+  return alignResolvedLastSettled(defaultHours, series.current, lastSettled, hourEnd, asOfTime);
+}
 
-  const hit = settledRateAtHourEnd(settledSorted, defaultHours, hourEnd, asOfTime);
-  if (hit) {
-    return {
-      rate8h: hit.rate8h,
-      settledRate8h: hit.rate8h,
-      currentRate8h: isLiveBucket ? current.rate8h : Number.NaN,
-      isCurrent: false,
-      isExactSettlement: hit.isExactSettlement,
-      intervalHours: hit.intervalHours,
-    };
-  }
+interface VenueTimelineCursor {
+  venueSeries: VenueFundingSeries;
+  settled: readonly VenueFundingSettledPoint[];
+  defaultHours: number;
+  sorted: boolean;
+  effectiveLen: number;
+  cursor: number;
+}
 
-  return null;
+function createVenueTimelineCursor(
+  venueSeries: VenueFundingSeries,
+  asOfTime: number | undefined,
+): VenueTimelineCursor {
+  const settled = venueSeries.settled;
+  const defaultHours = Number.isFinite(venueSeries.intervalHours) && (venueSeries.intervalHours ?? 0) > 0
+    ? Number(venueSeries.intervalHours)
+    : 8;
+  let sorted = true;
+  let prevT = -Infinity;
+  let effectiveLen = 0;
+  for (let i = 0; i < settled.length; i++) {
+    const t = settled[i].t;
+    if (!Number.isFinite(t) || t < prevT) {
+      sorted = false;
+      break;
+    }
+    prevT = t;
+    if (asOfAllowed(t, asOfTime)) {
+      effectiveLen = i + 1;
+    }
+  }
+  return {
+    venueSeries,
+    settled,
+    defaultHours,
+    sorted,
+    effectiveLen,
+    cursor: -1,
+  };
+}
+
+function advanceVenueTimelineCursor(
+  state: VenueTimelineCursor,
+  hourEnd: number,
+  asOfTime: number | undefined,
+): ReturnType<typeof alignVenueSeriesToHourEnd> {
+  if (!state.sorted) {
+    return alignVenueSeriesToHourEnd(state.venueSeries, hourEnd, asOfTime);
+  }
+  const { settled, effectiveLen } = state;
+  while (state.cursor + 1 < effectiveLen && settled[state.cursor + 1].t <= hourEnd) {
+    state.cursor++;
+  }
+  const lastSettled = state.cursor >= 0 ? settled[state.cursor] : null;
+  return alignResolvedLastSettled(
+    state.defaultHours,
+    state.venueSeries.current,
+    lastSettled,
+    hourEnd,
+    asOfTime,
+  );
 }
 
 export function buildHourlyFundingTimeline(
@@ -435,11 +496,14 @@ export function buildHourlyFundingTimeline(
 
   let minSettledT = Infinity;
   let maxSettledT = -Infinity;
-  for (const venueSeries of activeSeries) {
-    for (const pt of venueSeries.settled) {
-      if (!asOfAllowed(pt.t, asOfTime)) continue;
-      if (pt.t < minSettledT) minSettledT = pt.t;
-      if (pt.t > maxSettledT) maxSettledT = pt.t;
+  const checkVenueSpan = zSource === "aggregate" && aggPoints.length > 0 && aggSpanMs < DEFAULT_ZSCORE_MIN_SPAN_MS;
+  if (checkVenueSpan) {
+    for (const venueSeries of activeSeries) {
+      for (const pt of venueSeries.settled) {
+        if (!asOfAllowed(pt.t, asOfTime)) continue;
+        if (pt.t < minSettledT) minSettledT = pt.t;
+        if (pt.t > maxSettledT) maxSettledT = pt.t;
+      }
     }
   }
   const seriesSpanMs = Number.isFinite(minSettledT) && Number.isFinite(maxSettledT)
@@ -501,6 +565,7 @@ export function buildHourlyFundingTimeline(
   }
 
   if (!activeSeries.length) return [];
+  const venueCursors = activeSeries.map((venueSeries) => createVenueTimelineCursor(venueSeries, asOfTime));
 
   for (let hourEnd = startHourEnd; hourEnd <= endHourEnd; hourEnd += HOUR_MS) {
     let rateSum = 0;
@@ -513,8 +578,8 @@ export function buildHourlyFundingTimeline(
     let hasSettledRow = false;
     let minIntervalHours = 8;
 
-    for (const venueSeries of activeSeries) {
-      const aligned = alignVenueSeriesToHourEnd(venueSeries, hourEnd, asOfTime);
+    for (const venueCursor of venueCursors) {
+      const aligned = advanceVenueTimelineCursor(venueCursor, hourEnd, asOfTime);
       if (!aligned) continue;
       if (aligned.isExactSettlement) hasEvent = true;
       if (!aligned.isCurrent) hasSettledRow = true;
