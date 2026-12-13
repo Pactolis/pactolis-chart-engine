@@ -99,22 +99,34 @@ test("#611: live tail CCI updates perform zero typical-window slices across peri
 });
 
 test("#611: incremental CCI matches full CCI on constant series, zero deviation (null), insufficient data, and period change", () => {
-  // 1. Constant series -> zero mean deviation -> null (both before and after tail update at exact mean)
+  // 1a. Constant series (all null) reports no-data cleanly without dividing by zero
   const constBars = Array.from({ length: 30 }, () => ({ high: 100, low: 100, close: 100 }));
   const constSeries = makeSeries(constBars);
   const c0 = cciIndicatorDefinition.prepareData(makeCtx(constSeries, 20, "cci-const"));
-  assert.equal(c0.points.at(-1)?.value, null);
-  constSeries.addTrade({ time: T0 + 29 * MIN_5 + 500, price: 100, qty: 1, isBuy: true, source: "live", id: "c-1" });
-  const c1 = cciIndicatorDefinition.prepareData(makeCtx(constSeries, 20, "cci-const"));
-  assert.equal(c1.points.at(-1)?.value, null);
+  assert.equal(c0.status, "no-data");
+  assert.equal(fullCciTail(constSeries, 20), null);
 
-  // 2. Insufficient data (< period) -> null
+  // 1b. Varying history followed by 20-bar flat window -> tail CCI is null while status stays "ok"
+  const flatTailBars = [
+    ...Array.from({ length: 25 }, (_, i) => ({ high: 102 + (i % 5), low: 98 + (i % 5), close: 100 + (i % 5) })),
+    ...Array.from({ length: 20 }, () => ({ high: 100, low: 100, close: 100 })),
+  ];
+  const flatTailSeries = makeSeries(flatTailBars);
+  const ft0 = cciIndicatorDefinition.prepareData(makeCtx(flatTailSeries, 20, "cci-flat-tail"));
+  assert.equal(ft0.status, "ok");
+  assert.equal(ft0.points.at(-1)?.value, null);
+  flatTailSeries.addTrade({ time: T0 + 44 * MIN_5 + 500, price: 100, qty: 1, isBuy: true, source: "live", id: "ft-1" });
+  const ft1 = cciIndicatorDefinition.prepareData(makeCtx(flatTailSeries, 20, "cci-flat-tail"));
+  assert.equal(ft1.points.at(-1)?.value, null);
+  assert.equal(fullCciTail(flatTailSeries, 20), null);
+
+  // 2. Insufficient data (< period) -> no-data / null
   const shortBars = Array.from({ length: 10 }, (_, i) => ({ high: 101 + i, low: 99 + i, close: 100 + i }));
   const shortSeries = makeSeries(shortBars);
   cciIndicatorDefinition.prepareData(makeCtx(shortSeries, 20, "cci-short"));
   shortSeries.addTrade({ time: T0 + 9 * MIN_5 + 500, price: 115, qty: 1, isBuy: true, source: "live", id: "s-1" });
   const shortAfter = cciIndicatorDefinition.prepareData(makeCtx(shortSeries, 20, "cci-short"));
-  assert.equal(shortAfter.points.at(-1)?.value, null);
+  assert.equal(shortAfter.status, "no-data");
   assert.equal(fullCciTail(shortSeries, 20), null);
 
   // 3. Period change triggers fresh calculation matching full CCI

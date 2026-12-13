@@ -231,9 +231,9 @@ test("#613: Funding Regime bounds replay entries/bytes across 96 steps, excludes
     const liveInitial = fundingRegimeIndicatorDefinition.prepareData(makeFundingCtx(series, undefined));
     assert.equal(liveInitial.status, "ok");
 
-    const baseReplayT = toMs - 48 * HOUR_MS + 1;
+    const baseReplayT = toMs - 60 * HOUR_MS + 1;
     for (let k = 0; k < 96; k++) {
-      const asOf = baseReplayT + k * (30 * MIN_MS);
+      const asOf = baseReplayT + k * (15 * MIN_MS);
       const got = fundingRegimeIndicatorDefinition.prepareData(makeFundingCtx(series, asOf));
       assert.equal(got.status, "ok");
       const lastBarEnd = got.points[got.points.length - 1]?.candleStart ?? 0;

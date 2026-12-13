@@ -72,9 +72,15 @@ function createReferenceModel(state) {
       for (let k = 0; k < lev.length; k += 1) {
         const w = lw[k];
         const lp = pe * lfac[k];
-        if (lp > 0 && Number.isFinite(lp)) longb[ensureBucket(lp)] += dOi * b * w;
+        if (lp > 0 && Number.isFinite(lp)) {
+          const idx = ensureBucket(lp);
+          longb[idx] += dOi * b * w;
+        }
         const sp = pe * sfac[k];
-        if (sp > 0 && Number.isFinite(sp)) shortb[ensureBucket(sp)] += dOi * (1 - b) * w;
+        if (sp > 0 && Number.isFinite(sp)) {
+          const idx = ensureBucket(sp);
+          shortb[idx] += dOi * (1 - b) * w;
+        }
       }
     } else if (dOi < 0) {
       const rem = Math.min(0, dOi + liqL + liqS);
