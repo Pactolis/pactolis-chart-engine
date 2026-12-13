@@ -13,6 +13,40 @@ import { sameBarType, type TradeBarType } from "../tradeBars/barType.js";
 /** Live trades a trade-bar series keeps while it waits for its first history page (CE #533). */
 export const TRADE_BAR_PENDING_TRADE_CAP = 100_000;
 
+/** Fixed-capacity O(1) FIFO ring buffer keeping the newest `cap` entries without `Array.shift()`. */
+interface BoundedTradeRing<T> {
+  items: T[];
+  head: number;
+  size: number;
+}
+
+function createBoundedTradeRing<T>(): BoundedTradeRing<T> {
+  return { items: [], head: 0, size: 0 };
+}
+
+function pushBoundedTradeRing<T>(ring: BoundedTradeRing<T>, value: T, cap: number): boolean {
+  if (ring.items.length < cap) {
+    ring.items.push(value);
+    ring.size++;
+    return false;
+  }
+  ring.items[ring.head] = value;
+  ring.head++;
+  if (ring.head >= cap) ring.head = 0;
+  return true;
+}
+
+function forEachBoundedTradeRing<T>(ring: BoundedTradeRing<T>, visit: (item: T) => void): void {
+  const len = ring.items.length;
+  if (ring.size === 0 || len === 0) return;
+  if (ring.head === 0) {
+    for (let i = 0; i < ring.size; i++) visit(ring.items[i]!);
+    return;
+  }
+  for (let i = ring.head; i < len; i++) visit(ring.items[i]!);
+  for (let i = 0; i < ring.head; i++) visit(ring.items[i]!);
+}
+
 /** Tick, volume or range bar state of a series (CE #533). */
 interface TradeBarMode {
   readonly barType: TradeBarType;
@@ -22,10 +56,10 @@ interface TradeBarMode {
   /** True until the first history page arrives or the caller starts live-only. */
   awaitingHistory: boolean;
   /** Live trades seen while awaiting history, replayed onto it. */
-  pending: TradeBarInput[];
+  pending: BoundedTradeRing<TradeBarInput>;
   /** Live trades seen before the builder code was attached, copied as they came. */
-  held: AggTrade[];
-  /** Trades dropped from `pending` because it was full. */
+  held: BoundedTradeRing<AggTrade>;
+  /** Trades dropped from `pending` or `held` because the cap was full. */
   droppedPending: number;
   readonly closedScratch: FootprintBar[];
 }
@@ -1073,7 +1107,7 @@ export class FootprintSeries {
     return {
       gaps: mode.builder?.gaps ?? 0,
       trades: mode.builder?.trades ?? 0,
-      pending: mode.pending.length + mode.held.length,
+      pending: mode.pending.size + mode.held.size,
       droppedPending: mode.droppedPending,
     };
   }
@@ -1104,8 +1138,8 @@ export class FootprintSeries {
         kit,
         builder: kit?.createBuilder(barType, this.cfg.priceStep) ?? null,
         awaitingHistory: true,
-        pending: [],
-        held: [],
+        pending: createBoundedTradeRing(),
+        held: createBoundedTradeRing(),
         droppedPending: 0,
         closedScratch: [],
       };
@@ -1123,8 +1157,8 @@ export class FootprintSeries {
     mode.kit = kit;
     mode.builder = kit.createBuilder(mode.barType, this.cfg.priceStep);
     const held = mode.held;
-    mode.held = [];
-    for (const trade of held) this.queueTradeBarTrade(mode, kit, trade);
+    mode.held = createBoundedTradeRing();
+    forEachBoundedTradeRing(held, (trade) => this.queueTradeBarTrade(mode, kit, trade));
   }
 
   /** The builder of a trade-bar series; a series switched without one cannot take bars yet. */
@@ -1158,7 +1192,7 @@ export class FootprintSeries {
       this.rekeyTradeBars(incoming);
       // clear() gave the mode a fresh builder; it resumes after the page.
       this.requireTradeBarBuilder(mode).resumeAfter(incoming[incoming.length - 1]);
-      for (const trade of pending) this.applyTradeBarInput(mode, trade);
+      forEachBoundedTradeRing(pending, (trade) => this.applyTradeBarInput(mode, trade));
       this.revisionValue++;
       this.structureRevisionValue++;
       this.nonTailRevisionValue++;
@@ -1197,15 +1231,15 @@ export class FootprintSeries {
     this.requireTradeBarBuilder(mode);
     mode.awaitingHistory = false;
     const pending = mode.pending;
-    mode.pending = [];
-    for (const trade of pending) this.applyTradeBarInput(mode, trade);
+    mode.pending = createBoundedTradeRing();
+    forEachBoundedTradeRing(pending, (trade) => this.applyTradeBarInput(mode, trade));
   }
 
   private resetTradeBarState(mode: TradeBarMode): void {
     mode.builder = mode.kit?.createBuilder(mode.barType, this.cfg.priceStep) ?? null;
     mode.awaitingHistory = true;
-    mode.pending = [];
-    mode.held = [];
+    mode.pending = createBoundedTradeRing();
+    mode.held = createBoundedTradeRing();
     mode.droppedPending = 0;
     mode.closedScratch.length = 0;
   }
@@ -1230,11 +1264,9 @@ export class FootprintSeries {
     const kit = mode.kit;
     if (kit === null) {
       // The builder code is still loading: keep a copy of the trade, as a held history wait does.
-      if (mode.held.length >= TRADE_BAR_PENDING_TRADE_CAP) {
-        mode.held.shift();
+      if (pushBoundedTradeRing(mode.held, { ...trade }, TRADE_BAR_PENDING_TRADE_CAP)) {
         mode.droppedPending++;
       }
-      mode.held.push({ ...trade });
       return;
     }
     this.queueTradeBarTrade(mode, kit, trade);
@@ -1244,11 +1276,9 @@ export class FootprintSeries {
     const input = kit.inputFromAggTrade(trade);
     if (input === null) return;
     if (mode.awaitingHistory) {
-      if (mode.pending.length >= TRADE_BAR_PENDING_TRADE_CAP) {
-        mode.pending.shift();
+      if (pushBoundedTradeRing(mode.pending, input, TRADE_BAR_PENDING_TRADE_CAP)) {
         mode.droppedPending++;
       }
-      mode.pending.push(input);
       return;
     }
     this.applyTradeBarInput(mode, input);
