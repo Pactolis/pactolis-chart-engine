@@ -105,6 +105,7 @@ export class WorkerChartHostBridge {
   private readonly marketId: string;
   private readonly maxRestarts: number;
   private readonly closePortsOnDispose: boolean;
+  private readonly maxCredits: number;
   private readonly outboundQueue: BoundedWorkerPortQueue<MainWorkerMessage>;
   private readonly pendingRequests = new Map<string, PendingRequestEntry>();
   private readonly onStatusChange?: HostBridgeOptions["onStatusChange"];
@@ -129,21 +130,25 @@ export class WorkerChartHostBridge {
       return;
     }
 
-    if (typeof msg.credit === "number" && msg.credit > 0) {
-      this.outboundQueue.grantCredits(msg.credit);
-      this.flushOutbound();
-    }
-
     if (msg.kind === "main:credit") {
-      this.outboundQueue.grantCredits(msg.payload.granted);
-      this.flushOutbound();
+      if (msg.generation >= this.generation) {
+        this.outboundQueue.grantCredits(msg.payload.granted);
+        this.flushOutbound();
+      }
       return;
     }
 
     if (msg.kind === "main:ack") {
-      this.outboundQueue.grantCredits(1);
-      this.flushOutbound();
+      if (msg.generation >= this.generation) {
+        this.outboundQueue.grantCredits(1);
+        this.flushOutbound();
+      }
       return;
+    }
+
+    if (msg.generation >= this.generation && typeof msg.credit === "number" && msg.credit > 0) {
+      this.outboundQueue.grantCredits(msg.credit);
+      this.flushOutbound();
     }
 
     if (msg.kind === "main:recycle-buffer") {
@@ -193,9 +198,11 @@ export class WorkerChartHostBridge {
     this.onError = options.onError;
     this.onDiagnostic = options.onDiagnostic;
     this.onRecycleBuffer = options.onRecycleBuffer;
+    this.maxCredits = Math.max(0, Math.floor(options.initialCredits ?? 64));
     this.outboundQueue = new BoundedWorkerPortQueue<MainWorkerMessage>({
       maxSize: options.maxQueueSize ?? 256,
-      initialCredits: options.initialCredits ?? 64,
+      initialCredits: this.maxCredits,
+      maxCredits: this.maxCredits,
       initialGeneration: 0,
     });
   }
@@ -381,6 +388,7 @@ export class WorkerChartHostBridge {
     this.generation++;
     this.revision++;
     this.outboundQueue.bumpGeneration(this.generation);
+    this.outboundQueue.resetCredits(this.maxCredits);
     this.rejectPendingBelowGeneration(this.generation, reason ?? "Generation bumped");
     this.sendLifecycle("epoch-bump", reason);
     return this.generation;
@@ -466,6 +474,7 @@ export class WorkerChartHostBridge {
     this.revision++;
     this.seq = 0;
     this.outboundQueue.bumpGeneration(this.generation);
+    this.outboundQueue.resetCredits(this.maxCredits);
     this.setStatus("recovering", reason);
 
     if (newPorts) {
@@ -715,6 +724,11 @@ export class WorkerChartEndpoint {
   private droppedAborted = 0;
   private droppedOutOfOrder = 0;
   private droppedDuplicate = 0;
+  private paused = false;
+  private pendingInputCredits = 0;
+  private pendingCreditReturn = 0;
+  private pendingCreditGeneration = 0;
+  private creditFlushScheduled = false;
   private disposed = false;
 
   private readonly onMainMessage = (event: { data: unknown }): void => {
@@ -736,10 +750,17 @@ export class WorkerChartEndpoint {
     this.maxTrackedBarRevisions = Math.max(256, this.maxSeenTradeIds * 4);
     this.handlers = options.handlers ?? {};
     this.generation = Math.max(0, options.initialGeneration ?? 0);
+    this.pendingCreditGeneration = this.generation;
     this.inputQueue = new BoundedWorkerPortQueue<MainWorkerMessage>({
       maxSize: 256,
       initialCredits: 256,
       initialGeneration: this.generation,
+      onEvict: (evicted) => {
+        if (this.pendingInputCredits > 0 && evicted.generation === this.generation) {
+          this.pendingInputCredits--;
+          this.queueHostCreditReturn(1, evicted.generation);
+        }
+      },
     });
   }
 
@@ -777,8 +798,12 @@ export class WorkerChartEndpoint {
       if (msg.generation >= this.generation) {
         this.generation = msg.generation;
         this.inputQueue.bumpGeneration(this.generation);
+        this.pendingInputCredits = 0;
+        this.pendingCreditReturn = 0;
+        this.pendingCreditGeneration = this.generation;
         this.lastSeqByChannel.clear();
         this.lastBarRevisionByKey.clear();
+        this.queueHostCreditReturn(1, this.generation);
         this.handlers.onLifecycle?.(msg.payload, msg);
       } else {
         this.droppedStale++;
@@ -799,6 +824,9 @@ export class WorkerChartEndpoint {
     const lastSeq = this.lastSeqByChannel.get(msg.channel);
     if (lastSeq !== undefined && msg.seq <= lastSeq) {
       this.droppedOutOfOrder++;
+      if (msg.channel === "main" && msg.kind !== "main:attach-ports") {
+        this.queueHostCreditReturn(1, msg.generation);
+      }
       return;
     }
     this.lastSeqByChannel.set(msg.channel, msg.seq);
@@ -820,27 +848,64 @@ export class WorkerChartEndpoint {
    */
   flushInputs(): number {
     const batch = this.inputQueue.drain(this.inputQueue.size, true);
-    for (const msg of batch) {
-      if (msg.kind === "main:input") {
-        this.handlers.onInput?.(msg.payload, msg);
+    const toCredit = Math.min(batch.length, this.pendingInputCredits);
+    this.pendingInputCredits -= toCredit;
+    try {
+      for (const msg of batch) {
+        if (msg.kind === "main:input") {
+          this.handlers.onInput?.(msg.payload, msg);
+        }
+      }
+    } finally {
+      if (toCredit > 0) {
+        this.queueHostCreditReturn(toCredit, this.generation);
       }
     }
     return batch.length;
   }
 
-  grantHostCredits(amount: number): void {
-    if (!this.mainPort || this.disposed) return;
+  grantHostCredits(amount: number, generation = this.generation): void {
+    if (!this.mainPort || this.disposed || amount <= 0 || !Number.isFinite(amount)) return;
+    const safeAmount = Math.floor(amount);
+    if (safeAmount <= 0 || generation < this.generation) return;
     this.mainPort.postMessage({
       channel: "main",
       kind: "main:credit",
       panelId: this.panelId,
       marketId: this.marketId,
-      generation: this.generation,
+      generation,
       seq: ++this.seq,
       revision: this.revision,
-      credit: amount,
-      payload: { granted: amount },
+      payload: { granted: safeAmount },
     } satisfies MainWorkerMessage);
+  }
+
+  private queueHostCreditReturn(amount: number, generation: number): void {
+    if (!this.mainPort || this.disposed || amount <= 0 || !Number.isFinite(amount)) return;
+    const safeAmount = Math.floor(amount);
+    if (safeAmount <= 0 || generation < this.generation) return;
+    if (generation > this.pendingCreditGeneration) {
+      this.pendingCreditGeneration = generation;
+      this.pendingCreditReturn = 0;
+    } else if (generation < this.pendingCreditGeneration) {
+      return;
+    }
+    this.pendingCreditReturn += safeAmount;
+    if (this.creditFlushScheduled) return;
+    this.creditFlushScheduled = true;
+    queueMicrotask(() => {
+      this.creditFlushScheduled = false;
+      if (this.disposed) {
+        this.pendingCreditReturn = 0;
+        return;
+      }
+      const toSend = this.pendingCreditReturn;
+      const gen = this.pendingCreditGeneration;
+      this.pendingCreditReturn = 0;
+      if (toSend > 0 && gen === this.generation) {
+        this.grantHostCredits(toSend, gen);
+      }
+    });
   }
 
   sendHistoryAck(ackedSeq: number, generation = this.generation): void {
@@ -933,6 +998,9 @@ export class WorkerChartEndpoint {
     this.lastSeqByChannel.clear();
     this.seenTradeIds.clear();
     this.lastBarRevisionByKey.clear();
+    this.pendingInputCredits = 0;
+    this.pendingCreditReturn = 0;
+    this.creditFlushScheduled = false;
     this.mainPort = null;
     this.ingressPort = null;
     this.historyPort = null;
@@ -1017,28 +1085,59 @@ export class WorkerChartEndpoint {
   private handleMainControlMessage(msg: MainWorkerMessage): void {
     this.processedMain++;
 
+    if (msg.kind === "main:attach-ports") {
+      return;
+    }
+
     if (msg.kind === "main:init") {
+      this.queueHostCreditReturn(1, msg.generation);
       this.handlers.onInit?.(msg.payload, msg);
       return;
     }
     if (msg.kind === "main:resize") {
+      this.queueHostCreditReturn(1, msg.generation);
       this.handlers.onResize?.(msg.payload, msg);
       return;
     }
     if (msg.kind === "main:state-update") {
+      this.queueHostCreditReturn(1, msg.generation);
       this.handlers.onStateUpdate?.(msg.payload, msg);
       return;
     }
     if (msg.kind === "main:input") {
-      this.inputQueue.enqueue(msg);
+      const res = this.inputQueue.enqueue(msg);
+      if (res === "enqueued") {
+        if (this.paused) {
+          this.queueHostCreditReturn(1, msg.generation);
+        } else {
+          this.pendingInputCredits++;
+        }
+      } else {
+        this.queueHostCreditReturn(1, msg.generation);
+      }
       return;
     }
     if (msg.kind === "main:lifecycle") {
+      if (msg.payload.action === "pause") {
+        this.paused = true;
+        const release = 1 + this.pendingInputCredits;
+        this.pendingInputCredits = 0;
+        this.queueHostCreditReturn(release, msg.generation);
+      } else if (msg.payload.action === "resume") {
+        this.paused = false;
+        this.queueHostCreditReturn(1, msg.generation);
+      } else if (msg.payload.action === "dispose") {
+        this.pendingInputCredits = 0;
+        this.pendingCreditReturn = 0;
+      } else {
+        this.queueHostCreditReturn(1, msg.generation);
+      }
       this.handlers.onLifecycle?.(msg.payload, msg);
       return;
     }
 
     if (msg.kind === "main:capture-request" && this.mainPort) {
+      this.queueHostCreditReturn(1, msg.generation);
       const sendCapture = (
         resolved: Extract<MainWorkerMessage, { kind: "main:capture-response" }>["payload"],
       ): void => {
@@ -1078,6 +1177,7 @@ export class WorkerChartEndpoint {
     }
 
     if (msg.kind === "main:hit-test-request" && this.mainPort) {
+      this.queueHostCreditReturn(1, msg.generation);
       const result = this.handlers.onHitTest
         ? this.handlers.onHitTest(msg.payload, msg)
         : { hit: false };
@@ -1086,6 +1186,7 @@ export class WorkerChartEndpoint {
     }
 
     if (msg.kind === "main:tooltip-request" && this.mainPort) {
+      this.queueHostCreditReturn(1, msg.generation);
       const result = this.handlers.onTooltip
         ? this.handlers.onTooltip(msg.payload, msg)
         : { visible: false, x: msg.payload.x, y: msg.payload.y };
@@ -1094,6 +1195,7 @@ export class WorkerChartEndpoint {
     }
 
     if (msg.kind === "main:memory-diagnostics-request" && this.mainPort) {
+      this.queueHostCreditReturn(1, msg.generation);
       const send = (payload: ChartMemoryDiagnostics | { error: string }): void => {
         if (this.disposed || !this.mainPort) return;
         this.postMainResponse("main:memory-diagnostics-response", msg.requestId, msg.generation, payload);
@@ -1106,7 +1208,10 @@ export class WorkerChartEndpoint {
           (result) => send(result ?? empty),
           (error: unknown) => send({ error: error instanceof Error ? error.message : String(error) }),
         );
+      return;
     }
+
+    this.queueHostCreditReturn(1, msg.generation);
   }
 
   private postMainResponse<
