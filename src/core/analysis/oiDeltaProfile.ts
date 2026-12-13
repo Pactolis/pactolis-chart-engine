@@ -29,6 +29,50 @@ interface VenueState {
   gaps: readonly OpenInterestGap[] | undefined;
 }
 
+interface OiResponseMemo {
+  readonly revision: string | number | "__frozen__";
+  readonly revKeyBySelection: Map<string, string>;
+  readonly venueStatesBySelection: Map<string, VenueState[]>;
+}
+
+const responseMemos = new WeakMap<OpenInterestSeriesResponse, OiResponseMemo>();
+
+function trustedResponseRevision(
+  response: OpenInterestSeriesResponse,
+): string | number | "__frozen__" | null {
+  if (typeof response.revision === "string" && response.revision.length > 0) {
+    return response.revision;
+  }
+  if (typeof response.revision === "number" && Number.isFinite(response.revision)) {
+    return response.revision;
+  }
+  if (
+    Object.isFrozen(response)
+    && Object.isFrozen(response.venues)
+    && response.venues.every((v) => Object.isFrozen(v) && Object.isFrozen(v.points))
+  ) {
+    return "__frozen__";
+  }
+  return null;
+}
+
+function getOrCreateResponseMemo(
+  response: OpenInterestSeriesResponse,
+  revision: string | number | "__frozen__",
+): OiResponseMemo {
+  const existing = responseMemos.get(response);
+  if (existing && existing.revision === revision) {
+    return existing;
+  }
+  const memo: OiResponseMemo = {
+    revision,
+    revKeyBySelection: new Map(),
+    venueStatesBySelection: new Map(),
+  };
+  responseMemos.set(response, memo);
+  return memo;
+}
+
 export function parseOiResolutionMs(resolution: string | undefined, fallbackMs: number): number {
   if (!resolution) return fallbackMs;
   const trimmed = resolution.trim().toLowerCase();
@@ -116,7 +160,7 @@ function latestValidPointInRange(
   return null;
 }
 
-function createVenueStates(
+function buildVenueStates(
   response: OpenInterestSeriesResponse,
   selectedVenues: readonly OpenInterestVenue[],
 ): VenueState[] {
@@ -140,6 +184,23 @@ function createVenueStates(
     });
   }
   return states;
+}
+
+function createVenueStates(
+  response: OpenInterestSeriesResponse,
+  selectedVenues: readonly OpenInterestVenue[],
+): VenueState[] {
+  const trustedRev = trustedResponseRevision(response);
+  if (trustedRev !== null) {
+    const memo = getOrCreateResponseMemo(response, trustedRev);
+    const selKey = selectedVenues.join(",");
+    const cached = memo.venueStatesBySelection.get(selKey);
+    if (cached) return cached;
+    const states = buildVenueStates(response, selectedVenues);
+    memo.venueStatesBySelection.set(selKey, states);
+    return states;
+  }
+  return buildVenueStates(response, selectedVenues);
 }
 
 function isSortedAscending(points: readonly OpenInterestPoint[]): boolean {
@@ -348,6 +409,36 @@ export function buildOiSeriesRevisionKey(
   response: OpenInterestSeriesResponse,
   selectedVenues: readonly OpenInterestVenue[],
 ): string {
+  const trustedRev = trustedResponseRevision(response);
+  if (trustedRev !== null) {
+    const memo = getOrCreateResponseMemo(response, trustedRev);
+    const selKey = selectedVenues.join(",");
+    const cached = memo.revKeyBySelection.get(selKey);
+    if (cached !== undefined) return cached;
+
+    const selectedSet = new Set(selectedVenues);
+    const venueTokens: string[] = [];
+    for (const v of response.venues) {
+      if (!selectedSet.has(v.venue)) continue;
+      venueTokens.push(
+        `${v.venue}:${v.points.length}:${v.gaps?.length ?? 0}:${v.source ?? ""}:${v.recordingStartedAt ?? ""}:${v.historyStartedAt ?? ""}`,
+      );
+    }
+    const key = [
+      `rev:${trustedRev}`,
+      response.status ?? "ok",
+      response.resolution,
+      response.source ?? "",
+      response.recordingStartedAt ?? "",
+      response.historyStartedAt ?? "",
+      `${response.gaps?.length ?? 0}`,
+      selKey,
+      venueTokens.join(";"),
+    ].join("#");
+    memo.revKeyBySelection.set(selKey, key);
+    return key;
+  }
+
   const selectedSet = new Set(selectedVenues);
   const respState: [number, number] = [0x811c9dc5, 0x243f6a88];
   const respGapLen = hashGapList(respState, response.gaps);
