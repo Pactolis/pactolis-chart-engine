@@ -180,16 +180,6 @@ export class WorkerChartHostBridge {
       return;
     }
 
-    if (msg.channel === "main" && msg.generation > this.generation) {
-      this.generation = msg.generation;
-      this.inputQueue.bumpGeneration(this.generation);
-      this.pendingInputCredits = 0;
-      this.pendingCreditReturn = 0;
-      this.pendingCreditGeneration = this.generation;
-      this.lastSeqByChannel.clear();
-      this.lastBarRevisionByKey.clear();
-    }
-
     if (msg.generation < this.generation) {
       return;
     }
