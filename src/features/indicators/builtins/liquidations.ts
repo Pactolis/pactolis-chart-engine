@@ -369,14 +369,23 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
   const scaleMode = indicatorPaneScaleMode(ctx.settings);
   const fullScaleOverride = ctx.settings.autoCapFullScaleOverride === true;
 
+  const [from, to] = ctx.range;
+  const startIndex = Math.max(0, Math.floor(from) - 1);
+  const endIndex = Math.min(ctx.series.length, Math.ceil(to) + 1);
+  const firstCandleStart = endIndex > startIndex ? (ctx.series.at(startIndex)?.startTime ?? "") : "";
+  const lastCandleStart = endIndex > startIndex ? (ctx.series.at(endIndex - 1)?.startTime ?? "") : "";
+
   const cacheKey = [
     ctx.instance.id,
     chart.market,
-    ctx.series.revision,
+    ctx.series.structureRevision,
+    ctx.series.resetEpoch,
     ctx.series.length,
     ctx.series.config.intervalMs,
-    Math.floor(ctx.range[0]),
-    Math.ceil(ctx.range[1]),
+    startIndex,
+    endIndex,
+    firstCandleStart,
+    lastCandleStart,
     sourceVersionKey(state.data),
     state.data.interval,
     state.data.from,
