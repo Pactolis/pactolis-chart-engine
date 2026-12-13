@@ -256,5 +256,13 @@ test("#617: Futures Positioning detects head/middle/tail/interior corrections, m
 
     const diffSeries = futuresPositioningIndicatorDefinition.prepareData(makeCtx(futuresPositioningIndicatorDefinition, seriesB, id));
     assert.notEqual(diffSeries, diffTrunc);
+
+    // Rework #617: same revision (1) with distinct point values does not collide
+    pos = makePosResp({ revision: 1 }, 0, 100);
+    const sameRev1 = futuresPositioningIndicatorDefinition.prepareData(makeCtx(futuresPositioningIndicatorDefinition, seriesA, id));
+    pos = makePosResp({ revision: 1 }, 0, 777);
+    const sameRev2 = futuresPositioningIndicatorDefinition.prepareData(makeCtx(futuresPositioningIndicatorDefinition, seriesA, id));
+    assert.notEqual(sameRev2, sameRev1);
+    assert.equal(sameRev2.points[0].openInterestUsd, 777);
   });
 });

@@ -2,7 +2,6 @@ import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
 import { parseMarket } from "../../../core/domain/market.js";
 import type { FootprintSeries } from "../../../core/model/footprint.js";
-import { indicatorSeriesMutation } from "../seriesMutationSummary.js";
 import { bucketEnd } from "../../../core/time.js";
 import type { FootprintBar } from "../../../core/types.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
@@ -512,60 +511,62 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
     response.truncated === true ? "trunc" : "full",
   ].join("|");
 
-  const mutation = indicatorSeriesMutation(ctx.series);
   const seriesCache = cacheForSeries(ctx.series);
   const cached = seriesCache.get(viewKey);
   if (cached) {
     const cachedPts = cached.prepared.points;
     const cachedLastPt = cachedPts.length > 0 ? cachedPts[cachedPts.length - 1]! : undefined;
-    const tailIdx = ctx.series.length - 1;
-    const tailBar = tailIdx >= 0 ? ctx.series.at(tailIdx) : undefined;
-    const curEarly = cachedLastPt
-      ? isOpenBarTooEarly(cachedLastPt.candleStart, cachedLastPt.candleEnd, effectiveNow)
-      : tailBar && (chart.asOfTime === undefined || tailBar.startTime < chart.asOfTime) && endIndex - 1 === tailIdx
-        ? isOpenBarTooEarly(tailBar.startTime, bucketEnd(tailBar.startTime, intervalMs), effectiveNow)
-        : false;
+    let visLastBar = cachedLastPt ? ctx.series.at(cachedLastPt.index) : undefined;
+    if (!visLastBar) {
+      for (let i = endIndex - 1; i >= startIndex; i -= 1) {
+        const b = ctx.series.at(i);
+        if (!b) continue;
+        if (chart.asOfTime !== undefined && b.startTime >= chart.asOfTime) continue;
+        visLastBar = b;
+        break;
+      }
+    }
+    const curEarly = visLastBar
+      ? isOpenBarTooEarly(visLastBar.startTime, bucketEnd(visLastBar.startTime, intervalMs), effectiveNow)
+      : false;
 
     if (cached.seriesRevision === ctx.series.revision && curEarly === cached.lastBarOpenEarly) {
       return cached.prepared;
     }
 
-    const effectiveKind = cached.seriesRevision === ctx.series.revision
-      ? "metadata"
-      : cached.nonTailRevision === ctx.series.nonTailRevision
-        ? mutation.kind
-        : "non-tail";
+    if (cached.nonTailRevision === ctx.series.nonTailRevision) {
+      const tailIdx = ctx.series.length - 1;
+      const tailBar = tailIdx >= 0 ? ctx.series.at(tailIdx) : undefined;
+      const curTailVol = tailBar && typeof tailBar.volume === "number" && Number.isFinite(tailBar.volume) && tailBar.volume > 0
+        ? tailBar.volume
+        : 0;
 
-    if (effectiveKind === "metadata" && curEarly === cached.lastBarOpenEarly) {
-      cached.seriesRevision = ctx.series.revision;
-      return cached.prepared;
-    }
-
-    if (
-      effectiveKind === "tail"
-      && cached.prepared.status === "ok"
-      && intervalMs >= cached.resolutionMs
-      && cachedLastPt
-    ) {
-      if (cachedLastPt.index !== tailIdx && curEarly === cached.lastBarOpenEarly) {
-        cached.seriesRevision = ctx.series.revision;
-        return cached.prepared;
-      }
-      if (cachedLastPt.index === tailIdx && tailBar) {
-        const validVol = typeof tailBar.volume === "number" && Number.isFinite(tailBar.volume) && tailBar.volume > 0;
-        const tailVol = validVol ? tailBar.volume : 0;
-        if (tailVol === cached.lastBarVolume && curEarly === cached.lastBarOpenEarly) {
+      if (cached.prepared.status !== "ok" || !cachedLastPt || intervalMs < cached.resolutionMs) {
+        const visVol = visLastBar && typeof visLastBar.volume === "number" && Number.isFinite(visLastBar.volume) && visLastBar.volume > 0
+          ? visLastBar.volume
+          : 0;
+        if (curEarly === cached.lastBarOpenEarly && visVol === cached.lastBarVolume) {
+          cached.seriesRevision = ctx.series.revision;
+          return cached.prepared;
+        }
+      } else if (cachedLastPt.index !== tailIdx) {
+        if (curEarly === cached.lastBarOpenEarly) {
+          cached.seriesRevision = ctx.series.revision;
+          return cached.prepared;
+        }
+      } else {
+        if (curTailVol === cached.lastBarVolume && curEarly === cached.lastBarOpenEarly) {
           cached.seriesRevision = ctx.series.revision;
           return cached.prepared;
         }
         const nextVal =
-          cachedLastPt.oiDeltaBase !== null && Number.isFinite(cachedLastPt.oiDeltaBase) && validVol && !curEarly
-            ? (100 * cachedLastPt.oiDeltaBase) / tailVol
+          cachedLastPt.oiDeltaBase !== null && Number.isFinite(cachedLastPt.oiDeltaBase) && curTailVol > 0 && !curEarly
+            ? (100 * cachedLastPt.oiDeltaBase) / curTailVol
             : Number.NaN;
         const nextPoints = cachedPts.slice();
         nextPoints[nextPoints.length - 1] = {
           ...cachedLastPt,
-          volumeBase: tailVol,
+          volumeBase: curTailVol,
           value: nextVal,
           hasData: Number.isFinite(nextVal),
         };
@@ -578,7 +579,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
           cached.prepared = nextPrepared;
           cached.seriesRevision = ctx.series.revision;
           cached.nonTailRevision = ctx.series.nonTailRevision;
-          cached.lastBarVolume = tailVol;
+          cached.lastBarVolume = curTailVol;
           cached.lastBarOpenEarly = curEarly;
           return rememberPreparedEntry(ctx.series, viewKey, cached);
         }

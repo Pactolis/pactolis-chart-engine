@@ -201,3 +201,42 @@ test("#627: handles unsorted, strictly overlapping, adjacent boundary gaps, carr
   assert.equal(actual.barDeltas[8], null);
   assert.equal(actual.barDeltas[9], 30);
 });
+
+test("#627 rework: open-ended gaps { from: T, to: Infinity } are retained and null subsequent deltas", () => {
+  const bars = makeBars(8);
+  const points = Array.from({ length: 9 }, (_, i) => ({
+    time: T0 + i * MIN_5,
+    value: 100 + i * 10,
+  }));
+
+  const respOpenVenueGap = {
+    status: "ok",
+    unit: "base",
+    resolution: "5m",
+    venues: [{
+      venue: "binance",
+      gaps: [{ from: T0 + 4 * MIN_5, to: Number.POSITIVE_INFINITY }],
+      points,
+    }],
+    source: "backend",
+  };
+  const venueResult = computeBarOiDeltas(bars, MIN_5, respOpenVenueGap, ["binance"]);
+  assert.deepEqual(venueResult.barDeltas, linearReferenceDeltas(bars, respOpenVenueGap));
+  assert.equal(venueResult.barDeltas[3], 10);
+  assert.equal(venueResult.barDeltas[4], null);
+  assert.equal(venueResult.barDeltas[7], null);
+
+  const respOpenGlobalGap = {
+    status: "ok",
+    unit: "base",
+    resolution: "5m",
+    gaps: [{ from: T0 + 5 * MIN_5, to: Number.POSITIVE_INFINITY }],
+    venues: [{ venue: "binance", points }],
+    source: "backend",
+  };
+  const globalResult = computeBarOiDeltas(bars, MIN_5, respOpenGlobalGap, ["binance"]);
+  assert.deepEqual(globalResult.barDeltas, linearReferenceDeltas(bars, respOpenGlobalGap));
+  assert.equal(globalResult.barDeltas[4], 10);
+  assert.equal(globalResult.barDeltas[5], null);
+  assert.equal(globalResult.barDeltas[7], null);
+});

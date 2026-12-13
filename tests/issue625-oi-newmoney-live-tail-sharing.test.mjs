@@ -230,3 +230,59 @@ test("#625: Cross Exchange OI and New Money share historical point objects acros
     assert.deepEqual(oiAfterResp, oiAfterRespRef);
   });
 });
+
+test("#625 rework: X -> Y (tail close/volume change + metadata step) -> X never serves stale close or volume", () => {
+  const series = makeSeries(1000);
+  const resp = makeOiResponse(1000, 1);
+
+  withOi(() => resp, () => {
+    const oiCtxX = () => makeCtx(
+      crossExchangeOpenInterestIndicatorDefinition,
+      series,
+      "oi-xyx",
+      { mode: "openInterestUsd", unit: "usd" },
+      { range: [900, 1000] },
+    );
+    const oiCtxY = () => makeCtx(
+      crossExchangeOpenInterestIndicatorDefinition,
+      series,
+      "oi-xyx",
+      { mode: "openInterestUsd", unit: "usd" },
+      { range: [0, 100] },
+    );
+    const nmCtxX = () => makeCtx(newMoneyIndicatorDefinition, series, "nm-xyx", {}, { range: [900, 1000] });
+    const nmCtxY = () => makeCtx(newMoneyIndicatorDefinition, series, "nm-xyx", {}, { range: [0, 100] });
+
+    // r1: Cache range X
+    const oiX1 = crossExchangeOpenInterestIndicatorDefinition.prepareData(oiCtxX());
+    const nmX1 = newMoneyIndicatorDefinition.prepareData(nmCtxX());
+
+    // Scroll to range Y, mutate tail close & volume (r2), then advance metadata revision (r3) via setPricePrecision
+    crossExchangeOpenInterestIndicatorDefinition.prepareData(oiCtxY());
+    newMoneyIndicatorDefinition.prepareData(nmCtxY());
+    series.addTrade({
+      time: T0 + 999 * MIN_5 + 5_000,
+      price: 55_000,
+      qty: 80,
+      isBuy: true,
+      source: "live",
+      id: "xyx-tail-trade",
+    });
+    series.setPricePrecision(2);
+
+    // Return to range X: must reflect new close (55,000) and volume (50 + 80 = 130)
+    const oiX2 = crossExchangeOpenInterestIndicatorDefinition.prepareData(oiCtxX());
+    const nmX2 = newMoneyIndicatorDefinition.prepareData(nmCtxX());
+    const oiRef = crossExchangeOpenInterestIndicatorDefinition.prepareData(
+      makeCtx(crossExchangeOpenInterestIndicatorDefinition, series, "oi-xyx-ref", { mode: "openInterestUsd", unit: "usd" }, { range: [900, 1000] }),
+    );
+    const nmRef = newMoneyIndicatorDefinition.prepareData(
+      makeCtx(newMoneyIndicatorDefinition, series, "nm-xyx-ref", {}, { range: [900, 1000] }),
+    );
+
+    assert.notEqual(oiX2.points.at(-1).openInterestUsd, oiX1.points.at(-1).openInterestUsd);
+    assert.notEqual(nmX2.points.at(-1).volumeBase, nmX1.points.at(-1).volumeBase);
+    assert.deepEqual(oiX2.points.at(-1), oiRef.points.at(-1));
+    assert.deepEqual(nmX2.points.at(-1), nmRef.points.at(-1));
+  });
+});

@@ -1,7 +1,6 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
 import type { FootprintSeries } from "../../../core/model/footprint.js";
-import { indicatorSeriesMutation } from "../seriesMutationSummary.js";
 import { bucketEnd } from "../../../core/time.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import type {
@@ -786,6 +785,7 @@ function prepareCrossExchangeOpenInterestData(
   const oiRevision = buildOiSeriesRevisionKey(response, venues);
   const viewKey = [
     ctx.instance.id,
+    chart.market,
     ctx.series.structureRevision,
     ctx.series.resetEpoch,
     ctx.series.length,
@@ -801,24 +801,13 @@ function prepareCrossExchangeOpenInterestData(
     settings.unit,
   ].join("|");
 
-  const mutation = indicatorSeriesMutation(ctx.series);
   const seriesCache = cacheForSeries(ctx.series);
   const cached = seriesCache.get(viewKey);
   if (cached) {
     if (cached.seriesRevision === ctx.series.revision) {
       return cached.prepared;
     }
-    if (
-      cached.nonTailRevision === ctx.series.nonTailRevision
-      && mutation.kind === "metadata"
-    ) {
-      cached.seriesRevision = ctx.series.revision;
-      return cached.prepared;
-    }
-    if (
-      cached.nonTailRevision === ctx.series.nonTailRevision
-      && mutation.kind === "tail"
-    ) {
+    if (cached.nonTailRevision === ctx.series.nonTailRevision) {
       if (cached.prepared.status !== "ok" || cached.prepared.points.length === 0 || settings.unit === "base") {
         cached.seriesRevision = ctx.series.revision;
         return cached.prepared;

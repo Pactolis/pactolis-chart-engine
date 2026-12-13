@@ -208,3 +208,69 @@ test("#626: mutable response without revision preserves #463 interior point muta
   const k2 = buildOiSeriesRevisionKey(resp, ["binance"]);
   assert.notEqual(k2, k1, "unversioned mutable response must still detect interior edits");
 });
+
+test("#626 rework: frozen responses without revision get unique keys, same revision+different bounds differ, and unfrozen gaps stay untrusted", () => {
+  const freezeResp = (val, truncated = false) => Object.freeze({
+    status: "ok",
+    unit: "base",
+    resolution: "5m",
+    truncated,
+    gaps: Object.freeze([{ from: T0 + MIN_5, to: T0 + 2 * MIN_5 }]),
+    venues: Object.freeze([
+      Object.freeze({
+        venue: "binance",
+        gaps: Object.freeze([]),
+        points: Object.freeze([
+          Object.freeze({ time: T0, value: 1000 }),
+          Object.freeze({ time: T0 + MIN_5, value: val }),
+        ]),
+      }),
+    ]),
+  });
+
+  // 1) Distinct frozen responses with identical length & timestamps but different tail values get distinct keys
+  const f1 = freezeResp(1200);
+  const f2 = freezeResp(1500);
+  assert.equal(buildOiSeriesRevisionKey(f1, ["binance"]), buildOiSeriesRevisionKey(f1, ["binance"]));
+  assert.notEqual(buildOiSeriesRevisionKey(f1, ["binance"]), buildOiSeriesRevisionKey(f2, ["binance"]));
+
+  // 2) Same explicit revision with different endpoint value or truncated flag produces distinct keys
+  const r1 = {
+    status: "ok",
+    unit: "base",
+    resolution: "5m",
+    revision: 1,
+    truncated: false,
+    venues: [{ venue: "binance", points: [{ time: T0, value: 1000 }, { time: T0 + MIN_5, value: 1100 }] }],
+  };
+  const r2 = {
+    status: "ok",
+    unit: "base",
+    resolution: "5m",
+    revision: 1,
+    truncated: false,
+    venues: [{ venue: "binance", points: [{ time: T0, value: 1000 }, { time: T0 + MIN_5, value: 2200 }] }],
+  };
+  const r3 = { ...r1, truncated: true };
+  assert.notEqual(buildOiSeriesRevisionKey(r1, ["binance"]), buildOiSeriesRevisionKey(r2, ["binance"]));
+  assert.notEqual(buildOiSeriesRevisionKey(r1, ["binance"]), buildOiSeriesRevisionKey(r3, ["binance"]));
+
+  // 3) Frozen response with mutable (unfrozen) gaps array is NOT trusted as immutable
+  const mutableGaps = [{ from: T0, to: T0 + MIN_5 }];
+  const semiFrozen = Object.freeze({
+    status: "ok",
+    unit: "base",
+    resolution: "5m",
+    gaps: mutableGaps,
+    venues: Object.freeze([
+      Object.freeze({
+        venue: "binance",
+        points: Object.freeze([Object.freeze({ time: T0, value: 1000 })]),
+      }),
+    ]),
+  });
+  const kg1 = buildOiSeriesRevisionKey(semiFrozen, ["binance"]);
+  mutableGaps[0].to = T0 + 2 * MIN_5;
+  const kg2 = buildOiSeriesRevisionKey(semiFrozen, ["binance"]);
+  assert.notEqual(kg2, kg1, "unfrozen gaps array mutation must invalidate key");
+});

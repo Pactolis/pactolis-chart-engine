@@ -131,13 +131,16 @@ function pointBoundarySignature(pt: LiquidationPoint): string {
 }
 
 function sourceVersionKey(data: LiquidationMetricSeries): string {
+  const pts = data.points ?? [];
+  const len = pts.length;
+  const bounds = len === 0
+    ? "0"
+    : `${len}:${pointBoundarySignature(pts[0]!)}:${pointBoundarySignature(pts[len - 1]!)}`;
   if (data.revision !== undefined) {
-    return `rev:${data.revision}`;
+    return `rev:${data.revision}:${bounds}`;
   }
   const objId = sourceObjectId(data);
-  const pts = data.points ?? [];
   const ptsId = sourceObjectId(pts);
-  const len = pts.length;
   if (len === 0) return `obj:${objId}:${ptsId}:0`;
   const mid = len >> 1;
   return `obj:${objId}:${ptsId}:${len}:${pointBoundarySignature(pts[0]!)}:${pointBoundarySignature(pts[mid]!)}:${pointBoundarySignature(pts[len - 1]!)}`;

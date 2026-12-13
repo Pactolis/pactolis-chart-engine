@@ -37,17 +37,28 @@ interface VenueState {
 }
 
 interface OiResponseMemo {
-  readonly revision: string | number | "__frozen__";
+  readonly revision: string | number;
   readonly revKeyBySelection: Map<string, string>;
   readonly venueStatesBySelection: Map<string, VenueState[]>;
   responseGapIndex?: PreparedGapIndex | null;
 }
 
 const responseMemos = new WeakMap<OpenInterestSeriesResponse, OiResponseMemo>();
+const frozenResponseIds = new WeakMap<object, number>();
+let nextFrozenResponseId = 1;
+
+function frozenResponseId(value: object): number {
+  let id = frozenResponseIds.get(value);
+  if (id === undefined) {
+    id = nextFrozenResponseId++;
+    frozenResponseIds.set(value, id);
+  }
+  return id;
+}
 
 function trustedResponseRevision(
   response: OpenInterestSeriesResponse,
-): string | number | "__frozen__" | null {
+): string | number | null {
   if (typeof response.revision === "string" && response.revision.length > 0) {
     return response.revision;
   }
@@ -57,16 +68,19 @@ function trustedResponseRevision(
   if (
     Object.isFrozen(response)
     && Object.isFrozen(response.venues)
-    && response.venues.every((v) => Object.isFrozen(v) && Object.isFrozen(v.points))
+    && (!response.gaps || Object.isFrozen(response.gaps))
+    && response.venues.every(
+      (v) => Object.isFrozen(v) && Object.isFrozen(v.points) && (!v.gaps || Object.isFrozen(v.gaps)),
+    )
   ) {
-    return "__frozen__";
+    return `frozen:${frozenResponseId(response)}`;
   }
   return null;
 }
 
 function getOrCreateResponseMemo(
   response: OpenInterestSeriesResponse,
-  revision: string | number | "__frozen__",
+  revision: string | number,
 ): OiResponseMemo {
   const existing = responseMemos.get(response);
   if (existing && existing.revision === revision) {
@@ -123,7 +137,7 @@ function buildGapIndex(gaps: readonly OpenInterestGap[] | undefined): PreparedGa
     const g = gaps[i]!;
     const from = g.from;
     const to = g.to;
-    if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from)) continue;
+    if (Number.isNaN(from) || Number.isNaN(to) || !(to > from)) continue;
     if (sortedAndDisjoint) {
       if (from < prevFrom || from < prevTo) {
         sortedAndDisjoint = false;
@@ -580,14 +594,20 @@ export function buildOiSeriesRevisionKey(
     const venueTokens: string[] = [];
     for (const v of response.venues) {
       if (!selectedSet.has(v.venue)) continue;
+      const pts = v.points;
+      const len = pts.length;
+      const boundary = len > 0
+        ? `${pts[0]!.time},${pts[0]!.value}:${pts[len - 1]!.time},${pts[len - 1]!.value}`
+        : "empty";
       venueTokens.push(
-        `${v.venue}:${v.points.length}:${v.gaps?.length ?? 0}:${v.source ?? ""}:${v.recordingStartedAt ?? ""}:${v.historyStartedAt ?? ""}`,
+        `${v.venue}:${len}:${boundary}:${v.gaps?.length ?? 0}:${v.source ?? ""}:${v.recordingStartedAt ?? ""}:${v.historyStartedAt ?? ""}`,
       );
     }
     const key = [
       `rev:${trustedRev}`,
       response.status ?? "ok",
       response.resolution,
+      response.truncated === true ? "trunc" : "full",
       response.source ?? "",
       response.recordingStartedAt ?? "",
       response.historyStartedAt ?? "",
