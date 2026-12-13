@@ -632,7 +632,7 @@ export class ChartHeatmapGpuCoordinator {
     const hasCacheKeyFn = typeof overlay.getPrepareCacheKey === "function";
     // WebGL2 shifts/scales a cached frame in the shader, so it may reuse a
     // wider motion-window prepare across pan frames; WebGPU keys on offsetX.
-    const motionReuse = !isWebGpu && !isLogScale;
+    const motionReuse = !isWebGpu;
     const runPixelRatio = !isWebGpu
       ? (v.pixelRatio && v.pixelRatio > 0 ? v.pixelRatio : globalThis.devicePixelRatio || 1)
       : undefined;
@@ -660,6 +660,7 @@ export class ChartHeatmapGpuCoordinator {
         if (!isWebGpu && cached.anchorOffsetX !== undefined) {
           if (
             motionReuse
+            && !isLogScale
             && cached.anchorColWidth !== undefined
             && cached.anchorColWidth >= 1
             && v.colWidth >= 1
@@ -676,6 +677,7 @@ export class ChartHeatmapGpuCoordinator {
         let panOffsetY = 0;
         if (
           motionReuse
+          && !isLogScale
           && cached.anchorPricePerPx !== undefined
           && cached.anchorPriceTop !== undefined
           && v.pricePerPx > 0

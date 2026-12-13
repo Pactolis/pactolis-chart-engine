@@ -274,6 +274,7 @@ interface HeatmapGpuMotionWindow {
   clipHeight: number;
   priceLo: number;
   priceHi: number;
+  anchorPriceTop: number;
   anchorPricePerPx: number;
   anchorColWidth: number;
 }
@@ -4233,13 +4234,21 @@ export class OrderbookHeatmapOverlay {
       this.gpuMotionWindowDisabled = false;
       return null;
     }
+    const isLogScale = typeof view.isLogScale === "function" && view.isLogScale();
+    const hasCustomY = Object.hasOwn(view, "yOfPrice");
     const linear =
-      !(typeof view.isLogScale === "function" && view.isLogScale()) &&
-      !Object.hasOwn(view, "yOfPrice") &&
+      !isLogScale &&
+      !hasCustomY &&
       Number.isFinite(view.priceTop) &&
       view.pricePerPx > 0 &&
       height > 0;
-    if (!linear || this.gpuMotionWindowDisabled) {
+    const logHorizontal =
+      isLogScale &&
+      !hasCustomY &&
+      Number.isFinite(view.priceTop) &&
+      view.pricePerPx > 0 &&
+      height > 0;
+    if ((!linear && !logHorizontal) || this.gpuMotionWindowDisabled) {
       this.gpuMotionWindow = null;
       return null;
     }
@@ -4247,9 +4256,10 @@ export class OrderbookHeatmapOverlay {
     const fixedCeiling = scaleMode === "fixed" ? (frame.settings.fixedCeiling?.[frame.settings.unit] ?? 0) : 0;
     const seriesStructRev = (series as { structureRevision?: number }).structureRevision ?? 0;
     const hasNonLinearX = Boolean((view as { hasNonLinearX?: boolean }).hasNonLinearX) || Object.hasOwn(view, "xOfIndex");
-    const canScaleX = view.colWidth >= 1 && !hasNonLinearX;
+    const canScaleX = linear && view.colWidth >= 1 && !hasNonLinearX;
+    const yAxisPart = logHorizontal ? `|${view.priceTop}|${view.pricePerPx}` : "";
     const replayActive = this.isReplayActive();
-    const staticBaseKey = `${this.dataKey}|${frame.settings.unit}|${frame.threshold}|${scaleMode}|${fixedCeiling}|${frame.settings.contrast ?? "medium"}|${seriesIdentityId(series)}|${seriesStructRev}|${series.length}|${replayActive}|${canScaleX ? "w>=1" : view.colWidth}|${left}|${top}|${width}|${height}|${view.priceScaleMode}`;
+    const staticBaseKey = `${this.dataKey}|${frame.settings.unit}|${frame.threshold}|${scaleMode}|${fixedCeiling}|${frame.settings.contrast ?? "medium"}|${seriesIdentityId(series)}|${seriesStructRev}|${series.length}|${replayActive}|${canScaleX ? "w>=1" : view.colWidth}|${left}|${top}|${width}|${height}|${view.priceScaleMode}${yAxisPart}`;
     const priceHi = view.priceTop;
     const priceLo = view.priceTop - height * view.pricePerPx;
     const current = this.gpuMotionWindow;
@@ -4258,15 +4268,19 @@ export class OrderbookHeatmapOverlay {
       current.baseKey === `${staticBaseKey}|${this.dataRevisionPartForRange(series, current.last, replayActive)}` &&
       frame.first >= current.first &&
       frame.last <= current.last &&
-      priceHi <= current.priceHi &&
-      priceLo >= current.priceLo &&
-      current.anchorPricePerPx / view.pricePerPx <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO &&
-      view.pricePerPx / current.anchorPricePerPx <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO &&
-      (canScaleX
-        ? current.anchorColWidth >= 1
-          && current.anchorColWidth / view.colWidth <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO
-          && view.colWidth / current.anchorColWidth <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO
-        : current.anchorColWidth === view.colWidth)
+      (logHorizontal
+        ? current.anchorPriceTop === view.priceTop &&
+          current.anchorPricePerPx === view.pricePerPx &&
+          current.anchorColWidth === view.colWidth
+        : priceHi <= current.priceHi &&
+          priceLo >= current.priceLo &&
+          current.anchorPricePerPx / view.pricePerPx <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO &&
+          view.pricePerPx / current.anchorPricePerPx <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO &&
+          (canScaleX
+            ? current.anchorColWidth >= 1
+              && current.anchorColWidth / view.colWidth <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO
+              && view.colWidth / current.anchorColWidth <= GPU_MOTION_WINDOW_MAX_SCALE_RATIO
+            : current.anchorColWidth === view.colWidth))
     ) {
       return current;
     }
@@ -4275,7 +4289,7 @@ export class OrderbookHeatmapOverlay {
       return null;
     }
     const barMargin = Math.ceil((frame.last - frame.first + 1) * GPU_MOTION_WINDOW_OVERSCAN_X);
-    const pxMargin = height * GPU_MOTION_WINDOW_OVERSCAN_Y;
+    const pxMargin = logHorizontal ? 0 : height * GPU_MOTION_WINDOW_OVERSCAN_Y;
     const winFirst = Math.max(0, frame.first - barMargin);
     const winLast = Math.min(series.length - 1, frame.last + barMargin);
     const window: HeatmapGpuMotionWindow = {
@@ -4287,6 +4301,7 @@ export class OrderbookHeatmapOverlay {
       clipHeight: height + 2 * pxMargin,
       priceHi: priceHi + pxMargin * view.pricePerPx,
       priceLo: priceLo - pxMargin * view.pricePerPx,
+      anchorPriceTop: view.priceTop,
       anchorPricePerPx: view.pricePerPx,
       anchorColWidth: view.colWidth,
     };
