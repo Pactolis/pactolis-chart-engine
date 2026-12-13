@@ -68,6 +68,11 @@ export interface HostBridgeOptions {
   maxQueueSize?: number;
   initialCredits?: number;
   maxRestarts?: number;
+  maxPendingRequests?: number;
+  requestTimeoutMs?: number;
+  now?: () => number;
+  scheduleTimeout?: (callback: () => void, ms: number) => unknown;
+  clearScheduledTimeout?: (handle: unknown) => void;
   closePortsOnDispose?: boolean;
   onStatusChange?: (status: HostBridgeStatus, detail?: string) => void;
   onError?: (error: { code: string; message: string; fatal: boolean }) => void;
@@ -83,6 +88,9 @@ export type HostBridgeStatus = "idle" | "connected" | "recovering" | "failed" | 
 interface PendingRequestEntry {
   kind: "capture" | "hit-test" | "tooltip" | "memory-diagnostics";
   generation: number;
+  createdAt: number;
+  timeoutHandle: unknown;
+  settled: boolean;
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
 }
@@ -106,6 +114,11 @@ export class WorkerChartHostBridge {
   private readonly maxRestarts: number;
   private readonly closePortsOnDispose: boolean;
   private readonly maxCredits: number;
+  private readonly maxPendingRequests: number;
+  private readonly requestTimeoutMs: number;
+  private readonly nowFn: () => number;
+  private readonly scheduleTimeoutFn: (callback: () => void, ms: number) => unknown;
+  private readonly clearScheduledTimeoutFn: (handle: unknown) => void;
   private readonly outboundQueue: BoundedWorkerPortQueue<MainWorkerMessage>;
   private readonly pendingRequests = new Map<string, PendingRequestEntry>();
   private readonly onStatusChange?: HostBridgeOptions["onStatusChange"];
@@ -180,12 +193,11 @@ export class WorkerChartHostBridge {
       if (!reqId) return;
       const pending = this.pendingRequests.get(reqId);
       if (!pending) return;
-      this.pendingRequests.delete(reqId);
       if (msg.abort || pending.generation < this.generation) {
-        pending.reject(new Error(`Request ${reqId} aborted due to generation mismatch or abort flag`));
+        this.settlePendingReject(reqId, `Request ${reqId} aborted due to generation mismatch or abort flag`);
         return;
       }
-      pending.resolve(msg.payload);
+      this.settlePendingResolve(reqId, msg.payload);
     }
   };
 
@@ -199,11 +211,24 @@ export class WorkerChartHostBridge {
     this.onDiagnostic = options.onDiagnostic;
     this.onRecycleBuffer = options.onRecycleBuffer;
     this.maxCredits = Math.max(0, Math.floor(options.initialCredits ?? 64));
+    this.maxPendingRequests = Math.max(1, Math.floor(options.maxPendingRequests ?? Math.max(64, options.maxQueueSize ?? 256)));
+    this.requestTimeoutMs =
+      options.requestTimeoutMs !== undefined && Number.isFinite(options.requestTimeoutMs)
+        ? Math.max(0, options.requestTimeoutMs)
+        : 15_000;
+    this.nowFn = options.now ?? (() => Date.now());
+    this.scheduleTimeoutFn = options.scheduleTimeout ?? ((cb, ms) => setTimeout(cb, ms));
+    this.clearScheduledTimeoutFn = options.clearScheduledTimeout ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
     this.outboundQueue = new BoundedWorkerPortQueue<MainWorkerMessage>({
       maxSize: options.maxQueueSize ?? 256,
       initialCredits: this.maxCredits,
       maxCredits: this.maxCredits,
       initialGeneration: 0,
+      onEvict: (evicted) => {
+        if (evicted.requestId) {
+          this.settlePendingReject(evicted.requestId, `Request ${evicted.requestId} evicted from bounded outbound queue`);
+        }
+      },
     });
   }
 
@@ -487,7 +512,18 @@ export class WorkerChartHostBridge {
     if (!this.mainPort || this.disposed) return 0;
     const ready = this.outboundQueue.drain(this.outboundQueue.size, false);
     for (const msg of ready) {
-      this.sendDirect(msg);
+      try {
+        this.sendDirect(msg);
+      } catch (err) {
+        if (msg.requestId) {
+          this.settlePendingReject(
+            msg.requestId,
+            `Failed to post request ${msg.requestId}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } else {
+          throw err;
+        }
+      }
     }
     return ready.length;
   }
@@ -528,33 +564,60 @@ export class WorkerChartHostBridge {
     payload: unknown,
   ): Promise<R> {
     this.assertNotDisposed();
+    this.pruneExpiredPendingRequests();
+    while (this.pendingRequests.size >= this.maxPendingRequests) {
+      const oldestId = this.pendingRequests.keys().next().value;
+      if (oldestId === undefined) break;
+      this.settlePendingReject(oldestId, `Pending request limit (${this.maxPendingRequests}) exceeded (${oldestId})`);
+    }
     const requestId = `req-${this.generation}-${++this.requestCounter}`;
     const generation = this.generation;
+    const createdAt = this.nowFn();
     return new Promise<R>((resolve, reject) => {
+      const timeoutHandle =
+        this.requestTimeoutMs > 0
+          ? this.scheduleTimeoutFn(() => {
+              this.settlePendingReject(requestId, `Request ${requestId} timed out after ${this.requestTimeoutMs}ms`);
+            }, this.requestTimeoutMs)
+          : undefined;
       this.pendingRequests.set(requestId, {
         kind,
         generation,
+        createdAt,
+        timeoutHandle,
+        settled: false,
         resolve: resolve as (value: unknown) => void,
         reject,
       });
-      this.enqueueAndFlush({
-        channel: "main",
-        kind: messageKind,
-        panelId: this.panelId,
-        marketId: this.marketId,
-        generation,
-        seq: ++this.seq,
-        revision: this.revision,
-        requestId,
-        payload,
-      } as MainWorkerMessage);
+      try {
+        const enqueueResult = this.enqueueAndFlush({
+          channel: "main",
+          kind: messageKind,
+          panelId: this.panelId,
+          marketId: this.marketId,
+          generation,
+          seq: ++this.seq,
+          revision: this.revision,
+          requestId,
+          payload,
+        } as MainWorkerMessage);
+        if (enqueueResult === "dropped-overflow" || enqueueResult === "dropped-stale") {
+          this.settlePendingReject(requestId, `Request ${requestId} dropped (${enqueueResult})`);
+        }
+      } catch (err) {
+        this.settlePendingReject(
+          requestId,
+          `Failed to enqueue request ${requestId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     });
   }
 
-  private enqueueAndFlush(msg: MainWorkerMessage): void {
+  private enqueueAndFlush(msg: MainWorkerMessage): "enqueued" | "coalesced" | "dropped-stale" | "dropped-overflow" {
     this.assertNotDisposed();
-    this.outboundQueue.enqueue(msg);
+    const res = this.outboundQueue.enqueue(msg);
     this.flushOutbound();
+    return res;
   }
 
   private sendDirect(msg: MainWorkerMessage): void {
@@ -579,19 +642,49 @@ export class WorkerChartHostBridge {
     }
   }
 
+  private settlePendingResolve(reqId: string, value: unknown): void {
+    const entry = this.pendingRequests.get(reqId);
+    if (!entry || entry.settled) return;
+    entry.settled = true;
+    this.pendingRequests.delete(reqId);
+    if (entry.timeoutHandle !== undefined) {
+      this.clearScheduledTimeoutFn(entry.timeoutHandle);
+    }
+    entry.resolve(value);
+  }
+
+  private settlePendingReject(reqId: string, reason: string): void {
+    const entry = this.pendingRequests.get(reqId);
+    if (!entry || entry.settled) return;
+    entry.settled = true;
+    this.pendingRequests.delete(reqId);
+    if (entry.timeoutHandle !== undefined) {
+      this.clearScheduledTimeoutFn(entry.timeoutHandle);
+    }
+    entry.reject(new Error(reason));
+  }
+
+  private pruneExpiredPendingRequests(): void {
+    if (this.requestTimeoutMs <= 0 || this.pendingRequests.size === 0) return;
+    const now = this.nowFn();
+    for (const [reqId, entry] of [...this.pendingRequests.entries()]) {
+      if (now - entry.createdAt >= this.requestTimeoutMs) {
+        this.settlePendingReject(reqId, `Request ${reqId} expired after ${this.requestTimeoutMs}ms`);
+      }
+    }
+  }
+
   private rejectPendingBelowGeneration(minGeneration: number, reason: string): void {
-    for (const [reqId, entry] of this.pendingRequests.entries()) {
+    for (const [reqId, entry] of [...this.pendingRequests.entries()]) {
       if (entry.generation < minGeneration) {
-        this.pendingRequests.delete(reqId);
-        entry.reject(new Error(`${reason} (${reqId})`));
+        this.settlePendingReject(reqId, `${reason} (${reqId})`);
       }
     }
   }
 
   private rejectAllPending(reason: string): void {
-    for (const [reqId, entry] of this.pendingRequests.entries()) {
-      this.pendingRequests.delete(reqId);
-      entry.reject(new Error(`${reason} (${reqId})`));
+    for (const reqId of [...this.pendingRequests.keys()]) {
+      this.settlePendingReject(reqId, `${reason} (${reqId})`);
     }
   }
 
