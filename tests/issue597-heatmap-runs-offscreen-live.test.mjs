@@ -38,11 +38,11 @@ function makeFakeGl() {
   );
 }
 
-function makeSeries(length = 900) {
-  const series = new FootprintSeries({ intervalMs: INTERVAL_MS, priceStep: 1 });
+function makeSeries(length = 900, intervalMs = INTERVAL_MS) {
+  const series = new FootprintSeries({ intervalMs, priceStep: 1 });
   series.loadBars(
     Array.from({ length }, (_, i) => ({
-      startTime: BASE_TIME + i * INTERVAL_MS,
+      startTime: BASE_TIME + i * intervalMs,
       open: 58_000,
       high: 59_000,
       low: 57_500,
@@ -57,7 +57,7 @@ function makeSeries(length = 900) {
   return series;
 }
 
-function makeHeatmapBars(length = 900) {
+function makeHeatmapBars(length = 900, intervalMs = INTERVAL_MS) {
   const bars = new Array(length);
   for (let i = 0; i < length; i++) {
     const cells = new Array(60);
@@ -67,7 +67,7 @@ function makeHeatmapBars(length = 900) {
       const usd = btc * (price + 12.5);
       cells[j] = [price, usd * 0.5, usd * 0.5];
     }
-    bars[i] = { t: BASE_TIME + i * INTERVAL_MS, cells };
+    bars[i] = { t: BASE_TIME + i * intervalMs, cells };
   }
   return bars;
 }
@@ -325,14 +325,15 @@ test("CE#597: historical correction, new bar rollover, replay, series switch, an
 });
 
 test("CE#597 rework: replay updates arriving on the replay frontier bar invalidate key and re-prepare with latest data", async () => {
-  const initialBars = makeHeatmapBars(900);
+  const ONE_MIN = 60_000;
+  const initialBars = makeHeatmapBars(900, ONE_MIN);
   await withSetup({}, async ({ overlay, coord, setReplay, advanceClock }) => {
-    const fullSeries = makeSeries(900);
+    const fullSeries = makeSeries(900, ONE_MIN);
     // Replay frontier is at bar index 499 (L = initialBars[499])
-    const replaySeries = makeSeries(500);
+    const replaySeries = makeSeries(500, ONE_MIN);
     const replayTime = initialBars[499].t;
     const view = makeView({ offsetX: -(500 * 3.6 - 900) });
-    overlay.ingestWorkerHeatmapChunk({ resolution: "15m", bucketStep: 25, bars: initialBars });
+    overlay.ingestWorkerHeatmapChunk({ resolution: "1m", bucketStep: 25, bars: initialBars });
     assert.ok(fullSeries.length === 900);
 
     setReplay(true);
@@ -343,7 +344,7 @@ test("CE#597 rework: replay updates arriving on the replay frontier bar invalida
     const beforeChunk = overlay.getGpuPrepareStats().fullPrepares;
     const chunkUsd = 777 * (57_500 + 12.5);
     overlay.ingestWorkerHeatmapChunk({
-      resolution: "15m",
+      resolution: "1m",
       bucketStep: 25,
       bars: [{ t: replayTime, cells: [[57_500, chunkUsd * 0.5, chunkUsd * 0.5]] }],
     });
