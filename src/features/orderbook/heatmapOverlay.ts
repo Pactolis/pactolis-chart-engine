@@ -4398,15 +4398,16 @@ export class OrderbookHeatmapOverlay {
     viewportKey: string,
     floor: number,
     ceiling: number,
-    cellCount: number,
+    scannedCellCount: number,
     scanMs: number | null,
+    totalKnownCellCount: number = scannedCellCount,
   ): void {
-    this.autoScaleCache = { floor, ceiling, hadCells: cellCount > 0 };
+    this.autoScaleCache = { floor, ceiling, hadCells: totalKnownCellCount > 0 };
     this.autoScaleInputSig = scaleInputSig;
     this.autoScaleViewportKey = viewportKey;
     this.autoScaleBarsRevision = this.barsRevision;
     incrementPerformanceCounter("chart.heatmap.scale.scan.count");
-    incrementPerformanceCounter("chart.heatmap.scale.scan.cells", cellCount);
+    incrementPerformanceCounter("chart.heatmap.scale.scan.cells", scannedCellCount);
     if (scanMs !== null) {
       recordPerformanceDuration("chart.heatmap.scale.scan.ms", scanMs);
     }
@@ -4515,6 +4516,8 @@ export class OrderbookHeatmapOverlay {
         ceiling: rangeRes.ceiling,
         opacity: resolveOrderbookHeatmapOpacity(frame.settings.opacity),
       };
+      const knownCellCount = histCache.histCells + liveCells;
+      this.autoScaleStats.lastCellCount = knownCellCount;
       this.commitAutoScale(
         scalePlan.scaleInputSig,
         scalePlan.viewportKey,
@@ -4522,8 +4525,9 @@ export class OrderbookHeatmapOverlay {
         resolved.ceiling,
         liveCells,
         scanStart !== null ? performance.now() - scanStart : null,
+        knownCellCount,
       );
-      return { resolved, knownCellCount: histCache.histCells + liveCells };
+      return { resolved, knownCellCount };
     }
 
     this.scratchValueCount = 0;
