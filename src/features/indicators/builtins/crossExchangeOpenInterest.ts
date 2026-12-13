@@ -1,5 +1,6 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
+import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { bucketEnd } from "../../../core/time.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import type {
@@ -130,11 +131,31 @@ type CrossExchangeOpenInterestData = IndicatorPreparedData<ChartOpenInterestPoin
   meta: CrossExchangeOpenInterestMeta;
 };
 
-const preparedCache = new BoundedCache<CrossExchangeOpenInterestData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+interface CachedOiEntry {
+  prepared: CrossExchangeOpenInterestData;
+  seriesRevision: number;
+  nonTailRevision: number;
+  lastBarClose: number;
+}
 
-function rememberPreparedData(key: string, value: CrossExchangeOpenInterestData): CrossExchangeOpenInterestData {
-  preparedCache.set(key, value);
-  return value;
+const preparedCaches = new WeakMap<FootprintSeries, BoundedCache<CachedOiEntry>>();
+
+function cacheForSeries(series: FootprintSeries): BoundedCache<CachedOiEntry> {
+  let cache = preparedCaches.get(series);
+  if (!cache) {
+    cache = new BoundedCache<CachedOiEntry>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+    preparedCaches.set(series, cache);
+  }
+  return cache;
+}
+
+function rememberPreparedEntry(
+  series: FootprintSeries,
+  key: string,
+  entry: CachedOiEntry,
+): CrossExchangeOpenInterestData {
+  cacheForSeries(series).set(key, entry);
+  return entry.prepared;
 }
 
 function safeFormatBoundaryTime(ms: number, intervalMs: number): string {
@@ -755,33 +776,97 @@ function prepareCrossExchangeOpenInterestData(
     };
   }
 
+  const [fromIdx, toIdx] = ctx.range;
+  const startIndex = Math.max(0, Math.floor(fromIdx) - 1);
+  const endIndex = Math.min(ctx.series.length, Math.ceil(toIdx) + 1);
+  const firstCandleStart = endIndex > startIndex ? (ctx.series.at(startIndex)?.startTime ?? "") : "";
+  const lastCandleStart = endIndex > startIndex ? (ctx.series.at(endIndex - 1)?.startTime ?? "") : "";
+
   const oiRevision = buildOiSeriesRevisionKey(response, venues);
-  const cacheKey = [
+  const viewKey = [
     ctx.instance.id,
-    ctx.series.revision,
+    chart.market,
+    ctx.series.structureRevision,
+    ctx.series.resetEpoch,
     ctx.series.length,
     ctx.series.config.intervalMs,
     ctx.chart?.asOfTime ?? "",
-    Math.floor(ctx.range[0]),
-    Math.ceil(ctx.range[1]),
+    startIndex,
+    endIndex,
+    firstCandleStart,
+    lastCandleStart,
     oiRevision,
     response.truncated === true ? "trunc" : "full",
     settings.mode,
     settings.unit,
   ].join("|");
 
-  const cached = preparedCache.get(cacheKey);
-  if (cached) return cached;
+  const seriesCache = cacheForSeries(ctx.series);
+  const cached = seriesCache.get(viewKey);
+  if (cached) {
+    if (cached.seriesRevision === ctx.series.revision) {
+      return cached.prepared;
+    }
+    if (cached.nonTailRevision === ctx.series.nonTailRevision) {
+      if (cached.prepared.status !== "ok" || cached.prepared.points.length === 0 || settings.unit === "base") {
+        cached.seriesRevision = ctx.series.revision;
+        return cached.prepared;
+      }
+      const tailIdx = ctx.series.length - 1;
+      const lastPoint = cached.prepared.points[cached.prepared.points.length - 1]!;
+      if (lastPoint.index !== tailIdx) {
+        cached.seriesRevision = ctx.series.revision;
+        return cached.prepared;
+      }
+      const tailBar = ctx.series.at(tailIdx);
+      const closePrice = tailBar && Number.isFinite(tailBar.close) ? tailBar.close : 0;
+      if (closePrice === cached.lastBarClose) {
+        cached.seriesRevision = ctx.series.revision;
+        return cached.prepared;
+      }
+      const nextPoints = cached.prepared.points.slice();
+      const updatedBase = {
+        ...lastPoint,
+        openInterestUsd: lastPoint.openInterestBase * closePrice,
+        openInterestDeltaUsd: lastPoint.openInterestDeltaBase !== null
+          ? lastPoint.openInterestDeltaBase * closePrice
+          : null,
+      };
+      nextPoints[nextPoints.length - 1] = {
+        ...updatedBase,
+        value: valueForMode(updatedBase, settings.mode, settings.unit),
+      };
+      const nextPrepared: CrossExchangeOpenInterestData = {
+        ...cached.prepared,
+        points: nextPoints,
+        range: rangeForPoints(nextPoints, settings.mode),
+      };
+      cached.prepared = nextPrepared;
+      cached.seriesRevision = ctx.series.revision;
+      cached.nonTailRevision = ctx.series.nonTailRevision;
+      cached.lastBarClose = closePrice;
+      return rememberPreparedEntry(ctx.series, viewKey, cached);
+    }
+  }
+
+  const tailIdx = ctx.series.length - 1;
+  const tailBar = tailIdx >= 0 ? ctx.series.at(tailIdx) : undefined;
+  const tailClose = tailBar && Number.isFinite(tailBar.close) ? tailBar.close : 0;
 
   const resolutionMs = parseOiResolutionMs(response.resolution, intervalMs);
   const points = aggregateOpenInterestToChartCandles(ctx, response, settings);
   if (!points.length) {
-    return rememberPreparedData(cacheKey, {
-      status: "no-data",
-      points: [],
-      range: { min: 0, max: 1 },
-      meta: { ...meta, stalePointCount: 0, hasStaleData: false, maxSampleAgeMs: 0, latestSampleAgeMs: null, resolutionMs },
-      message: emptyRangeMessage(response, venues, intervalMs),
+    return rememberPreparedEntry(ctx.series, viewKey, {
+      prepared: {
+        status: "no-data",
+        points: [],
+        range: { min: 0, max: 1 },
+        meta: { ...meta, stalePointCount: 0, hasStaleData: false, maxSampleAgeMs: 0, latestSampleAgeMs: null, resolutionMs },
+        message: emptyRangeMessage(response, venues, intervalMs),
+      },
+      seriesRevision: ctx.series.revision,
+      nonTailRevision: ctx.series.nonTailRevision,
+      lastBarClose: tailClose,
     });
   }
 
@@ -800,11 +885,16 @@ function prepareCrossExchangeOpenInterestData(
     resolutionMs,
   };
 
-  return rememberPreparedData(cacheKey, {
-    status: "ok",
-    points,
-    range: rangeForPoints(points, settings.mode),
-    meta: enrichedMeta,
+  return rememberPreparedEntry(ctx.series, viewKey, {
+    prepared: {
+      status: "ok",
+      points,
+      range: rangeForPoints(points, settings.mode),
+      meta: enrichedMeta,
+    },
+    seriesRevision: ctx.series.revision,
+    nonTailRevision: ctx.series.nonTailRevision,
+    lastBarClose: tailClose,
   });
 }
 

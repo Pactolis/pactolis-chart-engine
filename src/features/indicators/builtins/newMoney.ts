@@ -1,6 +1,7 @@
 import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
 import { parseMarket } from "../../../core/domain/market.js";
+import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { bucketEnd } from "../../../core/time.js";
 import type { FootprintBar } from "../../../core/types.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
@@ -121,11 +122,33 @@ type NewMoneyPreparedData = IndicatorPreparedData<NewMoneyPoint, NewMoneyPrepare
   meta: NewMoneyPreparedMeta;
 };
 
-const preparedCache = new BoundedCache<NewMoneyPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+interface CachedNewMoneyEntry {
+  prepared: NewMoneyPreparedData;
+  seriesRevision: number;
+  nonTailRevision: number;
+  lastBarVolume: number;
+  lastBarOpenEarly: boolean;
+  resolutionMs: number;
+}
 
-function rememberPreparedData(key: string, value: NewMoneyPreparedData): NewMoneyPreparedData {
-  preparedCache.set(key, value);
-  return value;
+const preparedCaches = new WeakMap<FootprintSeries, BoundedCache<CachedNewMoneyEntry>>();
+
+function cacheForSeries(series: FootprintSeries): BoundedCache<CachedNewMoneyEntry> {
+  let cache = preparedCaches.get(series);
+  if (!cache) {
+    cache = new BoundedCache<CachedNewMoneyEntry>({ maxEntries: 64, ttlMs: 60 * 60_000 });
+    preparedCaches.set(series, cache);
+  }
+  return cache;
+}
+
+function rememberPreparedEntry(
+  series: FootprintSeries,
+  key: string,
+  entry: CachedNewMoneyEntry,
+): NewMoneyPreparedData {
+  cacheForSeries(series).set(key, entry);
+  return entry.prepared;
 }
 
 function normalizeNewMoneySettings(raw: unknown): NewMoneySettings {
@@ -467,6 +490,103 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
   }
 
   const effectiveNow = chart.asOfTime ?? Date.now();
+  const firstCandleStart = ctx.series.at(startIndex)?.startTime ?? "";
+  const lastCandleStart = ctx.series.at(endIndex - 1)?.startTime ?? "";
+
+  const oiRevision = buildOiSeriesRevisionKey(response, venues);
+  const viewKey = [
+    ctx.instance.id,
+    chart.market,
+    chartVenue,
+    ctx.series.structureRevision,
+    ctx.series.resetEpoch,
+    ctx.series.length,
+    intervalMs,
+    chart.asOfTime ?? "",
+    startIndex,
+    endIndex,
+    firstCandleStart,
+    lastCandleStart,
+    oiRevision,
+    response.truncated === true ? "trunc" : "full",
+  ].join("|");
+
+  const seriesCache = cacheForSeries(ctx.series);
+  const cached = seriesCache.get(viewKey);
+  if (cached) {
+    const cachedPts = cached.prepared.points;
+    const cachedLastPt = cachedPts.length > 0 ? cachedPts[cachedPts.length - 1]! : undefined;
+    let visLastBar = cachedLastPt ? ctx.series.at(cachedLastPt.index) : undefined;
+    if (!visLastBar) {
+      for (let i = endIndex - 1; i >= startIndex; i -= 1) {
+        const b = ctx.series.at(i);
+        if (!b) continue;
+        if (chart.asOfTime !== undefined && b.startTime >= chart.asOfTime) continue;
+        visLastBar = b;
+        break;
+      }
+    }
+    const curEarly = visLastBar
+      ? isOpenBarTooEarly(visLastBar.startTime, bucketEnd(visLastBar.startTime, intervalMs), effectiveNow)
+      : false;
+
+    if (cached.seriesRevision === ctx.series.revision && curEarly === cached.lastBarOpenEarly) {
+      return cached.prepared;
+    }
+
+    if (cached.nonTailRevision === ctx.series.nonTailRevision) {
+      const tailIdx = ctx.series.length - 1;
+      const tailBar = tailIdx >= 0 ? ctx.series.at(tailIdx) : undefined;
+      const curTailVol = tailBar && typeof tailBar.volume === "number" && Number.isFinite(tailBar.volume) && tailBar.volume > 0
+        ? tailBar.volume
+        : 0;
+
+      if (cached.prepared.status !== "ok" || !cachedLastPt || intervalMs < cached.resolutionMs) {
+        const visVol = visLastBar && typeof visLastBar.volume === "number" && Number.isFinite(visLastBar.volume) && visLastBar.volume > 0
+          ? visLastBar.volume
+          : 0;
+        if (curEarly === cached.lastBarOpenEarly && visVol === cached.lastBarVolume) {
+          cached.seriesRevision = ctx.series.revision;
+          return cached.prepared;
+        }
+      } else if (cachedLastPt.index !== tailIdx) {
+        if (curEarly === cached.lastBarOpenEarly) {
+          cached.seriesRevision = ctx.series.revision;
+          return cached.prepared;
+        }
+      } else {
+        if (curTailVol === cached.lastBarVolume && curEarly === cached.lastBarOpenEarly) {
+          cached.seriesRevision = ctx.series.revision;
+          return cached.prepared;
+        }
+        const nextVal =
+          cachedLastPt.oiDeltaBase !== null && Number.isFinite(cachedLastPt.oiDeltaBase) && curTailVol > 0 && !curEarly
+            ? (100 * cachedLastPt.oiDeltaBase) / curTailVol
+            : Number.NaN;
+        const nextPoints = cachedPts.slice();
+        nextPoints[nextPoints.length - 1] = {
+          ...cachedLastPt,
+          volumeBase: curTailVol,
+          value: nextVal,
+          hasData: Number.isFinite(nextVal),
+        };
+        if (nextPoints.some((p) => p.hasData)) {
+          const nextPrepared: NewMoneyPreparedData = {
+            ...cached.prepared,
+            points: nextPoints,
+            range: rangeForPoints(nextPoints),
+          };
+          cached.prepared = nextPrepared;
+          cached.seriesRevision = ctx.series.revision;
+          cached.nonTailRevision = ctx.series.nonTailRevision;
+          cached.lastBarVolume = curTailVol;
+          cached.lastBarOpenEarly = curEarly;
+          return rememberPreparedEntry(ctx.series, viewKey, cached);
+        }
+      }
+    }
+  }
+
   const visibleBars: FootprintBar[] = [];
   for (let i = startIndex; i < endIndex; i += 1) {
     const bar = ctx.series.at(i);
@@ -478,24 +598,9 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
   const lastBarOpenEarly = lastBar
     ? isOpenBarTooEarly(lastBar.startTime, bucketEnd(lastBar.startTime, intervalMs), effectiveNow)
     : false;
-
-  const oiRevision = buildOiSeriesRevisionKey(response, venues);
-  const cacheKey = [
-    ctx.instance.id,
-    chart.market,
-    chartVenue,
-    ctx.series.revision,
-    ctx.series.length,
-    intervalMs,
-    chart.asOfTime ?? "",
-    startIndex,
-    endIndex,
-    lastBarOpenEarly ? "early" : "ready",
-    oiRevision,
-    response.truncated === true ? "trunc" : "full",
-  ].join("|");
-  const cached = preparedCache.get(cacheKey);
-  if (cached) return cached;
+  const lastBarVolume = lastBar && typeof lastBar.volume === "number" && Number.isFinite(lastBar.volume) && lastBar.volume > 0
+    ? lastBar.volume
+    : 0;
 
   const computed = computeNewMoneySeries(visibleBars, response, {
     intervalMs,
@@ -518,20 +623,34 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
   };
 
   if (!computed.points.some((p) => p.hasData)) {
-    return rememberPreparedData(cacheKey, {
-      status: "no-data",
-      points: [],
-      range: { min: -10, max: 10, baseline: 0 },
-      meta,
-      message: trText("indicator.newMoney.noDataInRange", "Bu aralıkta New Money verisi yok"),
+    return rememberPreparedEntry(ctx.series, viewKey, {
+      prepared: {
+        status: "no-data",
+        points: [],
+        range: { min: -10, max: 10, baseline: 0 },
+        meta,
+        message: trText("indicator.newMoney.noDataInRange", "Bu aralıkta New Money verisi yok"),
+      },
+      seriesRevision: ctx.series.revision,
+      nonTailRevision: ctx.series.nonTailRevision,
+      lastBarVolume,
+      lastBarOpenEarly,
+      resolutionMs: computed.meta.resolutionMs,
     });
   }
 
-  return rememberPreparedData(cacheKey, {
-    status: "ok",
-    points: computed.points,
-    range: rangeForPoints(computed.points),
-    meta,
+  return rememberPreparedEntry(ctx.series, viewKey, {
+    prepared: {
+      status: "ok",
+      points: computed.points,
+      range: rangeForPoints(computed.points),
+      meta,
+    },
+    seriesRevision: ctx.series.revision,
+    nonTailRevision: ctx.series.nonTailRevision,
+    lastBarVolume,
+    lastBarOpenEarly,
+    resolutionMs: computed.meta.resolutionMs,
   });
 }
 

@@ -134,8 +134,12 @@ interface LiveTradeStage1Cache {
 interface LiveTradeStage2Cache {
   readonly stage1Ref: LiveTradeStage1Cache;
   readonly seriesRef: FootprintSeries;
-  readonly seriesRevision: number;
+  readonly seriesStructureRevision: number;
   readonly seriesResetEpoch: number;
+  readonly seriesLength: number;
+  readonly firstBarStartTime: number;
+  readonly lastBarStartTime: number;
+  readonly tradeBarTypeKey: string;
   readonly intervalMs: number;
   readonly viewRef: View;
   readonly xOfIndexRef: View["xOfIndex"];
@@ -793,13 +797,23 @@ function prepareLiveTradeBubbles(ctx: IndicatorDrawContext<LiveTradeBubblesSetti
   const scaleMode = normalizeScaleMode(ctx.settings.scaleMode);
   const sizeScale = clamp(Number(ctx.settings.sizeScale) || 1, 0.2, 4);
 
+  const seriesLen = ctx.series.length;
+  const firstBarStartTime = seriesLen > 0 ? (ctx.series.at(0)?.startTime ?? Number.NaN) : Number.NaN;
+  const lastBarStartTime = seriesLen > 0 ? (ctx.series.at(seriesLen - 1)?.startTime ?? Number.NaN) : Number.NaN;
+  const tb = ctx.series.tradeBarType;
+  const tradeBarTypeKey = tb ? (tb.kind === "tick" ? `tick:${tb.count}` : `${tb.kind}:${tb.amount}`) : "";
+
   let stage2 = instanceCache!.stage2;
   if (
     stage2
     && stage2.stage1Ref === stage1
     && stage2.seriesRef === ctx.series
-    && stage2.seriesRevision === ctx.series.revision
+    && stage2.seriesStructureRevision === ctx.series.structureRevision
     && stage2.seriesResetEpoch === ctx.series.resetEpoch
+    && stage2.seriesLength === seriesLen
+    && Object.is(stage2.firstBarStartTime, firstBarStartTime)
+    && Object.is(stage2.lastBarStartTime, lastBarStartTime)
+    && stage2.tradeBarTypeKey === tradeBarTypeKey
     && stage2.intervalMs === intervalMs
     && stage2.viewRef === view
     && stage2.xOfIndexRef === view.xOfIndex
@@ -864,8 +878,12 @@ function prepareLiveTradeBubbles(ctx: IndicatorDrawContext<LiveTradeBubblesSetti
     stage2 = {
       stage1Ref: stage1,
       seriesRef: ctx.series,
-      seriesRevision: ctx.series.revision,
+      seriesStructureRevision: ctx.series.structureRevision,
       seriesResetEpoch: ctx.series.resetEpoch,
+      seriesLength: seriesLen,
+      firstBarStartTime,
+      lastBarStartTime,
+      tradeBarTypeKey,
       intervalMs,
       viewRef: view,
       xOfIndexRef: view.xOfIndex,
