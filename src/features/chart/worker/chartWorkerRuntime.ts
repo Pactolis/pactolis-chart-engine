@@ -339,6 +339,37 @@ function packedSchema2ToFootprintBars(
   return bars;
 }
 
+type DecodedWorkerHeatmapBar = { t: number; cells: Array<[number, number, number]> };
+
+function decodeWorkerHeatmapBars(
+  rawBars: ReadonlyArray<HeatmapProtocolBar> | ArrayBuffer,
+): DecodedWorkerHeatmapBar[];
+function decodeWorkerHeatmapBars(
+  rawBars: ReadonlyArray<HeatmapProtocolBar> | ArrayBuffer | undefined,
+): DecodedWorkerHeatmapBar[] | undefined;
+function decodeWorkerHeatmapBars(
+  rawBars: ReadonlyArray<HeatmapProtocolBar> | ArrayBuffer | undefined,
+): DecodedWorkerHeatmapBar[] | undefined {
+  if (rawBars === undefined) return undefined;
+  if (rawBars instanceof ArrayBuffer) {
+    return decodeHeatmapBarsFromBuffer(rawBars);
+  }
+  const barCount = rawBars.length;
+  const bars: DecodedWorkerHeatmapBar[] = new Array(barCount);
+  for (let i = 0; i < barCount; i++) {
+    const bar = rawBars[i]!;
+    const srcCells = bar.cells;
+    const cellCount = srcCells.length;
+    const cells: Array<[number, number, number]> = new Array(cellCount);
+    for (let c = 0; c < cellCount; c++) {
+      const cell = srcCells[c]!;
+      cells[c] = [cell[0], cell[1], cell[2]];
+    }
+    bars[i] = { t: bar.t, cells };
+  }
+  return bars;
+}
+
 function scheduleWorkerFrame(callback: () => void): { cancel: () => void } {
   const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => number }).requestAnimationFrame;
   const caf = (globalThis as { cancelAnimationFrame?: (id: number) => void }).cancelAnimationFrame;
@@ -1532,12 +1563,7 @@ export class ChartWorkerPanelRuntime {
     try {
       if (this.disposed) return;
       if (!this.orderbookHeatmap && this.orderbookHeatmapMode === "off") return;
-      const decodedBars = rawBars instanceof ArrayBuffer
-        ? decodeHeatmapBarsFromBuffer(rawBars)
-        : rawBars.map((bar) => ({
-            t: bar.t,
-            cells: bar.cells.map(([p, b, a]): [number, number, number] => [p, b, a]),
-          }));
+      const decodedBars = decodeWorkerHeatmapBars(rawBars);
       const normalized = {
         resolution: payload.resolution,
         bucketStep: payload.bucketStep,
@@ -1568,12 +1594,7 @@ export class ChartWorkerPanelRuntime {
     try {
       if (this.disposed) return;
       if (!this.orderbookHeatmap && this.orderbookHeatmapMode === "off") return;
-      const decodedBars = rawBars instanceof ArrayBuffer
-        ? decodeHeatmapBarsFromBuffer(rawBars)
-        : rawBars?.map((bar) => ({
-            t: bar.t,
-            cells: bar.cells.map(([p, b, a]): [number, number, number] => [p, b, a]),
-          }));
+      const decodedBars = decodeWorkerHeatmapBars(rawBars);
       const normalized = {
         market: payload.market,
         timestamp: payload.timestamp,
