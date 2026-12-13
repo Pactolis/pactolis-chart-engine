@@ -208,9 +208,9 @@ test("#618: Liquidations and Futures Positioning reuse single cached result acro
     assert.notEqual(posAfterBackfill, posAfterNewBar);
     assert.equal(liqAfterBackfill.points.length, 1002);
 
-    // Replacing bar timestamp / range invalidates cache
-    series.replaceRange(T0, T0 + MIN_5, [{
-      startTime: T0 + 60_000,
+    // Replacing aligned bar range invalidates cache
+    series.replaceRange(T0, T0 + 2 * MIN_5, [{
+      startTime: T0,
       open: 50_000,
       high: 50_005,
       low: 49_995,
