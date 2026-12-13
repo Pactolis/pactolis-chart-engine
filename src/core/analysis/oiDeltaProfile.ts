@@ -22,17 +22,25 @@ export interface OiDeltaComputationResult {
   source?: "backend" | "browser" | "instant-only";
 }
 
+interface PreparedGapIndex {
+  readonly froms: Float64Array;
+  readonly tos: Float64Array;
+  readonly length: number;
+}
+
 interface VenueState {
   venue: OpenInterestVenue;
   points: OpenInterestPoint[];
   startBoundary: number | null;
   gaps: readonly OpenInterestGap[] | undefined;
+  gapIndex: PreparedGapIndex | null;
 }
 
 interface OiResponseMemo {
   readonly revision: string | number | "__frozen__";
   readonly revKeyBySelection: Map<string, string>;
   readonly venueStatesBySelection: Map<string, VenueState[]>;
+  responseGapIndex?: PreparedGapIndex | null;
 }
 
 const responseMemos = new WeakMap<OpenInterestSeriesResponse, OiResponseMemo>();
@@ -103,6 +111,74 @@ function effectiveStartBoundary(
   return hist ?? rec;
 }
 
+function buildGapIndex(gaps: readonly OpenInterestGap[] | undefined): PreparedGapIndex | null {
+  if (!gaps || gaps.length === 0) return null;
+  const rawFroms: number[] = [];
+  const rawTos: number[] = [];
+  let sortedAndDisjoint = true;
+  let prevFrom = -Infinity;
+  let prevTo = -Infinity;
+
+  for (let i = 0; i < gaps.length; i += 1) {
+    const g = gaps[i]!;
+    const from = g.from;
+    const to = g.to;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !(to > from)) continue;
+    if (sortedAndDisjoint) {
+      if (from < prevFrom || from < prevTo) {
+        sortedAndDisjoint = false;
+      }
+      prevFrom = from;
+      prevTo = to;
+    }
+    rawFroms.push(from);
+    rawTos.push(to);
+  }
+
+  const count = rawFroms.length;
+  if (count === 0) return null;
+
+  if (sortedAndDisjoint) {
+    return {
+      froms: Float64Array.from(rawFroms),
+      tos: Float64Array.from(rawTos),
+      length: count,
+    };
+  }
+
+  const pairs = new Array<{ from: number; to: number }>(count);
+  for (let i = 0; i < count; i += 1) {
+    pairs[i] = { from: rawFroms[i]!, to: rawTos[i]! };
+  }
+  pairs.sort((a, b) => (a.from !== b.from ? a.from - b.from : a.to - b.to));
+
+  // Merge strictly overlapping intervals (next.from < cur.to) so binary search matches linear checks,
+  // keeping adjacent gaps (next.from === cur.to) separate to preserve boundary allowance rules.
+  const mergedFroms: number[] = [];
+  const mergedTos: number[] = [];
+  let curFrom = pairs[0]!.from;
+  let curTo = pairs[0]!.to;
+  for (let i = 1; i < count; i += 1) {
+    const next = pairs[i]!;
+    if (next.from < curTo) {
+      if (next.to > curTo) curTo = next.to;
+    } else {
+      mergedFroms.push(curFrom);
+      mergedTos.push(curTo);
+      curFrom = next.from;
+      curTo = next.to;
+    }
+  }
+  mergedFroms.push(curFrom);
+  mergedTos.push(curTo);
+
+  return {
+    froms: Float64Array.from(mergedFroms),
+    tos: Float64Array.from(mergedTos),
+    length: mergedFroms.length,
+  };
+}
+
 function isTimeInGap(
   time: number,
   gaps: readonly OpenInterestGap[] | undefined,
@@ -118,12 +194,45 @@ function isTimeInGap(
   return false;
 }
 
+function isTimeInGapIndex(
+  time: number,
+  index: PreparedGapIndex | null,
+  allowBoundaryAt?: number,
+): boolean {
+  if (!index || index.length === 0) return false;
+  const { froms, tos, length } = index;
+  let lo = 0;
+  let hi = length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (froms[mid]! <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  const idx = lo - 1;
+  if (idx < 0 || time >= tos[idx]!) return false;
+  if (allowBoundaryAt !== undefined && time === allowBoundaryAt && time === froms[idx]!) return false;
+  return true;
+}
+
 function intervalOverlapsGap(start: number, end: number, gaps: readonly OpenInterestGap[] | undefined): boolean {
   if (!gaps || !gaps.length) return false;
   for (const gap of gaps) {
     if (gap.from < end && gap.to > start) return true;
   }
   return false;
+}
+
+function intervalOverlapsGapIndex(start: number, end: number, index: PreparedGapIndex | null): boolean {
+  if (!index || index.length === 0) return false;
+  const { froms, tos, length } = index;
+  let lo = 0;
+  let hi = length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (tos[mid]! <= start) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < length && froms[lo]! < end;
 }
 
 function upperBoundPointIndex(points: readonly OpenInterestPoint[], targetTime: number): number {
@@ -143,16 +252,22 @@ function latestValidPointInRange(
   maxTimeInclusive: number,
   venueGaps: readonly OpenInterestGap[] | undefined,
   responseGaps: readonly OpenInterestGap[] | undefined,
+  venueGapIndex?: PreparedGapIndex | null,
+  responseGapIndex?: PreparedGapIndex | null,
 ): OpenInterestPoint | null {
   let idx = upperBoundPointIndex(points, maxTimeInclusive) - 1;
   while (idx >= 0) {
     const pt = points[idx];
     if (pt.time <= minTimeExclusive) return null;
-    if (
-      Number.isFinite(pt.value)
-      && !isTimeInGap(pt.time, venueGaps, maxTimeInclusive)
-      && !isTimeInGap(pt.time, responseGaps, maxTimeInclusive)
-    ) {
+    const inVenueGap = venueGapIndex !== undefined
+      ? isTimeInGapIndex(pt.time, venueGapIndex, maxTimeInclusive)
+      : isTimeInGap(pt.time, venueGaps, maxTimeInclusive);
+    const inRespGap = !inVenueGap && (
+      responseGapIndex !== undefined
+        ? isTimeInGapIndex(pt.time, responseGapIndex, maxTimeInclusive)
+        : isTimeInGap(pt.time, responseGaps, maxTimeInclusive)
+    );
+    if (Number.isFinite(pt.value) && !inVenueGap && !inRespGap) {
       return pt;
     }
     idx -= 1;
@@ -181,6 +296,7 @@ function buildVenueStates(
       points: sorted,
       startBoundary,
       gaps: venueSeries.gaps,
+      gapIndex: buildGapIndex(venueSeries.gaps),
     });
   }
   return states;
@@ -216,11 +332,18 @@ export function computeIntervalVenueDelta(
   endTime: number,
   resolutionMs: number,
   responseGaps: readonly OpenInterestGap[] | undefined,
+  responseGapIndex?: PreparedGapIndex | null,
 ): number | null {
   if (state.points.length === 0) return null;
   if (state.startBoundary !== null && startTime < state.startBoundary) return null;
-  if (intervalOverlapsGap(startTime, endTime, state.gaps)) return null;
-  if (intervalOverlapsGap(startTime, endTime, responseGaps)) return null;
+  const overlapsVenue = state.gapIndex !== undefined
+    ? intervalOverlapsGapIndex(startTime, endTime, state.gapIndex)
+    : intervalOverlapsGap(startTime, endTime, state.gaps);
+  if (overlapsVenue) return null;
+  const overlapsResp = responseGapIndex !== undefined
+    ? intervalOverlapsGapIndex(startTime, endTime, responseGapIndex)
+    : intervalOverlapsGap(startTime, endTime, responseGaps);
+  if (overlapsResp) return null;
 
   const startSample = latestValidPointInRange(
     state.points,
@@ -228,6 +351,8 @@ export function computeIntervalVenueDelta(
     startTime,
     state.gaps,
     responseGaps,
+    state.gapIndex,
+    responseGapIndex,
   );
   if (!startSample) return null;
 
@@ -237,6 +362,8 @@ export function computeIntervalVenueDelta(
     endTime,
     state.gaps,
     responseGaps,
+    state.gapIndex,
+    responseGapIndex,
   );
   if (!endSample) return null;
 
@@ -249,11 +376,19 @@ function computeIntervalTotalDelta(
   endTime: number,
   resolutionMs: number,
   responseGaps: readonly OpenInterestGap[] | undefined,
+  responseGapIndex?: PreparedGapIndex | null,
 ): number | null {
   let sum = 0;
   let coveredVenues = 0;
   for (const state of venueStates) {
-    const delta = computeIntervalVenueDelta(state, startTime, endTime, resolutionMs, responseGaps);
+    const delta = computeIntervalVenueDelta(
+      state,
+      startTime,
+      endTime,
+      resolutionMs,
+      responseGaps,
+      responseGapIndex,
+    );
     if (delta !== null && Number.isFinite(delta)) {
       sum += delta;
       coveredVenues += 1;
@@ -272,6 +407,17 @@ export function computeBarOiDeltas(
   const resolution = response.resolution || "";
   const resolutionMs = parseOiResolutionMs(resolution, intervalMs);
   const venueStates = createVenueStates(response, selectedVenues);
+  const trustedRev = trustedResponseRevision(response);
+  let responseGapIndex: PreparedGapIndex | null;
+  if (trustedRev !== null) {
+    const memo = getOrCreateResponseMemo(response, trustedRev);
+    if (memo.responseGapIndex === undefined) {
+      memo.responseGapIndex = buildGapIndex(response.gaps);
+    }
+    responseGapIndex = memo.responseGapIndex;
+  } else {
+    responseGapIndex = buildGapIndex(response.gaps);
+  }
   const barDeltas: (number | null)[] = new Array(bars.length).fill(null);
 
   let effectiveRecordingStartedAt = effectiveStartBoundary(response.historyStartedAt, response.recordingStartedAt);
@@ -291,7 +437,14 @@ export function computeBarOiDeltas(
       for (let i = 0; i < bars.length; i += 1) {
         const barStart = bars[i].startTime;
         const barEnd = bucketEnd(barStart, intervalMs);
-        const delta = computeIntervalTotalDelta(venueStates, barStart, barEnd, resolutionMs, response.gaps);
+        const delta = computeIntervalTotalDelta(
+          venueStates,
+          barStart,
+          barEnd,
+          resolutionMs,
+          response.gaps,
+          responseGapIndex,
+        );
         barDeltas[i] = delta;
         if (delta !== null) coveredBarCount += 1;
       }
@@ -324,7 +477,14 @@ export function computeBarOiDeltas(
         while (j < bars.length && bucketStart(bars[j].startTime, resolutionMs) === slotStart) {
           j += 1;
         }
-        const slotDelta = computeIntervalTotalDelta(venueStates, slotStart, slotEnd, resolutionMs, response.gaps);
+        const slotDelta = computeIntervalTotalDelta(
+          venueStates,
+          slotStart,
+          slotEnd,
+          resolutionMs,
+          response.gaps,
+          responseGapIndex,
+        );
         if (slotDelta !== null) {
           const count = j - i;
           coveredBarCount += count;
