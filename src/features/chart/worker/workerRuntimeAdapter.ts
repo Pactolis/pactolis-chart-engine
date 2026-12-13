@@ -67,6 +67,7 @@ export interface HostBridgeOptions {
   marketId: string;
   maxQueueSize?: number;
   initialCredits?: number;
+  maxCredits?: number;
   maxRestarts?: number;
   maxPendingRequests?: number;
   requestTimeoutMs?: number;
@@ -179,6 +180,16 @@ export class WorkerChartHostBridge {
       return;
     }
 
+    if (msg.channel === "main" && msg.generation > this.generation) {
+      this.generation = msg.generation;
+      this.inputQueue.bumpGeneration(this.generation);
+      this.pendingInputCredits = 0;
+      this.pendingCreditReturn = 0;
+      this.pendingCreditGeneration = this.generation;
+      this.lastSeqByChannel.clear();
+      this.lastBarRevisionByKey.clear();
+    }
+
     if (msg.generation < this.generation) {
       return;
     }
@@ -210,7 +221,11 @@ export class WorkerChartHostBridge {
     this.onError = options.onError;
     this.onDiagnostic = options.onDiagnostic;
     this.onRecycleBuffer = options.onRecycleBuffer;
-    this.maxCredits = Math.max(0, Math.floor(options.initialCredits ?? 64));
+    const initialCredits = Math.max(0, Math.floor(options.initialCredits ?? 64));
+    this.maxCredits =
+      options.maxCredits !== undefined && Number.isFinite(options.maxCredits)
+        ? Math.max(1, Math.floor(options.maxCredits))
+        : Math.max(64, initialCredits);
     this.maxPendingRequests = Math.max(1, Math.floor(options.maxPendingRequests ?? Math.max(64, options.maxQueueSize ?? 256)));
     this.requestTimeoutMs =
       options.requestTimeoutMs !== undefined && Number.isFinite(options.requestTimeoutMs)
@@ -221,7 +236,7 @@ export class WorkerChartHostBridge {
     this.clearScheduledTimeoutFn = options.clearScheduledTimeout ?? ((handle) => clearTimeout(handle as ReturnType<typeof setTimeout>));
     this.outboundQueue = new BoundedWorkerPortQueue<MainWorkerMessage>({
       maxSize: options.maxQueueSize ?? 256,
-      initialCredits: this.maxCredits,
+      initialCredits,
       maxCredits: this.maxCredits,
       initialGeneration: 0,
       onEvict: (evicted) => {
@@ -511,21 +526,28 @@ export class WorkerChartHostBridge {
   flushOutbound(): number {
     if (!this.mainPort || this.disposed) return 0;
     const ready = this.outboundQueue.drain(this.outboundQueue.size, false);
+    let sent = 0;
     for (const msg of ready) {
       try {
         this.sendDirect(msg);
+        sent++;
       } catch (err) {
+        this.outboundQueue.grantCredits(1);
         if (msg.requestId) {
           this.settlePendingReject(
             msg.requestId,
             `Failed to post request ${msg.requestId}: ${err instanceof Error ? err.message : String(err)}`,
           );
         } else {
-          throw err;
+          this.onError?.({
+            code: "POST_MESSAGE_FAILED",
+            message: err instanceof Error ? err.message : String(err),
+            fatal: false,
+          });
         }
       }
     }
-    return ready.length;
+    return sent;
   }
 
   getStats(): HostBridgeStats {
@@ -654,6 +676,7 @@ export class WorkerChartHostBridge {
   }
 
   private settlePendingReject(reqId: string, reason: string): void {
+    this.outboundQueue.removeByRequestId(reqId);
     const entry = this.pendingRequests.get(reqId);
     if (!entry || entry.settled) return;
     entry.settled = true;
@@ -903,6 +926,16 @@ export class WorkerChartEndpoint {
         this.droppedStale++;
       }
       return;
+    }
+
+    if (msg.channel === "main" && msg.generation > this.generation) {
+      this.generation = msg.generation;
+      this.inputQueue.bumpGeneration(this.generation);
+      this.pendingInputCredits = 0;
+      this.pendingCreditReturn = 0;
+      this.pendingCreditGeneration = this.generation;
+      this.lastSeqByChannel.clear();
+      this.lastBarRevisionByKey.clear();
     }
 
     if (msg.generation < this.generation) {

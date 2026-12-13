@@ -274,6 +274,13 @@ test("CE#584: binary vs object parity, undefined/empty payloads, mutation isolat
       payload: { market: "BINANCE_FUTURES:btcusdt", bars: [] },
     });
     // Undefined bars on tail triggers invalidation path (preserved semantics)
+    const receivedTails = [];
+    const origIngestTail = binEnv.runtime.orderbookHeatmap.ingestWorkerHeatmapTail.bind(binEnv.runtime.orderbookHeatmap);
+    binEnv.runtime.orderbookHeatmap.ingestWorkerHeatmapTail = (payload) => {
+      receivedTails.push(payload);
+      return origIngestTail(payload);
+    };
+    assert.equal(binEnv.runtime.orderbookHeatmap.liveDebounceTimer, null);
     binEnv.ingressPort.postMessage({
       channel: "ingress",
       kind: "ingress:heatmap-tail",
@@ -284,6 +291,12 @@ test("CE#584: binary vs object parity, undefined/empty payloads, mutation isolat
       revision: 1,
       payload: { market: "BINANCE_FUTURES:btcusdt", timestamp: BASE_TIME },
     });
+    assert.equal(receivedTails.length, 1);
+    assert.equal(receivedTails[0].bars, undefined, "undefined bars must stay undefined through worker decode");
+    assert.ok(
+      binEnv.runtime.orderbookHeatmap.liveDebounceTimer !== null || tailFetchCount >= 1,
+      "undefined tail must schedule live-tail invalidation/fetch",
+    );
 
     // Tail: replace existing bar (BASE_TIME + 60_000) and append new bar (BASE_TIME + 120_000)
     const tailBars = [
@@ -341,7 +354,6 @@ test("CE#584: binary vs object parity, undefined/empty payloads, mutation isolat
     });
     assert.equal(objBarsMap.get(BASE_TIME).cells[0][1], 12);
     assert.ok(objEnv.runtime.getDiagnostics().endpointStats.droppedStale >= 1);
-    assert.equal(tailFetchCount >= 0, true);
   } finally {
     objEnv.cleanup();
     binEnv.cleanup();

@@ -291,3 +291,206 @@ test("CE#593: coalesced and evicted inputs do not leak credits", async () => {
     ch.port2.close();
   }
 });
+
+test("CE#593 rework: crash recovery with generation-0 endpoint advances endpoint generation and returns credits across 200 messages", async () => {
+  const ch1 = new MessageChannel();
+  const ch2 = new MessageChannel();
+  const bridge = new WorkerChartHostBridge({
+    panelId: "p-593-crash",
+    marketId: "BTC-USDT",
+    initialCredits: 8,
+    maxCredits: 8,
+    closePortsOnDispose: true,
+  });
+  const ep1 = new WorkerChartEndpoint({ panelId: "p-593-crash", marketId: "BTC-USDT" });
+  bridge.attachPorts({ mainPort: ch1.port1 });
+  ep1.attachPorts({ mainPort: ch1.port2 });
+
+  let ep2Processed = 0;
+  const ep2 = new WorkerChartEndpoint({
+    panelId: "p-593-crash",
+    marketId: "BTC-USDT",
+    // Explicitly no initialGeneration -> starts at 0 after worker restart
+    handlers: {
+      onInput() {
+        ep2Processed++;
+      },
+    },
+  });
+
+  try {
+    assert.equal(bridge.handleWorkerCrash("simulated-crash", { mainPort: ch2.port1 }), true);
+    assert.equal(bridge.currentGeneration, 1);
+    ep2.attachPorts({ mainPort: ch2.port2 });
+
+    for (let i = 0; i < 200; i++) {
+      bridge.sendInput({ type: "pointerdown", x: i, y: 1, button: 0, timestamp: 1000 + i });
+      if (i % 6 === 5) {
+        await waitTick(2);
+        ep2.flushInputs();
+        await waitTick(2);
+      }
+    }
+    await waitTick(10);
+    ep2.flushInputs();
+    await waitTick(10);
+
+    assert.equal(ep2Processed, 200);
+    assert.equal(ep2.getStats().generation, 1);
+    assert.equal(bridge.getStats().queue.queued, 0);
+    assert.equal(bridge.getStats().queue.availableCredits, 8);
+  } finally {
+    bridge.dispose();
+    ep1.dispose();
+    ep2.dispose();
+    ch1.port1.close();
+    ch1.port2.close();
+    ch2.port1.close();
+    ch2.port2.close();
+  }
+});
+
+test("CE#593 rework: initialCredits=0 accepts credit grants up to maxCredits without locking at zero", async () => {
+  const ch = new MessageChannel();
+  const received = [];
+  const bridge = new WorkerChartHostBridge({
+    panelId: "p-593-zero-init",
+    marketId: "ETH-USDT",
+    initialCredits: 0,
+    maxCredits: 16,
+    closePortsOnDispose: true,
+  });
+  const endpoint = new WorkerChartEndpoint({
+    panelId: "p-593-zero-init",
+    marketId: "ETH-USDT",
+    handlers: {
+      onInput(input) {
+        received.push(input.x);
+      },
+    },
+  });
+  bridge.attachPorts({ mainPort: ch.port1 });
+  endpoint.attachPorts({ mainPort: ch.port2 });
+
+  try {
+    bridge.sendInput({ type: "pointerdown", x: 1, y: 1, button: 0, timestamp: 1 });
+    bridge.sendInput({ type: "pointerdown", x: 2, y: 1, button: 0, timestamp: 2 });
+    assert.equal(bridge.getStats().queue.queued, 2);
+    assert.equal(bridge.getStats().queue.availableCredits, 0);
+
+    endpoint.grantHostCredits(4);
+    await waitTick(10);
+    endpoint.flushInputs();
+    await waitTick(10);
+
+    assert.deepEqual(received, [1, 2]);
+    assert.ok(bridge.getStats().queue.availableCredits > 0);
+    assert.ok(bridge.getStats().queue.availableCredits <= 16);
+  } finally {
+    bridge.dispose();
+    endpoint.dispose();
+    ch.port1.close();
+    ch.port2.close();
+  }
+});
+
+test("CE#593 rework: postMessage throw restores credits and isolates non-request failure from sibling requests in same drain", async () => {
+  const delivered = [];
+  let failNextNonRequest = true;
+  let failNextRequest = true;
+  const hostErrors = [];
+  const listenersOnPort1 = new Set();
+
+  const port1 = {
+    postMessage(msg) {
+      if (!msg.requestId && failNextNonRequest) {
+        failNextNonRequest = false;
+        throw new Error("transient non-request clone failure");
+      }
+      if (msg.requestId && failNextRequest) {
+        failNextRequest = false;
+        throw new Error("transient request clone failure");
+      }
+      delivered.push(msg);
+      if (msg.requestId) {
+        queueMicrotask(() => {
+          for (const fn of [...listenersOnPort1]) {
+            fn({
+              data: {
+                channel: "main",
+                kind: "main:hit-test-response",
+                panelId: msg.panelId,
+                marketId: msg.marketId,
+                generation: msg.generation,
+                seq: 1,
+                revision: 1,
+                requestId: msg.requestId,
+                payload: { hit: true, targetKind: "bar" },
+              },
+            });
+          }
+        });
+      }
+    },
+    addEventListener(_t, fn) { listenersOnPort1.add(fn); },
+    removeEventListener(_t, fn) { listenersOnPort1.delete(fn); },
+    start() {},
+    close() { listenersOnPort1.clear(); },
+  };
+
+  // Start paused with 0 credits so we queue multiple messages and flush them in one drain batch
+  const bridge = new WorkerChartHostBridge({
+    panelId: "p-593-throw",
+    marketId: "BTC-USDT",
+    initialCredits: 0,
+    maxCredits: 8,
+    onError: (err) => hostErrors.push(err),
+  });
+  bridge.attachPorts({ mainPort: port1 });
+
+  // 1) Request postMessage fails -> promise rejects AND credit is restored
+  const failedReq = bridge.requestHitTest(1, 2);
+  port1.postMessage; // keep reference
+  listenersOnPort1;
+  bridge.outboundQueue.grantCredits(1);
+  bridge.flushOutbound();
+  await assert.rejects(failedReq, /Failed to post request/);
+  assert.equal(bridge.getStats().queue.availableCredits, 1, "credit must be restored when request postMessage throws");
+
+  // 2) Non-request + sibling request queued in same batch: non-request throws, sibling still sends & resolves
+  bridge.outboundQueue.resetCredits(0);
+  bridge.sendInput({ type: "pointerdown", x: 10, y: 20, button: 0, timestamp: 1 });
+  const siblingReq = bridge.requestHitTest(3, 4);
+  bridge.outboundQueue.grantCredits(2);
+  bridge.flushOutbound();
+
+  const siblingResult = await siblingReq;
+  assert.equal(siblingResult.hit, true);
+  assert.equal(hostErrors.length, 1);
+  assert.equal(bridge.getStats().queue.availableCredits, 1, "failed non-request credit must be restored while sibling used 1");
+
+  // 3) Timed-out request is removed from outboundQueue so worker never executes stale work
+  const timerCbs = [];
+  const timedBridge = new WorkerChartHostBridge({
+    panelId: "p-593-timeout-dequeue",
+    marketId: "BTC-USDT",
+    initialCredits: 0,
+    maxCredits: 4,
+    requestTimeoutMs: 50,
+    now: () => 1000,
+    scheduleTimeout: (cb) => {
+      timerCbs.push(cb);
+      return timerCbs.length;
+    },
+    clearScheduledTimeout: () => {},
+  });
+  timedBridge.attachPorts({ mainPort: port1 });
+  const timedOutReq = timedBridge.requestHitTest(5, 6);
+  assert.equal(timedBridge.getStats().queue.queued, 1);
+  timerCbs[0]();
+  await assert.rejects(timedOutReq, /timed out/);
+  assert.equal(timedBridge.getStats().queue.queued, 0, "timed-out queued request must be removed from outboundQueue");
+
+  bridge.dispose();
+  timedBridge.dispose();
+});

@@ -757,6 +757,18 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
     this.count = 0;
   }
 
+  /** Remove a still-queued envelope by correlation ID (e.g. timed-out or evicted request). */
+  removeByRequestId(requestId: string): boolean {
+    for (let offset = 0; offset < this.count; offset++) {
+      const item = this.ring[this.slotIndex(offset)];
+      if (item?.requestId === requestId) {
+        this.removeOffsetAt(offset);
+        return true;
+      }
+    }
+    return false;
+  }
+
   getStats(): BoundedQueueStats {
     return {
       queued: this.count,
