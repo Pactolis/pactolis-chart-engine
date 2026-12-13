@@ -25,11 +25,14 @@ export class DrawingSelection extends DrawingState {
     if (!drawing) return null;
     if (additive) this.toggleSelection(id);
     else this.setSelection([id], id);
+    // The host asked for this selection, so it already knows it; a later pointer click must compare against it.
+    this.lastNotifiedSelectionKey = this.currentSelectionKey();
     return structuredClone(drawing);
   }
 
   selectMany(ids: string[]): void {
     this.setSelection(ids);
+    this.lastNotifiedSelectionKey = this.currentSelectionKey();
   }
 
   clearSelection(): void {
