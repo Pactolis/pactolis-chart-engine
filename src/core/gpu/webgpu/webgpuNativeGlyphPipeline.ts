@@ -929,9 +929,16 @@ export class WebGpuNativeGlyphPipeline {
     const count = sink.count;
     if (this.disposed || count <= 0) return;
     if (count > this.instanceCapacityGlyphs) {
-      this.instanceBuffer?.destroy?.();
-      this.instanceCapacityGlyphs = Math.max(count, this.instanceCapacityGlyphs * 2);
-      this.instanceBuffer = this.allocateInstanceBuffer(this.instanceCapacityGlyphs);
+      const nextCap = Math.max(count, this.instanceCapacityGlyphs * 2);
+      const nextBuffer = this.allocateInstanceBuffer(nextCap);
+      const oldBuffer = this.instanceBuffer;
+      this.instanceBuffer = nextBuffer;
+      this.instanceCapacityGlyphs = nextCap;
+      try {
+        oldBuffer?.destroy?.();
+      } catch {
+        // Mock safety
+      }
     }
     const byteLength = count * GLYPH_INSTANCE_BYTES;
     this.device.queue.writeBuffer(
@@ -962,6 +969,7 @@ export class WebGpuNativeGlyphPipeline {
     } catch {
       // Mock safety
     }
+    this.instanceBuffer = null;
     this.atlasLease?.release();
     this.atlasLease = null;
     this.pipelineLease?.release();

@@ -1278,25 +1278,32 @@ export class WebGpuNativeScenePipeline {
     });
   }
 
-  private rebuildBindGroups(): void {
-    this.computeBindGroup = this.device.createBindGroup({
+  private createStorageBindGroups(barBuffer: any, cellBuffer: any): { computeBindGroup: any; renderBindGroup: any } {
+    const computeBindGroup = this.device.createBindGroup({
       label: "NativeSceneComputeBindGroup",
       layout: this.computeBindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: this.computeUniformBuffer } },
-        { binding: 1, resource: { buffer: this.barBuffer } },
-        { binding: 2, resource: { buffer: this.cellBuffer } },
+        { binding: 1, resource: { buffer: barBuffer } },
+        { binding: 2, resource: { buffer: cellBuffer } },
       ],
     });
-    this.renderBindGroup = this.device.createBindGroup({
+    const renderBindGroup = this.device.createBindGroup({
       label: "NativeSceneRenderBindGroup",
       layout: this.renderBindGroupLayout,
       entries: [
         { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-        { binding: 1, resource: { buffer: this.barBuffer } },
-        { binding: 2, resource: { buffer: this.cellBuffer } },
+        { binding: 1, resource: { buffer: barBuffer } },
+        { binding: 2, resource: { buffer: cellBuffer } },
       ],
     });
+    return { computeBindGroup, renderBindGroup };
+  }
+
+  private rebuildBindGroups(): void {
+    const groups = this.createStorageBindGroups(this.barBuffer, this.cellBuffer);
+    this.computeBindGroup = groups.computeBindGroup;
+    this.renderBindGroup = groups.renderBindGroup;
     this.pixelBucketComputeBindGroup = null;
     this.mergedCellsComputeBindGroup = null;
     this.mergedCellsRenderBindGroup = null;
@@ -1445,33 +1452,63 @@ export class WebGpuNativeScenePipeline {
     const targetBarCap = Math.min(maxBarsFit, Math.max(1, barCount + TAIL_BAR_HEADROOM));
     const targetCellCap = Math.min(maxCellsFit, Math.max(1, totalCells + TAIL_CELL_HEADROOM));
 
-    let reallocated = false;
-    if (barCount > this.barCapacity) {
-      let nextCap = Math.max(64, this.barCapacity);
-      while (nextCap < targetBarCap) nextCap *= 2;
-      nextCap = Math.min(Math.max(barCount, nextCap), maxBarsFit);
-      this.barBuffer?.destroy?.();
-      this.barCapacity = nextCap;
-      this.barBuffer = this.allocateStorageBuffer("NativeSceneBarStorage", nextCap * BAR_RECORD_BYTES);
-      reallocated = true;
+    const growBars = barCount > this.barCapacity;
+    const growCells = totalCells > this.cellCapacity;
+    if (!growBars && !growCells) return true;
+
+    let nextBarCap = this.barCapacity;
+    let nextBarBuffer: any = null;
+    let nextCellCap = this.cellCapacity;
+    let nextCellBuffer: any = null;
+    let nextGroups: { computeBindGroup: any; renderBindGroup: any } | null = null;
+
+    try {
+      if (growBars) {
+        nextBarCap = Math.max(64, this.barCapacity);
+        while (nextBarCap < targetBarCap) nextBarCap *= 2;
+        nextBarCap = Math.min(Math.max(barCount, nextBarCap), maxBarsFit);
+        nextBarBuffer = this.allocateStorageBuffer("NativeSceneBarStorage", nextBarCap * BAR_RECORD_BYTES);
+      }
+
+      if (growCells) {
+        nextCellCap = Math.max(1024, this.cellCapacity);
+        while (nextCellCap < targetCellCap) nextCellCap *= 2;
+        nextCellCap = Math.min(Math.max(totalCells, nextCellCap), maxCellsFit);
+        nextCellBuffer = this.allocateStorageBuffer("NativeSceneCellStorage", nextCellCap * CELL_RECORD_BYTES);
+      }
+
+      nextGroups = this.createStorageBindGroups(
+        nextBarBuffer ?? this.barBuffer,
+        nextCellBuffer ?? this.cellBuffer,
+      );
+    } catch (error) {
+      try { nextBarBuffer?.destroy?.(); } catch {}
+      try { nextCellBuffer?.destroy?.(); } catch {}
+      throw error;
     }
 
-    if (totalCells > this.cellCapacity) {
-      let nextCap = Math.max(1024, this.cellCapacity);
-      while (nextCap < targetCellCap) nextCap *= 2;
-      nextCap = Math.min(Math.max(totalCells, nextCap), maxCellsFit);
-      this.cellBuffer?.destroy?.();
-      this.cellCapacity = nextCap;
-      this.cellBuffer = this.allocateStorageBuffer("NativeSceneCellStorage", nextCap * CELL_RECORD_BYTES);
+    const oldBarBuffer = nextBarBuffer ? this.barBuffer : null;
+    const oldCellBuffer = nextCellBuffer ? this.cellBuffer : null;
+
+    if (nextBarBuffer) {
+      this.barCapacity = nextBarCap;
+      this.barBuffer = nextBarBuffer;
+    }
+    if (nextCellBuffer) {
+      this.cellCapacity = nextCellCap;
+      this.cellBuffer = nextCellBuffer;
       this.cellsSynced = false;
       this.tailCellsDirty = false;
       this.syncedTailKeysRevision = -1;
-      reallocated = true;
     }
+    this.computeBindGroup = nextGroups.computeBindGroup;
+    this.renderBindGroup = nextGroups.renderBindGroup;
+    this.pixelBucketComputeBindGroup = null;
+    this.mergedCellsComputeBindGroup = null;
+    this.mergedCellsRenderBindGroup = null;
 
-    if (reallocated) {
-      this.rebuildBindGroups();
-    }
+    try { oldBarBuffer?.destroy?.(); } catch {}
+    try { oldCellBuffer?.destroy?.(); } catch {}
     return true;
   }
 
@@ -2168,39 +2205,60 @@ export class WebGpuNativeScenePipeline {
       this.pixelBucketRenderPipeline = lease.value.renderPipeline;
     }
 
-    if (needed > this.pixelBucketCapacity) {
-      const maxFit = Math.floor(this.maxBufferSize / PIXEL_BUCKET_RECORD_BYTES);
-      let nextCap = Math.max(256, this.pixelBucketCapacity);
-      while (nextCap < needed) nextCap *= 2;
-      nextCap = Math.min(Math.max(needed, nextCap), maxFit);
-      this.pixelBucketBuffer?.destroy?.();
-      this.pixelBucketCapacity = nextCap;
-      this.pixelBucketBuffer = this.allocateStorageBuffer("NativeScenePixelBucketStorage", nextCap * PIXEL_BUCKET_RECORD_BYTES);
-      this.pixelBucketComputeBindGroup = null;
-      this.pixelBucketRenderBindGroup = null;
+    let nextCap = this.pixelBucketCapacity;
+    let nextBuffer: any = null;
+    let nextComputeBg = this.pixelBucketComputeBindGroup;
+    let nextRenderBg = this.pixelBucketRenderBindGroup;
+
+    try {
+      if (needed > this.pixelBucketCapacity) {
+        const maxFit = Math.floor(this.maxBufferSize / PIXEL_BUCKET_RECORD_BYTES);
+        nextCap = Math.max(256, this.pixelBucketCapacity);
+        while (nextCap < needed) nextCap *= 2;
+        nextCap = Math.min(Math.max(needed, nextCap), maxFit);
+        nextBuffer = this.allocateStorageBuffer("NativeScenePixelBucketStorage", nextCap * PIXEL_BUCKET_RECORD_BYTES);
+        nextComputeBg = null;
+        nextRenderBg = null;
+      }
+
+      const targetBuffer = nextBuffer ?? this.pixelBucketBuffer;
+      if (!nextComputeBg) {
+        nextComputeBg = this.device.createBindGroup({
+          label: "NativeScenePixelBucketComputeBindGroup",
+          layout: this.pixelBucketComputeBindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.viewUniformBuffer } },
+            { binding: 1, resource: { buffer: lodUniform } },
+            { binding: 2, resource: { buffer: this.barBuffer } },
+            { binding: 3, resource: { buffer: targetBuffer } },
+          ],
+        });
+      }
+      if (!nextRenderBg) {
+        nextRenderBg = this.device.createBindGroup({
+          label: "NativeScenePixelBucketRenderBindGroup",
+          layout: this.pixelBucketRenderBindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.viewUniformBuffer } },
+            { binding: 1, resource: { buffer: targetBuffer } },
+          ],
+        });
+      }
+    } catch (error) {
+      try { nextBuffer?.destroy?.(); } catch {}
+      throw error;
     }
 
-    if (!this.pixelBucketComputeBindGroup) {
-      this.pixelBucketComputeBindGroup = this.device.createBindGroup({
-        label: "NativeScenePixelBucketComputeBindGroup",
-        layout: this.pixelBucketComputeBindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-          { binding: 1, resource: { buffer: lodUniform } },
-          { binding: 2, resource: { buffer: this.barBuffer } },
-          { binding: 3, resource: { buffer: this.pixelBucketBuffer } },
-        ],
-      });
-    }
-    if (!this.pixelBucketRenderBindGroup) {
-      this.pixelBucketRenderBindGroup = this.device.createBindGroup({
-        label: "NativeScenePixelBucketRenderBindGroup",
-        layout: this.pixelBucketRenderBindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-          { binding: 1, resource: { buffer: this.pixelBucketBuffer } },
-        ],
-      });
+    if (nextBuffer) {
+      const oldBuffer = this.pixelBucketBuffer;
+      this.pixelBucketCapacity = nextCap;
+      this.pixelBucketBuffer = nextBuffer;
+      this.pixelBucketComputeBindGroup = nextComputeBg;
+      this.pixelBucketRenderBindGroup = nextRenderBg;
+      try { oldBuffer?.destroy?.(); } catch {}
+    } else {
+      this.pixelBucketComputeBindGroup = nextComputeBg;
+      this.pixelBucketRenderBindGroup = nextRenderBg;
     }
     return true;
   }
@@ -2245,58 +2303,84 @@ export class WebGpuNativeScenePipeline {
     }
 
     const safeNeededBytes = Math.max(16, neededBytes);
-    if (safeNeededBytes > this.mergedRowCapacityBytes) {
-      const capMax = Math.min(MERGED_ROW_BUFFER_MAX_BYTES, this.maxBufferSize);
-      let nextBytes = Math.max(64 * 1024, this.mergedRowCapacityBytes);
-      while (nextBytes < safeNeededBytes) nextBytes *= 2;
-      nextBytes = Math.min(Math.max(safeNeededBytes, nextBytes), capMax);
-      this.mergedRowBuffer?.destroy?.();
-      this.mergedRowCapacityBytes = nextBytes;
-      this.mergedRowBuffer = this.allocateStorageBuffer("NativeSceneMergedRowStorage", nextBytes);
-      this.mergedCellsComputeBindGroup = null;
-      this.mergedCellsRenderBindGroup = null;
-    }
-
     const safeBars = Math.max(4, visibleBars);
-    if (safeBars > this.mergedBarMaxCapacity) {
-      const maxBarFit = Math.floor(this.maxBufferSize / 4);
-      let nextCap = Math.max(64, this.mergedBarMaxCapacity);
-      while (nextCap < safeBars) nextCap *= 2;
-      nextCap = Math.min(Math.max(safeBars, nextCap), maxBarFit);
-      this.mergedBarMaxBuffer?.destroy?.();
-      this.mergedBarMaxCapacity = nextCap;
-      this.mergedBarMaxBuffer = this.allocateStorageBuffer("NativeSceneMergedBarMaxStorage", nextCap * 4);
-      this.mergedCellsComputeBindGroup = null;
-      this.mergedCellsRenderBindGroup = null;
+    let nextRowCapBytes = this.mergedRowCapacityBytes;
+    let nextRowBuffer: any = null;
+    let nextBarMaxCap = this.mergedBarMaxCapacity;
+    let nextBarMaxBuffer: any = null;
+    let nextComputeBg = this.mergedCellsComputeBindGroup;
+    let nextRenderBg = this.mergedCellsRenderBindGroup;
+
+    try {
+      if (safeNeededBytes > this.mergedRowCapacityBytes) {
+        const capMax = Math.min(MERGED_ROW_BUFFER_MAX_BYTES, this.maxBufferSize);
+        nextRowCapBytes = Math.max(64 * 1024, this.mergedRowCapacityBytes);
+        while (nextRowCapBytes < safeNeededBytes) nextRowCapBytes *= 2;
+        nextRowCapBytes = Math.min(Math.max(safeNeededBytes, nextRowCapBytes), capMax);
+        nextRowBuffer = this.allocateStorageBuffer("NativeSceneMergedRowStorage", nextRowCapBytes);
+        nextComputeBg = null;
+        nextRenderBg = null;
+      }
+
+      if (safeBars > this.mergedBarMaxCapacity) {
+        const maxBarFit = Math.floor(this.maxBufferSize / 4);
+        nextBarMaxCap = Math.max(64, this.mergedBarMaxCapacity);
+        while (nextBarMaxCap < safeBars) nextBarMaxCap *= 2;
+        nextBarMaxCap = Math.min(Math.max(safeBars, nextBarMaxCap), maxBarFit);
+        nextBarMaxBuffer = this.allocateStorageBuffer("NativeSceneMergedBarMaxStorage", nextBarMaxCap * 4);
+        nextComputeBg = null;
+        nextRenderBg = null;
+      }
+
+      const targetRowBuffer = nextRowBuffer ?? this.mergedRowBuffer;
+      const targetBarMaxBuffer = nextBarMaxBuffer ?? this.mergedBarMaxBuffer;
+      if (!nextComputeBg) {
+        nextComputeBg = this.device.createBindGroup({
+          label: "NativeSceneMergedCellsComputeBindGroup",
+          layout: this.mergedCellsComputeBindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.viewUniformBuffer } },
+            { binding: 1, resource: { buffer: lodUniform } },
+            { binding: 2, resource: { buffer: this.barBuffer } },
+            { binding: 3, resource: { buffer: this.cellBuffer } },
+            { binding: 4, resource: { buffer: targetRowBuffer } },
+            { binding: 5, resource: { buffer: targetBarMaxBuffer } },
+          ],
+        });
+      }
+      if (!nextRenderBg) {
+        nextRenderBg = this.device.createBindGroup({
+          label: "NativeSceneMergedCellsRenderBindGroup",
+          layout: this.mergedCellsRenderBindGroupLayout,
+          entries: [
+            { binding: 0, resource: { buffer: this.viewUniformBuffer } },
+            { binding: 1, resource: { buffer: lodUniform } },
+            { binding: 2, resource: { buffer: this.barBuffer } },
+            { binding: 3, resource: { buffer: targetRowBuffer } },
+            { binding: 4, resource: { buffer: targetBarMaxBuffer } },
+          ],
+        });
+      }
+    } catch (error) {
+      try { nextRowBuffer?.destroy?.(); } catch {}
+      try { nextBarMaxBuffer?.destroy?.(); } catch {}
+      throw error;
     }
 
-    if (!this.mergedCellsComputeBindGroup) {
-      this.mergedCellsComputeBindGroup = this.device.createBindGroup({
-        label: "NativeSceneMergedCellsComputeBindGroup",
-        layout: this.mergedCellsComputeBindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-          { binding: 1, resource: { buffer: lodUniform } },
-          { binding: 2, resource: { buffer: this.barBuffer } },
-          { binding: 3, resource: { buffer: this.cellBuffer } },
-          { binding: 4, resource: { buffer: this.mergedRowBuffer } },
-          { binding: 5, resource: { buffer: this.mergedBarMaxBuffer } },
-        ],
-      });
+    const oldRowBuffer = nextRowBuffer ? this.mergedRowBuffer : null;
+    const oldBarMaxBuffer = nextBarMaxBuffer ? this.mergedBarMaxBuffer : null;
+    if (nextRowBuffer) {
+      this.mergedRowCapacityBytes = nextRowCapBytes;
+      this.mergedRowBuffer = nextRowBuffer;
     }
-    if (!this.mergedCellsRenderBindGroup) {
-      this.mergedCellsRenderBindGroup = this.device.createBindGroup({
-        label: "NativeSceneMergedCellsRenderBindGroup",
-        layout: this.mergedCellsRenderBindGroupLayout,
-        entries: [
-          { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-          { binding: 1, resource: { buffer: lodUniform } },
-          { binding: 2, resource: { buffer: this.barBuffer } },
-          { binding: 3, resource: { buffer: this.mergedRowBuffer } },
-          { binding: 4, resource: { buffer: this.mergedBarMaxBuffer } },
-        ],
-      });
+    if (nextBarMaxBuffer) {
+      this.mergedBarMaxCapacity = nextBarMaxCap;
+      this.mergedBarMaxBuffer = nextBarMaxBuffer;
     }
+    this.mergedCellsComputeBindGroup = nextComputeBg;
+    this.mergedCellsRenderBindGroup = nextRenderBg;
+    try { oldRowBuffer?.destroy?.(); } catch {}
+    try { oldBarMaxBuffer?.destroy?.(); } catch {}
     return true;
   }
 
@@ -2608,6 +2692,17 @@ export class WebGpuNativeScenePipeline {
     } catch {
       // Mock safety
     }
+    this.barBuffer = null;
+    this.cellBuffer = null;
+    this.pixelBucketBuffer = null;
+    this.mergedRowBuffer = null;
+    this.mergedBarMaxBuffer = null;
+    this.computeBindGroup = null;
+    this.renderBindGroup = null;
+    this.pixelBucketComputeBindGroup = null;
+    this.pixelBucketRenderBindGroup = null;
+    this.mergedCellsComputeBindGroup = null;
+    this.mergedCellsRenderBindGroup = null;
     this.timestampSlots.length = 0;
     this.sceneBaseLease?.release();
     this.sceneBaseLease = null;
