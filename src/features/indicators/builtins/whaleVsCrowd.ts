@@ -148,20 +148,66 @@ type WhaleCrowdPreparedData = IndicatorPreparedData<ChartWhaleCrowdVenuePoint, W
 
 type NativeVenueZSeriesResult = ReturnType<typeof computeVenueNativeZSeries>;
 
+interface NativeZReplayEntry {
+  result: NativeVenueZSeriesResult;
+  approxBytes: number;
+}
+
+interface NativeZSeriesBucket {
+  live: Map<string, NativeVenueZSeriesResult>;
+  replay: Map<string, NativeZReplayEntry>;
+  replayBytes: number;
+}
+
+const MAX_NATIVE_LIVE_ENTRIES = 8;
+const MAX_NATIVE_REPLAY_ENTRIES = 8;
+const MAX_NATIVE_REPLAY_BYTES = 4 * 1024 * 1024;
+const APPROX_NATIVE_WHALE_POINT_BYTES = 160;
+
 const preparedCache = new BoundedCache<WhaleCrowdPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
-let nativeZSeriesCache = new WeakMap<object, Map<string, NativeVenueZSeriesResult>>();
+let nativeZSeriesCache = new WeakMap<object, NativeZSeriesBucket>();
 let nativeZSeriesComputeCount = 0;
 let nativeZSeriesCacheHitCount = 0;
+let nativeZSeriesLiveEntries = 0;
+let nativeZSeriesReplayEntries = 0;
+let nativeZSeriesReplayBytes = 0;
 
-export function getWhaleCrowdNativeCacheStats(): { computes: number; hits: number } {
-  return { computes: nativeZSeriesComputeCount, hits: nativeZSeriesCacheHitCount };
+function estimateWhaleNativeBytes(result: NativeVenueZSeriesResult): number {
+  return 64 + result.points.length * APPROX_NATIVE_WHALE_POINT_BYTES;
+}
+
+const nativeBucketRegistry = typeof FinalizationRegistry !== "undefined"
+  ? new FinalizationRegistry<{ bucket: NativeZSeriesBucket }>((held) => {
+      nativeZSeriesLiveEntries = Math.max(0, nativeZSeriesLiveEntries - held.bucket.live.size);
+      nativeZSeriesReplayEntries = Math.max(0, nativeZSeriesReplayEntries - held.bucket.replay.size);
+      nativeZSeriesReplayBytes = Math.max(0, nativeZSeriesReplayBytes - held.bucket.replayBytes);
+    })
+  : null;
+
+export function getWhaleCrowdNativeCacheStats(): {
+  computes: number;
+  hits: number;
+  liveEntries: number;
+  replayEntries: number;
+  replayBytes: number;
+} {
+  return {
+    computes: nativeZSeriesComputeCount,
+    hits: nativeZSeriesCacheHitCount,
+    liveEntries: nativeZSeriesLiveEntries,
+    replayEntries: nativeZSeriesReplayEntries,
+    replayBytes: nativeZSeriesReplayBytes,
+  };
 }
 
 export function resetWhaleCrowdCachesForTests(): void {
   preparedCache.clear();
-  nativeZSeriesCache = new WeakMap<object, Map<string, NativeVenueZSeriesResult>>();
+  nativeZSeriesCache = new WeakMap<object, NativeZSeriesBucket>();
   nativeZSeriesComputeCount = 0;
   nativeZSeriesCacheHitCount = 0;
+  nativeZSeriesLiveEntries = 0;
+  nativeZSeriesReplayEntries = 0;
+  nativeZSeriesReplayBytes = 0;
 }
 
 function getOrComputeVenueNativeZSeries(
@@ -175,6 +221,7 @@ function getOrComputeVenueNativeZSeries(
   const lastWhale = lastPoint ? lastPoint.whaleRatio : "empty";
   const lastCrowd = lastPoint ? lastPoint.crowdRatio : "empty";
   const gapsKey = rawSeries.gaps?.map((g) => `${g.from}-${g.to}`).join(",") ?? "";
+  const isReplay = asOfTime !== undefined;
   const innerKey = [
     rawSeries.venue,
     rawSeries.status ?? "ready",
@@ -189,18 +236,60 @@ function getOrComputeVenueNativeZSeries(
     asOfTime ?? "live",
   ].join("|");
   let seriesCache = nativeZSeriesCache.get(rawSeries);
-  const cached = seriesCache?.get(innerKey);
-  if (cached) {
-    nativeZSeriesCacheHitCount += 1;
-    return cached;
+  if (seriesCache) {
+    if (isReplay) {
+      const cached = seriesCache.replay.get(innerKey);
+      if (cached) {
+        seriesCache.replay.delete(innerKey);
+        seriesCache.replay.set(innerKey, cached);
+        nativeZSeriesCacheHitCount += 1;
+        return cached.result;
+      }
+    } else {
+      const cached = seriesCache.live.get(innerKey);
+      if (cached) {
+        seriesCache.live.delete(innerKey);
+        seriesCache.live.set(innerKey, cached);
+        nativeZSeriesCacheHitCount += 1;
+        return cached;
+      }
+    }
   }
   nativeZSeriesComputeCount += 1;
   const computed = computeVenueNativeZSeries(rawSeries, zWindowDays, asOfTime);
   if (!seriesCache) {
-    seriesCache = new Map<string, NativeVenueZSeriesResult>();
+    seriesCache = { live: new Map(), replay: new Map(), replayBytes: 0 };
     nativeZSeriesCache.set(rawSeries, seriesCache);
+    nativeBucketRegistry?.register(rawSeries, { bucket: seriesCache });
   }
-  seriesCache.set(innerKey, computed);
+  if (isReplay) {
+    const approxBytes = estimateWhaleNativeBytes(computed);
+    seriesCache.replay.set(innerKey, { result: computed, approxBytes });
+    seriesCache.replayBytes += approxBytes;
+    nativeZSeriesReplayEntries += 1;
+    nativeZSeriesReplayBytes += approxBytes;
+    while (
+      seriesCache.replay.size > MAX_NATIVE_REPLAY_ENTRIES
+      || (seriesCache.replay.size > 1 && seriesCache.replayBytes > MAX_NATIVE_REPLAY_BYTES)
+    ) {
+      const oldestKey = seriesCache.replay.keys().next().value as string | undefined;
+      if (oldestKey === undefined) break;
+      const evicted = seriesCache.replay.get(oldestKey)!;
+      seriesCache.replay.delete(oldestKey);
+      seriesCache.replayBytes -= evicted.approxBytes;
+      nativeZSeriesReplayEntries = Math.max(0, nativeZSeriesReplayEntries - 1);
+      nativeZSeriesReplayBytes = Math.max(0, nativeZSeriesReplayBytes - evicted.approxBytes);
+    }
+  } else {
+    seriesCache.live.set(innerKey, computed);
+    nativeZSeriesLiveEntries += 1;
+    while (seriesCache.live.size > MAX_NATIVE_LIVE_ENTRIES) {
+      const oldestKey = seriesCache.live.keys().next().value as string | undefined;
+      if (oldestKey === undefined) break;
+      seriesCache.live.delete(oldestKey);
+      nativeZSeriesLiveEntries = Math.max(0, nativeZSeriesLiveEntries - 1);
+    }
+  }
   return computed;
 }
 

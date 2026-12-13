@@ -155,20 +155,70 @@ interface HourlyZFunding extends HourlyAlignedFunding {
 const MIN_EFFECTIVE_Z_SAMPLES = 14;
 const MAX_EVENT_DURATION_MS = 24 * HOUR_MS;
 
+interface NativeFundingEntry {
+  hourlyZ: HourlyZFunding[];
+  zFallbackToVenues: boolean;
+}
+
+interface NativeFundingReplayEntry extends NativeFundingEntry {
+  approxBytes: number;
+}
+
+interface FundingNativeCacheBucket {
+  live: Map<string, NativeFundingEntry>;
+  replay: Map<string, NativeFundingReplayEntry>;
+  replayBytes: number;
+}
+
+const MAX_FUNDING_LIVE_ENTRIES = 8;
+const MAX_FUNDING_REPLAY_ENTRIES = 8;
+const MAX_FUNDING_REPLAY_BYTES = 4 * 1024 * 1024;
+const APPROX_FUNDING_POINT_BYTES = 176;
+
 const preparedCache = new BoundedCache<FundingRegimeData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
-let nativeFundingZCache = new WeakMap<object, Map<string, { hourlyZ: HourlyZFunding[]; zFallbackToVenues: boolean }>>();
+let nativeFundingZCache = new WeakMap<object, FundingNativeCacheBucket>();
 let nativeFundingComputeCount = 0;
 let nativeFundingCacheHitCount = 0;
+let nativeFundingLiveEntries = 0;
+let nativeFundingReplayEntries = 0;
+let nativeFundingReplayBytes = 0;
 
-export function getFundingRegimeNativeCacheStats(): { computes: number; hits: number } {
-  return { computes: nativeFundingComputeCount, hits: nativeFundingCacheHitCount };
+function estimateFundingNativeBytes(hourlyZ: readonly HourlyZFunding[]): number {
+  return 64 + hourlyZ.length * APPROX_FUNDING_POINT_BYTES;
+}
+
+const fundingBucketRegistry = typeof FinalizationRegistry !== "undefined"
+  ? new FinalizationRegistry<{ bucket: FundingNativeCacheBucket }>((held) => {
+      nativeFundingLiveEntries = Math.max(0, nativeFundingLiveEntries - held.bucket.live.size);
+      nativeFundingReplayEntries = Math.max(0, nativeFundingReplayEntries - held.bucket.replay.size);
+      nativeFundingReplayBytes = Math.max(0, nativeFundingReplayBytes - held.bucket.replayBytes);
+    })
+  : null;
+
+export function getFundingRegimeNativeCacheStats(): {
+  computes: number;
+  hits: number;
+  liveEntries: number;
+  replayEntries: number;
+  replayBytes: number;
+} {
+  return {
+    computes: nativeFundingComputeCount,
+    hits: nativeFundingCacheHitCount,
+    liveEntries: nativeFundingLiveEntries,
+    replayEntries: nativeFundingReplayEntries,
+    replayBytes: nativeFundingReplayBytes,
+  };
 }
 
 export function resetFundingRegimeCachesForTests(): void {
   preparedCache.clear();
-  nativeFundingZCache = new WeakMap<object, Map<string, { hourlyZ: HourlyZFunding[]; zFallbackToVenues: boolean }>>();
+  nativeFundingZCache = new WeakMap<object, FundingNativeCacheBucket>();
   nativeFundingComputeCount = 0;
   nativeFundingCacheHitCount = 0;
+  nativeFundingLiveEntries = 0;
+  nativeFundingReplayEntries = 0;
+  nativeFundingReplayBytes = 0;
 }
 
 function rememberPreparedData(key: string, value: FundingRegimeData): FundingRegimeData {
@@ -920,8 +970,26 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
     venueSignature,
     aggSignature,
   ].join("|");
+  const isReplay = chart.asOfTime !== undefined;
   let responseCache = nativeFundingZCache.get(response);
-  let cachedNative = responseCache?.get(innerKey);
+  let cachedNative: NativeFundingEntry | undefined;
+  if (responseCache) {
+    if (isReplay) {
+      const hit = responseCache.replay.get(innerKey);
+      if (hit) {
+        responseCache.replay.delete(innerKey);
+        responseCache.replay.set(innerKey, hit);
+        cachedNative = hit;
+      }
+    } else {
+      const hit = responseCache.live.get(innerKey);
+      if (hit) {
+        responseCache.live.delete(innerKey);
+        responseCache.live.set(innerKey, hit);
+        cachedNative = hit;
+      }
+    }
+  }
   if (cachedNative) {
     nativeFundingCacheHitCount += 1;
   } else {
@@ -937,12 +1005,42 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
     const hourlyZ = attachRollingZScores(hourly, zWindowDays);
     const aggCount = response.aggregate?.points?.length ?? 0;
     const zFallbackToVenues = zSource === "aggregate" && (aggCount === 0 || (hourlyZ.length > 0 && hourlyZ[0]?.eventDurationMs !== HOUR_MS));
-    cachedNative = { hourlyZ, zFallbackToVenues };
     if (!responseCache) {
-      responseCache = new Map();
+      responseCache = { live: new Map(), replay: new Map(), replayBytes: 0 };
       nativeFundingZCache.set(response, responseCache);
+      fundingBucketRegistry?.register(response, { bucket: responseCache });
     }
-    responseCache.set(innerKey, cachedNative);
+    if (isReplay) {
+      const approxBytes = estimateFundingNativeBytes(hourlyZ);
+      const replayEntry: NativeFundingReplayEntry = { hourlyZ, zFallbackToVenues, approxBytes };
+      cachedNative = replayEntry;
+      responseCache.replay.set(innerKey, replayEntry);
+      responseCache.replayBytes += approxBytes;
+      nativeFundingReplayEntries += 1;
+      nativeFundingReplayBytes += approxBytes;
+      while (
+        responseCache.replay.size > MAX_FUNDING_REPLAY_ENTRIES
+        || (responseCache.replay.size > 1 && responseCache.replayBytes > MAX_FUNDING_REPLAY_BYTES)
+      ) {
+        const oldestKey = responseCache.replay.keys().next().value as string | undefined;
+        if (oldestKey === undefined) break;
+        const evicted = responseCache.replay.get(oldestKey)!;
+        responseCache.replay.delete(oldestKey);
+        responseCache.replayBytes -= evicted.approxBytes;
+        nativeFundingReplayEntries = Math.max(0, nativeFundingReplayEntries - 1);
+        nativeFundingReplayBytes = Math.max(0, nativeFundingReplayBytes - evicted.approxBytes);
+      }
+    } else {
+      cachedNative = { hourlyZ, zFallbackToVenues };
+      responseCache.live.set(innerKey, cachedNative);
+      nativeFundingLiveEntries += 1;
+      while (responseCache.live.size > MAX_FUNDING_LIVE_ENTRIES) {
+        const oldestKey = responseCache.live.keys().next().value as string | undefined;
+        if (oldestKey === undefined) break;
+        responseCache.live.delete(oldestKey);
+        nativeFundingLiveEntries = Math.max(0, nativeFundingLiveEntries - 1);
+      }
+    }
   }
   const hourlyZ = cachedNative.hourlyZ;
   const points = mapToVisibleChartCandles(ctx, hourlyZ);
