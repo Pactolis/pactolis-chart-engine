@@ -3602,6 +3602,15 @@ export class OrderbookHeatmapOverlay {
     return this.lastGpuPrepareRejectReason;
   }
 
+  getGpuPrepareStats(): {
+    fullPrepares: number;
+    liveTailReuses: number;
+    countedCells: number;
+    earlyCapStops: number;
+  } {
+    return { ...this.gpuPrepareStats };
+  }
+
   /** The production (reserved) prepare after the shared frame preamble; see `prepareGpuCells`. */
   private prepareReservedGpuCells(
     preamble: HeatmapFramePreamble,
@@ -3611,6 +3620,7 @@ export class OrderbookHeatmapOverlay {
     window: HeatmapGpuMotionWindow | null = null,
     runPixelRatio?: number,
   ): HeatmapGpuCellFrame | null {
+    this.gpuPrepareStats.fullPrepares++;
     // Scale and chunk scheduling follow the visible preamble; only the
     // collected cells widen to the motion window.
     const top = window ? window.clipTop : view.area.top;
@@ -4174,13 +4184,14 @@ export class OrderbookHeatmapOverlay {
     const seriesStructRev = (series as { structureRevision?: number }).structureRevision ?? 0;
     const hasNonLinearX = Boolean((view as { hasNonLinearX?: boolean }).hasNonLinearX) || Object.hasOwn(view, "xOfIndex");
     const canScaleX = view.colWidth >= 1 && !hasNonLinearX;
-    const baseKey = `${this.dataKey}|${frame.settings.unit}|${frame.threshold}|${scaleMode}|${fixedCeiling}|${frame.settings.contrast ?? "medium"}|${this.barsRevision}|${seriesIdentityId(series)}|${seriesStructRev}|${series.length}|${this.isReplayActive()}|${canScaleX ? "w>=1" : view.colWidth}|${left}|${top}|${width}|${height}|${view.priceScaleMode}`;
+    const replayActive = this.isReplayActive();
+    const staticBaseKey = `${this.dataKey}|${frame.settings.unit}|${frame.threshold}|${scaleMode}|${fixedCeiling}|${frame.settings.contrast ?? "medium"}|${seriesIdentityId(series)}|${seriesStructRev}|${series.length}|${replayActive}|${canScaleX ? "w>=1" : view.colWidth}|${left}|${top}|${width}|${height}|${view.priceScaleMode}`;
     const priceHi = view.priceTop;
     const priceLo = view.priceTop - height * view.pricePerPx;
     const current = this.gpuMotionWindow;
     if (
       current &&
-      current.baseKey === baseKey &&
+      current.baseKey === `${staticBaseKey}|${this.dataRevisionPartForRange(series, current.last, replayActive)}` &&
       frame.first >= current.first &&
       frame.last <= current.last &&
       priceHi <= current.priceHi &&
@@ -4201,11 +4212,13 @@ export class OrderbookHeatmapOverlay {
     }
     const barMargin = Math.ceil((frame.last - frame.first + 1) * GPU_MOTION_WINDOW_OVERSCAN_X);
     const pxMargin = height * GPU_MOTION_WINDOW_OVERSCAN_Y;
+    const winFirst = Math.max(0, frame.first - barMargin);
+    const winLast = Math.min(series.length - 1, frame.last + barMargin);
     const window: HeatmapGpuMotionWindow = {
       id: ++this.gpuMotionWindowSeq,
-      baseKey,
-      first: Math.max(0, frame.first - barMargin),
-      last: Math.min(series.length - 1, frame.last + barMargin),
+      baseKey: `${staticBaseKey}|${this.dataRevisionPartForRange(series, winLast, replayActive)}`,
+      first: winFirst,
+      last: winLast,
       clipTop: top - pxMargin,
       clipHeight: height + 2 * pxMargin,
       priceHi: priceHi + pxMargin * view.pricePerPx,
@@ -4559,6 +4572,7 @@ export class OrderbookHeatmapOverlay {
   private sortedBarTimes: number[] = [];
   private sortedBarTimesKeysRevision = -1;
   private gpuFrameContentRevision = 0;
+  private gpuPrepareStats = { fullPrepares: 0, liveTailReuses: 0, countedCells: 0, earlyCapStops: 0 };
   private scaleViewportKey = "";
   private gpuMotionViewportKey = "";
   private gpuMotionChangedAt = Number.NEGATIVE_INFINITY;
@@ -4652,6 +4666,12 @@ export class OrderbookHeatmapOverlay {
     };
   }
 
+  private dataRevisionPartForRange(series: FootprintSeries, rangeLast: number, replayActive: boolean): string {
+    const liveIndex = replayActive ? -1 : series.length - 1;
+    const includesLive = !replayActive && liveIndex >= 0 && rangeLast >= liveIndex;
+    return includesLive ? `a:${this.barsRevision}` : `h:${this.historicalBarsRevision}`;
+  }
+
   private frameCacheKey(
     view: View,
     series: FootprintSeries,
@@ -4667,7 +4687,9 @@ export class OrderbookHeatmapOverlay {
     const palettePart = includePalette ? heatmapPaletteKey(this.paletteSpecFor(frame.settings.palette)) : "";
     const offsetXPart = includeOffsetX ? view.offsetX : "";
     const seriesStructRev = (series as { structureRevision?: number }).structureRevision ?? 0;
-    return `${this.dataKey}|${frame.settings.unit}|${frame.threshold}|${opacityPart}|${scaleMode}|${fixedCeiling}|${contrast}|${palettePart}|${this.barsRevision}|${seriesIdentityId(series)}|${seriesStructRev}|${series.length}|${frame.first}|${frame.last}|${this.isReplayActive()}|${view.colWidth}|${offsetXPart}|${view.area.left}|${view.area.top}|${view.area.width}|${view.area.height}|${view.priceTop}|${view.pricePerPx}|${view.priceScaleMode}`;
+    const replayActive = this.isReplayActive();
+    const dataRevPart = this.dataRevisionPartForRange(series, frame.last, replayActive);
+    return `${this.dataKey}|${frame.settings.unit}|${frame.threshold}|${opacityPart}|${scaleMode}|${fixedCeiling}|${contrast}|${palettePart}|${dataRevPart}|${seriesIdentityId(series)}|${seriesStructRev}|${series.length}|${frame.first}|${frame.last}|${replayActive}|${view.colWidth}|${offsetXPart}|${view.area.left}|${view.area.top}|${view.area.width}|${view.area.height}|${view.priceTop}|${view.pricePerPx}|${view.priceScaleMode}`;
   }
 
   /** Collects the visible density cells and refreshes chunk requests/ceiling. */
