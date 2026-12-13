@@ -171,11 +171,6 @@ test("CE#594: idle hover wakes one frame without extra GPU renderLayers, preserv
       { width: 640, height: 360, dpr: 1 },
       {
         backendPreference: "canvas2d",
-        offscreenCanvases: {
-          "gpu-scene": makeOffscreenCanvas(640, 360),
-          annotation: makeOffscreenCanvas(640, 360),
-          interaction: makeOffscreenCanvas(640, 360),
-        },
       },
     );
     historyChannel.port1.postMessage({
