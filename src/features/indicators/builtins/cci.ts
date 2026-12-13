@@ -22,8 +22,9 @@ function prepareCci(ctx: IndicatorDrawContext<CciSettings>) {
     const n = Math.max(1, Math.floor(period));
     const middle = sum === null ? null : sum / n;
     if (middle === null || tail + 1 < period) { cached.values[tail] = null; return true; }
-    const window = cached.typical.slice(tail + 1 - period, tail + 1);
-    const meanDeviation = window.reduce((acc, value) => acc + Math.abs(value - middle), 0) / period;
+    let deviationSum = 0;
+    for (let k = tail + 1 - period; k <= tail; k++) deviationSum += Math.abs(cached.typical[k] - middle);
+    const meanDeviation = deviationSum / period;
     cached.values[tail] = meanDeviation > 0 ? (cached.typical[tail] - middle) / (0.015 * meanDeviation) : null;
     return true;
   });
