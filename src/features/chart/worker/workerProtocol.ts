@@ -563,10 +563,12 @@ export const WORKER_RUNTIME_HOST_BOUNDARY: WorkerRuntimeHostBoundary = {
     "Main thread only wires MessagePorts; ingress <-> chart and history <-> chart communicate directly without main-thread tick or history relay.",
 };
 
-export interface BoundedQueueOptions {
+export interface BoundedQueueOptions<T extends WorkerProtocolMessage = WorkerProtocolMessage> {
   maxSize?: number;
   initialCredits?: number;
   initialGeneration?: number;
+  maxCredits?: number;
+  onEvict?: (evicted: T) => void;
 }
 
 export interface BoundedQueueStats {
@@ -604,6 +606,8 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
   private head = 0;
   private count = 0;
   private readonly maxSize: number;
+  private readonly maxCredits: number;
+  private readonly onEvict?: (evicted: T) => void;
   private availableCredits: number;
   private currentGeneration: number;
   private enqueuedCount = 0;
@@ -612,11 +616,16 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
   private droppedOverflowCount = 0;
   private coalescedCount = 0;
 
-  constructor(options: BoundedQueueOptions = {}) {
+  constructor(options: BoundedQueueOptions<T> = {}) {
     this.maxSize = Math.max(1, options.maxSize ?? 256);
     this.ring = new Array<T | undefined>(this.maxSize);
-    this.availableCredits = Math.max(0, options.initialCredits ?? 64);
+    this.maxCredits =
+      options.maxCredits !== undefined && Number.isFinite(options.maxCredits)
+        ? Math.max(0, Math.floor(options.maxCredits))
+        : Number.POSITIVE_INFINITY;
+    this.availableCredits = Math.min(this.maxCredits, Math.max(0, options.initialCredits ?? 64));
     this.currentGeneration = Math.max(0, options.initialGeneration ?? 0);
+    this.onEvict = options.onEvict;
   }
 
   private slotIndex(offset: number): number {
@@ -665,7 +674,13 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
 
   grantCredits(amount: number): void {
     if (amount > 0 && Number.isFinite(amount)) {
-      this.availableCredits += Math.floor(amount);
+      this.availableCredits = Math.min(this.maxCredits, this.availableCredits + Math.floor(amount));
+    }
+  }
+
+  resetCredits(amount: number): void {
+    if (amount >= 0 && Number.isFinite(amount)) {
+      this.availableCredits = Math.min(this.maxCredits, Math.floor(amount));
     }
   }
 
@@ -690,6 +705,7 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
         return "dropped-overflow";
       }
       this.droppedOverflowCount++;
+      this.onEvict?.(evicted);
     }
 
     this.ring[this.slotIndex(this.count)] = msg;
@@ -739,6 +755,18 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
     }
     this.head = 0;
     this.count = 0;
+  }
+
+  /** Remove a still-queued envelope by correlation ID (e.g. timed-out or evicted request). */
+  removeByRequestId(requestId: string): boolean {
+    for (let offset = 0; offset < this.count; offset++) {
+      const item = this.ring[this.slotIndex(offset)];
+      if (item?.requestId === requestId) {
+        this.removeOffsetAt(offset);
+        return true;
+      }
+    }
+    return false;
   }
 
   getStats(): BoundedQueueStats {
@@ -798,13 +826,13 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
     if (this.count === 0) this.head = 0;
   }
 
-  private evictLowestPriorityItem(): boolean {
+  private evictLowestPriorityItem(): T | undefined {
     // Prefer dropping coalescible pointermove/wheel or high-volume ingress ticks first.
     for (let offset = 0; offset < this.count; offset++) {
       const item = this.ring[this.slotIndex(offset)] as T;
       if (isCoalescibleInputKind(item) || item.kind === "ingress:tick") {
         this.removeOffsetAt(offset);
-        return true;
+        return item;
       }
     }
     // Never drop ordered barrier messages or batched ingress:ticks if avoidable; fallback to oldest non-barrier.
@@ -812,9 +840,9 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
       const item = this.ring[this.slotIndex(offset)] as T;
       if (!isOrderedBarrierMessage(item) && item.kind !== "ingress:ticks") {
         this.removeOffsetAt(offset);
-        return true;
+        return item;
       }
     }
-    return false;
+    return undefined;
   }
 }
