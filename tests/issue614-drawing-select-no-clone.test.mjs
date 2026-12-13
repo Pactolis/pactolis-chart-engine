@@ -186,7 +186,7 @@ test("CE#614/#615 rework: undo mid-drag cancels active gesture and keeps undo/re
   manager.replace(makeTrendLines(3));
 
   // Commit one color change so undo stack has 1 entry
-  manager.setColor("t-1", "#ff0000");
+  manager.updateWithHistory("t-1", { color: "#ff0000" });
   assert.equal(manager.undoCount, 1);
   assert.equal(manager.list()[1].color, "#ff0000");
   const initialPrice = manager.list()[1].points[0].price;
