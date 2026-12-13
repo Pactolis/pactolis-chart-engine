@@ -998,6 +998,8 @@ export class WebGpuNativeScenePipeline {
   private activeCellCount = 0;
   private dirtyStart = 0;
   private dirtyCount = 0;
+  private pendingDirtyStart = 0;
+  private pendingDirtyCount = 0;
   private priceOriginValue = 0;
 
   private sceneBaseLease: SharedWebGpuLease<SharedSceneBaseBundle> | null = null;
@@ -1557,6 +1559,8 @@ export class WebGpuNativeScenePipeline {
       this.syncedTailKeysRevision = -1;
       this.activeBarCount = 0;
       this.activeCellCount = 0;
+      this.pendingDirtyStart = 0;
+      this.pendingDirtyCount = 0;
       return true;
     }
 
@@ -1914,6 +1918,10 @@ export class WebGpuNativeScenePipeline {
     const lastBar = series.at(barCount - 1);
     this.overflowSeries = null;
     this.overflowResetEpoch = -1;
+    if (this.syncedSeries !== series || this.syncedResetEpoch !== series.resetEpoch) {
+      this.pendingDirtyStart = 0;
+      this.pendingDirtyCount = 0;
+    }
     this.priceOriginValue = origin;
     this.syncedSeries = series;
     this.syncedResetEpoch = series.resetEpoch;
@@ -2384,10 +2392,24 @@ export class WebGpuNativeScenePipeline {
     return true;
   }
 
+  private mergeDirtyRange(start: number, count: number): void {
+    if (count <= 0) return;
+    if (this.dirtyCount === 0) {
+      this.dirtyStart = start;
+      this.dirtyCount = count;
+      return;
+    }
+    const minStart = Math.min(this.dirtyStart, start);
+    const maxEnd = Math.max(this.dirtyStart + this.dirtyCount, start + count);
+    this.dirtyStart = minStart;
+    this.dirtyCount = maxEnd - minStart;
+  }
+
   prepareFrame(scene: GpuNativeSceneInput, logicalWidth: number, logicalHeight: number): PreparedNativeFrame {
+    const lodMode: GpuNativeSceneLodMode = scene.lodMode ?? "standard";
     const emptyFail: PreparedNativeFrame = {
       ok: false,
-      lodMode: scene.lodMode ?? "standard",
+      lodMode,
       visibleFrom: 0,
       visibleTo: 0,
       visibleCellOffset: 0,
@@ -2400,8 +2422,59 @@ export class WebGpuNativeScenePipeline {
       return emptyFail;
     }
 
+    const { area, offsetX, colWidth, priceTop, pricePerPx, candleWidth } = scene.view;
+    const safeColWidth = colWidth > 0 ? colWidth : 1;
+    const rawBarCount = scene.series.length;
+    const preVisibleFrom = rawBarCount > 0
+      ? Math.max(0, Math.floor(-offsetX / safeColWidth))
+      : 0;
+    const preVisibleTo = rawBarCount > 0
+      ? Math.min(rawBarCount, Math.ceil((area.width - offsetX) / safeColWidth) + 1)
+      : 0;
+
+    if (lodMode === "pixel-bucket" && scene.drawCandles && preVisibleTo > preVisibleFrom) {
+      const minPx = Math.floor(area.left + offsetX + preVisibleFrom * safeColWidth);
+      const maxPx = Math.floor(area.left + offsetX + (preVisibleTo - 1) * safeColWidth);
+      const bucketCount = Math.max(0, maxPx - minPx + 1);
+      if (bucketCount > 0 && bucketCount * PIXEL_BUCKET_RECORD_BYTES > this.maxBufferSize) {
+        this.dirtyCount = 0;
+        this.pendingPixelBucketCount = 0;
+        this.pendingMergedVisibleBars = 0;
+        return emptyFail;
+      }
+    } else if (lodMode === "merged-cells" && scene.drawFootprint && scene.drawHeat && preVisibleTo > preVisibleFrom) {
+      const mergedVisibleBars = preVisibleTo - preVisibleFrom;
+      const mergedPlotHeight = Math.max(1, Math.ceil(area.height));
+      const neededBytes = mergedVisibleBars * mergedPlotHeight * MERGED_ROW_RECORD_BYTES;
+      const barMaxBytes = mergedVisibleBars * 4;
+      if (
+        neededBytes > MERGED_ROW_BUFFER_MAX_BYTES
+        || neededBytes > this.maxBufferSize
+        || barMaxBytes > this.maxBufferSize
+      ) {
+        this.dirtyCount = 0;
+        this.pendingPixelBucketCount = 0;
+        this.pendingMergedVisibleBars = 0;
+        return emptyFail;
+      }
+    }
+
     if (!this.syncSeries(scene.series, scene.drawFootprint)) {
+      this.pendingDirtyStart = 0;
+      this.pendingDirtyCount = 0;
       return emptyFail;
+    }
+
+    if (this.pendingDirtyCount > 0) {
+      if (scene.drawFootprint && this.activeBarCount > 0) {
+        const clampedStart = Math.max(0, Math.min(this.pendingDirtyStart, Math.max(0, this.barCapacity - 1)));
+        const clampedEnd = Math.min(this.barCapacity, this.pendingDirtyStart + this.pendingDirtyCount);
+        if (clampedEnd > clampedStart) {
+          this.mergeDirtyRange(clampedStart, clampedEnd - clampedStart);
+        }
+      }
+      this.pendingDirtyStart = 0;
+      this.pendingDirtyCount = 0;
     }
 
     if (
@@ -2413,18 +2486,6 @@ export class WebGpuNativeScenePipeline {
       void this.prewarmLodPipelinesAsync();
     }
 
-    if (this.dirtyCount > 0) {
-      this.computeUniformU32[0] = this.dirtyStart;
-      this.computeUniformU32[1] = this.dirtyCount;
-      this.computeUniformU32[2] = 0;
-      this.computeUniformU32[3] = 0;
-      this.writeStorageBuffer(this.computeUniformBuffer, 0, this.computeUniformRaw, COMPUTE_UNIFORM_BYTES);
-      incrementPerformanceCounter("gpu.upload.bytes", COMPUTE_UNIFORM_BYTES);
-      incrementPerformanceCounter("gpu.native.upload.uniformBytes", COMPUTE_UNIFORM_BYTES);
-    }
-
-    const { area, offsetX, colWidth, priceTop, pricePerPx, candleWidth } = scene.view;
-    const safeColWidth = colWidth > 0 ? colWidth : 1;
     const barCount = this.activeBarCount;
     const visibleFrom = barCount > 0
       ? Math.max(0, Math.floor(-offsetX / safeColWidth))
@@ -2442,7 +2503,6 @@ export class WebGpuNativeScenePipeline {
       visibleCellCount = Math.max(0, lastEnd - visibleCellOffset);
     }
 
-    const lodMode: GpuNativeSceneLodMode = scene.lodMode ?? "standard";
     this.activeLodMode = lodMode;
     this.pendingPixelBucketCount = 0;
     this.pendingMergedVisibleBars = 0;
@@ -2456,6 +2516,11 @@ export class WebGpuNativeScenePipeline {
       pixelBucketCount = Math.max(0, maxPx - minPx + 1);
       if (pixelBucketCount > 0) {
         if (!this.ensurePixelBucketResources(pixelBucketCount)) {
+          this.pendingDirtyStart = this.dirtyStart;
+          this.pendingDirtyCount = this.dirtyCount;
+          this.dirtyCount = 0;
+          this.pendingPixelBucketCount = 0;
+          this.pendingMergedVisibleBars = 0;
           return emptyFail;
         }
         this.lodUniformU32[0] = pixelBucketCount;
@@ -2476,6 +2541,11 @@ export class WebGpuNativeScenePipeline {
       const areaTopInt = Math.floor(area.top);
       mergedPlotHeight = Math.max(1, Math.ceil(area.height));
       if (!this.ensureMergedCellsResources(mergedVisibleBars, mergedPlotHeight)) {
+        this.pendingDirtyStart = this.dirtyStart;
+        this.pendingDirtyCount = this.dirtyCount;
+        this.dirtyCount = 0;
+        this.pendingPixelBucketCount = 0;
+        this.pendingMergedVisibleBars = 0;
         return emptyFail;
       }
       this.mergedFrameGen = ((this.mergedFrameGen + 1) >>> 0) || 1;
@@ -2491,6 +2561,16 @@ export class WebGpuNativeScenePipeline {
       incrementPerformanceCounter("gpu.upload.bytes", LOD_UNIFORM_BYTES);
       incrementPerformanceCounter("gpu.native.upload.uniformBytes", LOD_UNIFORM_BYTES);
       this.pendingMergedVisibleBars = mergedVisibleBars;
+    }
+
+    if (this.dirtyCount > 0) {
+      this.computeUniformU32[0] = this.dirtyStart;
+      this.computeUniformU32[1] = this.dirtyCount;
+      this.computeUniformU32[2] = 0;
+      this.computeUniformU32[3] = 0;
+      this.writeStorageBuffer(this.computeUniformBuffer, 0, this.computeUniformRaw, COMPUTE_UNIFORM_BYTES);
+      incrementPerformanceCounter("gpu.upload.bytes", COMPUTE_UNIFORM_BYTES);
+      incrementPerformanceCounter("gpu.native.upload.uniformBytes", COMPUTE_UNIFORM_BYTES);
     }
 
     const flags = (scene.drawHeat ? 1 : 0) | (scene.drawPoc ? 2 : 0);
@@ -2674,6 +2754,9 @@ export class WebGpuNativeScenePipeline {
     this.syncedSeries = null;
     this.overflowSeries = null;
     this.overflowResetEpoch = -1;
+    this.pendingDirtyStart = 0;
+    this.pendingDirtyCount = 0;
+    this.dirtyCount = 0;
     this.syncedBarRefs.length = 0;
     try {
       this.viewUniformBuffer?.destroy?.();
