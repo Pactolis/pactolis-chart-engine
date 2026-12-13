@@ -13,7 +13,31 @@ import { sameBarType, type TradeBarType } from "../tradeBars/barType.js";
 /** Live trades a trade-bar series keeps while it waits for its first history page (CE #533). */
 export const TRADE_BAR_PENDING_TRADE_CAP = 100_000;
 
-/** Fixed-capacity O(1) FIFO ring buffer keeping the newest `cap` entries without `Array.shift()`. */
+function indexRepairTailByBucket(
+  buckets: readonly number[],
+  intervalMs: number,
+  watermark: bigint,
+  tail: readonly AggTrade[],
+): Map<number, Set<string>> {
+  const byBucket = new Map<number, Set<string>>();
+  for (let i = 0; i < buckets.length; i++) {
+    byBucket.set(buckets[i]!, new Set<string>());
+  }
+  if (buckets.length === 0 || tail.length === 0) return byBucket;
+  for (let i = 0; i < tail.length; i++) {
+    const trade = tail[i]!;
+    if (trade.liquidation === true) continue;
+    const seen = byBucket.get(bucketStart(trade.time, intervalMs));
+    if (seen === undefined) continue;
+    const id = exactTradeId(trade.id);
+    if (id !== null && id > watermark) markTailConsumed(seen, id, true, true);
+  }
+  return byBucket;
+}
+
+  /**
+   * Fixed-capacity O(1) FIFO ring buffer keeping the newest `cap` entries without `Array.shift()`.
+   */
 interface BoundedTradeRing<T> {
   items: T[];
   head: number;
@@ -475,14 +499,11 @@ export class FootprintSeries {
 
   beginRepairFence(bucketStarts: readonly number[], watermark: bigint, blockedTail: readonly AggTrade[]): void {
     const unique = [...new Set(bucketStarts.filter(Number.isFinite))].sort((a, b) => a - b);
-    for (const start of unique) {
-      const seenTailIds = new Set<string>();
-      for (const trade of blockedTail) {
-        if (trade.liquidation === true || bucketStart(trade.time, this.cfg.intervalMs) !== start) continue;
-        const id = exactTradeId(trade.id);
-        if (id !== null && id > watermark) markTailConsumed(seenTailIds, id, true, true);
-      }
-      this.repairFences.set(start, { watermark, seenTailIds });
+    if (unique.length === 0) return;
+    const byBucket = indexRepairTailByBucket(unique, this.cfg.intervalMs, watermark, blockedTail);
+    for (let i = 0; i < unique.length; i++) {
+      const start = unique[i]!;
+      this.repairFences.set(start, { watermark, seenTailIds: byBucket.get(start)! });
     }
   }
 
@@ -501,21 +522,20 @@ export class FootprintSeries {
    */
   commitRepairOwnership(bucketStarts: readonly number[], watermark: bigint, appliedTail: readonly AggTrade[]): void {
     const unique = [...new Set(bucketStarts.filter(Number.isFinite))].sort((a, b) => a - b);
+    if (unique.length === 0) return;
+    const byBucket = indexRepairTailByBucket(unique, this.cfg.intervalMs, watermark, appliedTail);
     let barrierChanged = false;
-    for (const start of unique) {
-      const seenTailIds = new Set<string>();
-      for (const trade of appliedTail) {
-        if (trade.liquidation === true || bucketStart(trade.time, this.cfg.intervalMs) !== start) continue;
-        const id = exactTradeId(trade.id);
-        if (id !== null && id > watermark) markTailConsumed(seenTailIds, id, true, true);
-      }
-      this.repairOwnership.set(start, { watermark, seenTailIds });
+    for (let i = 0; i < unique.length; i++) {
+      const start = unique[i]!;
+      this.repairOwnership.set(start, { watermark, seenTailIds: byBucket.get(start)! });
       barrierChanged = this.repairBarriers.delete(start) || barrierChanged;
     }
-    while (this.repairOwnership.size > MAX_REPAIR_OWNED_BUCKETS) {
-      const oldest = [...this.repairOwnership.keys()].sort((a, b) => a - b)[0];
-      if (oldest === undefined) break;
-      this.repairOwnership.delete(oldest);
+    const excess = this.repairOwnership.size - MAX_REPAIR_OWNED_BUCKETS;
+    if (excess > 0) {
+      const oldest = [...this.repairOwnership.keys()].sort((a, b) => a - b);
+      for (let i = 0; i < excess; i++) {
+        this.repairOwnership.delete(oldest[i]!);
+      }
     }
     if (barrierChanged) this.revisionValue++;
   }
