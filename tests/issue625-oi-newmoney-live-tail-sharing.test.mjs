@@ -262,7 +262,7 @@ test("#625 rework: X -> Y (tail close/volume change + metadata step) -> X never 
     newMoneyIndicatorDefinition.prepareData(nmCtxY());
     series.addTrade({
       time: T0 + 999 * MIN_5 + 5_000,
-      price: 50_500,
+      price: 50_100,
       qty: 80,
       isBuy: true,
       source: "live",
@@ -270,7 +270,7 @@ test("#625 rework: X -> Y (tail close/volume change + metadata step) -> X never 
     });
     series.setPricePrecision(2);
 
-    // Return to range X: must reflect new close (50,500) and volume (100 + 80 = 180)
+    // Return to range X: must reflect new close (50,100) and volume (100 + 80 = 180)
     const oiX2 = crossExchangeOpenInterestIndicatorDefinition.prepareData(oiCtxX());
     const nmX2 = newMoneyIndicatorDefinition.prepareData(nmCtxX());
     const oiRef = crossExchangeOpenInterestIndicatorDefinition.prepareData(
