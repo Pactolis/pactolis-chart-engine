@@ -13,6 +13,60 @@ import { sameBarType, type TradeBarType } from "../tradeBars/barType.js";
 /** Live trades a trade-bar series keeps while it waits for its first history page (CE #533). */
 export const TRADE_BAR_PENDING_TRADE_CAP = 100_000;
 
+function indexRepairTailByBucket(
+  buckets: readonly number[],
+  intervalMs: number,
+  watermark: bigint,
+  tail: readonly AggTrade[],
+): Map<number, Set<string>> {
+  const byBucket = new Map<number, Set<string>>();
+  for (let i = 0; i < buckets.length; i++) {
+    byBucket.set(buckets[i]!, new Set<string>());
+  }
+  if (buckets.length === 0 || tail.length === 0) return byBucket;
+  for (let i = 0; i < tail.length; i++) {
+    const trade = tail[i]!;
+    if (trade.liquidation === true) continue;
+    const seen = byBucket.get(bucketStart(trade.time, intervalMs));
+    if (seen === undefined) continue;
+    const id = exactTradeId(trade.id);
+    if (id !== null && id > watermark) markTailConsumed(seen, id, true, true);
+  }
+  return byBucket;
+}
+
+/** Fixed-capacity O(1) FIFO ring buffer keeping the newest `cap` entries without `Array.shift()`. */
+interface BoundedTradeRing<T> {
+  items: T[];
+  head: number;
+}
+
+function createBoundedTradeRing<T>(): BoundedTradeRing<T> {
+  return { items: [], head: 0 };
+}
+
+function pushBoundedTradeRing<T>(ring: BoundedTradeRing<T>, value: T, cap: number): boolean {
+  if (ring.items.length < cap) {
+    ring.items.push(value);
+    return false;
+  }
+  ring.items[ring.head] = value;
+  ring.head++;
+  if (ring.head >= cap) ring.head = 0;
+  return true;
+}
+
+function forEachBoundedTradeRing<T>(ring: BoundedTradeRing<T>, visit: (item: T) => void): void {
+  const len = ring.items.length;
+  if (len === 0) return;
+  if (ring.head === 0) {
+    for (let i = 0; i < len; i++) visit(ring.items[i]!);
+    return;
+  }
+  for (let i = ring.head; i < len; i++) visit(ring.items[i]!);
+  for (let i = 0; i < ring.head; i++) visit(ring.items[i]!);
+}
+
 /** Tick, volume or range bar state of a series (CE #533). */
 interface TradeBarMode {
   readonly barType: TradeBarType;
@@ -22,10 +76,10 @@ interface TradeBarMode {
   /** True until the first history page arrives or the caller starts live-only. */
   awaitingHistory: boolean;
   /** Live trades seen while awaiting history, replayed onto it. */
-  pending: TradeBarInput[];
+  pending: BoundedTradeRing<TradeBarInput>;
   /** Live trades seen before the builder code was attached, copied as they came. */
-  held: AggTrade[];
-  /** Trades dropped from `pending` because it was full. */
+  held: BoundedTradeRing<AggTrade>;
+  /** Trades dropped from `pending` or `held` because the cap was full. */
   droppedPending: number;
   readonly closedScratch: FootprintBar[];
 }
@@ -465,14 +519,11 @@ export class FootprintSeries {
 
   beginRepairFence(bucketStarts: readonly number[], watermark: bigint, blockedTail: readonly AggTrade[]): void {
     const unique = [...new Set(bucketStarts.filter(Number.isFinite))].sort((a, b) => a - b);
-    for (const start of unique) {
-      const seenTailIds = new Set<string>();
-      for (const trade of blockedTail) {
-        if (trade.liquidation === true || bucketStart(trade.time, this.cfg.intervalMs) !== start) continue;
-        const id = exactTradeId(trade.id);
-        if (id !== null && id > watermark) markTailConsumed(seenTailIds, id, true, true);
-      }
-      this.repairFences.set(start, { watermark, seenTailIds });
+    if (unique.length === 0) return;
+    const byBucket = indexRepairTailByBucket(unique, this.cfg.intervalMs, watermark, blockedTail);
+    for (let i = 0; i < unique.length; i++) {
+      const start = unique[i]!;
+      this.repairFences.set(start, { watermark, seenTailIds: byBucket.get(start)! });
     }
   }
 
@@ -491,21 +542,20 @@ export class FootprintSeries {
    */
   commitRepairOwnership(bucketStarts: readonly number[], watermark: bigint, appliedTail: readonly AggTrade[]): void {
     const unique = [...new Set(bucketStarts.filter(Number.isFinite))].sort((a, b) => a - b);
+    if (unique.length === 0) return;
+    const byBucket = indexRepairTailByBucket(unique, this.cfg.intervalMs, watermark, appliedTail);
     let barrierChanged = false;
-    for (const start of unique) {
-      const seenTailIds = new Set<string>();
-      for (const trade of appliedTail) {
-        if (trade.liquidation === true || bucketStart(trade.time, this.cfg.intervalMs) !== start) continue;
-        const id = exactTradeId(trade.id);
-        if (id !== null && id > watermark) markTailConsumed(seenTailIds, id, true, true);
-      }
-      this.repairOwnership.set(start, { watermark, seenTailIds });
+    for (let i = 0; i < unique.length; i++) {
+      const start = unique[i]!;
+      this.repairOwnership.set(start, { watermark, seenTailIds: byBucket.get(start)! });
       barrierChanged = this.repairBarriers.delete(start) || barrierChanged;
     }
-    while (this.repairOwnership.size > MAX_REPAIR_OWNED_BUCKETS) {
-      const oldest = [...this.repairOwnership.keys()].sort((a, b) => a - b)[0];
-      if (oldest === undefined) break;
-      this.repairOwnership.delete(oldest);
+    const excess = this.repairOwnership.size - MAX_REPAIR_OWNED_BUCKETS;
+    if (excess > 0) {
+      const oldest = [...this.repairOwnership.keys()].sort((a, b) => a - b);
+      for (let i = 0; i < excess; i++) {
+        this.repairOwnership.delete(oldest[i]!);
+      }
     }
     if (barrierChanged) this.revisionValue++;
   }
@@ -1118,7 +1168,7 @@ export class FootprintSeries {
     return {
       gaps: mode.builder?.gaps ?? 0,
       trades: mode.builder?.trades ?? 0,
-      pending: mode.pending.length + mode.held.length,
+      pending: mode.pending.items.length + mode.held.items.length,
       droppedPending: mode.droppedPending,
     };
   }
@@ -1149,8 +1199,8 @@ export class FootprintSeries {
         kit,
         builder: kit?.createBuilder(barType, this.cfg.priceStep) ?? null,
         awaitingHistory: true,
-        pending: [],
-        held: [],
+        pending: createBoundedTradeRing(),
+        held: createBoundedTradeRing(),
         droppedPending: 0,
         closedScratch: [],
       };
@@ -1168,8 +1218,8 @@ export class FootprintSeries {
     mode.kit = kit;
     mode.builder = kit.createBuilder(mode.barType, this.cfg.priceStep);
     const held = mode.held;
-    mode.held = [];
-    for (const trade of held) this.queueTradeBarTrade(mode, kit, trade);
+    mode.held = createBoundedTradeRing();
+    forEachBoundedTradeRing(held, (trade) => this.queueTradeBarTrade(mode, kit, trade));
   }
 
   /** The builder of a trade-bar series; a series switched without one cannot take bars yet. */
@@ -1203,7 +1253,7 @@ export class FootprintSeries {
       this.rekeyTradeBars(incoming);
       // clear() gave the mode a fresh builder; it resumes after the page.
       this.requireTradeBarBuilder(mode).resumeAfter(incoming[incoming.length - 1]);
-      for (const trade of pending) this.applyTradeBarInput(mode, trade);
+      forEachBoundedTradeRing(pending, (trade) => this.applyTradeBarInput(mode, trade));
       this.revisionValue++;
       this.structureRevisionValue++;
       this.nonTailRevisionValue++;
@@ -1243,15 +1293,15 @@ export class FootprintSeries {
     this.requireTradeBarBuilder(mode);
     mode.awaitingHistory = false;
     const pending = mode.pending;
-    mode.pending = [];
-    for (const trade of pending) this.applyTradeBarInput(mode, trade);
+    mode.pending = createBoundedTradeRing();
+    forEachBoundedTradeRing(pending, (trade) => this.applyTradeBarInput(mode, trade));
   }
 
   private resetTradeBarState(mode: TradeBarMode): void {
     mode.builder = mode.kit?.createBuilder(mode.barType, this.cfg.priceStep) ?? null;
     mode.awaitingHistory = true;
-    mode.pending = [];
-    mode.held = [];
+    mode.pending = createBoundedTradeRing();
+    mode.held = createBoundedTradeRing();
     mode.droppedPending = 0;
     mode.closedScratch.length = 0;
   }
@@ -1276,11 +1326,9 @@ export class FootprintSeries {
     const kit = mode.kit;
     if (kit === null) {
       // The builder code is still loading: keep a copy of the trade, as a held history wait does.
-      if (mode.held.length >= TRADE_BAR_PENDING_TRADE_CAP) {
-        mode.held.shift();
+      if (pushBoundedTradeRing(mode.held, { ...trade }, TRADE_BAR_PENDING_TRADE_CAP)) {
         mode.droppedPending++;
       }
-      mode.held.push({ ...trade });
       return;
     }
     this.queueTradeBarTrade(mode, kit, trade);
@@ -1290,11 +1338,9 @@ export class FootprintSeries {
     const input = kit.inputFromAggTrade(trade);
     if (input === null) return;
     if (mode.awaitingHistory) {
-      if (mode.pending.length >= TRADE_BAR_PENDING_TRADE_CAP) {
-        mode.pending.shift();
+      if (pushBoundedTradeRing(mode.pending, input, TRADE_BAR_PENDING_TRADE_CAP)) {
         mode.droppedPending++;
       }
-      mode.pending.push(input);
       return;
     }
     this.applyTradeBarInput(mode, input);

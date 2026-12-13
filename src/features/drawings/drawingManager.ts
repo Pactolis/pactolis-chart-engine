@@ -74,8 +74,9 @@ export class DrawingManager extends DrawingGestures {
     onToolChange?: (tool: DrawingType | null) => void,
     onRequestText?: (id: string, deleteOnCancel?: boolean) => void,
     onRequestSettings?: (id: string) => void,
+    onSelectionChange?: (selectedIds: string[], selectedId: string | null) => void,
   ) {
-    super(onChange, onToolChange, onRequestText, onRequestSettings);
+    super(onChange, onToolChange, onRequestText, onRequestSettings, onSelectionChange);
   }
 
   /** Read-only render seam: avoids cloning the full drawing graph on every frame. */

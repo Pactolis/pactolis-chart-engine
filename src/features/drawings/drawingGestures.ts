@@ -9,6 +9,14 @@ import { DrawingSelection } from "./drawingSelection.js";
 /** Screen distance under which a click on the last placed vertex finishes a polyline (a double-click does this). */
 const MULTI_VERTEX_FINISH_PX = 6;
 
+function pointsEqual(a: readonly DrawingPoint[], b: readonly DrawingPoint[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.time !== b[i]!.time || a[i]!.price !== b[i]!.price) return false;
+  }
+  return true;
+}
+
 /** Third anchor a three-anchor tool shows while its second anchor is being placed. */
 function seedThirdPoint(draft: Drawing): void {
   const [a, b] = draft.points;
@@ -65,6 +73,9 @@ export class DrawingGestures extends DrawingSelection {
     this.draggingSelection = null;
     this.editingPoint = null;
     this.editingDrawing = null;
+    this.gestureMoved = false;
+    this.editingPointBeforePoints = null;
+    this.gestureSelectionChanged = false;
     this.selectedIds.delete(draftId);
     if (this.selectedId === draftId) this.selectedId = lastOf([...this.selectedIds]) ?? null;
     this.onToolChange?.(this.tool);
@@ -158,24 +169,25 @@ export class DrawingGestures extends DrawingSelection {
         if (!options.additive && (this.selectedId !== null || this.selectedIds.size > 0)) {
           this.selectedId = null;
           this.selectedIds.clear();
-          this.changed();
+          this.selectionChanged();
         }
         return false;
       }
       if (options.additive) {
         this.toggleSelection(selectable.id);
-        this.changed();
+        this.selectionChanged();
         return true;
       }
-      const selectionBefore = this.selectionKey();
       if (!this.selectedIds.has(selectable.id) || this.selectedIds.size <= 1) {
         this.setSelection([selectable.id], selectable.id, false);
       } else {
         this.selectedId = selectable.id;
       }
       // A locked drawing gets no drag, so no pointerUp change follows: report the selection now.
-      if (selectable.locked) { if (this.selectionKey() !== selectionBefore) this.changed(); return true; }
-      this.gestureBefore = structuredClone(this.drawings);
+      if (selectable.locked) { if (this.selectionKey() !== this.lastNotifiedSelectionKey) this.selectionChanged(); return true; }
+      this.gestureSelectionChanged = this.selectionKey() !== this.lastNotifiedSelectionKey;
+      this.gestureMoved = false;
+      this.editingPointBeforePoints = null;
       if (this.selectedIds.size > 1 && this.selectedIds.has(selectable.id)) {
         this.draggingSelection = {
           start: { ...point },
@@ -252,6 +264,8 @@ export class DrawingGestures extends DrawingSelection {
     if (this.draggingSelection) {
       const deltaTime = point.time - this.draggingSelection.start.time;
       const deltaPrice = point.price - this.draggingSelection.start.price;
+      if (!this.gestureMoved && deltaTime === 0 && deltaPrice === 0) return true;
+      this.gestureMoved = true;
       for (const item of this.draggingSelection.before) {
         const drawing = item.drawing;
         if (!drawing || drawing.locked) continue;
@@ -263,6 +277,14 @@ export class DrawingGestures extends DrawingSelection {
       const drawing = this.editingDrawing;
       if (!drawing || drawing.locked) return false;
       const nextPoint = constrainPointEdit(drawing, this.editingPoint, point);
+      const currentPoint = drawing.points[this.editingPoint];
+      if (currentPoint && currentPoint.time === nextPoint.time && currentPoint.price === nextPoint.price) {
+        return true;
+      }
+      if (this.editingPointBeforePoints === null) {
+        this.editingPointBeforePoints = drawing.points.map((item) => ({ ...item }));
+      }
+      this.gestureMoved = true;
       drawing.points[this.editingPoint] = nextPoint;
       normalizeDrawingPointsInPlace(drawing, this.editingPoint);
       return true;
@@ -297,11 +319,20 @@ export class DrawingGestures extends DrawingSelection {
       return true;
     }
     if (this.draggingSelection || this.editingPoint !== null) {
+      const drag = this.draggingSelection;
+      const editedDrawing = this.editingDrawing;
+      const editedBeforePoints = this.editingPointBeforePoints;
+      const moved = this.gestureMoved;
       this.draggingSelection = null;
       this.editingPoint = null;
       this.editingDrawing = null;
-      this.commitGesture();
-      this.changed();
+      this.editingPointBeforePoints = null;
+      this.gestureMoved = false;
+      const selectionChanged = this.gestureSelectionChanged;
+      this.gestureSelectionChanged = false;
+      const mutated = moved ? this.commitGesture(drag, editedDrawing, editedBeforePoints) : false;
+      if (mutated) this.changed();
+      else if (selectionChanged) this.selectionChanged();
       return true;
     }
     if (!this.draft) return false;
@@ -338,9 +369,10 @@ export class DrawingGestures extends DrawingSelection {
     const completedDraft = this.draft;
     completedDraft.dataState = "ready";
     this.drawings = this.drawings.filter((drawing) => drawing.id !== completedId);
-    this.snapshot();
+    const insertIndex = this.drawings.length;
     this.drawings.push(completedDraft);
     normalizeDrawingPointsInPlace(completedDraft, isThreePointTool(completedType) ? 2 : 1);
+    this.pushDeltaHistory([{ id: completedDraft.id, index: insertIndex, before: null, after: structuredClone(completedDraft) }]);
     this.setSelection([completedId], completedId, false);
     this.draft = null;
     this.draftStage = null;
@@ -353,9 +385,48 @@ export class DrawingGestures extends DrawingSelection {
     if (isTextEditableTool(completedType)) this.onRequestText?.(completedId, true);
   }
 
+  protected override cancelActiveGesture(): void {
+    this.draggingSelection = null;
+    this.editingPoint = null;
+    this.editingDrawing = null;
+    this.editingPointBeforePoints = null;
+    this.gestureMoved = false;
+    this.gestureSelectionChanged = false;
+  }
+
   /** A drag is one undo step; a click that only selects adds none and keeps the redo stack. */
-  protected commitGesture(): void {
-    if (this.gestureBefore && JSON.stringify(this.gestureBefore) !== JSON.stringify(this.drawings)) this.pushHistory(this.gestureBefore);
-    this.gestureBefore = null;
+  protected commitGesture(
+    drag: { start: DrawingPoint; before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[] }> } | null,
+    editedDrawing: Drawing | null,
+    editedBeforePoints: DrawingPoint[] | null,
+  ): boolean {
+    const changes: Array<{ id: string; index: number; before: Drawing; after: Drawing }> = [];
+    if (drag) {
+      for (let i = 0; i < drag.before.length; i++) {
+        const item = drag.before[i]!;
+        const drawing = item.drawing;
+        if (!drawing || drawing.locked) continue;
+        if (pointsEqual(item.points, drawing.points)) continue;
+        const index = this.drawings.indexOf(drawing);
+        if (index < 0) continue;
+        const after = structuredClone(drawing);
+        const before = structuredClone(after);
+        before.points = item.points.map((p) => ({ ...p }));
+        changes.push({ id: item.id, index, before, after });
+      }
+    } else if (editedDrawing && editedBeforePoints && !editedDrawing.locked) {
+      if (!pointsEqual(editedBeforePoints, editedDrawing.points)) {
+        const index = this.drawings.indexOf(editedDrawing);
+        if (index >= 0) {
+          const after = structuredClone(editedDrawing);
+          const before = structuredClone(after);
+          before.points = editedBeforePoints.map((p) => ({ ...p }));
+          changes.push({ id: after.id, index, before, after });
+        }
+      }
+    }
+    if (changes.length === 0) return false;
+    this.pushDeltaHistory(changes);
+    return true;
   }
 }

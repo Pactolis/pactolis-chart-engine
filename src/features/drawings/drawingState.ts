@@ -7,6 +7,17 @@ import { DrawingNotifications } from "./drawingNotifications.js";
 
 const MAX_DRAWING_MARKET_CACHE_ENTRIES = 16;
 
+export interface DrawingDeltaItem {
+  readonly id: string;
+  readonly index: number;
+  readonly before: Drawing | null;
+  readonly after: Drawing | null;
+}
+
+export type DrawingHistoryEntry =
+  | { readonly kind: "full"; readonly before: Drawing[]; readonly after: Drawing[] }
+  | { readonly kind: "delta"; readonly changes: DrawingDeltaItem[] };
+
 export abstract class DrawingState extends DrawingNotifications {
   abstract get selected(): Drawing | null;
   protected abstract setSelection(ids: string[], primary?: string | null, emit?: boolean): void;
@@ -14,8 +25,8 @@ export abstract class DrawingState extends DrawingNotifications {
   protected abstract selectedInDrawOrder(): Drawing[];
 
   protected drawings: Drawing[] = [];
-  protected undoStack: Drawing[][] = [];
-  protected redoStack: Drawing[][] = [];
+  protected undoStack: DrawingHistoryEntry[] = [];
+  protected redoStack: DrawingHistoryEntry[] = [];
   protected tool: DrawingType | null = null;
   protected draft: Drawing | null = null;
   protected draftStage: 1 | 2 | null = null;
@@ -29,7 +40,9 @@ export abstract class DrawingState extends DrawingNotifications {
   protected editingPoint: number | null = null;
   protected editingDrawing: Drawing | null = null;
   protected draggingSelection: { start: DrawingPoint; before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[] }> } | null = null;
-  protected gestureBefore: Drawing[] | null = null; // drawings before a pointer drag/point edit, see commitGesture
+  protected gestureMoved = false;
+  protected editingPointBeforePoints: DrawingPoint[] | null = null;
+  protected gestureSelectionChanged = false;
   protected clipboard: Drawing[] = [];
   protected positionRiskSettings: PositionRiskSettings = structuredClone(DEFAULT_POSITION_RISK_SETTINGS);
   protected drawingTemplates: DrawingTemplateState = structuredClone(DEFAULT_DRAWING_TEMPLATE_STATE);
@@ -88,7 +101,7 @@ export abstract class DrawingState extends DrawingNotifications {
     }
   }
 
-  /** Drawings and stored points, undo/redo snapshots and clipboard included, for memory estimates. */
+  /** Drawings and stored points, undo/redo deltas and clipboard included, for memory estimates. */
   getMemoryStats(): { drawings: number; points: number } {
     let drawings = 0;
     let points = 0;
@@ -96,9 +109,26 @@ export abstract class DrawingState extends DrawingNotifications {
       drawings += list.length;
       for (const drawing of list) points += drawing.points?.length ?? 0;
     };
+    const addEntry = (entry: DrawingHistoryEntry): void => {
+      if (entry.kind === "full") {
+        add(entry.before);
+        add(entry.after);
+        return;
+      }
+      for (const item of entry.changes) {
+        if (item.before) {
+          drawings++;
+          points += item.before.points?.length ?? 0;
+        }
+        if (item.after) {
+          drawings++;
+          points += item.after.points?.length ?? 0;
+        }
+      }
+    };
     add(this.drawings);
-    for (const snapshot of this.undoStack) add(snapshot);
-    for (const snapshot of this.redoStack) add(snapshot);
+    for (const entry of this.undoStack) addEntry(entry);
+    for (const entry of this.redoStack) addEntry(entry);
     add(this.clipboard);
     return { drawings, points };
   }
@@ -165,11 +195,13 @@ export abstract class DrawingState extends DrawingNotifications {
     if (!drawing) return;
     const preset = this.drawingTemplates.defaults[drawing.type];
     if (!preset) return;
-    this.snapshot();
-    applyStylePreset(drawing, preset);
-    normalizeDrawingStyleInPlace(drawing);
-    normalizeDrawingPointsInPlace(drawing, 0);
-    this.changed();
+    if (this.recordSingleUpdate(drawing, () => {
+      applyStylePreset(drawing, preset);
+      normalizeDrawingStyleInPlace(drawing);
+      normalizeDrawingPointsInPlace(drawing, 0);
+    })) {
+      this.changed();
+    }
   }
 
   copySelectedStyle(): void {
@@ -180,15 +212,16 @@ export abstract class DrawingState extends DrawingNotifications {
 
   pasteStyleToSelected(): void {
     if (!this.styleClipboard) return;
+    const style = this.styleClipboard;
     const selected = this.selectedInDrawOrder().filter((drawing) => !drawing.locked);
     if (!selected.length) return;
-    this.snapshot();
-    for (const drawing of selected) {
-      applyStylePreset(drawing, this.styleClipboard);
+    if (this.recordBatchMutation(selected, (drawing) => {
+      applyStylePreset(drawing, style);
       normalizeDrawingStyleInPlace(drawing);
       normalizeDrawingPointsInPlace(drawing, 0);
+    })) {
+      this.changed();
     }
-    this.changed();
   }
 
   saveSelectedPreset(name: string): void {
@@ -211,11 +244,13 @@ export abstract class DrawingState extends DrawingNotifications {
     if (!drawing) return;
     const preset = this.drawingTemplates.presets.find((item) => item.id === presetId && item.type === drawing.type);
     if (!preset) return;
-    this.snapshot();
-    applyStylePreset(drawing, preset.style);
-    normalizeDrawingStyleInPlace(drawing);
-    normalizeDrawingPointsInPlace(drawing, 0);
-    this.changed();
+    if (this.recordSingleUpdate(drawing, () => {
+      applyStylePreset(drawing, preset.style);
+      normalizeDrawingStyleInPlace(drawing);
+      normalizeDrawingPointsInPlace(drawing, 0);
+    })) {
+      this.changed();
+    }
   }
 
   deletePreset(presetId: string): void {
@@ -232,7 +267,9 @@ export abstract class DrawingState extends DrawingNotifications {
     this.draggingSelection = null;
     this.editingPoint = null;
     this.editingDrawing = null;
-    this.gestureBefore = null;
+    this.gestureMoved = false;
+    this.editingPointBeforePoints = null;
+    this.gestureSelectionChanged = false;
     this.undoStack = [];
     this.redoStack = [];
     this.summaryRevision++;
@@ -311,33 +348,39 @@ export abstract class DrawingState extends DrawingNotifications {
   /** Transient single-drawing preview (redraws, not persisted); pair with `commitUpdateFromSnapshot`. */
   preview(id: string, patch: Partial<Drawing>): void { this.update(id, patch, false); this.changed(true); }
   updateWithHistory(id: string, patch: Partial<Drawing>): void {
-    const previous = structuredClone(this.drawings);
-    this.update(id, patch, false);
-    if (JSON.stringify(previous) !== JSON.stringify(this.drawings)) { this.pushHistory(previous); this.changed(); }
+    const drawing = this.drawings.find((item) => item.id === id);
+    if (!drawing) return;
+    if (this.recordSingleUpdate(drawing, () => this.update(id, patch, false))) {
+      this.changed();
+    }
   }
 
   commitUpdateFromSnapshot(id: string, before: Drawing): void {
-    const current = this.drawings.find((item) => item.id === id);
-    if (!current) return;
+    const index = this.drawings.findIndex((item) => item.id === id);
+    if (index < 0) return;
+    const current = this.drawings[index]!;
     const normalizedBefore = normalizeDrawing(before);
     if (JSON.stringify(normalizeDrawing(current)) === JSON.stringify(normalizedBefore)) return;
-    const previous = this.drawings.map((drawing) =>
-      drawing.id === id ? structuredClone(normalizedBefore) : structuredClone(drawing)
-    );
-    this.pushHistory(previous);
+    this.pushDeltaHistory([{
+      id,
+      index,
+      before: structuredClone(normalizedBefore),
+      after: structuredClone(current),
+    }]);
     this.changed();
   }
 
   duplicateSelected(): void {
     const selected = this.selectedInDrawOrder().filter((drawing) => !drawing.locked);
     if (!selected.length) return;
-    this.snapshot();
     const copies: Drawing[] = [];
     for (const drawing of selected) {
       const copy = duplicateDrawing(drawing, [...this.drawings, ...copies], this.currentMarket);
       copies.push(copy);
     }
+    const startIndex = this.drawings.length;
     this.drawings.push(...copies);
+    this.recordAppendedCopies(copies, startIndex);
     this.setSelection(copies.map((drawing) => drawing.id), lastOf(copies)?.id ?? null, false);
     this.changed();
   }
@@ -354,13 +397,14 @@ export abstract class DrawingState extends DrawingNotifications {
 
   pasteClipboardForMarket(market: string): void {
     if (!this.clipboard.length) return;
-    this.snapshot();
     const copies: Drawing[] = [];
     for (const drawing of this.clipboard) {
       const copy = duplicateDrawing(drawing, [...this.drawings, ...copies], market);
       copies.push(copy);
     }
+    const startIndex = this.drawings.length;
     this.drawings.push(...copies);
+    this.recordAppendedCopies(copies, startIndex);
     this.setSelection(copies.map((drawing) => drawing.id), lastOf(copies)?.id ?? null, false);
     this.changed();
   }
@@ -368,9 +412,10 @@ export abstract class DrawingState extends DrawingNotifications {
   duplicateToMarket(id: string, market: string): void {
     const drawing = this.drawings.find((item) => item.id === id);
     if (!drawing) return;
-    this.snapshot();
     const copy = duplicateDrawing(drawing, this.drawings, market);
+    const startIndex = this.drawings.length;
     this.drawings.push(copy);
+    this.recordAppendedCopies([copy], startIndex);
     this.setSelection([copy.id], copy.id, false);
     this.changed();
   }
@@ -403,8 +448,9 @@ export abstract class DrawingState extends DrawingNotifications {
       }
     }
     if (!moved) return;
-    this.snapshot();
+    const before = structuredClone(this.drawings);
     this.drawings = next;
+    this.pushHistoryEntry({ kind: "full", before, after: structuredClone(next) });
     this.pruneSelection();
     this.changed();
   }
@@ -434,8 +480,27 @@ export abstract class DrawingState extends DrawingNotifications {
 
   /** Records `previous` (a `list()` taken before the preview began) as the undo step for it. */
   commitPreview(previous: Drawing[]): void {
+    if (previous.length === this.drawings.length && previous.every((item, idx) => item.id === this.drawings[idx]?.id)) {
+      const changes: DrawingDeltaItem[] = [];
+      for (let i = 0; i < previous.length; i++) {
+        const prevDrawing = previous[i]!;
+        const currDrawing = this.drawings[i]!;
+        if (JSON.stringify(prevDrawing) !== JSON.stringify(currDrawing)) {
+          changes.push({
+            id: currDrawing.id,
+            index: i,
+            before: structuredClone(prevDrawing),
+            after: structuredClone(currDrawing),
+          });
+        }
+      }
+      if (changes.length === 0) return;
+      this.pushDeltaHistory(changes);
+      this.changed();
+      return;
+    }
     if (JSON.stringify(previous) === JSON.stringify(this.drawings)) return;
-    this.pushHistory(structuredClone(previous));
+    this.pushHistoryEntry({ kind: "full", before: structuredClone(previous), after: structuredClone(this.drawings) });
     this.changed();
   }
 
@@ -448,11 +513,11 @@ export abstract class DrawingState extends DrawingNotifications {
   setAllVisibleForMarket(market: string, visible: boolean): void { this.setVisibleWhere((drawing) => drawing.market === market, visible); }
 
   protected setVisibleWhere(match: (drawing: Drawing) => boolean, visible: boolean): void {
-    const scoped = this.drawings.filter(match);
-    if (!scoped.some((drawing) => drawing.visible !== visible)) return;
-    this.snapshot();
-    for (const drawing of scoped) drawing.visible = visible;
-    this.changed();
+    const targets = this.drawings.filter((drawing) => match(drawing) && drawing.visible !== visible);
+    if (!targets.length) return;
+    if (this.recordBatchMutation(targets, (drawing) => { drawing.visible = visible; })) {
+      this.changed();
+    }
   }
 
   delete(id: string): void {
@@ -464,7 +529,14 @@ export abstract class DrawingState extends DrawingNotifications {
     const selected = this.selectedInDrawOrder().filter((drawing) => !drawing.locked);
     if (!selected.length) return;
     const deleted = new Set(selected.map((drawing) => drawing.id));
-    this.snapshot();
+    const changes: DrawingDeltaItem[] = [];
+    for (let i = 0; i < this.drawings.length; i++) {
+      const drawing = this.drawings[i]!;
+      if (deleted.has(drawing.id)) {
+        changes.push({ id: drawing.id, index: i, before: structuredClone(drawing), after: null });
+      }
+    }
+    this.pushDeltaHistory(changes);
     this.drawings = this.drawings.filter((drawing) => !deleted.has(drawing.id));
     this.selectedIds = new Set([...this.selectedIds].filter((id) => !deleted.has(id)));
     this.selectedId = this.selectedId && this.selectedIds.has(this.selectedId) ? this.selectedId : (lastOf([...this.selectedIds]) ?? null);
@@ -476,20 +548,24 @@ export abstract class DrawingState extends DrawingNotifications {
   get undoCount(): number { return this.undoStack.length; }
   get redoCount(): number { return this.redoStack.length; }
 
+  protected cancelActiveGesture(): void {}
+
   undo(): void {
-    const prev = this.undoStack.pop();
-    if (!prev) return;
-    this.redoStack.push(structuredClone(this.drawings));
-    this.drawings = prev;
+    this.cancelActiveGesture();
+    const entry = this.undoStack.pop();
+    if (!entry) return;
+    this.applyHistoryEntry(entry, "undo");
+    this.redoStack.push(entry);
     this.pruneSelection();
     this.changed();
   }
 
   redo(): void {
-    const next = this.redoStack.pop();
-    if (!next) return;
-    this.undoStack.push(structuredClone(this.drawings));
-    this.drawings = next;
+    this.cancelActiveGesture();
+    const entry = this.redoStack.pop();
+    if (!entry) return;
+    this.applyHistoryEntry(entry, "redo");
+    this.undoStack.push(entry);
     this.pruneSelection();
     this.changed();
   }
@@ -497,20 +573,115 @@ export abstract class DrawingState extends DrawingNotifications {
   protected updateSelectedBatch(mutator: (drawing: Drawing) => void): void {
     const selected = this.selectedInDrawOrder();
     if (!selected.length) return;
-    this.snapshot();
-    for (const drawing of selected) {
+    if (this.recordBatchMutation(selected, (drawing) => {
       mutator(drawing);
       normalizeDrawingStyleInPlace(drawing);
       normalizeDrawingPointsInPlace(drawing, 0);
+    })) {
+      this.changed();
     }
-    this.changed();
   }
 
-  protected snapshot(): void { this.pushHistory(structuredClone(this.drawings)); }
+  private findDrawingIndex(id: string, hint: number): number {
+    if (hint >= 0 && hint < this.drawings.length && this.drawings[hint]?.id === id) return hint;
+    return this.drawings.findIndex((item) => item.id === id);
+  }
 
-  protected pushHistory(previous: Drawing[]): void {
-    this.undoStack.push(previous);
+  private applyHistoryEntry(entry: DrawingHistoryEntry, direction: "undo" | "redo"): void {
+    if (entry.kind === "full") {
+      this.drawings = structuredClone(direction === "undo" ? entry.before : entry.after);
+      return;
+    }
+    const removals: Array<{ index: number; id: string }> = [];
+    const updates: Array<{ index: number; id: string; value: Drawing }> = [];
+    const insertions: Array<{ index: number; value: Drawing }> = [];
+
+    for (let i = 0; i < entry.changes.length; i++) {
+      const item = entry.changes[i]!;
+      const target = direction === "undo" ? item.before : item.after;
+      const source = direction === "undo" ? item.after : item.before;
+      if (target === null && source !== null) {
+        removals.push({ index: item.index, id: item.id });
+      } else if (target !== null && source !== null) {
+        updates.push({ index: item.index, id: item.id, value: target });
+      } else if (target !== null && source === null) {
+        insertions.push({ index: item.index, value: target });
+      }
+    }
+
+    if (removals.length > 0) {
+      const resolvedIndices: number[] = [];
+      for (const rem of removals) {
+        const idx = this.findDrawingIndex(rem.id, rem.index);
+        if (idx >= 0) resolvedIndices.push(idx);
+      }
+      resolvedIndices.sort((a, b) => b - a);
+      for (const idx of resolvedIndices) this.drawings.splice(idx, 1);
+    }
+
+    for (const upd of updates) {
+      const idx = this.findDrawingIndex(upd.id, upd.index);
+      if (idx >= 0) this.drawings[idx] = structuredClone(upd.value);
+    }
+
+    if (insertions.length > 0) {
+      insertions.sort((a, b) => a.index - b.index);
+      for (const ins of insertions) {
+        const idx = Math.max(0, Math.min(ins.index, this.drawings.length));
+        this.drawings.splice(idx, 0, structuredClone(ins.value));
+      }
+    }
+  }
+
+  protected pushHistoryEntry(entry: DrawingHistoryEntry): void {
+    this.undoStack.push(entry);
     if (this.undoStack.length > 50) this.undoStack.shift();
     this.redoStack = [];
+  }
+
+  protected pushDeltaHistory(changes: DrawingDeltaItem[]): void {
+    if (changes.length > 0) this.pushHistoryEntry({ kind: "delta", changes });
+  }
+
+  protected recordAppendedCopies(copies: Drawing[], startIndex: number): void {
+    const changes: DrawingDeltaItem[] = [];
+    for (let i = 0; i < copies.length; i++) {
+      const copy = copies[i]!;
+      changes.push({ id: copy.id, index: startIndex + i, before: null, after: structuredClone(copy) });
+    }
+    this.pushDeltaHistory(changes);
+  }
+
+  protected recordSingleUpdate(drawing: Drawing, mutator: () => void): boolean {
+    const index = this.drawings.indexOf(drawing);
+    const before = structuredClone(drawing);
+    mutator();
+    if (JSON.stringify(before) === JSON.stringify(drawing)) return false;
+    this.pushDeltaHistory([{ id: drawing.id, index, before, after: structuredClone(drawing) }]);
+    return true;
+  }
+
+  protected recordBatchMutation(targets: Drawing[], mutator: (drawing: Drawing) => void): boolean {
+    if (targets.length === 0) return false;
+    const captured = targets.map((drawing) => ({
+      drawing,
+      index: this.drawings.indexOf(drawing),
+      before: structuredClone(drawing),
+    }));
+    for (const item of captured) mutator(item.drawing);
+    const changes: DrawingDeltaItem[] = [];
+    for (const item of captured) {
+      if (JSON.stringify(item.before) !== JSON.stringify(item.drawing)) {
+        changes.push({
+          id: item.drawing.id,
+          index: item.index,
+          before: item.before,
+          after: structuredClone(item.drawing),
+        });
+      }
+    }
+    if (changes.length === 0) return false;
+    this.pushDeltaHistory(changes);
+    return true;
   }
 }
