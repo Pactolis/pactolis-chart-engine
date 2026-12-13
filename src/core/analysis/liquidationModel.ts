@@ -170,7 +170,8 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
   let rawTotS = 0;
   let longScale = 1;
   let shortScale = 1;
-  let decayOps = 0;
+  let partialLiqOpsL = 0;
+  let partialLiqOpsS = 0;
   const materializeLong = (): void => {
     if (longMin > longMax) return;
     let exact = 0;
@@ -201,30 +202,6 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
       shortMin = Infinity;
       shortMax = -1;
       rawTotS = 0;
-    }
-  };
-  const resyncRawTotals = (): void => {
-    if (longMin <= longMax) {
-      let exact = 0;
-      for (let i = longMin; i <= longMax; i += 1) exact += longb[i];
-      rawTotL = exact;
-      if (rawTotL <= 0) {
-        longMin = Infinity;
-        longMax = -1;
-        rawTotL = 0;
-        longScale = 1;
-      }
-    }
-    if (shortMin <= shortMax) {
-      let exact = 0;
-      for (let i = shortMin; i <= shortMax; i += 1) exact += shortb[i];
-      rawTotS = exact;
-      if (rawTotS <= 0) {
-        shortMin = Infinity;
-        shortMax = -1;
-        rawTotS = 0;
-        shortScale = 1;
-      }
     }
   };
   for (let i = 0; i < rawLongUsd.length; i += 1) {
@@ -328,7 +305,8 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
           longScale = 1;
         } else if (rawLiqL > 0) {
           rawTotL -= rawLiqL;
-          if (rawTotL <= 0 || rawLiqL > 0.5 * (rawTotL + rawLiqL)) {
+          partialLiqOpsL += 1;
+          if (rawTotL <= 0 || rawLiqL > 0.5 * (rawTotL + rawLiqL) || (partialLiqOpsL & 63) === 0) {
             let exact = 0;
             for (let i = longMin; i <= longMax; i += 1) exact += longb[i];
             rawTotL = exact;
@@ -369,7 +347,8 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
           shortScale = 1;
         } else if (rawLiqS > 0) {
           rawTotS -= rawLiqS;
-          if (rawTotS <= 0 || rawLiqS > 0.5 * (rawTotS + rawLiqS)) {
+          partialLiqOpsS += 1;
+          if (rawTotS <= 0 || rawLiqS > 0.5 * (rawTotS + rawLiqS) || (partialLiqOpsS & 63) === 0) {
             let exact = 0;
             for (let i = shortMin; i <= shortMax; i += 1) exact += shortb[i];
             rawTotS = exact;
@@ -468,11 +447,6 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
               materializeShort();
             }
           }
-        }
-
-        decayOps += 1;
-        if ((decayOps & 63) === 0) {
-          resyncRawTotals();
         }
       }
     }
