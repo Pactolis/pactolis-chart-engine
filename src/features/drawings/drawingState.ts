@@ -40,7 +40,8 @@ export abstract class DrawingState extends DrawingNotifications {
   protected editingPoint: number | null = null;
   protected editingDrawing: Drawing | null = null;
   protected draggingSelection: { start: DrawingPoint; before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[] }> } | null = null;
-  protected gestureBeforeItems: Array<{ id: string; index: number; before: Drawing }> | null = null; // drawings mutated during a pointer drag/point edit
+  protected gestureMoved = false;
+  protected editingPointBeforePoints: DrawingPoint[] | null = null;
   protected gestureSelectionChanged = false;
   protected clipboard: Drawing[] = [];
   protected positionRiskSettings: PositionRiskSettings = structuredClone(DEFAULT_POSITION_RISK_SETTINGS);
@@ -266,7 +267,8 @@ export abstract class DrawingState extends DrawingNotifications {
     this.draggingSelection = null;
     this.editingPoint = null;
     this.editingDrawing = null;
-    this.gestureBeforeItems = null;
+    this.gestureMoved = false;
+    this.editingPointBeforePoints = null;
     this.gestureSelectionChanged = false;
     this.undoStack = [];
     this.redoStack = [];
