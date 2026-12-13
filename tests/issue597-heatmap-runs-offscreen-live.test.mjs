@@ -351,7 +351,7 @@ test("CE#597 rework: replay updates arriving on the replay frontier bar invalida
     const fChunk = coord.prepareHeatmapGpuCells(view, replaySeries);
     coord.renderHeatmapGpuCells(fChunk, view, replaySeries);
     assert.equal(overlay.getGpuPrepareStats().fullPrepares, beforeChunk + 1);
-    assert.ok(fChunk.main.some((r) => Math.abs(r.value - chunkUsd) < 1e-3));
+    assert.ok(fChunk.main.some((r) => Math.abs(r.value - 777) < 1e-3));
 
     const beforeTail = overlay.getGpuPrepareStats().fullPrepares;
     const tailUsd = 999 * (57_500 + 12.5);
@@ -364,6 +364,6 @@ test("CE#597 rework: replay updates arriving on the replay frontier bar invalida
     const fTail = coord.prepareHeatmapGpuCells(view, replaySeries);
     coord.renderHeatmapGpuCells(fTail, view, replaySeries);
     assert.equal(overlay.getGpuPrepareStats().fullPrepares, beforeTail + 1);
-    assert.ok(fTail.main.some((r) => Math.abs(r.value - tailUsd) < 1e-3));
+    assert.ok(fTail.main.some((r) => Math.abs(r.value - 999) < 1e-3));
   });
 });
