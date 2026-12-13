@@ -36,6 +36,8 @@ import {
 
 /** Default byte budget for the chunk textures of one chart. */
 export const HEATMAP_TEXTURE_BUDGET_BYTES = 32 * 1024 * 1024;
+/** Maximum byte size for the scratch buffer used by multi-column rectangular uploads. */
+const MAX_RECT_SCRATCH_BYTES = 1 * 1024 * 1024;
 
 /** Outcome of one texture-scene frame. */
 export type HeatmapTextureSceneResult =
@@ -77,6 +79,9 @@ export interface HeatmapTextureSceneStats {
   readonly frames: number;
   readonly chunkUploads: number;
   readonly columnUploads: number;
+  readonly uploadCalls?: number;
+  readonly uploadBytes?: number;
+  readonly rectScratchBytes?: number;
   readonly prepCells: number;
   readonly evictions: number;
   readonly residentChunks: number;
@@ -108,6 +113,8 @@ export class HeatmapGpuTextureScene {
     frames: 0,
     chunkUploads: 0,
     columnUploads: 0,
+    uploadCalls: 0,
+    uploadBytes: 0,
     prepCells: 0,
     evictions: 0,
     drawCalls: 0,
@@ -116,6 +123,7 @@ export class HeatmapGpuTextureScene {
   /** The texture program could not be built on this context. */
   private programUnavailable = false;
   private column: Float32Array = new Float32Array(0);
+  private rectScratch: Float32Array = new Float32Array(0);
 
   constructor(private readonly host: HeatmapTextureSceneHost) {}
 
@@ -127,6 +135,7 @@ export class HeatmapGpuTextureScene {
   getStats(): HeatmapTextureSceneStats {
     return {
       ...this.stats,
+      rectScratchBytes: this.rectScratch.byteLength,
       residentChunks: this.chunks.size,
       residentBytes: this.residentBytes,
       lastSkipReason: this.lastSkipReason,
@@ -161,6 +170,7 @@ export class HeatmapGpuTextureScene {
     this.syncedTailRevision = -1;
     this.syncedBarCount = -1;
     this.syncedLiveBarIndex = -1;
+    this.rectScratch = new Float32Array(0);
   }
 
   dispose(): void {
@@ -175,6 +185,7 @@ export class HeatmapGpuTextureScene {
     this.program = null;
     this.uniforms = {};
     this.gl = null;
+    this.column = new Float32Array(0);
   }
 
   private skip(reason: string): HeatmapTextureSceneResult {
@@ -368,20 +379,60 @@ export class HeatmapGpuTextureScene {
     source: HeatmapTextureCellSource,
   ): boolean {
     if (!chunk.texture || chunk.rowCount === 0) return false;
+    const width = to - from;
+    if (width <= 0) return true;
     if (this.column.length < chunk.atlasRows) this.column = new Float32Array(chunk.atlasRows);
     const column = this.column.subarray(0, chunk.atlasRows);
+    const maxRectBytes = Math.min(MAX_RECT_SCRATCH_BYTES, this.budgetBytes);
+    const maxRectFloats = Math.floor(maxRectBytes / 4);
+
     gl.bindTexture(gl.TEXTURE_2D, chunk.texture);
     try {
-      for (let bar = from; bar < to; bar++) {
-        const cells = readHeatmapTextureBar(source, bar, frame.priceOrigin, frame.bucketStep);
-        if (!cells) return false;
-        if (!writeHeatmapTextureColumn(column, chunk.rowBase, chunk.rowCount, cells.buckets, cells.values)) return false;
-        gl.texSubImage2D(gl.TEXTURE_2D, 0, bar - chunk.startBar, 0, 1, chunk.atlasRows, gl.RED, gl.FLOAT, column);
-        this.stats.columnUploads++;
-        this.stats.prepCells += cells.buckets.length;
-        incrementPerformanceCounter("chart.gpu.heatmap.texture.columnUploads");
-        incrementPerformanceCounter("chart.gpu.heatmap.texture.prepCells", cells.buckets.length);
-        incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", chunk.atlasRows * 4);
+      if (width === 1 || chunk.atlasRows * 2 > maxRectFloats) {
+        for (let bar = from; bar < to; bar++) {
+          const cells = readHeatmapTextureBar(source, bar, frame.priceOrigin, frame.bucketStep);
+          if (!cells) return false;
+          if (!writeHeatmapTextureColumn(column, chunk.rowBase, chunk.rowCount, cells.buckets, cells.values)) return false;
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, bar - chunk.startBar, 0, 1, chunk.atlasRows, gl.RED, gl.FLOAT, column);
+          const colBytes = chunk.atlasRows * 4;
+          this.stats.columnUploads++;
+          this.stats.uploadCalls++;
+          this.stats.uploadBytes += colBytes;
+          this.stats.prepCells += cells.buckets.length;
+          incrementPerformanceCounter("chart.gpu.heatmap.texture.columnUploads");
+          incrementPerformanceCounter("chart.gpu.heatmap.texture.uploadCalls");
+          incrementPerformanceCounter("chart.gpu.heatmap.texture.prepCells", cells.buckets.length);
+          incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", colBytes);
+        }
+      } else {
+        const stripWidth = Math.min(width, Math.max(1, Math.floor(maxRectFloats / chunk.atlasRows)));
+        for (let stripStart = from; stripStart < to; stripStart += stripWidth) {
+          const stripEnd = Math.min(to, stripStart + stripWidth);
+          const w = stripEnd - stripStart;
+          const neededFloats = w * chunk.atlasRows;
+          if (this.rectScratch.length < neededFloats) this.rectScratch = new Float32Array(neededFloats);
+          const rect = this.rectScratch.subarray(0, neededFloats);
+          let stripPrepCells = 0;
+          for (let c = 0; c < w; c++) {
+            const cells = readHeatmapTextureBar(source, stripStart + c, frame.priceOrigin, frame.bucketStep);
+            if (!cells) return false;
+            if (!writeHeatmapTextureColumn(column, chunk.rowBase, chunk.rowCount, cells.buckets, cells.values)) return false;
+            for (let row = 0; row < chunk.atlasRows; row++) {
+              rect[row * w + c] = column[row];
+            }
+            stripPrepCells += cells.buckets.length;
+          }
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, stripStart - chunk.startBar, 0, w, chunk.atlasRows, gl.RED, gl.FLOAT, rect);
+          const stripBytes = neededFloats * 4;
+          this.stats.columnUploads += w;
+          this.stats.uploadCalls++;
+          this.stats.uploadBytes += stripBytes;
+          this.stats.prepCells += stripPrepCells;
+          incrementPerformanceCounter("chart.gpu.heatmap.texture.columnUploads", w);
+          incrementPerformanceCounter("chart.gpu.heatmap.texture.uploadCalls");
+          incrementPerformanceCounter("chart.gpu.heatmap.texture.prepCells", stripPrepCells);
+          incrementPerformanceCounter("chart.gpu.heatmap.upload.bytes", stripBytes);
+        }
       }
     } finally {
       gl.bindTexture(gl.TEXTURE_2D, null);
