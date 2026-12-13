@@ -286,12 +286,12 @@ test("#542: a live update uploads only the changed bar column with texSubImage2D
   assert.equal(upload.width, 1);
   assert.equal(scene.getStats().prepCells - prepAfterFirst, 2, "only the live bar's cells are prepared");
 
-  // A new bar writes its column and the closed bar's final column, 1 px each.
+  // A new bar batches its column and the closed bar's final column into one 2 px upload (CE #601).
   fake.reset();
   bars.set(300, [[50_025, 7]]);
   assert.equal(scene.render(fake.gl, residentFrame(bars, 301, { tailSyncRevision: 2, liveBarIndex: 300 }), PLOT), "drawn");
   assert.equal(chunkUploads(fake.calls).length, 0);
-  assert.deepEqual(fake.calls.texSubImage2D.map((c) => [c.x, c.width]), [[299, 1], [300, 1]]);
+  assert.deepEqual(fake.calls.texSubImage2D.map((c) => [c.x, c.width]), [[299, 2]]);
   scene.dispose();
 });
 
