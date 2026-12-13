@@ -60,7 +60,7 @@ function makeBars(barCount, cellsPerBar) {
     bars.push({
       startTime: T0 + i * 60_000,
       open: 100,
-      high: 100 + cellsPerBar,
+      high: Math.max(102, 100 + cellsPerBar),
       low: 99,
       close: 102,
       volume: cellsPerBar * 9,

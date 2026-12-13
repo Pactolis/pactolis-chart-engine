@@ -161,10 +161,11 @@ test("#620: switching to an empty or small series shrinks oversized cell buffers
   assert.equal(pipeline.prepareFrame(makeScene(denseSeries, true), 800, 400).ok, true);
   assert.ok(activeCellStorageBuffer(buffers)[0].size >= 16384 * CELL_RECORD_BYTES);
 
-  // Switching to smallSeries shrinks in 1 frame
+  // Switching to smallSeries shrinks in 1 frame (keeping TAIL_CELL_HEADROOM = 2048 -> 4096 cap)
   assert.equal(pipeline.prepareFrame(makeScene(smallSeries, true), 800, 400).ok, true);
   const smallActive = activeCellStorageBuffer(buffers)[0];
-  assert.equal(smallActive.size, 1024 * CELL_RECORD_BYTES);
+  assert.equal(smallActive.size, 4096 * CELL_RECORD_BYTES);
+  assert.ok(smallActive.size < 16384 * CELL_RECORD_BYTES);
 
   // Re-grow on denseSeries then switch to emptySeries
   assert.equal(pipeline.prepareFrame(makeScene(denseSeries, true), 800, 400).ok, true);
