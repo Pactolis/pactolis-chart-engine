@@ -210,3 +210,38 @@ test("CE#614/#615 rework: undo mid-drag cancels active gesture and keeps undo/re
   assert.equal(manager.list()[1].color, "#ff0000");
   assert.equal(manager.list()[1].points[0].price, initialPrice);
 });
+
+test("CE#614 regression: a click after host-driven select() reports the new selection (locked and unlocked)", () => {
+  for (const locked of [true, false]) {
+    const changes = [];
+    const manager = new DrawingManager((drawings, transient) => changes.push({ drawings, transient }));
+    manager.setMarket(MARKET);
+    manager.replace(makeTrendLines(3));
+    manager.select("t-1");
+    manager.setSelectedLocked(locked);
+    manager.select("t-0");
+    changes.length = 0;
+
+    const pt = { time: 100 + 1 * 10, price: 1_000 + 1 };
+    assert.equal(manager.pointerDown(pt), true);
+    manager.pointerUp();
+    assert.equal(manager.selected?.id, "t-1");
+    assert.equal(changes.length, 1, `click on ${locked ? "locked" : "unlocked"} t-1 must notify the host`);
+
+    manager.pointerDown(pt);
+    manager.pointerUp();
+    assert.equal(changes.length, 1, "re-clicking the already reported selection changes nothing");
+  }
+});
+
+test("CE#614 regression: selectMany() counts as known to the host", () => {
+  const changes = [];
+  const manager = new DrawingManager((drawings, transient) => changes.push({ drawings, transient }));
+  manager.setMarket(MARKET);
+  manager.replace(makeTrendLines(3));
+  manager.selectMany(["t-1"]);
+  changes.length = 0;
+  manager.pointerDown({ time: 100 + 1 * 10, price: 1_000 + 1 });
+  manager.pointerUp();
+  assert.equal(changes.length, 0, "clicking the selection the host just set is not a change");
+});
