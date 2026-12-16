@@ -26,6 +26,7 @@ import type {
   IndicatorSettings,
 } from "../types.js";
 import { createIndicatorSeriesStateStore } from "./stateRegistry.js";
+import { createSharedRequestWaiters, waiterOwner } from "./sharedRequestWaiters.js";
 
 export interface OptionsExpectedMoveSettings extends IndicatorSettings {
   show1d: boolean;
@@ -99,6 +100,9 @@ const CACHE_TTL_MS = 60_000;
 const MAX_CACHE_ENTRIES = 32;
 const DEFAULT_MAX_EXPIRY_DAYS = 45;
 const cache = new Map<string, CacheEntry>();
+type LoadingEntry = Extract<CacheEntry, { status: "loading" }>;
+// CE #640: every chart waiting on an in-flight IV term request is refreshed when it settles.
+const volTermWaiters = createSharedRequestWaiters<LoadingEntry>();
 
 function pruneExpiredCache(now: number, keepKey?: string): void {
   for (const [key, entry] of cache) {
@@ -124,6 +128,7 @@ function requestVolTermSnapshot(
   source: IndicatorDataSource,
   base: "BTC" | "ETH",
   maxExpiryDays: number,
+  owner: ReturnType<typeof waiterOwner>,
   onUpdate: () => void,
 ): CacheEntry {
   const fetchFn = source.fetchOptionsVolTerm!;
@@ -138,6 +143,8 @@ function requestVolTermSnapshot(
     cache.delete(key);
     cache.set(key, existing);
     pruneExpiredCache(now, key);
+    if (existing.status === "loading") volTermWaiters.wait(owner, existing, onUpdate);
+    else volTermWaiters.release(owner);
     return existing;
   }
 
@@ -146,33 +153,41 @@ function requestVolTermSnapshot(
     : undefined;
   pruneExpiredCache(now);
 
-  const entry: CacheEntry = {
+  // A newer request (another data source, or a refetch after the TTL) may own the key by the
+  // time this one settles; its result is then not written over it (CE #640).
+  const storeResult = (result: CacheEntry): void => {
+    const current = cache.get(key);
+    if (current === undefined || current === entry) setCacheEntry(key, result);
+  };
+  const entry: LoadingEntry = {
     status: "loading",
     requestedAt: now,
     sourceRef: source,
     snapshot: staleSnapshot,
     promise: fetchFn.call(source, { base, maxExpiryDays })
-      .then((snapshot) => {
-        setCacheEntry(key, {
-          status: "ok",
-          snapshot,
-          requestedAt: Date.now(),
-          sourceRef: source,
-        });
-        onUpdate();
-      })
-      .catch((reason) => {
-        setCacheEntry(key, {
-          status: "error",
-          error: reason instanceof Error ? reason.message : "options vol term load failed",
-          requestedAt: Date.now(),
-          snapshot: staleSnapshot,
-          sourceRef: source,
-        });
-        onUpdate();
-      }),
+      .then(
+        (snapshot) => {
+          storeResult({
+            status: "ok",
+            snapshot,
+            requestedAt: Date.now(),
+            sourceRef: source,
+          });
+        },
+        (reason) => {
+          storeResult({
+            status: "error",
+            error: reason instanceof Error ? reason.message : "options vol term load failed",
+            requestedAt: Date.now(),
+            snapshot: staleSnapshot,
+            sourceRef: source,
+          });
+        },
+      )
+      .then(() => volTermWaiters.settle(entry)),
   };
   setCacheEntry(key, entry, now);
+  volTermWaiters.wait(owner, entry, onUpdate);
   return entry;
 }
 
@@ -434,6 +449,9 @@ function prepareOptionsExpectedMove(
   ctx: IndicatorDrawContext<OptionsExpectedMoveSettings>,
 ): OptionsExpectedMovePreparedData {
   const instanceId = ctx.instance.id || "__default__";
+  const owner = waiterOwner(ctx.instance.id, ctx.requestRefresh);
+  // Paths that return before the request below no longer wait on any request (CE #640).
+  volTermWaiters.release(owner);
 
   if (!ctx.instance.visible) {
     optionsExpectedMoveCaches.delete(ctx.series, instanceId);
@@ -525,7 +543,7 @@ function prepareOptionsExpectedMove(
     };
   }
 
-  const entry = requestVolTermSnapshot(source, base, DEFAULT_MAX_EXPIRY_DAYS, ctx.requestRefresh);
+  const entry = requestVolTermSnapshot(source, base, DEFAULT_MAX_EXPIRY_DAYS, owner, ctx.requestRefresh);
   const lastBar = findLatestUsableBar(ctx.series);
   if (!lastBar) {
     optionsExpectedMoveCaches.delete(ctx.series, instanceId);
