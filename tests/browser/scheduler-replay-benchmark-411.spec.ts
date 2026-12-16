@@ -496,6 +496,13 @@ test.describe.serial("#411 1/4/8 panel heatmap+footprint scheduler replay benchm
             harness.setOrderbookHeatmapModeFor(cfg.market, "single");
 
             const runtimes = panelIds.map((id) => harness.getChartRuntime(id) as RuntimeProbe);
+            // Isı haritası yalnız görünen aralığın parçalarını ister. Fikstür Date.now()'a
+            // bağlı olduğu için 250 bar bazı saatlerde iki 15m parçasına bölünür; tüm barlar
+            // görünür yapılmazsa eski parça hiç istenmez ve bekleme zaman aşımına düşer.
+            runtimes.forEach((rt) => {
+              const s = rt.pipeline.series;
+              rt.setVisibleTimeRange({ from: s.timeOfIndex(0), to: s.timeOfIndex(s.length - 1) });
+            });
             await waitUntil(() => runtimes.every((r) => {
               const hm = r.orderbookHeatmap;
               return Boolean(
