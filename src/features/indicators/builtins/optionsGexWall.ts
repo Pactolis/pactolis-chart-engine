@@ -1,6 +1,7 @@
 import { buildGexWallRows, type GexWallSurface } from "../gexWall.js";
 import { placeVerticalLabels } from "../../../core/axisLabelUtils.js";
-import { indicatorDataSource } from "../indicatorDataSource.js";
+import { indicatorDataSource, tryIndicatorDataSource, type IndicatorDataSource } from "../indicatorDataSource.js";
+import { createSharedRequestWaiters, waiterOwner } from "./sharedRequestWaiters.js";
 import type {
   IndicatorDefinition,
   IndicatorDrawContext,
@@ -33,9 +34,17 @@ type OptionsGexPreparedData = IndicatorPreparedData<never, Record<string, unknow
 };
 
 type CacheEntry =
-  | { status: "loading"; promise: Promise<void>; surface?: GexWallSurface; error?: string; requestedAt: number }
-  | { status: "ok"; surface: GexWallSurface; requestedAt: number }
-  | { status: "error"; error: string; requestedAt: number; surface?: GexWallSurface };
+  | {
+    status: "loading";
+    promise: Promise<void>;
+    surface?: GexWallSurface;
+    error?: string;
+    requestedAt: number;
+    sourceRef: IndicatorDataSource;
+  }
+  | { status: "ok"; surface: GexWallSurface; requestedAt: number; sourceRef: IndicatorDataSource }
+  | { status: "error"; error: string; requestedAt: number; surface?: GexWallSurface; sourceRef: IndicatorDataSource };
+type LoadingEntry = Extract<CacheEntry, { status: "loading" }>;
 
 interface AxisLevelTag {
   desiredY: number;
@@ -46,6 +55,8 @@ interface AxisLevelTag {
 }
 
 const cache = new Map<string, CacheEntry>();
+// CE #640: every chart waiting on an in-flight surface request is refreshed when it settles.
+const surfaceWaiters = createSharedRequestWaiters<LoadingEntry>();
 const CACHE_TTL_MS = 60_000;
 const MAX_CACHE_ENTRIES = 32;
 
@@ -93,47 +104,73 @@ function normalizeStrikeCount(value: number): number {
   return Math.max(3, Math.min(20, count));
 }
 
-function requestSurface(base: OptionsGexBase, maxExpiryDays: number, onUpdate: () => void): CacheEntry {
+function requestSurface(
+  base: OptionsGexBase,
+  maxExpiryDays: number,
+  owner: ReturnType<typeof waiterOwner>,
+  onUpdate: () => void,
+): CacheEntry {
+  const configured = tryIndicatorDataSource();
   const key = cacheKey(base, maxExpiryDays);
   const now = Date.now();
   const existing = cache.get(key);
-  if (existing && now - existing.requestedAt < CACHE_TTL_MS) {
+  // Entries from another data source are not reused (CE #640). With no source configured the
+  // cached entry is served as before.
+  const sameSource = existing !== undefined && (configured === null || existing.sourceRef === configured);
+  if (existing && sameSource && now - existing.requestedAt < CACHE_TTL_MS) {
     cache.delete(key);
     cache.set(key, existing);
     pruneExpiredCache(now, key);
+    if (existing.status === "loading") surfaceWaiters.wait(owner, existing, onUpdate);
+    else surfaceWaiters.release(owner);
     return existing;
   }
-  const staleSurface = existing && "surface" in existing ? existing.surface : undefined;
+  // Throws, as before, when no source is configured and nothing usable is cached.
+  const source = indicatorDataSource();
+  const staleSurface = existing && existing.sourceRef === source && "surface" in existing ? existing.surface : undefined;
   pruneExpiredCache(now);
-  const entry: CacheEntry = {
+  // A newer request (another data source, or a refetch after the TTL) may own the key by the
+  // time this one settles; its result is then not written over it.
+  const storeResult = (result: CacheEntry): void => {
+    const current = cache.get(key);
+    if (current === undefined || current === entry) setCacheEntry(key, result);
+  };
+  const entry: LoadingEntry = {
     status: "loading",
     requestedAt: now,
-    promise: indicatorDataSource().fetchOptionsGexSurface({ base, maxExpiryDays })
-      .then((surface) => {
-        setCacheEntry(key, { status: "ok", surface, requestedAt: Date.now() });
-        onUpdate();
-      })
-      .catch((reason) => {
-        setCacheEntry(key, {
-          status: "error",
-          error: reason instanceof Error ? reason.message : "options gex load failed",
-          requestedAt: Date.now(),
-          surface: staleSurface,
-        });
-        onUpdate();
-      }),
+    sourceRef: source,
+    promise: source.fetchOptionsGexSurface({ base, maxExpiryDays })
+      .then(
+        (surface) => {
+          storeResult({ status: "ok", surface, requestedAt: Date.now(), sourceRef: source });
+        },
+        (reason) => {
+          storeResult({
+            status: "error",
+            error: reason instanceof Error ? reason.message : "options gex load failed",
+            requestedAt: Date.now(),
+            surface: staleSurface,
+            sourceRef: source,
+          });
+        },
+      )
+      .then(() => surfaceWaiters.settle(entry)),
     surface: staleSurface,
   };
   setCacheEntry(key, entry, now);
+  surfaceWaiters.wait(owner, entry, onUpdate);
   return entry;
 }
 
 function prepareOptionsGexWall(ctx: IndicatorDrawContext<OptionsGexWallSettings>): OptionsGexPreparedData {
+  const owner = waiterOwner(ctx.instance.id, ctx.requestRefresh);
   if (!ctx.instance.visible) {
+    surfaceWaiters.release(owner);
     return { status: "hidden", points: [], meta: { base: "" }, message: "hidden" };
   }
   const base = inferBase(ctx.settings, ctx.chart?.market);
   if (ctx.chart?.asOfTime !== undefined) {
+    surfaceWaiters.release(owner);
     return {
       status: "no-data",
       points: [],
@@ -141,7 +178,7 @@ function prepareOptionsGexWall(ctx: IndicatorDrawContext<OptionsGexWallSettings>
       message: "Live options surface is unavailable during replay",
     };
   }
-  const entry = requestSurface(base, normalizeMaxExpiryDays(ctx.settings.maxExpiryDays), ctx.requestRefresh);
+  const entry = requestSurface(base, normalizeMaxExpiryDays(ctx.settings.maxExpiryDays), owner, ctx.requestRefresh);
   if (entry.status === "ok") {
     return { status: "ok", points: [], meta: { base, surface: entry.surface } };
   }
