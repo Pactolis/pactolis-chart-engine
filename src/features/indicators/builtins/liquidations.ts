@@ -85,6 +85,8 @@ type LiquidationsPreparedMeta = Record<string, unknown> & {
   interval: string;
   truncated: boolean;
   symbolCount: number;
+  /** #1564: the source's contract list behind "n sym", shown in the readout. */
+  symbols: readonly string[];
   maxAbs: number;
   autoCapLimit: number | null;
 };
@@ -298,7 +300,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       status: "hidden",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
-      meta: { interval: ctx.chart?.timeframe ?? "", truncated: false, symbolCount: 0, maxAbs: 0, autoCapLimit: null },
+      meta: { interval: ctx.chart?.timeframe ?? "", truncated: false, symbolCount: 0, symbols: [], maxAbs: 0, autoCapLimit: null },
       message: "gizli",
     } satisfies LiquidationsPreparedData;
   }
@@ -309,7 +311,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       status: "error",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
-      meta: { interval: "", truncated: false, symbolCount: 0, maxAbs: 0, autoCapLimit: null },
+      meta: { interval: "", truncated: false, symbolCount: 0, symbols: [], maxAbs: 0, autoCapLimit: null },
       message: "chart context yok",
       error: "chart context yok",
     } satisfies LiquidationsPreparedData;
@@ -325,7 +327,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       status: "unsupported",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
-      meta: { interval: chart.timeframe, truncated: false, symbolCount: 0, maxAbs: 0, autoCapLimit: null },
+      meta: { interval: chart.timeframe, truncated: false, symbolCount: 0, symbols: [], maxAbs: 0, autoCapLimit: null },
       message: `Unsupported timeframe for liquidations: ${chart.timeframe}`,
     } satisfies LiquidationsPreparedData;
   }
@@ -344,7 +346,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       status: "loading",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
-      meta: { interval: chart.timeframe, truncated: false, symbolCount: 0, maxAbs: 0, autoCapLimit: null },
+      meta: { interval: chart.timeframe, truncated: false, symbolCount: 0, symbols: [], maxAbs: 0, autoCapLimit: null },
       message: "yükleniyor...",
     } satisfies LiquidationsPreparedData;
   }
@@ -353,7 +355,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       status: "error",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
-      meta: { interval: chart.timeframe, truncated: false, symbolCount: 0, maxAbs: 0, autoCapLimit: null },
+      meta: { interval: chart.timeframe, truncated: false, symbolCount: 0, symbols: [], maxAbs: 0, autoCapLimit: null },
       message: state.message,
       error: state.message,
     } satisfies LiquidationsPreparedData;
@@ -363,7 +365,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       status: "error",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
-      meta: { interval: chart.timeframe, truncated: false, symbolCount: 0, maxAbs: 0, autoCapLimit: null },
+      meta: { interval: chart.timeframe, truncated: false, symbolCount: 0, symbols: [], maxAbs: 0, autoCapLimit: null },
       message: state.message,
       error: state.message,
     } satisfies LiquidationsPreparedData;
@@ -413,7 +415,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       status: "no-data",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
-      meta: { interval: state.data.interval, truncated: state.data.truncated === true, symbolCount: 0, maxAbs: 0, autoCapLimit: null },
+      meta: { interval: state.data.interval, truncated: state.data.truncated === true, symbolCount: 0, symbols: [], maxAbs: 0, autoCapLimit: null },
       message: t("indicator.liquidations.noSymbols"),
     });
   }
@@ -424,7 +426,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       status: "no-data",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
-      meta: { interval: state.data.interval, truncated: state.data.truncated === true, symbolCount: state.data.symbols.length, maxAbs: 0, autoCapLimit: null },
+      meta: { interval: state.data.interval, truncated: state.data.truncated === true, symbolCount: state.data.symbols.length, symbols: [...state.data.symbols], maxAbs: 0, autoCapLimit: null },
       message: "bu görünümde veri yok",
     });
   }
@@ -462,6 +464,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       interval: state.data.interval,
       truncated: state.data.truncated === true,
       symbolCount: state.data.symbols.length,
+      symbols: [...state.data.symbols],
       maxAbs,
       autoCapLimit,
     },
@@ -475,7 +478,7 @@ function asLiquidationsData(prepared: IndicatorPreparedData | undefined): Liquid
     status: "no-data",
     points: [],
     range: { min: -1, max: 1, baseline: 0 },
-    meta: { interval: "", truncated: false, symbolCount: 0, maxAbs: 0, autoCapLimit: null },
+    meta: { interval: "", truncated: false, symbolCount: 0, symbols: [], maxAbs: 0, autoCapLimit: null },
     message: prepared?.message ?? prepared?.error ?? "bu görünümde veri yok",
   };
 }
@@ -494,16 +497,21 @@ function formatLiquidationsReadout(
   ctx: IndicatorDrawContext<LiquidationsIndicatorSettings>,
   point: ChartLiquidationPoint,
   isLast: boolean,
+  symbols: readonly string[] = [],
 ): IndicatorReadout {
   const total = point.longLiquidationsUsd + point.shortLiquidationsUsd;
+  const items = [
+    { label: "L", value: compactUsd(point.longLiquidationsUsd) },
+    { label: "S", value: compactUsd(point.shortLiquidationsUsd) },
+    { label: "T", value: compactUsd(total) },
+  ];
+  // #1564: name the contracts behind the header's "n sym" so the user can see
+  // which venues and margin types the totals come from.
+  if (symbols.length > 0) items.push({ label: "sym", value: symbols.join(", ") });
   return {
     title: isLast ? "Last" : "◆",
     time: tzDateTimeHud(point.candleStart, ctx.chart?.intervalMs ?? ctx.series.config.intervalMs),
-    items: [
-      { label: "L", value: compactUsd(point.longLiquidationsUsd) },
-      { label: "S", value: compactUsd(point.shortLiquidationsUsd) },
-      { label: "T", value: compactUsd(total) },
-    ],
+    items,
   };
 }
 
@@ -515,7 +523,7 @@ function liquidationsReadout(
   const data = asLiquidationsData(prepared);
   const point = focusPoint(data, index);
   if (!point) return null;
-  return formatLiquidationsReadout(ctx, point, index === null);
+  return formatLiquidationsReadout(ctx, point, index === null, data.meta.symbols ?? []);
 }
 
 function drawStatus(ctx: IndicatorDrawContext<LiquidationsIndicatorSettings>, data: LiquidationsPreparedData): boolean {

@@ -381,6 +381,10 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "yalnız anlık",
     en: "instant-only",
   },
+  "indicator.crossExchangeOpenInterest.instantOnlyNoHistory": {
+    tr: "Yalnız anlık OI var; seçili kaynaklarda geçmiş yok",
+    en: "Instant OI only; the selected sources have no history",
+  },
   "indicator.crossExchangeOpenInterest.recordingStarted": {
     tr: "Kayıt başlangıcı: {time}",
     en: "Recording started: {time}",
