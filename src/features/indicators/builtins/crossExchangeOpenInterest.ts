@@ -209,6 +209,15 @@ function emptyRangeMessage(
   selected: readonly OpenInterestVenue[],
   intervalMs: number,
 ): string {
+  // #1564: when every selected venue that answered has only an instant value,
+  // there is no history to wait for; say so instead of "no data in this range".
+  const answered = buildVenueMeta(response.venues, selected);
+  if (answered.length > 0 && answered.every((venue) => venue.instantOnly)) {
+    return trText(
+      "indicator.crossExchangeOpenInterest.instantOnlyNoHistory",
+      "Yalnız anlık OI var; seçili kaynaklarda geçmiş yok",
+    );
+  }
   const boundary = resolveReliableStartBoundary(response, selected);
   if (boundary) {
     const timeText = safeFormatBoundaryTime(boundary.time, intervalMs);
@@ -490,6 +499,10 @@ export function aggregateOpenInterestToChartCandles(
     const inResponseGap = isInGap(candleStart, response.gaps);
 
     const currentByVenue = new Map<OpenInterestVenue, number>();
+    // #1564: venues with a new observation inside this candle. A sample carried
+    // from an earlier candle (for example 1h data on a 15m chart) is not a new
+    // observation, so it must not produce a "zero change" delta.
+    const freshVenues = new Set<OpenInterestVenue>();
     let latestTime = candleStart;
     let anyNewSample = false;
     let staleVenueCount = 0;
@@ -507,7 +520,10 @@ export function aggregateOpenInterestToChartCandles(
       if (beforeSeriesStart || inResponseGap || !sample) continue;
       currentByVenue.set(cursor.venue, sample.value);
       if (sample.time > latestTime) latestTime = sample.time;
-      if (sample.hasNewSample) anyNewSample = true;
+      if (sample.hasNewSample) {
+        anyNewSample = true;
+        freshVenues.add(cursor.venue);
+      }
       if (sample.stale) staleVenueCount += 1;
       if (sample.ageMs > maxSampleAgeMs) maxSampleAgeMs = sample.ageMs;
     }
@@ -525,6 +541,7 @@ export function aggregateOpenInterestToChartCandles(
     let coinDelta = 0;
     let overlapCount = 0;
     for (const [venue, currentVal] of currentByVenue.entries()) {
+      if (!freshVenues.has(venue)) continue;
       const prevVal = prevByVenue.get(venue);
       if (prevVal !== undefined && Number.isFinite(prevVal)) {
         coinDelta += currentVal - prevVal;
