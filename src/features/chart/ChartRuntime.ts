@@ -1067,6 +1067,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this._lastKnownSize = { width: w, height: h };
         this._applyLayout(w, h);
         this.timeViewport.applyResize(series.length, "resize-observer");
+        this.syncController?.applyPendingVisibleTimeRange();
         if (series.length > 0) this._autoFit();
         this._maybeApplyNpoc();
       },
@@ -3138,6 +3139,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     if (size.width <= 0 || size.height <= 0) return;
     this._applyLayout(size.width, size.height);
     this.timeViewport.applyResize(this.pipeline.series.length, "layout-change");
+    this.syncController?.applyPendingVisibleTimeRange();
     if (this.pipeline.series.length > 0) this._autoFit();
     this.session.invalidate(ChartChange.Layout | ChartChange.Viewport);
     this._maybeApplyNpoc();
