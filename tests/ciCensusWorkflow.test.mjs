@@ -36,19 +36,16 @@ function listedTests(project) {
 test('PR CI runs one census job without the Tam/L2-L9 load profiles', () => {
   assert.doesNotMatch(workflow, /census-shards/, 'shard matrix and aggregator are removed');
   assert.match(jobBlock('test'), /fail-fast:\s*true/);
-  assert.match(jobBlock('changes'), /needs:\s*test$/m);
+  assert.doesNotMatch(jobBlock('changes'), /needs:/, 'change selection starts with the unit matrix');
   const censusBlock = jobBlock('census');
-  assert.match(
-    censusBlock,
-    /if:\s*\$\{\{\s*!cancelled\(\)\s*&&\s*github\.event_name\s*==\s*'pull_request'\s*&&\s*needs\.changes\.result\s*==\s*'success'\s*&&\s*\(needs\.browser\.result\s*==\s*'success'\s*\|\|\s*needs\.browser\.result\s*==\s*'skipped'\)\s*&&\s*needs\.changes\.outputs\.census\s*==\s*'true'\s*\}\}/,
-  );
+  assert.match(censusBlock, /if:\s*github\.event_name\s*==\s*'pull_request' && needs\.changes\.outputs\.census == 'true'$/m);
   assert.match(censusBlock, /--project=census\b/);
   assert.match(censusBlock, /--workers=1/);
   assert.match(censusBlock, /npm ci --no-audit --no-fund/);
   assert.match(censusBlock, /if: failure\(\)/);
-  assert.match(censusBlock, /needs:\s*\[changes,\s*browser\]$/m, 'census waits for changes and browser before running');
+  assert.match(censusBlock, /needs:\s*changes$/m, 'census runs beside the browser shards');
   assert.match(jobBlock('browser'), /if:\s*github\.event_name\s*==\s*'pull_request' && needs\.changes\.outputs\.browser != 'none'/);
-  assert.match(jobBlock('browser'), /shard:\s*\["1\/2",\s*"2\/2"\]/);
+  assert.match(jobBlock('browser'), /shard:\s*\["1\/3",\s*"2\/3",\s*"3\/3"\]/);
   assert.match(jobBlock('browser'), /--project=default --shard=\$\{\{ matrix\.shard \}\} --pass-with-no-tests \$SPECS/);
   assert.match(jobBlock('lifecycle'), /if:\s*github\.event_name\s*==\s*'pull_request' && needs\.changes\.outputs\.lifecycle == 'true'/);
   assert.match(jobBlock('lifecycle'), /needs:\s*changes$/m);
