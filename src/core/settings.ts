@@ -353,6 +353,8 @@ export interface DisplaySettings {
   lastPrice: boolean;
   /** Global chart grid (time + price lines). Strict bool, default true; persisted under its own key, never per chart or layout. */
   grid: boolean;
+  /** Show the OHLC legend only while the pointer (or a touch inspect) is over the chart. Global, default false. */
+  hudHoverOnly: boolean;
   /** Highlight stacked diagonal buy/sell imbalances in the footprint. */
   stackedImbalance: boolean;
   /** Diagonal imbalance ratio threshold (2, 3, or 4). */
@@ -397,6 +399,7 @@ export const settings: DisplaySettings = {
   poc: true,
   lastPrice: true,
   grid: true,
+  hudHoverOnly: false,
   stackedImbalance: false,
   imbalanceRatio: DEFAULT_IMBALANCE_RATIO,
   imbalanceMinShare: DEFAULT_IMBALANCE_MIN_SHARE,

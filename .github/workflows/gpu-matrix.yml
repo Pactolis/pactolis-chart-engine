@@ -16,6 +16,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      # checkout runs `git init` on this fresh hosted runner; without a default branch name
+      # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
+      - name: Set git's default branch name
+        run: sudo git config --system init.defaultBranch main
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -30,4 +34,4 @@ jobs:
         with:
           name: gpu-matrix-smoke
           path: benchmark-results/smoke
-          retention-days: 7
+          retention-days: 3

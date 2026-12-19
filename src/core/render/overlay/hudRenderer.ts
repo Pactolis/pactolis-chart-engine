@@ -9,6 +9,7 @@ import { uiColor } from "../../ui/seriesPalette.js";
 import { HUD_ROW_HEIGHT, hudMaxRows, layoutHud, type HudPart } from "../hudLayout.js";
 import { TOUCH_MENU_BUTTON_RESERVE, touchMenuButtonRect } from "../touchControlsRenderer.js";
 import { loadedHeikinAshiFor } from "../../analysis/heikinAshiSlot.js";
+import { settings } from "../../settings.js";
 import type { Crosshair } from "./interactionOverlayRenderer.js";
 
 export interface HudRendererDeps {
@@ -136,6 +137,11 @@ export function drawHud(
   [, to]: [number, number],
   deps: HudRendererDeps,
 ): void {
+  // Hover-only mode: no legend (latest-bar or linked ghost) until the pointer is over this chart.
+  if (settings.hudHoverOnly && !crosshair.visible) {
+    deps.onHudText?.(null);
+    return;
+  }
   // Bar priority: local crosshair, then synchronized ghost crosshair, else latest bar.
   let barIndex = to - 1;
   let bar = series.at(barIndex);

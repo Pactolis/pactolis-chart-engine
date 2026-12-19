@@ -21,6 +21,10 @@ jobs:
       matrix:
         node: [22, 24, 26]
     steps:
+      # checkout runs `git init` on this fresh hosted runner; without a default branch name
+      # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
+      - name: Set git's default branch name
+        run: sudo git config --system init.defaultBranch main
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -38,7 +42,8 @@ jobs:
     # Change-based browser test selection (scripts/select-ci-tests.mjs).
     # Engine source, harness, config and shared test support run every browser
     # test; a spec-only change runs that spec; docs and Node tests run none.
-    needs: test
+    # It does not wait for `test`: browser jobs start with the unit matrix, and
+    # `ci-result` still needs every job.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -48,6 +53,10 @@ jobs:
       census: ${{ steps.select.outputs.census }}
       lifecycle: ${{ steps.select.outputs.lifecycle }}
     steps:
+      # checkout runs `git init` on this fresh hosted runner; without a default branch name
+      # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
+      - name: Set git's default branch name
+        run: sudo git config --system init.defaultBranch main
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -66,8 +75,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/2", "2/2"]
+        # Playwright shards by file and the benchmark specs cluster: 2 shards ran 109 s
+        # vs 222 s of tests; 3 shards run about 64/123/144 s.
+        shard: ["1/3", "2/3", "3/3"]
     steps:
+      # checkout runs `git init` on this fresh hosted runner; without a default branch name
+      # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
+      - name: Set git's default branch name
+        run: sudo git config --system init.defaultBranch main
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -93,6 +108,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      # checkout runs `git init` on this fresh hosted runner; without a default branch name
+      # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
+      - name: Set git's default branch name
+        run: sudo git config --system init.defaultBranch main
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -111,11 +130,17 @@ jobs:
           retention-days: 3
 
   census:
-    needs: [changes, browser]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.result == 'success' && (needs.browser.result == 'success' || needs.browser.result == 'skipped') && needs.changes.outputs.census == 'true' }}
+    # Runs beside the browser shards on its own hosted runner, so it no longer adds its
+    # ~4 min after them on the PR's critical path.
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.census == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      # checkout runs `git init` on this fresh hosted runner; without a default branch name
+      # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
+      - name: Set git's default branch name
+        run: sudo git config --system init.defaultBranch main
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

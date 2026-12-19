@@ -58,6 +58,10 @@ jobs:
           echo "declared source SHA: $CHART_ENDURANCE_SOURCE_SHA"
           printf '%s' "$CHART_ENDURANCE_SOURCE_SHA" | grep -Eq '^[0-9a-f]{40}$' \
             || { echo "::error::source_sha must be an exact 40-hex commit"; exit 1; }
+      # checkout runs `git init` on this fresh hosted runner; without a default branch name
+      # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
+      - name: Set git's default branch name
+        run: sudo git config --system init.defaultBranch main
       - uses: actions/checkout@v7
         with:
           ref: ${{ env.CHART_ENDURANCE_SOURCE_SHA }}

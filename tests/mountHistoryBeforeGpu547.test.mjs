@@ -167,6 +167,15 @@ const STATE = {
 };
 
 /** Unhandled rejections while the test runs, so a test can assert there were none. */
+/**
+ * The runtime asks for the newly closed bar when a 15m bar closes. On the real clock a test that
+ * started a few ms before :00/:15/:30/:45 saw that extra candle read and failed its "asked once"
+ * count, so the wall clock is held in the middle of the current bar.
+ */
+function holdClockMidBar(t) {
+  t.mock.timers.enable({ apis: ["Date"], now: bucketStart(Date.now(), INTERVAL) + INTERVAL / 2 });
+}
+
 function collectUnhandledRejections(t) {
   const reasons = [];
   const onRejection = (reason) => reasons.push(reason);
@@ -176,6 +185,7 @@ function collectUnhandledRejections(t) {
 }
 
 test("the first /symbolinfo and candle /history requests start while the WebGPU adapter is pending, and the mounted chart uses that response", async (t) => {
+  holdClockMidBar(t);
   const log = [];
   const rejections = collectUnhandledRejections(t);
   const gpu = installPendingWebGpu(t, log);
@@ -222,6 +232,7 @@ test("the first /symbolinfo and candle /history requests start while the WebGPU 
 });
 
 test("disposing the panel while the GPU surface is pending cancels the opening candle request", async (t) => {
+  holdClockMidBar(t);
   const log = [];
   const rejections = collectUnhandledRejections(t);
   const gpu = installPendingWebGpu(t, log);
@@ -253,6 +264,7 @@ test("disposing the panel while the GPU surface is pending cancels the opening c
 });
 
 test("a failed GPU surface setup cancels the opening candle request and leaves no unhandled rejection", async (t) => {
+  holdClockMidBar(t);
   const log = [];
   const rejections = collectUnhandledRejections(t);
   const gpu = installPendingWebGpu(t, log);
@@ -331,6 +343,7 @@ const MA_INSTANCE = {
 
 for (const warmup of [false, true]) {
   test(`mount asks for the opening candle range exactly once, before the GPU surface (warm-up ${warmup ? "on" : "off"})`, async (t) => {
+    holdClockMidBar(t);
     const log = [];
     const rejections = collectUnhandledRejections(t);
     const gpu = installPendingWebGpu(t, log);
@@ -416,6 +429,7 @@ for (const warmup of [false, true]) {
 // GPU either (warm-up on and off).
 for (const warmup of [false, true]) {
   test(`worker: history bars sent while the GPU surface is pending are applied, and the worker asks for nothing itself (warm-up ${warmup ? "on" : "off"})`, async (t) => {
+    holdClockMidBar(t);
     const log = [];
     const gpu = installPendingWebGpu(t, log);
     installHost(t);

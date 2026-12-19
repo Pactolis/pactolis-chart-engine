@@ -143,8 +143,25 @@ function makeFrame(bars, barCount, view, extra = {}) {
 
 /** The WebGL2 rule for the same data: max of the covered cells (CE #542 sampler). */
 function gpuValue(bars, barCount, view, plot, x, y) {
+  return gpuSampler(bars, barCount, view, plot)(x, y);
+}
+
+/**
+ * The WebGL2 sampler for one frame. Packed chunks depend only on the frame, so they are
+ * packed once per start bar instead of once per sampled pixel (that made the zoom-in
+ * sweep below cost ~40-60 s of CI time while sampling the same texels).
+ */
+function gpuSampler(bars, barCount, view, plot) {
   const source = { forEachBarCell: (b, visit) => { for (const [p, v] of bars.get(b) ?? []) visit(p, v); } };
+  const chunks = new Map();
   const chunkOf = (startBar) => {
+    const cached = chunks.get(startBar);
+    if (cached) return cached;
+    const chunk = packChunk(startBar);
+    chunks.set(startBar, chunk);
+    return chunk;
+  };
+  const packChunk = (startBar) => {
     const packed = packHeatmapTextureChunk(source, startBar, barCount, ORIGIN, STEP, 1 << 20, 0);
     assert.equal(typeof packed, "object");
     const geometryView = { areaLeft: plot.left, areaTop: plot.top, ...view };
@@ -155,9 +172,11 @@ function gpuValue(bars, barCount, view, plot, x, y) {
       read: (c, r) => (packed.texels ? packed.texels[r * packed.columns + c] : HEATMAP_TEXTURE_ABSENT),
     };
   };
-  const bar = Math.floor((x - plot.left - view.offsetX) / view.colWidth);
-  const chunk = Math.max(0, Math.floor(bar / HEATMAP_TEXTURE_CHUNK_BARS));
-  return sampleHeatmapTextureMax(chunkOf(chunk * HEATMAP_TEXTURE_CHUNK_BARS), chunk > 0 ? chunkOf((chunk - 1) * HEATMAP_TEXTURE_CHUNK_BARS) : null, x, y);
+  return (x, y) => {
+    const bar = Math.floor((x - plot.left - view.offsetX) / view.colWidth);
+    const chunk = Math.max(0, Math.floor(bar / HEATMAP_TEXTURE_CHUNK_BARS));
+    return sampleHeatmapTextureMax(chunkOf(chunk * HEATMAP_TEXTURE_CHUNK_BARS), chunk > 0 ? chunkOf((chunk - 1) * HEATMAP_TEXTURE_CHUNK_BARS) : null, x, y);
+  };
 }
 
 const PLOT = { left: 0, top: 0, width: 400, height: 200 };
@@ -221,12 +240,13 @@ test("#545: zoom-in Canvas2D pixels equal the WebGL2 sampler at DPR 1 and 2", ()
     assert.equal(cache.draw(target, makeFrame(bars, barCount, view), plot), "drawn");
     assert.deepEqual(cache.getStats().lastLevel, [0, 0]);
     for (const c of target.calls) assert.equal(c.smoothing, false, "image smoothing off");
+    const sample = gpuSampler(bars, barCount, view, plot);
     for (const dpr of [1, 2]) {
       for (let px = Math.ceil(plot.left * dpr); px < (plot.left + plot.width) * dpr; px += 1) {
         for (let py = Math.ceil(plot.top * dpr); py < (plot.top + plot.height) * dpr; py += 3) {
           const x = (px + 0.5) / dpr;
           const y = (py + 0.5) / dpr;
-          const value = gpuValue(bars, barCount, view, plot, x, y);
+          const value = sample(x, y);
           const expected = value === HEATMAP_TEXTURE_ABSENT ? 0 : colorOf(value);
           assert.equal(screenColor(target.calls, x, y), expected, `round ${round} dpr ${dpr} at ${x},${y}`);
         }
