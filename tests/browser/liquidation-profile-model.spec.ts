@@ -37,7 +37,9 @@ test("Liquidation Profile auto mode renders Hyperliquid badge on BTC and Model b
   test.setTimeout(60_000);
   page.on("pageerror", (err) => console.log("[pageerror]", err.message));
   page.on("console", (msg) => {
-    if (msg.type() === "error" || msg.type() === "warning") {
+    // ANGLE's "GL Driver Message ... GPU stall due to ReadPixels" is a driver performance
+    // note for the pixel readback this spec does on purpose, not an app warning.
+    if ((msg.type() === "error" || msg.type() === "warning") && !msg.text().includes("GL Driver Message")) {
       console.log(`[console.${msg.type()}]`, msg.text());
     }
   });
