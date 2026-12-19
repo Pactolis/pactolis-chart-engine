@@ -27,6 +27,8 @@ type CrosshairEvent = { time: number | null; price: number | null };
 /** Owns link-group reentrancy, ghost crosshair state and sync listener fan-out. */
 export class ChartSyncController {
   private applyingExternal = false;
+  /** Newest linked range that arrived while the chart had no plot width (hidden tab). */
+  private pendingExternalRange: VisibleRange | null = null;
   private syncCrosshairTime: number | null = null;
   private readonly rangeListeners = new Set<(range: VisibleRange) => void>();
   private readonly crosshairListeners = new Set<(event: CrosshairEvent) => void>();
@@ -53,6 +55,15 @@ export class ChartSyncController {
 
   setVisibleTimeRange(range: VisibleRange): void {
     if (this.host.isDisposed()) return;
+    // A hidden chart (inactive tab, collapsed group) has no plot width. Fitting the range
+    // there drops the bar spacing to the zoom-out floor; once the tab is shown the latest
+    // bar sits at the left edge with weeks of empty future. Keep the newest range and fit
+    // it when the chart has a plot again.
+    if (!(this.host.view.area.width > 1)) {
+      this.pendingExternalRange = { from: range.from, to: range.to };
+      return;
+    }
+    this.pendingExternalRange = null;
     const series = this.host.pipeline.series;
     if (series.length === 0) return;
     const fromIdx = series.indexOfTime(range.from);
@@ -67,6 +78,13 @@ export class ChartSyncController {
     } finally {
       this.applyingExternal = false;
     }
+  }
+
+  /** Fit a linked range that arrived while the chart was hidden, once it has a plot. */
+  applyPendingVisibleTimeRange(): void {
+    const range = this.pendingExternalRange;
+    if (range === null || !(this.host.view.area.width > 1)) return;
+    this.setVisibleTimeRange(range);
   }
 
   subscribeVisibleRange(cb: (range: VisibleRange) => void): () => void {
