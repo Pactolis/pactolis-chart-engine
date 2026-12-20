@@ -127,6 +127,18 @@ async function waitFor(predicate, label, rounds = 400) {
 }
 
 function installTestEnv(t) {
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCaf = globalThis.cancelAnimationFrame;
+  let rafSeq = 0;
+  globalThis.requestAnimationFrame = () => ++rafSeq;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCaf;
+  });
+
   resetHigherTimeframeCandlesForTests();
   t.after(() => resetHigherTimeframeCandlesForTests());
 

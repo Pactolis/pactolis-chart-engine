@@ -291,6 +291,18 @@ function installSharedHost(t) {
 }
 
 function installCommonEnv(t) {
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCaf = globalThis.cancelAnimationFrame;
+  let rafSeq = 0;
+  globalThis.requestAnimationFrame = () => ++rafSeq;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCaf;
+  });
+
   resetHigherTimeframeCandlesForTests();
   t.after(() => resetHigherTimeframeCandlesForTests());
 
@@ -773,6 +785,28 @@ test("CE#658: bounded retry retries stale rollover up to [5s, 15s, 45s] and stop
 
 test("CE#658: worker transfer updates HTF series and triggers indicator redraw", async (t) => {
   installCommonEnv(t);
+  const prevWorkerRaf = globalThis.requestAnimationFrame;
+  const prevWorkerCaf = globalThis.cancelAnimationFrame;
+  const rafQueue = [];
+  let nextWorkerRafId = 1;
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextWorkerRafId++;
+    rafQueue.push({ id, cb });
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    const idx = rafQueue.findIndex((item) => item.id === id);
+    if (idx !== -1) rafQueue.splice(idx, 1);
+  };
+  const flushRaf = () => {
+    const batch = rafQueue.splice(0);
+    for (const item of batch) item.cb();
+    return batch.length;
+  };
+  t.after(() => {
+    globalThis.requestAnimationFrame = prevWorkerRaf;
+    globalThis.cancelAnimationFrame = prevWorkerCaf;
+  });
   const mainPorts = makePortPair();
   const historyPorts = makePortPair();
   const canvases = [];
@@ -813,9 +847,6 @@ test("CE#658: worker transfer updates HTF series and triggers indicator redraw",
     { backendPreference: "canvas2d" },
   );
   await runtime.waitUntilReady();
-
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  t.after(() => t.mock.timers.reset());
 
   const dec11 = Date.UTC(2026, 11, 11, 0, 0);
   const dec12 = Date.UTC(2026, 11, 12, 0, 0);
@@ -861,15 +892,17 @@ test("CE#658: worker transfer updates HTF series and triggers indicator redraw",
   bridge.sendStateUpdate({ indicators: [maIndicator] });
   bridge.sendHigherTimeframeCandles(MARKET, "daily", makeCandlesFromCloses(dec11, DAY, [100, 110]));
   await waitFor(() => peekHigherTimeframeCandles(MARKET, "daily") !== null, "worker initial seed");
-  t.mock.timers.tick(16);
+  flushRaf();
   await new Promise((r) => setImmediate(r));
+  flushRaf();
   const opsBefore = canvasLogs[1].ops.length;
   assert.ok(opsBefore > 0, "worker rendered initial frame");
 
   bridge.sendHigherTimeframeCandles(MARKET, "daily", makeCandlesFromCloses(dec12, DAY, [100, 110, 130]));
   await waitFor(() => peekHigherTimeframeCandles(MARKET, "daily")?.length === 3, "worker rollover seed");
-  t.mock.timers.tick(16);
+  flushRaf();
   await new Promise((r) => setImmediate(r));
+  flushRaf();
   assert.ok(canvasLogs[1].ops.length > opsBefore, "worker redraw after HTF update");
 
   const prepared = movingAverageIndicatorDefinition.prepareData({
