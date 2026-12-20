@@ -42,3 +42,17 @@ export function bucketEnd(startTime: number, intervalMs: number): number {
   }
   return bucketStart(startTime + intervalMs, intervalMs);
 }
+
+/**
+ * Projects a bucket start forward or backward by `steps` intervals from `anchorTime`.
+ * Calendar month intervals (1M/2M/3M/6M/12M) step in UTC calendar months rather than
+ * multiplying by the 30-day nominal token duration.
+ */
+export function stepBucketStart(anchorTime: number, steps: number, intervalMs: number): number {
+  const months = monthSpan(intervalMs);
+  if (months) {
+    const d = new Date(anchorTime);
+    return utcMonthStart(d.getUTCFullYear(), d.getUTCMonth() + steps * months);
+  }
+  return anchorTime + steps * intervalMs;
+}
