@@ -123,7 +123,7 @@ import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook
 import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../orderbook/bookProfileContracts.js";
 import type { BookProfileController } from "../orderbook/bookProfileController.js";
-import { loadOptionalModule, requestOptionalModule, type OptionalModule } from "./optionalModules.js";
+import { loadedOptionalModule, loadOptionalModule, requestOptionalModule, type OptionalModule } from "./optionalModules.js";
 import { orderbookHeatmapSettingsSource } from "../orderbook/heatmapSettingsSource.js";
 import { isOrderbookHeatmapMarket } from "../../core/orderbookHeatmap/settings.js";
 import {
@@ -1312,6 +1312,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.analysisSelectionGeneration++;
     }
     if (marketChanged) {
+      loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this);
       this.oiRequestStates.clear();
       this.replayCoordinator.exitForMarketChange(constrainedNext.market);
       if (!this.hostActive) this.pipeline.setPaused(true);
@@ -1454,9 +1455,15 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     if (this.disposed) return;
     const source = tryIndicatorDataSource();
     const fetch = source?.fetchHigherTimeframeOhlc;
-    if (!source || !fetch) return;
+    if (!source || !fetch) {
+      loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this);
+      return;
+    }
     const requests = this.indicatorController.higherTimeframeRequests();
-    if (requests.length === 0) return;
+    if (requests.length === 0) {
+      loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this);
+      return;
+    }
     // Sized by the chart's span, so wait for its history; history settling calls back here.
     const first = this.pipeline.series.at(0);
     if (!first) return;
@@ -1468,6 +1475,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     });
     const now = Date.now();
     const market = this.state.market;
+    higherTimeframe.retainHigherTimeframeCandles(
+      this,
+      requests.map((request) => ({ market, timeframe: request.timeframe })),
+    );
     for (const request of requests) {
       const periodMs = higherTimeframe.HIGHER_TIMEFRAME_MS[request.timeframe];
       // Cover the chart's own span plus the line's warm-up, counted in its own candles.
@@ -2609,6 +2620,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.oiRequestStates.clear();
     this.unsubscribeHigherTimeframeCandles?.();
     this.unsubscribeHigherTimeframeCandles = null;
+    loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this, { pruneUnpinned: true });
     if (this.initialPlacementRafId !== null) {
       const win = this.panelRoot.ownerDocument.defaultView;
       if (win?.cancelAnimationFrame) win.cancelAnimationFrame(this.initialPlacementRafId);
