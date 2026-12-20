@@ -3,6 +3,7 @@ import type { FootprintSeries } from "./footprint.js";
 import { timeTickMaxLabelWidth } from "./timeScaleOptions.js";
 import { TimeTickMarks } from "./timeTickMarks.js";
 import { chartLocale } from "../chartLocale.js";
+import { stepBucketStart } from "../time.js";
 
 export interface LogicalRange {
   from: number;
@@ -87,7 +88,7 @@ export enum TickMarkWeight {
 
 export const continuousTimeScaleCalendar: TimeScaleCalendar = {
   timeAtIndex(anchorTime: number, anchorIndex: number, index: number, intervalMs: number): number {
-    return anchorTime + (index - anchorIndex) * intervalMs;
+    return stepBucketStart(anchorTime, index - anchorIndex, intervalMs);
   },
 };
 

@@ -1,7 +1,7 @@
 /** History window loading, explicit reconcile barrier, day patching, cell refill, and live OHLC seed coordinator. */
 import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { dedupeAndAggregateFootprintBars } from "../../../core/model/aggregateFootprintBars.js";
-import { bucketEnd, bucketStart } from "../../../core/time.js";
+import { barEndTime, bucketEnd, bucketStart } from "../../../core/time.js";
 import { selectBaseTimeframe } from "../../../core/timeframes.js";
 import { FOOTPRINT_START_TIME, footprintEnabledAt } from "../../../core/footprintPolicy.js";
 import { isFootprintSyncAllowed, recordFootprintSupport } from "../../../core/syncAllowlist.js";
@@ -906,7 +906,7 @@ export class HistoryLoadCoordinator {
     intervalMs: number,
     maxVisibleBarEnd?: number,
   ): boolean {
-    return maxVisibleBarEnd === undefined || bar.startTime + intervalMs <= maxVisibleBarEnd;
+    return maxVisibleBarEnd === undefined || barEndTime(bar, intervalMs) <= maxVisibleBarEnd;
   }
 
   private _seedOpenBucketFromHistory(
@@ -1602,7 +1602,7 @@ export class HistoryLoadCoordinator {
     const toExclusive = Math.min(to + 1, state.bootstrapFrom);
     if (!(toExclusive > from)) return [];
     return bars.filter((bar) => bar.startTime >= from && bar.startTime < toExclusive
-      && (state.maxVisibleBarEnd === undefined || bar.startTime + state.intervalMs <= state.maxVisibleBarEnd));
+      && (state.maxVisibleBarEnd === undefined || barEndTime(bar, state.intervalMs) <= state.maxVisibleBarEnd));
   }
 
   private applyDeferredCellBars(state: DeferredCellState, from: number, to: number, bars: readonly FootprintBar[]): boolean {

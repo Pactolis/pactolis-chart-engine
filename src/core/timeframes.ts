@@ -1,4 +1,5 @@
 // Candle interval (timeframe) options and custom timeframe resolution for the chart.
+import { monthSpan } from "./time.js";
 
 export interface Timeframe {
   label: string;
@@ -149,6 +150,16 @@ export function selectDividingBaseTimeframe(
   };
 }
 
+function fixedDurationMonthCollisionError(trimmed: string, ms: number): TimeframeParseResult | null {
+  const calendarMonths = monthSpan(ms);
+  if (calendarMonths <= 0) return null;
+  return {
+    ok: false,
+    code: "UNSUPPORTED_MONTH_MULTIPLE",
+    message: `Fixed-duration timeframe "${trimmed}" collides with calendar "${calendarMonths}M"; fixed ${calendarMonths * 30}d candles are not supported separately. Use "${calendarMonths}M" explicitly for calendar months.`,
+  };
+}
+
 /**
  * Parses and validates a timeframe input string, returning either the resolved
  * canonical spec or an explicit structured error reason.
@@ -235,6 +246,8 @@ export function parseTimeframeInputResult(raw: string): TimeframeParseResult {
       };
     }
     const ms = value * DAY;
+    const collision = fixedDurationMonthCollisionError(trimmed, ms);
+    if (collision) return collision;
     const spec = selectBaseTimeframe(ms);
     if (!spec) {
       return {
@@ -278,6 +291,8 @@ export function parseTimeframeInputResult(raw: string): TimeframeParseResult {
   }
 
   const ms = totalMinutes * MIN;
+  const collision = fixedDurationMonthCollisionError(trimmed, ms);
+  if (collision) return collision;
   const spec = selectBaseTimeframe(ms);
   if (!spec) {
     return {

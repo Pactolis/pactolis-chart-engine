@@ -1,4 +1,5 @@
 import type { FootprintBar, FootprintCell } from "../../core/types.js";
+import { barEndTime } from "../../core/time.js";
 
 export type ReplayState = "idle" | "selecting" | "paused" | "playing" | "done";
 
@@ -146,7 +147,7 @@ export class ReplayController {
   randomTime(): number {
     if (this.bars.length === 0) return 0;
     const index = Math.floor(Math.random() * this.bars.length);
-    return this.bars[index].startTime + this.intervalMs;
+    return barEndTime(this.bars[index], this.intervalMs);
   }
 
   play(): void {
@@ -213,7 +214,7 @@ export class ReplayController {
 
   private rangeEnd(): number {
     const last = this.bars[this.bars.length - 1];
-    return last ? last.startTime + this.intervalMs : 0;
+    return last ? barEndTime(last, this.intervalMs) : 0;
   }
 
   private findCompletedCursor(targetTime: number, hintCursor = this.cursor): number {
@@ -224,13 +225,13 @@ export class ReplayController {
     let lo = 0;
     let hi = len;
 
-    if (clampedHint === 0 || this.bars[clampedHint - 1].startTime + intervalMs <= targetTime) {
+    if (clampedHint === 0 || barEndTime(this.bars[clampedHint - 1], intervalMs) <= targetTime) {
       let scan = clampedHint;
       const limit = Math.min(len, clampedHint + 8);
-      while (scan < limit && this.bars[scan].startTime + intervalMs <= targetTime) {
+      while (scan < limit && barEndTime(this.bars[scan], intervalMs) <= targetTime) {
         scan++;
       }
-      if (scan === len || this.bars[scan].startTime + intervalMs > targetTime) {
+      if (scan === len || barEndTime(this.bars[scan], intervalMs) > targetTime) {
         return scan;
       }
       lo = scan + 1;
@@ -240,7 +241,7 @@ export class ReplayController {
 
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (this.bars[mid].startTime + intervalMs <= targetTime) {
+      if (barEndTime(this.bars[mid], intervalMs) <= targetTime) {
         lo = mid + 1;
       } else {
         hi = mid;
@@ -285,7 +286,7 @@ export class ReplayController {
       this.state = "done";
       return false;
     }
-    this.virtualTime = Math.max(this.virtualTime, bar.startTime + this.intervalMs);
+    this.virtualTime = Math.max(this.virtualTime, barEndTime(bar, this.intervalMs));
     this.onBar(bar);
     if (this.cursor >= this.bars.length) {
       this.stopTimer();
