@@ -892,6 +892,19 @@ export class ChartHistoryController {
     }
     } finally {
       this.activeRefreshGenerations.delete(generation);
+      if (
+        !this.host.isDisposed()
+        && generation === this.refreshGeneration
+        && (this.activeLoadCountByGeneration.get(generation) ?? 0) === 0
+        && this.pendingSettledNotification?.generation !== generation
+      ) {
+        const state = this.host.getState();
+        this.pendingSettledNotification = {
+          generation,
+          market: state.market,
+          timeframe: state.timeframe,
+        };
+      }
       this.maybeNotifyHistorySettled(generation);
     }
   }

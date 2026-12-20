@@ -666,3 +666,266 @@ test("CE#661 single-phase reload protects existing complete aggregated bar again
   assert.equal(pipeline.activeHistoryFootprintReceived, false);
   assert.ok((snapshotPerformanceTelemetry().counters["pipeline.history.aggregated_partial_kept"] ?? 0) >= 1);
 });
+
+test("CE#661 open 45m and 1h buckets stay unprotected mid-bucket, reconcile live trades, and update H/L/V on reload", async (t) => {
+  const INTERVAL_1H = 60 * MIN_MS;
+  const t0 = Date.UTC(2026, 0, 10, 0, 0, 0);
+  const midBucket = t0 + 20 * MIN_MS;
+
+  // 1. Direct classifyAggregatedBucket checks for open 45m, open 1h, and closed 45m
+  const openMeta = {
+    schemaVersion: 2,
+    generatedAt: midBucket,
+    degraded: false,
+    footprint: { allowed: true, available: true },
+    footprintCoverage: verifiedFootprintCoverage(t0 - INTERVAL_45M, midBucket),
+  };
+
+  const open45m = classifyAggregatedBucket(openMeta, MARKET, t0, INTERVAL_45M, 2, 3, true, midBucket);
+  assert.equal(open45m.missingBase, false, "open 45m bucket at 20m with 2/3 sub-bars is not missing base");
+  assert.equal(open45m.protectExistingOhlcv, false, "open 45m bucket must not enter protectedBuckets");
+  assert.equal(open45m.cellsIncomplete, false, "open 45m bucket covered through requestTo is not incomplete");
+
+  const open1h = classifyAggregatedBucket(openMeta, MARKET, t0, INTERVAL_1H, 1, 1, true, midBucket);
+  assert.equal(open1h.missingBase, false);
+  assert.equal(open1h.protectExistingOhlcv, false, "open 1h bucket must not enter protectedBuckets");
+  assert.equal(open1h.cellsIncomplete, false, "open 1h bucket covered through requestTo is not incomplete");
+
+  const closedPrev45m = classifyAggregatedBucket(
+    openMeta,
+    MARKET,
+    t0 - INTERVAL_45M,
+    INTERVAL_45M,
+    2,
+    3,
+    true,
+    midBucket,
+  );
+  assert.equal(closedPrev45m.missingBase, true, "closed historical bucket with 2/3 base bars stays missingBase");
+  assert.equal(closedPrev45m.protectExistingOhlcv, true, "closed historical bucket stays protected");
+  assert.equal(closedPrev45m.cellsIncomplete, true);
+
+  // 2. End-to-end open bucket live-trade reconciliation + subsequent H/L/V refresh on 45m and 1h
+  for (const [intervalMs, subIntervalMs] of [
+    [INTERVAL_45M, INTERVAL_15M],
+    [INTERVAL_1H, INTERVAL_1H],
+  ]) {
+    let fakeNow = midBucket;
+    const realNow = Date.now;
+    Date.now = () => fakeNow;
+    t.after(() => { Date.now = realNow; });
+
+    let emitTrade;
+    let loadGate;
+    let phase = "open-mid";
+
+    const prevStart = t0 - intervalMs;
+    const prevBars = intervalMs === INTERVAL_45M
+      ? make45mThreeBaseBars(prevStart)
+      : [barWithCell(prevStart, { open: 100, high: 150, low: 99, close: 101, volume: 60, priceBin: 150 })];
+
+    const openMidBars = intervalMs === INTERVAL_45M
+      ? [
+          barWithCell(t0, { open: 100, high: 105, low: 98, close: 103, volume: 15, priceBin: 103 }),
+          barWithCell(t0 + subIntervalMs, { open: 103, high: 106, low: 102, close: 104, volume: 15, priceBin: 104 }),
+        ]
+      : [barWithCell(t0, { open: 100, high: 106, low: 98, close: 104, volume: 30, priceBin: 104 })];
+
+    const updatedOpenBars = intervalMs === INTERVAL_45M
+      ? [
+          ...openMidBars,
+          barWithCell(t0 + 2 * subIntervalMs, { open: 104, high: 125, low: 95, close: 120, volume: 50, priceBin: 125 }),
+        ]
+      : [barWithCell(t0, { open: 100, high: 125, low: 95, close: 120, volume: 80, priceBin: 125 })];
+
+    useFakeChartDataSource(t, {
+      history: async (query) => {
+        if (loadGate) {
+          const gate = loadGate;
+          loadGate = null;
+          await gate;
+        }
+        const currentOpen = phase === "open-mid" ? openMidBars : updatedOpenBars;
+        const all = [...prevBars, ...currentOpen].filter((b) => b.startTime >= query.from && b.startTime <= query.to);
+        return {
+          bars: query.includeFootprint === false ? all.map((b) => ({ ...b, cells: new Map() })) : all,
+          meta: {
+            schemaVersion: 2,
+            generatedAt: fakeNow,
+            degraded: false,
+            candleCoverage: verifiedCandleCoverage(query.from, Math.min(query.to, fakeNow)),
+            footprint: { allowed: true, available: true },
+            footprintCoverage: verifiedFootprintCoverage(query.from, Math.min(query.to, fakeNow)),
+          },
+        };
+      },
+    });
+
+    const scheduledFlush = new Map();
+    let nextFlushId = 1;
+    const pipeline = new ChartDataPipeline({
+      market: MARKET,
+      intervalMs,
+      priceStep: 1,
+      services: {
+        ...makeServices(),
+        subscribeToTrades(_m, onTrade) {
+          emitTrade = onTrade;
+          return () => {};
+        },
+      },
+      scheduler: {
+        request(cb) {
+          const id = nextFlushId++;
+          const handle = setImmediate(() => {
+            scheduledFlush.delete(id);
+            cb();
+          });
+          scheduledFlush.set(id, handle);
+          return id;
+        },
+        cancel(id) {
+          const handle = scheduledFlush.get(id);
+          if (handle !== undefined) {
+            clearImmediate(handle);
+            scheduledFlush.delete(id);
+          }
+        },
+      },
+    });
+    t.after(() => {
+      for (const handle of scheduledFlush.values()) clearImmediate(handle);
+      scheduledFlush.clear();
+      pipeline.dispose();
+    });
+
+    let resolveGate;
+    loadGate = new Promise((resolve) => { resolveGate = resolve; });
+    const firstLoad = pipeline.loadHistory({
+      from: prevStart,
+      to: fakeNow,
+      twoPhase: true,
+      deferFootprintCells: () => false,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    // Live trade arrives while the load is in-flight on the open bucket
+    emitTrade({
+      id: "9001",
+      time: t0 + 21 * MIN_MS,
+      price: 112,
+      qty: 5,
+      isBuy: true,
+      liquidation: false,
+      market: MARKET,
+      source: "live",
+      receivedAt: t0 + 21 * MIN_MS,
+    });
+    resolveGate();
+    await firstLoad;
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const openAfterLive = pipeline.series.get(t0);
+    assert.ok(openAfterLive, `expected open bar for interval=${intervalMs}`);
+    assert.ok(openAfterLive.high >= 112, "live trade during load must reconcile onto open bar");
+
+    // Advance past bucket close and reload with full H=125, L=95, V=80
+    phase = "closed-updated";
+    fakeNow = t0 + intervalMs + 5 * MIN_MS;
+    await pipeline.loadHistory({
+      from: prevStart,
+      to: fakeNow,
+      twoPhase: true,
+      deferFootprintCells: () => false,
+    });
+
+    const refreshed = pipeline.series.get(t0);
+    assert.ok(refreshed);
+    assert.equal(refreshed.high, 125, "subsequent reload must update open bar high");
+    assert.equal(refreshed.low, 95, "subsequent reload must update open bar low");
+    assert.equal(refreshed.volume, 80, "subsequent reload must update open bar volume");
+    assert.equal(refreshed.completeness, "complete");
+  }
+});
+
+test("CE#661 persistent degraded deferred chunk is abandoned after 3 attempts and stops extra requests", async (t) => {
+  withTelemetry(t);
+  const t0 = Date.UTC(2026, 0, 10, 0, 0, 0);
+  const bucketEndMs = bucketEnd(t0, INTERVAL_45M) - 1;
+  const realNow = Date.now;
+  Date.now = () => t0 + 3 * INTERVAL_45M;
+  t.after(() => { Date.now = realNow; });
+
+  const all3 = make45mThreeBaseBars(t0);
+
+  const source = useFakeChartDataSource(t, {
+    history: (query) => {
+      if (query.includeFootprint === false) {
+        return {
+          bars: all3.map((b) => ({ ...b, cells: new Map() })),
+          meta: {
+            schemaVersion: 2,
+            generatedAt: query.to,
+            candleCoverage: verifiedCandleCoverage(query.from, query.to),
+            footprint: { allowed: true, available: true },
+          },
+        };
+      }
+      return {
+        bars: [all3[0], all3[2]],
+        meta: {
+          schemaVersion: 2,
+          generatedAt: query.to,
+          degraded: true,
+          provenance: [{ source: "footprint-store", error: "persistent outage" }],
+          candleCoverage: errorCandleCoverage(query.from, query.to),
+          footprint: { allowed: true, available: true },
+          footprintCoverage: { ...verifiedFootprintCoverage(query.from, query.to), status: "degraded" },
+        },
+      };
+    },
+  });
+
+  const pipeline = new ChartDataPipeline({
+    market: MARKET,
+    intervalMs: INTERVAL_45M,
+    priceStep: 1,
+    services: makeServices(),
+  });
+  t.after(() => pipeline.dispose());
+
+  await pipeline.loadHistory({
+    from: t0,
+    to: bucketEndMs,
+    twoPhase: true,
+    deferFootprintCells: () => true,
+  });
+  assert.equal(pipeline.footprintCellsDeferred, true);
+  assert.equal(source.queriesOf("stream").length, 0);
+
+  // Attempts 1 and 2 keep range pending
+  assert.equal(await pipeline.loadDeferredCells(t0, bucketEndMs), true);
+  assert.equal(source.queriesOf("stream").length, 1);
+  assert.equal(pipeline.footprintCellsDeferred, true);
+  assert.equal(snapshotPerformanceTelemetry().counters["pipeline.history.deferred_partial_abandoned"] ?? 0, 0);
+
+  assert.equal(await pipeline.loadDeferredCells(t0, bucketEndMs), true);
+  assert.equal(source.queriesOf("stream").length, 2);
+  assert.equal(pipeline.footprintCellsDeferred, true);
+  assert.equal(snapshotPerformanceTelemetry().counters["pipeline.history.deferred_partial_abandoned"] ?? 0, 0);
+
+  // Attempt 3 hits MAX_DEFERRED_INCOMPLETE_CHUNK_ATTEMPTS = 3 -> abandons chunk & clears pending
+  assert.equal(await pipeline.loadDeferredCells(t0, bucketEndMs), true);
+  assert.equal(source.queriesOf("stream").length, 3);
+  assert.equal(pipeline.footprintCellsDeferred, false, "deferred state must clear after 3 failed/incomplete attempts");
+  assert.deepEqual(pipeline.deferredCellRanges(), []);
+  assert.equal(snapshotPerformanceTelemetry().counters["pipeline.history.deferred_partial_abandoned"], 1);
+  assert.equal(pipeline.series.get(t0)?.high, 150, "protected OHLCV remains intact after abandonment");
+  assert.equal(pipeline.series.get(t0)?.volume, 60);
+  assert.equal(pipeline.series.get(t0)?.completeness, "partial");
+
+  // Subsequent calls issue 0 extra requests
+  assert.equal(await pipeline.loadDeferredCells(t0, bucketEndMs), false);
+  assert.equal(await pipeline.loadDeferredCells(t0, bucketEndMs), false);
+  assert.equal(source.queriesOf("stream").length, 3, "no extra requests after chunk abandonment");
+});

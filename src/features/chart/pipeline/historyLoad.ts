@@ -93,10 +93,14 @@ interface DeferredCellState {
   degraded: boolean;
   /** No deferred load starts before this time after a failure. */
   retryAfter: number;
+  /** Consecutive incomplete/degraded attempts per `${chunk.from}:${chunk.to}` chunk. */
+  readonly incompleteChunkAttempts: Map<string, number>;
 }
 
 /** Pause after a failed deferred cell load before the next demand may ask again. */
 const DEFERRED_CELL_RETRY_MS = 5_000;
+/** Max consecutive incomplete/degraded attempts for one deferred chunk before abandoning it. */
+const MAX_DEFERRED_INCOMPLETE_CHUNK_ATTEMPTS = 3;
 
 /** Subtract an inclusive range from sorted inclusive ranges. */
 function subtractRange(
@@ -199,7 +203,10 @@ export function classifyAggregatedBucket(
   baseCount: number,
   expectedBaseCount: number,
   includeFootprint = true,
+  requestTo?: number,
 ): AggregatedBucketClassification {
+  const bucketEndMs = bucketEnd(bucket, intervalMs);
+  const isOpenBucket = requestTo !== undefined && bucketEndMs - 1 > requestTo;
   const candleVerified = candleSnapshotOwnsBucket(meta?.candleCoverage ?? null, market, bucket, intervalMs);
   const fc = meta?.footprintCoverage;
   const footprintStatusDegraded = includeFootprint
@@ -214,13 +221,14 @@ export function classifyAggregatedBucket(
     || (includeFootprint && (meta?.footprint?.droppedBars ?? 0) > 0)
     || footprintStatusDegraded
     || hasProvenanceIssue;
-  const missingBase = expectedBaseCount > 1 && baseCount < expectedBaseCount;
+  const missingBase = !isOpenBucket && expectedBaseCount > 1 && baseCount < expectedBaseCount;
+  const requiredCoveredThrough = isOpenBucket ? requestTo : bucketEndMs - 1;
   const footprintUncovered = includeFootprint && fc !== undefined && !(
     (fc.status === "complete" || fc.status === "verified")
     && fc.coveredFrom !== null
     && fc.coveredThrough !== null
     && fc.coveredFrom <= bucket
-    && fc.coveredThrough >= bucketEnd(bucket, intervalMs) - 1
+    && fc.coveredThrough >= requiredCoveredThrough
   );
   const protectExistingOhlcv = metaDegraded || (!candleVerified && missingBase);
   const cellsIncomplete = protectExistingOhlcv || footprintUncovered;
@@ -406,6 +414,7 @@ export class HistoryLoadCoordinator {
     market: string,
     meta: EnvelopeMeta | undefined,
     includeFootprint: boolean,
+    requestTo?: number,
   ): {
     bars: FootprintBar[];
     protectedBuckets: Set<number>;
@@ -428,6 +437,7 @@ export class HistoryLoadCoordinator {
         baseCount,
         aggregationFactor,
         includeFootprint,
+        requestTo,
       );
       if (classification.protectExistingOhlcv) protectedBuckets.add(bar.startTime);
       if (classification.cellsIncomplete) {
@@ -766,6 +776,7 @@ export class HistoryLoadCoordinator {
               market,
               fastWindowMeta,
               false,
+              fastWindow.to,
             );
             fastBars = prepared.bars;
             if (prepared.protectedBuckets.size > 0) fastProtectedBuckets = prepared.protectedBuckets;
@@ -864,6 +875,7 @@ export class HistoryLoadCoordinator {
           coverageComplete: true,
           degraded: false,
           retryAfter: 0,
+          incompleteChunkAttempts: new Map(),
         };
         incrementPerformanceCounter("history.cells.deferred");
         this.activeHistoryFootprintDegraded = loadHasDegradedMeta && this.activeHistoryCandleSourceGap === null;
@@ -924,6 +936,7 @@ export class HistoryLoadCoordinator {
             market,
             windowMeta,
             true,
+            chunk.to,
           );
           aggregatedBars = prepared.bars;
           if (prepared.protectedBuckets.size > 0) phase2ProtectedBuckets = prepared.protectedBuckets;
@@ -1028,6 +1041,7 @@ export class HistoryLoadCoordinator {
             market,
             windowMeta,
             true,
+            window.to,
           );
           aggregatedBars = prepared.bars;
           if (prepared.protectedBuckets.size > 0) singlePhaseProtectedBuckets = prepared.protectedBuckets;
@@ -1729,6 +1743,7 @@ export class HistoryLoadCoordinator {
               state.market,
               windowMeta,
               true,
+              chunk.to,
             );
             bars = prepared.bars;
             if (prepared.protectedBuckets.size > 0) protectedBuckets = prepared.protectedBuckets;
@@ -1754,8 +1769,25 @@ export class HistoryLoadCoordinator {
           const chunkIncomplete = Boolean(protectedBuckets?.size)
             || Boolean(incompleteBuckets?.size)
             || (state.isAggregated && (Boolean(windowMeta?.degraded) || windowMeta?.candleCoverage?.status === "error"));
+          const chunkKey = `${chunk.from}:${chunk.to}`;
           if (!chunkIncomplete) {
+            state.incompleteChunkAttempts.delete(chunkKey);
             state.pending = subtractRange(state.pending, chunk.from, chunk.to);
+          } else {
+            const attempts = (state.incompleteChunkAttempts.get(chunkKey) ?? 0) + 1;
+            if (attempts >= MAX_DEFERRED_INCOMPLETE_CHUNK_ATTEMPTS) {
+              state.incompleteChunkAttempts.delete(chunkKey);
+              state.pending = subtractRange(state.pending, chunk.from, chunk.to);
+              incrementPerformanceCounter("pipeline.history.deferred_partial_abandoned", 1);
+              logLoadTrace(state.traceId, "pipeline.footprint.deferred_partial_abandoned", {
+                from: chunk.from,
+                to: chunk.to,
+                attempts,
+                pendingRanges: state.pending.length,
+              });
+            } else {
+              state.incompleteChunkAttempts.set(chunkKey, attempts);
+            }
           }
           logLoadTrace(state.traceId, "pipeline.footprint.deferred_applied", {
             bars: bars.length, cells: receivedCells, pendingRanges: state.pending.length, seriesBars: this.series.length,

@@ -235,6 +235,7 @@ function createHarness(t, options = {}) {
       levelController.notifyNpocHistorySettled(market, timeframe);
     },
     shouldDeferFootprintCells: () => false,
+    reloadTradeBars: options.reloadTradeBars,
   });
 
   const selectMarket = (market, timeframe = state.timeframe) => {
@@ -373,7 +374,7 @@ test("CE#656 A -> B -> C reverse finish order: B resolves first, C finishes last
   assert.equal(h.warnCalls.length, 0);
 });
 
-test("CE#656 cancellation and error do not produce settled notifications", async (t) => {
+test("CE#656 cancelled superseded B produces 0 notifications while current refreshData failure settles once", async (t) => {
   spyConsoleError(t);
   const marketA = "BINANCE_FUTURES:btcusdt";
   const marketB = "BINANCE_FUTURES:ethusdt";
@@ -397,24 +398,26 @@ test("CE#656 cancellation and error do not produce settled notifications", async
     },
   });
 
-  // Cancel B by switching to C while B history is in-flight; C throws an error
+  // Cancel B by switching to C while B history is in-flight; C throws an error inside refreshData
   h.selectMarket(marketB);
   await drain(5);
   h.selectMarket(marketC);
   await drain(10);
 
-  // Even when B's promise later resolves, B was cancelled/superseded and C errored
+  // Even when B's promise later resolves, cancelled B fires 0; current generation C settled once
   bHistoryGate.resolve();
   await drain(10);
-  assert.deepEqual(h.settledNotifications, [], "neither cancelled B nor errored C may notify");
-  assert.equal(h.levelController.isNpocHistoryReady(), false);
-  assert.equal(h.levelController.getNpocLevels().length, 0);
+  assert.deepEqual(
+    h.settledNotifications,
+    [{ market: marketC, timeframe: "1m" }],
+    "cancelled B must fire 0 and current generation C refreshData must settle once",
+  );
 
   // Recover on a fresh forced reload of C
   failMarketC = false;
   h.historyController.handleSelectionChange(h.state, h.state, { force: true });
   await drain(15);
-  assert.deepEqual(h.settledNotifications, [{ market: marketC, timeframe: "1m" }]);
+  assert.equal(h.settledNotifications.filter((n) => n.market === marketC).length, 2);
   assert.equal(h.levelController.isNpocHistoryReady(), true);
   assert.equal(h.warnCalls.length, 0);
 });
@@ -504,5 +507,130 @@ test("CE#656 same-generation correction load clears pending notification and fir
   assert.deepEqual(h.settledNotifications[0], { market: marketB, timeframe: "1m" });
   assert.equal(h.levelController.isNpocHistoryReady(), true);
   assert.equal(h.levelController.getNpocLevels().length, 1);
+  assert.equal(h.warnCalls.length, 0);
+});
+
+test("CE#656 tradeBarMode selection change notifies once for current generation and 0 for stale generation", async (t) => {
+  const marketA = "BINANCE_FUTURES:btcusdt";
+  const marketB = "BINANCE_FUTURES:ethusdt";
+  const marketC = "BINANCE_FUTURES:solusdt";
+  const bMetadataGate = deferred();
+  const reloadCalls = [];
+
+  const h = createHarness(t, {
+    initialMarket: marketA,
+    fetchPriceStep: async (market) => {
+      if (market === marketB) return bMetadataGate.promise;
+      return 1;
+    },
+    reloadTradeBars: async () => {
+      reloadCalls.push(h.state.market);
+    },
+  });
+
+  h.pipeline.setTradeBarType({ kind: "tick", count: 100 });
+  h.selectMarket(marketB);
+  await drain(2);
+  h.selectMarket(marketC);
+  await drain(12);
+
+  assert.deepEqual(
+    h.settledNotifications,
+    [{ market: marketC, timeframe: "1m" }],
+    "tradeBarMode current selection C must fire 1 settled notification",
+  );
+  assert.deepEqual(reloadCalls, [marketC]);
+
+  bMetadataGate.resolve(1);
+  await drain(12);
+  assert.deepEqual(
+    h.settledNotifications,
+    [{ market: marketC, timeframe: "1m" }],
+    "stale tradeBarMode B finishing last must fire 0 notifications",
+  );
+  assert.equal(h.warnCalls.length, 0);
+});
+
+test("CE#656 failed load inside refreshData notifies once for current generation, 0 when superseded or disposed", async (t) => {
+  spyConsoleError(t);
+  const marketA = "BINANCE_FUTURES:btcusdt";
+  const marketB = "BINANCE_FUTURES:ethusdt";
+  const marketC = "BINANCE_FUTURES:solusdt";
+  const bHistoryGate = deferred();
+  const cHistoryGate = deferred();
+
+  // Case 1: failed load for current generation settles once; superseded failing load fires 0
+  const h1 = createHarness(t, {
+    initialMarket: marketA,
+    history: async (query) => {
+      if (query.markets[0] === marketB) {
+        await bHistoryGate.promise;
+        throw new Error("superseded B error");
+      }
+      if (query.markets[0] === marketC) {
+        await cHistoryGate.promise;
+        throw new Error("current C error");
+      }
+      return { bars: [], meta: { schemaVersion: 2, generatedAt: query.to } };
+    },
+  });
+
+  h1.selectMarket(marketB);
+  await drain(4);
+  h1.selectMarket(marketC);
+  await drain(4);
+
+  // Superseded B rejects -> 0 notifications
+  bHistoryGate.reject(new Error("superseded B rejected"));
+  await drain(10);
+  assert.deepEqual(h1.settledNotifications, [], "superseded failed refreshData must fire 0 notifications");
+
+  // Current C rejects -> 1 notification for C
+  cHistoryGate.reject(new Error("current C rejected"));
+  await drain(10);
+  assert.deepEqual(
+    h1.settledNotifications,
+    [{ market: marketC, timeframe: "1m" }],
+    "current failed refreshData must fire 1 settled notification",
+  );
+  assert.equal(h1.warnCalls.length, 0);
+
+  // Case 2: failed load inside refreshData after dispose fires 0 notifications
+  const bDisposeGate = deferred();
+  const h2 = createHarness(t, {
+    initialMarket: marketA,
+    history: async (query) => {
+      if (query.markets[0] === marketB) {
+        await bDisposeGate.promise;
+        throw new Error("disposed B error");
+      }
+      return { bars: [], meta: { schemaVersion: 2, generatedAt: query.to } };
+    },
+  });
+
+  h2.selectMarket(marketB);
+  await drain(4);
+  h2.dispose();
+  bDisposeGate.reject(new Error("disposed B rejected"));
+  await drain(10);
+  assert.deepEqual(h2.settledNotifications, [], "disposed failed refreshData must fire 0 notifications");
+  assert.equal(h2.warnCalls.length, 0);
+});
+
+test("CE#656 standalone failed loadHistory produces 0 settled notifications", async (t) => {
+  spyConsoleError(t);
+  const h = createHarness(t, {
+    history: async () => {
+      throw new Error("standalone loadHistory failure");
+    },
+  });
+
+  await assert.rejects(
+    h.historyController.loadHistory(INTERVAL_MS, { twoPhase: true }),
+    /standalone loadHistory failure/,
+  );
+  await drain(10);
+  assert.deepEqual(h.settledNotifications, [], "standalone failed loadHistory must fire 0 notifications");
+  assert.equal(h.levelController.isNpocHistoryReady(), false);
   assert.equal(h.warnCalls.length, 0);
 });
