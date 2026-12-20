@@ -552,69 +552,73 @@ test("CE#656 tradeBarMode selection change notifies once for current generation 
 });
 
 test("CE#656 failed load inside refreshData notifies once for current generation, 0 when superseded or disposed", async (t) => {
-  spyConsoleError(t);
   const marketA = "BINANCE_FUTURES:btcusdt";
   const marketB = "BINANCE_FUTURES:ethusdt";
   const marketC = "BINANCE_FUTURES:solusdt";
-  const bHistoryGate = deferred();
-  const cHistoryGate = deferred();
 
-  // Case 1: failed load for current generation settles once; superseded failing load fires 0
-  const h1 = createHarness(t, {
-    initialMarket: marketA,
-    history: async (query) => {
-      if (query.markets[0] === marketB) {
-        await bHistoryGate.promise;
-        throw new Error("superseded B error");
-      }
-      if (query.markets[0] === marketC) {
-        await cHistoryGate.promise;
-        throw new Error("current C error");
-      }
-      return { bars: [], meta: { schemaVersion: 2, generatedAt: query.to } };
-    },
+  await t.test("current generation settles once while superseded failing load fires 0", async (st) => {
+    spyConsoleError(st);
+    const bHistoryGate = deferred();
+    const cHistoryGate = deferred();
+
+    const h1 = createHarness(st, {
+      initialMarket: marketA,
+      history: async (query) => {
+        if (query.markets[0] === marketB) {
+          await bHistoryGate.promise;
+          throw new Error("superseded B error");
+        }
+        if (query.markets[0] === marketC) {
+          await cHistoryGate.promise;
+          throw new Error("current C error");
+        }
+        return { bars: [], meta: { schemaVersion: 2, generatedAt: query.to } };
+      },
+    });
+
+    h1.selectMarket(marketB);
+    await drain(4);
+    h1.selectMarket(marketC);
+    await drain(4);
+
+    // Superseded B rejects -> 0 notifications
+    bHistoryGate.reject(new Error("superseded B rejected"));
+    await drain(10);
+    assert.deepEqual(h1.settledNotifications, [], "superseded failed refreshData must fire 0 notifications");
+
+    // Current C rejects -> 1 notification for C
+    cHistoryGate.reject(new Error("current C rejected"));
+    await drain(10);
+    assert.deepEqual(
+      h1.settledNotifications,
+      [{ market: marketC, timeframe: "1m" }],
+      "current failed refreshData must fire 1 settled notification",
+    );
+    assert.equal(h1.warnCalls.length, 0);
   });
 
-  h1.selectMarket(marketB);
-  await drain(4);
-  h1.selectMarket(marketC);
-  await drain(4);
+  await t.test("failed load inside refreshData after dispose fires 0 notifications", async (st) => {
+    spyConsoleError(st);
+    const bDisposeGate = deferred();
+    const h2 = createHarness(st, {
+      initialMarket: marketA,
+      history: async (query) => {
+        if (query.markets[0] === marketB) {
+          await bDisposeGate.promise;
+          throw new Error("disposed B error");
+        }
+        return { bars: [], meta: { schemaVersion: 2, generatedAt: query.to } };
+      },
+    });
 
-  // Superseded B rejects -> 0 notifications
-  bHistoryGate.reject(new Error("superseded B rejected"));
-  await drain(10);
-  assert.deepEqual(h1.settledNotifications, [], "superseded failed refreshData must fire 0 notifications");
-
-  // Current C rejects -> 1 notification for C
-  cHistoryGate.reject(new Error("current C rejected"));
-  await drain(10);
-  assert.deepEqual(
-    h1.settledNotifications,
-    [{ market: marketC, timeframe: "1m" }],
-    "current failed refreshData must fire 1 settled notification",
-  );
-  assert.equal(h1.warnCalls.length, 0);
-
-  // Case 2: failed load inside refreshData after dispose fires 0 notifications
-  const bDisposeGate = deferred();
-  const h2 = createHarness(t, {
-    initialMarket: marketA,
-    history: async (query) => {
-      if (query.markets[0] === marketB) {
-        await bDisposeGate.promise;
-        throw new Error("disposed B error");
-      }
-      return { bars: [], meta: { schemaVersion: 2, generatedAt: query.to } };
-    },
+    h2.selectMarket(marketB);
+    await drain(4);
+    h2.dispose();
+    bDisposeGate.reject(new Error("disposed B rejected"));
+    await drain(10);
+    assert.deepEqual(h2.settledNotifications, [], "disposed failed refreshData must fire 0 notifications");
+    assert.equal(h2.warnCalls.length, 0);
   });
-
-  h2.selectMarket(marketB);
-  await drain(4);
-  h2.dispose();
-  bDisposeGate.reject(new Error("disposed B rejected"));
-  await drain(10);
-  assert.deepEqual(h2.settledNotifications, [], "disposed failed refreshData must fire 0 notifications");
-  assert.equal(h2.warnCalls.length, 0);
 });
 
 test("CE#656 standalone failed loadHistory produces 0 settled notifications", async (t) => {

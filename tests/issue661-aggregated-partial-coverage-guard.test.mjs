@@ -710,141 +710,147 @@ test("CE#661 open 45m and 1h buckets stay unprotected mid-bucket, reconcile live
     [INTERVAL_45M, INTERVAL_15M],
     [INTERVAL_1H, INTERVAL_1H],
   ]) {
-    let fakeNow = midBucket;
-    const realNow = Date.now;
-    Date.now = () => fakeNow;
-    t.after(() => { Date.now = realNow; });
+    await t.test(`interval=${intervalMs}`, async (st) => {
+      let fakeNow = midBucket;
+      const realNow = Date.now;
+      Date.now = () => fakeNow;
+      st.after(() => { Date.now = realNow; });
 
-    let emitTrade;
-    let loadGate;
-    let phase = "open-mid";
+      let emitTrade;
+      let loadGate;
+      let phase = "open-mid";
 
-    const prevStart = t0 - intervalMs;
-    const prevBars = intervalMs === INTERVAL_45M
-      ? make45mThreeBaseBars(prevStart)
-      : [barWithCell(prevStart, { open: 100, high: 150, low: 99, close: 101, volume: 60, priceBin: 150 })];
+      const prevStart = t0 - intervalMs;
+      const prevBars = intervalMs === INTERVAL_45M
+        ? [
+            barWithCell(prevStart, { open: 10000, high: 10001, low: 9999, close: 10000, volume: 10, priceBin: 10000 }),
+            barWithCell(prevStart + INTERVAL_15M, { open: 10000, high: 10050, low: 10000, close: 10001, volume: 20, priceBin: 10050 }),
+            barWithCell(prevStart + 2 * INTERVAL_15M, { open: 10001, high: 10002, low: 10000, close: 10001, volume: 30, priceBin: 10001 }),
+          ]
+        : [barWithCell(prevStart, { open: 10000, high: 10050, low: 9999, close: 10001, volume: 60, priceBin: 10050 })];
 
-    const openMidBars = intervalMs === INTERVAL_45M
-      ? [
-          barWithCell(t0, { open: 100, high: 105, low: 98, close: 103, volume: 15, priceBin: 103 }),
-          barWithCell(t0 + subIntervalMs, { open: 103, high: 106, low: 102, close: 104, volume: 15, priceBin: 104 }),
-        ]
-      : [barWithCell(t0, { open: 100, high: 106, low: 98, close: 104, volume: 30, priceBin: 104 })];
+      const openMidBars = intervalMs === INTERVAL_45M
+        ? [
+            barWithCell(t0, { open: 10000, high: 10005, low: 9998, close: 10003, volume: 15, priceBin: 10003 }),
+            barWithCell(t0 + subIntervalMs, { open: 10003, high: 10006, low: 10002, close: 10004, volume: 15, priceBin: 10004 }),
+          ]
+        : [barWithCell(t0, { open: 10000, high: 10006, low: 9998, close: 10004, volume: 30, priceBin: 10004 })];
 
-    const updatedOpenBars = intervalMs === INTERVAL_45M
-      ? [
-          ...openMidBars,
-          barWithCell(t0 + 2 * subIntervalMs, { open: 104, high: 125, low: 95, close: 120, volume: 50, priceBin: 125 }),
-        ]
-      : [barWithCell(t0, { open: 100, high: 125, low: 95, close: 120, volume: 80, priceBin: 125 })];
+      const updatedOpenBars = intervalMs === INTERVAL_45M
+        ? [
+            ...openMidBars,
+            barWithCell(t0 + 2 * subIntervalMs, { open: 10004, high: 10025, low: 9995, close: 10020, volume: 50, priceBin: 10025 }),
+          ]
+        : [barWithCell(t0, { open: 10000, high: 10025, low: 9995, close: 10020, volume: 80, priceBin: 10025 })];
 
-    useFakeChartDataSource(t, {
-      history: async (query) => {
-        if (loadGate) {
-          const gate = loadGate;
-          loadGate = null;
-          await gate;
-        }
-        const currentOpen = phase === "open-mid" ? openMidBars : updatedOpenBars;
-        const all = [...prevBars, ...currentOpen].filter((b) => b.startTime >= query.from && b.startTime <= query.to);
-        return {
-          bars: query.includeFootprint === false ? all.map((b) => ({ ...b, cells: new Map() })) : all,
-          meta: {
-            schemaVersion: 2,
-            generatedAt: fakeNow,
-            degraded: false,
-            candleCoverage: verifiedCandleCoverage(query.from, Math.min(query.to, fakeNow)),
-            footprint: { allowed: true, available: true },
-            footprintCoverage: verifiedFootprintCoverage(query.from, Math.min(query.to, fakeNow)),
-          },
-        };
-      },
-    });
-
-    const scheduledFlush = new Map();
-    let nextFlushId = 1;
-    const pipeline = new ChartDataPipeline({
-      market: MARKET,
-      intervalMs,
-      priceStep: 1,
-      services: {
-        ...makeServices(),
-        subscribeToTrades(_m, onTrade) {
-          emitTrade = onTrade;
-          return () => {};
-        },
-      },
-      scheduler: {
-        request(cb) {
-          const id = nextFlushId++;
-          const handle = setImmediate(() => {
-            scheduledFlush.delete(id);
-            cb();
-          });
-          scheduledFlush.set(id, handle);
-          return id;
-        },
-        cancel(id) {
-          const handle = scheduledFlush.get(id);
-          if (handle !== undefined) {
-            clearImmediate(handle);
-            scheduledFlush.delete(id);
+      useFakeChartDataSource(st, {
+        history: async (query) => {
+          if (loadGate) {
+            const gate = loadGate;
+            loadGate = null;
+            await gate;
           }
+          const currentOpen = phase === "open-mid" ? openMidBars : updatedOpenBars;
+          const all = [...prevBars, ...currentOpen].filter((b) => b.startTime >= query.from && b.startTime <= query.to);
+          return {
+            bars: query.includeFootprint === false ? all.map((b) => ({ ...b, cells: new Map() })) : all,
+            meta: {
+              schemaVersion: 2,
+              generatedAt: fakeNow,
+              degraded: false,
+              candleCoverage: verifiedCandleCoverage(query.from, Math.min(query.to, fakeNow)),
+              footprint: { allowed: true, available: true },
+              footprintCoverage: verifiedFootprintCoverage(query.from, Math.min(query.to, fakeNow)),
+            },
+          };
         },
-      },
-    });
-    t.after(() => {
-      for (const handle of scheduledFlush.values()) clearImmediate(handle);
-      scheduledFlush.clear();
-      pipeline.dispose();
-    });
+      });
 
-    let resolveGate;
-    loadGate = new Promise((resolve) => { resolveGate = resolve; });
-    const firstLoad = pipeline.loadHistory({
-      from: prevStart,
-      to: fakeNow,
-      twoPhase: true,
-      deferFootprintCells: () => false,
+      const scheduledFlush = new Map();
+      let nextFlushId = 1;
+      const pipeline = new ChartDataPipeline({
+        market: MARKET,
+        intervalMs,
+        priceStep: 1,
+        services: {
+          ...makeServices(),
+          subscribeToTrades(_m, onTrade) {
+            emitTrade = onTrade;
+            return () => {};
+          },
+        },
+        scheduler: {
+          request(cb) {
+            const id = nextFlushId++;
+            const handle = setImmediate(() => {
+              scheduledFlush.delete(id);
+              cb();
+            });
+            scheduledFlush.set(id, handle);
+            return id;
+          },
+          cancel(id) {
+            const handle = scheduledFlush.get(id);
+            if (handle !== undefined) {
+              clearImmediate(handle);
+              scheduledFlush.delete(id);
+            }
+          },
+        },
+      });
+      st.after(() => {
+        for (const handle of scheduledFlush.values()) clearImmediate(handle);
+        scheduledFlush.clear();
+        pipeline.dispose();
+      });
+
+      let resolveGate;
+      loadGate = new Promise((resolve) => { resolveGate = resolve; });
+      const firstLoad = pipeline.loadHistory({
+        from: prevStart,
+        to: fakeNow,
+        twoPhase: true,
+        deferFootprintCells: () => false,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Live trade arrives while the load is in-flight on the open bucket
+      emitTrade({
+        id: "9001",
+        time: t0 + 21 * MIN_MS,
+        price: 10012,
+        qty: 5,
+        isBuy: true,
+        liquidation: false,
+        market: MARKET,
+        source: "live",
+        receivedAt: t0 + 21 * MIN_MS,
+      });
+      resolveGate();
+      await firstLoad;
+      await new Promise((resolve) => setImmediate(resolve));
+
+      const openAfterLive = pipeline.series.get(t0);
+      assert.ok(openAfterLive, `expected open bar for interval=${intervalMs}`);
+      assert.ok(openAfterLive.high >= 10012, "live trade during load must reconcile onto open bar");
+
+      // Advance past bucket close and reload with full H=10025, L=9995, V=80
+      phase = "closed-updated";
+      fakeNow = t0 + intervalMs + 5 * MIN_MS;
+      await pipeline.loadHistory({
+        from: prevStart,
+        to: fakeNow,
+        twoPhase: true,
+        deferFootprintCells: () => false,
+      });
+
+      const refreshed = pipeline.series.get(t0);
+      assert.ok(refreshed);
+      assert.equal(refreshed.high, 10025, "subsequent reload must update open bar high");
+      assert.equal(refreshed.low, 9995, "subsequent reload must update open bar low");
+      assert.equal(refreshed.volume, 80, "subsequent reload must update open bar volume");
+      assert.equal(refreshed.completeness, "complete");
     });
-    await new Promise((resolve) => setImmediate(resolve));
-
-    // Live trade arrives while the load is in-flight on the open bucket
-    emitTrade({
-      id: "9001",
-      time: t0 + 21 * MIN_MS,
-      price: 112,
-      qty: 5,
-      isBuy: true,
-      liquidation: false,
-      market: MARKET,
-      source: "live",
-      receivedAt: t0 + 21 * MIN_MS,
-    });
-    resolveGate();
-    await firstLoad;
-    await new Promise((resolve) => setImmediate(resolve));
-
-    const openAfterLive = pipeline.series.get(t0);
-    assert.ok(openAfterLive, `expected open bar for interval=${intervalMs}`);
-    assert.ok(openAfterLive.high >= 112, "live trade during load must reconcile onto open bar");
-
-    // Advance past bucket close and reload with full H=125, L=95, V=80
-    phase = "closed-updated";
-    fakeNow = t0 + intervalMs + 5 * MIN_MS;
-    await pipeline.loadHistory({
-      from: prevStart,
-      to: fakeNow,
-      twoPhase: true,
-      deferFootprintCells: () => false,
-    });
-
-    const refreshed = pipeline.series.get(t0);
-    assert.ok(refreshed);
-    assert.equal(refreshed.high, 125, "subsequent reload must update open bar high");
-    assert.equal(refreshed.low, 95, "subsequent reload must update open bar low");
-    assert.equal(refreshed.volume, 80, "subsequent reload must update open bar volume");
-    assert.equal(refreshed.completeness, "complete");
   }
 });
 
