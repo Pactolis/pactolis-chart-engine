@@ -49,7 +49,39 @@ function spyConsoleError(t) {
   return calls;
 }
 
+function stubAnimationFrame(t) {
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCaf = globalThis.cancelAnimationFrame;
+  let nextId = 1;
+  const scheduled = new Map();
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextId++;
+    const handle = setImmediate(() => {
+      scheduled.delete(id);
+      cb(Date.now());
+    });
+    scheduled.set(id, handle);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    const handle = scheduled.get(id);
+    if (handle !== undefined) {
+      clearImmediate(handle);
+      scheduled.delete(id);
+    }
+  };
+  t.after(() => {
+    for (const handle of scheduled.values()) clearImmediate(handle);
+    scheduled.clear();
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCaf;
+  });
+}
+
 function createHarness(t, options = {}) {
+  stubAnimationFrame(t);
   const warnCalls = spyConsoleWarn(t);
   let disposed = false;
   let state = {
