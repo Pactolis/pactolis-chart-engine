@@ -52,6 +52,12 @@ function cloneCell(cell: FootprintCell): FootprintCell {
   return copy;
 }
 
+export interface AggregateFootprintBarsOptions {
+  baseIntervalMs?: number;
+  coverageComplete?: boolean;
+  onBucketBaseCounts?: (counts: Map<number, number>) => void;
+}
+
 /**
  * Deterministically aggregates base-timeframe `FootprintBar` entries into
  * `targetIntervalMs` buckets aligned via `bucketStart`.
@@ -62,11 +68,21 @@ function cloneCell(cell: FootprintCell): FootprintCell {
 export function aggregateFootprintBars(
   baseBars: readonly FootprintBar[],
   targetIntervalMs: number,
+  options?: AggregateFootprintBarsOptions,
 ): FootprintBar[] {
   if (!Number.isFinite(targetIntervalMs) || targetIntervalMs <= 0) {
     throw new RangeError("targetIntervalMs must be a positive finite number");
   }
-  if (baseBars.length === 0) return [];
+  if (
+    options?.baseIntervalMs !== undefined
+    && (!Number.isFinite(options.baseIntervalMs) || options.baseIntervalMs <= 0)
+  ) {
+    throw new RangeError("baseIntervalMs must be a positive finite number");
+  }
+  if (baseBars.length === 0) {
+    options?.onBucketBaseCounts?.(new Map());
+    return [];
+  }
 
   const ordered = [...baseBars].sort((a, b) => a.startTime - b.startTime);
   const groups = new Map<number, FootprintBar[]>();
@@ -81,10 +97,12 @@ export function aggregateFootprintBars(
   }
 
   const sortedBuckets = [...groups.keys()].sort((a, b) => a - b);
+  const bucketBaseCounts = options?.onBucketBaseCounts ? new Map<number, number>() : null;
   const result: FootprintBar[] = [];
 
   for (const start of sortedBuckets) {
     const group = groups.get(start)!;
+    bucketBaseCounts?.set(start, group.length);
     const first = group[0]!;
     const last = group[group.length - 1]!;
 
@@ -141,6 +159,10 @@ export function aggregateFootprintBars(
       }
     }
 
+    if (options?.coverageComplete === false) {
+      completeness = worstCompleteness(completeness, "partial");
+    }
+
     const sortedCellKeys = [...rawCells.keys()].sort((a, b) => a - b);
     const cells = new Map<number, FootprintCell>();
     for (const priceBin of sortedCellKeys) {
@@ -182,6 +204,7 @@ export function aggregateFootprintBars(
     result.push(aggregated);
   }
 
+  if (bucketBaseCounts) options?.onBucketBaseCounts?.(bucketBaseCounts);
   return result;
 }
 
@@ -193,11 +216,15 @@ export function aggregateFootprintBars(
 export function dedupeAndAggregateFootprintBars(
   baseBars: readonly FootprintBar[],
   targetIntervalMs: number,
+  options?: AggregateFootprintBarsOptions,
 ): FootprintBar[] {
-  if (baseBars.length === 0) return [];
+  if (baseBars.length === 0) {
+    options?.onBucketBaseCounts?.(new Map());
+    return [];
+  }
   const byStart = new Map<number, FootprintBar>();
   for (const bar of baseBars) {
     byStart.set(bar.startTime, bar);
   }
-  return aggregateFootprintBars([...byStart.values()], targetIntervalMs);
+  return aggregateFootprintBars([...byStart.values()], targetIntervalMs, options);
 }
