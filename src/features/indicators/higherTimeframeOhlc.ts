@@ -1,3 +1,4 @@
+import { bucketStart } from "../../core/time.js";
 import { incrementPerformanceCounter } from "../../core/performanceTelemetry.js";
 
 /**
@@ -50,12 +51,20 @@ export interface HigherTimeframeCacheStats {
   pinnedKeys: number;
 }
 
+export interface RequestHigherTimeframeOptions {
+  retryOnStale?: boolean;
+  now?: () => number;
+}
+
 /** Largest candle count one request may ask for. */
 export const HIGHER_TIMEFRAME_MAX_BARS = 2_000;
 
 /** Bounded cache capacity across markets/timeframes (CE #654). */
 export const HIGHER_TIMEFRAME_MAX_ENTRIES = 16;
 export const HIGHER_TIMEFRAME_MAX_CACHED_CANDLES = 16_000;
+
+/** Bounded retry delays when the host has not finalized a rolled-over candle yet (CE #658). */
+export const HIGHER_TIMEFRAME_ROLLOVER_RETRY_DELAYS_MS = [5_000, 15_000, 45_000] as const;
 
 export const HIGHER_TIMEFRAME_MS: Readonly<Record<HigherTimeframe, number>> = {
   daily: 86_400_000,
@@ -73,15 +82,29 @@ interface InFlight {
   controller: AbortController;
 }
 
+interface RolloverRetryState {
+  attempt: number;
+  expectedClosedEnd: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, InFlight>();
 const listeners = new Set<HigherTimeframeCandlesListener>();
 const ownerRetainedKeys = new Map<object, Set<string>>();
 const pinCounts = new Map<string, number>();
+const rolloverRetries = new Map<string, RolloverRetryState>();
 let revision = 0;
 
 function keyOf(market: string, timeframe: HigherTimeframe): string {
   return `${market}|${timeframe}`;
+}
+
+function clearRolloverRetry(key: string): void {
+  const state = rolloverRetries.get(key);
+  if (!state) return;
+  if (state.timer !== null) clearTimeout(state.timer);
+  rolloverRetries.delete(key);
 }
 
 function touchCacheEntry(key: string, entry: CacheEntry): void {
@@ -91,6 +114,7 @@ function touchCacheEntry(key: string, entry: CacheEntry): void {
 
 function evictCacheKey(key: string): boolean {
   if (!cache.delete(key)) return false;
+  clearRolloverRetry(key);
   incrementPerformanceCounter("indicator.htf.cache.evict");
   return true;
 }
@@ -128,8 +152,12 @@ function incrementPinCount(key: string): void {
 
 function decrementPinCount(key: string): void {
   const next = (pinCounts.get(key) ?? 0) - 1;
-  if (next <= 0) pinCounts.delete(key);
-  else pinCounts.set(key, next);
+  if (next <= 0) {
+    pinCounts.delete(key);
+    clearRolloverRetry(key);
+  } else {
+    pinCounts.set(key, next);
+  }
 }
 
 function normalizeCandles(candles: readonly HigherTimeframeCandle[]): HigherTimeframeCandle[] {
@@ -254,6 +282,11 @@ export function seedHigherTimeframeCandles(
   }
   cache.delete(key);
   cache.set(key, { candles: normalized, bars: nextBars });
+  const pendingRetry = rolloverRetries.get(key);
+  const newestEnd = normalized[normalized.length - 1]?.endTime ?? -Infinity;
+  if (pendingRetry && newestEnd >= pendingRetry.expectedClosedEnd) {
+    clearRolloverRetry(key);
+  }
   evictToBudget();
   revision++;
   for (const listener of [...listeners]) {
@@ -277,7 +310,8 @@ function cacheIsFresh(entry: CacheEntry | undefined, request: HigherTimeframeOhl
   const last = entry.candles[entry.candles.length - 1];
   if (!last) return false;
   // A newer period has closed since the newest cached candle: fetch again.
-  return now < last.endTime + HIGHER_TIMEFRAME_MS[request.timeframe];
+  const expectedClosedEnd = bucketStart(now, HIGHER_TIMEFRAME_MS[request.timeframe]);
+  return last.endTime >= expectedClosedEnd;
 }
 
 /**
@@ -288,17 +322,64 @@ export function requestHigherTimeframeCandles(
   fetch: HigherTimeframeOhlcFetch,
   request: HigherTimeframeOhlcRequest,
   now = Date.now(),
+  options?: RequestHigherTimeframeOptions,
 ): Promise<void> | null {
   const bars = Math.min(HIGHER_TIMEFRAME_MAX_BARS, Math.max(1, Math.ceil(request.bars)));
   const normalized: HigherTimeframeOhlcRequest = { market: request.market, timeframe: request.timeframe, bars };
   const key = keyOf(normalized.market, normalized.timeframe);
+  const expectedClosedEnd = bucketStart(now, HIGHER_TIMEFRAME_MS[normalized.timeframe]);
   if (cacheIsFresh(cache.get(key), normalized, now)) {
+    clearRolloverRetry(key);
     incrementPerformanceCounter("indicator.htf.cache.hit");
     return null;
   }
   const running = inFlight.get(key);
   if (running && running.bars >= bars) return null;
   running?.controller.abort();
+  const existingRetry = rolloverRetries.get(key);
+  if (existingRetry) {
+    if (existingRetry.timer !== null) {
+      clearTimeout(existingRetry.timer);
+      existingRetry.timer = null;
+    }
+    if (existingRetry.expectedClosedEnd !== expectedClosedEnd) {
+      rolloverRetries.delete(key);
+    }
+  }
+  const wasPinnedAtStart = pinCounts.has(key);
+  const nowFn = options?.now ?? (() => Date.now());
+  const scheduleRetryIfNeeded = (): void => {
+    if (!options?.retryOnStale) return;
+    if (wasPinnedAtStart && !pinCounts.has(key)) {
+      clearRolloverRetry(key);
+      return;
+    }
+    const prev = rolloverRetries.get(key);
+    const attempt = prev && prev.expectedClosedEnd === expectedClosedEnd ? prev.attempt : 0;
+    if (attempt >= HIGHER_TIMEFRAME_ROLLOVER_RETRY_DELAYS_MS.length) {
+      clearRolloverRetry(key);
+      return;
+    }
+    if (prev?.timer !== null && prev?.timer !== undefined) clearTimeout(prev.timer);
+    const delayMs = HIGHER_TIMEFRAME_ROLLOVER_RETRY_DELAYS_MS[attempt];
+    incrementPerformanceCounter("indicator.htf.rollover.retry");
+    const nextState: RolloverRetryState = {
+      attempt: attempt + 1,
+      expectedClosedEnd,
+      timer: null,
+    };
+    nextState.timer = setTimeout(() => {
+      const current = rolloverRetries.get(key);
+      if (!current || current !== nextState) return;
+      current.timer = null;
+      if (wasPinnedAtStart && !pinCounts.has(key)) {
+        rolloverRetries.delete(key);
+        return;
+      }
+      void requestHigherTimeframeCandles(fetch, normalized, nowFn(), options);
+    }, delayMs);
+    rolloverRetries.set(key, nextState);
+  };
   const controller = new AbortController();
   const entry: InFlight = { bars, controller };
   inFlight.set(key, entry);
@@ -308,10 +389,18 @@ export function requestHigherTimeframeCandles(
       if (inFlight.get(key) !== entry) return;
       inFlight.delete(key);
       seedHigherTimeframeCandles(normalized.market, normalized.timeframe, candles, bars);
+      const cached = cache.get(key);
+      const lastEnd = cached?.candles[cached.candles.length - 1]?.endTime ?? -Infinity;
+      if (lastEnd >= expectedClosedEnd) {
+        clearRolloverRetry(key);
+        return;
+      }
+      scheduleRetryIfNeeded();
     },
     () => {
       if (inFlight.get(key) === entry) inFlight.delete(key);
       incrementPerformanceCounter("indicator.htf.fetch.error");
+      scheduleRetryIfNeeded();
     },
   );
 }
@@ -320,6 +409,7 @@ export function requestHigherTimeframeCandles(
 export function resetHigherTimeframeCandlesForTests(): void {
   for (const running of inFlight.values()) running.controller.abort();
   inFlight.clear();
+  for (const key of [...rolloverRetries.keys()]) clearRolloverRetry(key);
   ownerRetainedKeys.clear();
   pinCounts.clear();
   cache.clear();

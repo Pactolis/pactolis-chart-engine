@@ -54,6 +54,8 @@ interface MovingAverageIncrementalState {
   floors: number[];
   /** Higher-timeframe candle cache revision the HTF lines were computed from. */
   htfRevision: number;
+  /** Replay clock cutoff the HTF lines were computed with, if any. */
+  asOfTime?: number;
   plotSeries: PlotSeries[];
   prepared: ReturnType<typeof prepareOverlayData>;
 }
@@ -136,8 +138,12 @@ function prepareMovingAverage(ctx: IndicatorDrawContext<MovingAverageIndicatorSe
   const hasHigherTimeframe = lines.some((line) => line.timeframe !== "chart");
   const warmupOn = ctx.chart?.indicatorWarmup === true;
   const htfRevision = hasHigherTimeframe ? higherTimeframeCandlesRevision() : 0;
+  const asOfTime = hasHigherTimeframe && ctx.chart?.asOfTime !== undefined && Number.isFinite(ctx.chart.asOfTime)
+    ? ctx.chart.asOfTime
+    : undefined;
   const sameWarmup = Boolean(cached)
     && cached!.htfRevision === htfRevision
+    && (!hasHigherTimeframe || cached!.asOfTime === asOfTime)
     && cached!.floors.length === lines.length
     && lines.every((line, index) => line.timeframe !== "chart" || cached!.floors[index] === (warmupOn ? warmupDrawFloor(ctx, lineWarmupBars(line)) : 0))
     && (warmupOn || cached!.floors.every((floor) => floor === 0));
@@ -185,11 +191,11 @@ function prepareMovingAverage(ctx: IndicatorDrawContext<MovingAverageIndicatorSe
     const chartCloses = lines.some((line) => line.timeframe === "chart") ? bars.map((bar) => bar.close) : [];
     const values = lines.map((line) => line.timeframe === "chart"
       ? movingAverageValues(chartCloses, line.period, line.method)
-      : higherTimeframeValues(bars, line.timeframe, line.period, line.method, ctx.series.config.intervalMs, ctx.chart?.market ?? "", warmupOn));
+      : higherTimeframeValues(bars, line.timeframe, line.period, line.method, ctx.series.config.intervalMs, ctx.chart?.market ?? "", warmupOn, asOfTime));
     const floors = lineFloors(ctx, lines, values);
     const plotSeries = makeMovingAveragePlotSeries(lines, values, bars, start, end, floors);
     const prepared = withWarmupMeta(prepareOverlayData(ctx, plotSeries), lines, floors, start);
-    movingAverageIncrementalStates.set(ctx.series, ctx.instance.id, { instance: ctx.instance, seriesRevision: ctx.series.revision, structureRevision: ctx.series.structureRevision, start, end, lines, values, floors, htfRevision, plotSeries, prepared });
+    movingAverageIncrementalStates.set(ctx.series, ctx.instance.id, { instance: ctx.instance, seriesRevision: ctx.series.revision, structureRevision: ctx.series.structureRevision, start, end, lines, values, floors, htfRevision, asOfTime, plotSeries, prepared });
     incrementPerformanceCounter("indicator.incremental.full.moving-average");
     return prepared;
   });
@@ -226,8 +232,9 @@ function higherTimeframeValues(
   sourceIntervalMs: number,
   market: string,
   warmupOn: boolean,
+  asOfTime?: number,
 ): Array<number | null> {
-  const closes = higherTimeframeCloses(bars, periodName, sourceIntervalMs, market);
+  const closes = higherTimeframeCloses(bars, periodName, sourceIntervalMs, market, asOfTime);
   const ma = movingAverageValues(closes.map((item) => item.close), length, method);
   if (warmupOn) {
     // The HTF line's own warm-up, counted in its own candles.
@@ -257,21 +264,23 @@ function higherTimeframeCloses(
   periodName: "daily" | "weekly",
   sourceIntervalMs: number,
   market: string,
+  asOfTime?: number,
 ): Array<{ end: number; close: number }> {
+  const cutoff = asOfTime !== undefined && Number.isFinite(asOfTime) ? asOfTime : Date.now();
   const source = market ? peekHigherTimeframeCandles(market, periodName) : null;
   if (source && source.length > 0) {
-    const now = Date.now();
     incrementPerformanceCounter("indicator.htf.source");
-    return source.filter((candle) => candle.endTime <= now).map((candle) => ({ end: candle.endTime, close: candle.close }));
+    return source.filter((candle) => candle.endTime <= cutoff).map((candle) => ({ end: candle.endTime, close: candle.close }));
   }
   incrementPerformanceCounter("indicator.htf.derived");
-  return derivedHigherTimeframeCandles(bars, periodName, sourceIntervalMs);
+  return derivedHigherTimeframeCandles(bars, periodName, sourceIntervalMs, cutoff);
 }
 
 function derivedHigherTimeframeCandles(
   bars: readonly FootprintBar[],
   periodName: AnalysisPeriod,
   sourceIntervalMs: number,
+  cutoff = Date.now(),
 ): Array<{ end: number; close: number }> {
   const candles = aggregatePeriodCandles(bars.map((bar) => ({
     startTime: bar.startTime,
@@ -285,7 +294,7 @@ function derivedHigherTimeframeCandles(
     cells: new Map(),
     hasRef: true,
     completeness: "complete" as const,
-  })), periodName, Date.now(), sourceIntervalMs).filter((item) => item.complete && Number.isFinite(item.close));
+  })), periodName, cutoff, sourceIntervalMs).filter((item) => item.complete && Number.isFinite(item.close));
   return candles.map((candle) => ({ end: candle.end, close: candle.close }));
 }
 
