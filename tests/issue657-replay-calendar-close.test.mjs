@@ -367,6 +367,11 @@ test("#657: two-phase history load and deferred cell reload filter unclosed 1M b
 });
 
 test("#657: ChartHistoryController timeframe change (1d -> 1M) during replay defers unclosed 1M bars into futureReplayBars", async (t) => {
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCaf = globalThis.cancelAnimationFrame;
+  let rafHandleSeq = 0;
+  globalThis.requestAnimationFrame ??= () => ++rafHandleSeq;
+  globalThis.cancelAnimationFrame ??= () => {};
   withFakeDateNow(t, Date.UTC(2026, 3, 15));
   const jan = makeBar(Date.UTC(2026, 0, 1), 101);
   const feb = makeBar(Date.UTC(2026, 1, 1), 102);
@@ -405,6 +410,7 @@ test("#657: ChartHistoryController timeframe change (1d -> 1M) during replay def
 
   let state = { type: "chart", market: MARKET, timeframe: "1d", scaleMode: "linear" };
   let disposed = false;
+  let settled = false;
   const view = new View();
   view.area = { left: 0, top: 0, width: 1000, height: 500 };
 
@@ -449,7 +455,7 @@ test("#657: ChartHistoryController timeframe change (1d -> 1M) during replay def
     setLoading() {},
     revealCandles() {},
     setFootprintAvailable() {},
-    notifyHistorySettled() {},
+    notifyHistorySettled() { settled = true; },
     loadHistory: async () => {},
   };
 
@@ -460,6 +466,10 @@ test("#657: ChartHistoryController timeframe change (1d -> 1M) during replay def
     historyController.dispose();
     coordinator.dispose();
     pipeline.dispose();
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = prevRaf;
+    if (prevCaf === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = prevCaf;
   });
 
   // Start replay on 1d and seek to Jan 31 00:00 (before Jan 1M closes on Feb 1)
@@ -471,12 +481,13 @@ test("#657: ChartHistoryController timeframe change (1d -> 1M) during replay def
   state = { ...state, timeframe: "1M" };
   historyController.handleSelectionChange(prev, state);
 
-  // Wait for async refreshData -> loadHistory -> reconfigureAfterTimeframeChange
-  for (let i = 0; i < 15 && pipeline.intervalMs !== MONTH_TOKEN_MS; i++) {
+  // Wait for async refreshData -> loadHistory -> reconfigureAfterTimeframeChange -> notifyHistorySettled
+  for (let i = 0; i < 50 && (!settled || pipeline.intervalMs !== MONTH_TOKEN_MS); i++) {
     await new Promise((resolve) => setImmediate(resolve));
   }
   await new Promise((resolve) => setImmediate(resolve));
 
+  assert.equal(settled, true, "refreshData must settle cleanly");
   assert.equal(pipeline.intervalMs, MONTH_TOKEN_MS);
   assert.equal(pipeline.series.length, 0, "Jan 1M must stay hidden at virtualTime = Jan 31 after 1d -> 1M switch");
   assert.equal(coordinator.getSnapshot()?.totalBars, 3, "futureReplayBars must retain Jan/Feb/Mar for later replay steps");
