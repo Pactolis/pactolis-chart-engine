@@ -133,7 +133,9 @@ export class ChartHistoryController {
   private viewportLoadToken = 0;
   /** Token of the running load whose history must not move the user's viewport (background refresh). */
   private preserveViewportLoadToken: number | null = null;
-  private selectionRefreshInFlight = 0;
+  private readonly activeRefreshGenerations = new Set<number>();
+  private readonly activeLoadCountByGeneration = new Map<number, number>();
+  private pendingSettledNotification: { generation: number; market: string; timeframe: string } | null = null;
   private tracePaintFrame: number | null = null;
   private tracePaintPending: { traceId: string; footprint: boolean; bars: number; cells: number } | null = null;
   private completedLoadTraceId: string | null = null;
@@ -193,6 +195,7 @@ export class ChartHistoryController {
     this.cancelCandleGapRetry();
     this.cancelLiveBarOHLCSeed();
     const generation = ++this.refreshGeneration;
+    this.pendingSettledNotification = null;
     // Claim the loading cover before any async work can: a tracked replacement load
     // (initial history or step reset) started meanwhile owns the cover instead, so
     // this selection's settlements must stay cover-stale, not just generation-stale.
@@ -274,6 +277,14 @@ export class ChartHistoryController {
       return;
     }
     this.loadInFlight++;
+    const loadGeneration = this.refreshGeneration;
+    this.activeLoadCountByGeneration.set(
+      loadGeneration,
+      (this.activeLoadCountByGeneration.get(loadGeneration) ?? 0) + 1,
+    );
+    if (this.pendingSettledNotification?.generation === loadGeneration) {
+      this.pendingSettledNotification = null;
+    }
     const viewportLoadToken = ++this.viewportLoadToken;
     this.preserveViewportLoadToken = options.preserveViewport ? viewportLoadToken : null;
     const viewportRevision = this.host.timeViewport.userViewportRevision();
@@ -386,11 +397,29 @@ export class ChartHistoryController {
     } finally {
       if (this.preserveViewportLoadToken === viewportLoadToken) this.preserveViewportLoadToken = null;
       this.loadInFlight = Math.max(0, this.loadInFlight - 1);
-      if (settledForNpoc && this.loadInFlight === 0 && this.selectionRefreshInFlight === 0) {
-        this.host.notifyHistorySettled(requestedMarket, requestedTimeframe);
+      const remainingForGeneration = (this.activeLoadCountByGeneration.get(loadGeneration) ?? 1) - 1;
+      if (remainingForGeneration > 0) {
+        this.activeLoadCountByGeneration.set(loadGeneration, remainingForGeneration);
+      } else {
+        this.activeLoadCountByGeneration.delete(loadGeneration);
       }
+      if (settledForNpoc && loadGeneration === this.refreshGeneration && remainingForGeneration === 0) {
+        this.pendingSettledNotification = {
+          generation: loadGeneration,
+          market: requestedMarket,
+          timeframe: requestedTimeframe,
+        };
+      }
+      this.maybeNotifyHistorySettled(loadGeneration);
       // A single-phase load, or indicators whose definitions loaded meanwhile, may still want more.
-      if (settledForNpoc && this.loadInFlight === 0 && !this.host.isDisposed()) this.ensureIndicatorWarmup();
+      if (
+        settledForNpoc
+        && loadGeneration === this.refreshGeneration
+        && this.loadInFlight === 0
+        && !this.host.isDisposed()
+      ) {
+        this.ensureIndicatorWarmup();
+      }
     }
   }
 
@@ -524,6 +553,9 @@ export class ChartHistoryController {
     this.pendingHistoryAnchor = null;
     this.pendingTimeframeCenterTime = null;
     this.pendingDayRefreshes.clear();
+    this.activeRefreshGenerations.clear();
+    this.activeLoadCountByGeneration.clear();
+    this.pendingSettledNotification = null;
   }
 
   private cancelRecentCoverageRetry(): void {
@@ -775,7 +807,7 @@ export class ChartHistoryController {
     config: { market?: string; intervalMs?: number },
     targetIntervalMs?: number,
   ): Promise<void> {
-    this.selectionRefreshInFlight++;
+    this.activeRefreshGenerations.add(generation);
     try {
     if (this.host.isDisposed() || generation !== this.refreshGeneration) return;
     const replaySnapshot = this.host.replay.getSnapshot();
@@ -859,12 +891,21 @@ export class ChartHistoryController {
       );
     }
     } finally {
-      this.selectionRefreshInFlight = Math.max(0, this.selectionRefreshInFlight - 1);
-      if (!this.host.isDisposed() && generation === this.refreshGeneration && this.selectionRefreshInFlight === 0) {
-        const state = this.host.getState();
-        this.host.notifyHistorySettled(state.market, state.timeframe);
-      }
+      this.activeRefreshGenerations.delete(generation);
+      this.maybeNotifyHistorySettled(generation);
     }
+  }
+
+  private maybeNotifyHistorySettled(generation: number): void {
+    if (this.host.isDisposed() || generation !== this.refreshGeneration) return;
+    if (this.activeRefreshGenerations.has(generation)) return;
+    if ((this.activeLoadCountByGeneration.get(generation) ?? 0) !== 0) return;
+    const pending = this.pendingSettledNotification;
+    if (!pending || pending.generation !== generation) return;
+    const state = this.host.getState();
+    if (state.market !== pending.market || state.timeframe !== pending.timeframe) return;
+    this.pendingSettledNotification = null;
+    this.host.notifyHistorySettled(pending.market, pending.timeframe);
   }
   private visibleCenterTime(): number | null {
     const series = this.host.pipeline.series;
