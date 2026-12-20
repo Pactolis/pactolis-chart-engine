@@ -39,6 +39,8 @@ import {
 import { ChartChange, ChartSurfaceDirty } from "../../core/render/scene/chartScene.js";
 import { onExtendedDrawingToolsLoaded } from "../drawings/extendedDrawingToolsLoader.js";
 import { TIMEFRAMES, resolveTimeframeSpec } from "../../core/timeframes.js";
+import { bucketEnd, bucketStart } from "../../core/time.js";
+import type { HigherTimeframe } from "../indicators/higherTimeframeOhlc.js";
 import type { NakedPocLevel } from "../../core/analysis/nakedPoc.js";
 import type { ReplaySnapshot } from "../replay/replayController.js";
 import { chartHost } from "./chartHost.js";
@@ -123,7 +125,7 @@ import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook
 import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../orderbook/bookProfileContracts.js";
 import type { BookProfileController } from "../orderbook/bookProfileController.js";
-import { loadOptionalModule, requestOptionalModule, type OptionalModule } from "./optionalModules.js";
+import { loadedOptionalModule, loadOptionalModule, requestOptionalModule, type OptionalModule } from "./optionalModules.js";
 import { orderbookHeatmapSettingsSource } from "../orderbook/heatmapSettingsSource.js";
 import { isOrderbookHeatmapMarket } from "../../core/orderbookHeatmap/settings.js";
 import {
@@ -405,6 +407,16 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private footprintDemandQueued = false;
   private indicatorDataSyncQueued = false;
   private unsubscribeHigherTimeframeCandles: (() => void) | null = null;
+  private htfNextRolloverAt: Record<HigherTimeframe, number | null> = {
+    daily: null,
+    weekly: null,
+  };
+  private visibilityDocument: Document | null = null;
+  private readonly onVisibilityChange = (): void => {
+    const doc = this.visibilityDocument ?? this.panelRoot.ownerDocument;
+    if (doc?.visibilityState !== "visible" || this.disposed) return;
+    this.checkHigherTimeframeRollover();
+  };
   /** Aborted on dispose so background waits started for this chart end with it. */
   private readonly disposal = new AbortController();
   private disposeFootprintSupport: (() => void) | null = null;
@@ -1228,12 +1240,25 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     });
     this.hookFollowsInvalidation = true;
 
-    pipeline.onBarClose = createBarCloseNotifier(this.svc, {
+    const baseBarCloseNotifier = createBarCloseNotifier(this.svc, {
       getMarket: () => this.state.market,
       getPriceStep: () => series.config.priceStep,
       getIntervalMs: () => this.pipeline.intervalMs,
       getTimeframe: () => this.state.timeframe,
     });
+    pipeline.onBarClose = (closed) => {
+      baseBarCloseNotifier(closed);
+      this.checkHigherTimeframeRollover();
+    };
+    const basePipelineUpdate = pipeline.onUpdate;
+    pipeline.onUpdate = (event) => {
+      basePipelineUpdate?.(event);
+      if (event.source === "live") {
+        this.checkHigherTimeframeRollover();
+      }
+    };
+    this.visibilityDocument = panelRoot.ownerDocument;
+    this.visibilityDocument?.addEventListener?.("visibilitychange", this.onVisibilityChange);
     pipeline.onHistoryCandlesReady = () => {
       if (!this.disposed) this.svc.notifyInteractiveCandlesReady(this.state.market, series.config.priceStep);
     };
@@ -1313,6 +1338,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     }
     if (marketChanged) {
       this.oiRequestStates.clear();
+      this.htfNextRolloverAt.daily = null;
+      this.htfNextRolloverAt.weekly = null;
+      loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this);
       this.replayCoordinator.exitForMarketChange(constrainedNext.market);
       if (!this.hostActive) this.pipeline.setPaused(true);
       this.analysisBridge.resetMarket(constrainedNext.market);
@@ -1446,17 +1474,42 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     });
   }
 
+  private checkHigherTimeframeRollover(now = Date.now()): void {
+    if (this.disposed || this.replayCoordinator.isActive()) return;
+    const dailyDue = this.htfNextRolloverAt.daily !== null && now >= this.htfNextRolloverAt.daily;
+    const weeklyDue = this.htfNextRolloverAt.weekly !== null && now >= this.htfNextRolloverAt.weekly;
+    if (!dailyDue && !weeklyDue) return;
+    const onlyTimeframes: HigherTimeframe[] = [];
+    if (dailyDue) onlyTimeframes.push("daily");
+    if (weeklyDue) onlyTimeframes.push("weekly");
+    this.syncHigherTimeframeCandles({ onlyTimeframes, now, retryOnStale: true });
+  }
+
   /**
    * Asks the host for the daily/weekly candles the visible HTF moving averages read (CE #541).
    * Without the optional data port the indicator derives them from the chart's bars as before.
    */
-  private syncHigherTimeframeCandles(): void {
+  private syncHigherTimeframeCandles(options?: {
+    onlyTimeframes?: readonly HigherTimeframe[];
+    now?: number;
+    retryOnStale?: boolean;
+  }): void {
     if (this.disposed) return;
     const source = tryIndicatorDataSource();
     const fetch = source?.fetchHigherTimeframeOhlc;
-    if (!source || !fetch) return;
+    if (!source || !fetch) {
+      this.htfNextRolloverAt.daily = null;
+      this.htfNextRolloverAt.weekly = null;
+      loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this);
+      return;
+    }
     const requests = this.indicatorController.higherTimeframeRequests();
-    if (requests.length === 0) return;
+    if (requests.length === 0) {
+      this.htfNextRolloverAt.daily = null;
+      this.htfNextRolloverAt.weekly = null;
+      loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this);
+      return;
+    }
     // Sized by the chart's span, so wait for its history; history settling calls back here.
     const first = this.pipeline.series.at(0);
     if (!first) return;
@@ -1466,17 +1519,41 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.unsubscribeHigherTimeframeCandles ??= higherTimeframe.subscribeHigherTimeframeCandles((market) => {
       if (!this.disposed && market === this.state.market) this.indicatorController.invalidatePreparedData();
     });
-    const now = Date.now();
+    const now = options?.now ?? Date.now();
     const market = this.state.market;
+    const warmupByTimeframe = new Map<HigherTimeframe, number>();
     for (const request of requests) {
-      const periodMs = higherTimeframe.HIGHER_TIMEFRAME_MS[request.timeframe];
+      const prev = warmupByTimeframe.get(request.timeframe) ?? 0;
+      if (request.warmupBars >= prev) warmupByTimeframe.set(request.timeframe, request.warmupBars);
+    }
+    higherTimeframe.retainHigherTimeframeCandles(
+      this,
+      [...warmupByTimeframe.keys()].map((timeframe) => ({ market, timeframe })),
+    );
+    for (const timeframe of ["daily", "weekly"] as const) {
+      if (!warmupByTimeframe.has(timeframe)) {
+        this.htfNextRolloverAt[timeframe] = null;
+        continue;
+      }
+      const periodMs = higherTimeframe.HIGHER_TIMEFRAME_MS[timeframe];
+      if (!options?.onlyTimeframes) {
+        this.htfNextRolloverAt[timeframe] = bucketEnd(bucketStart(now, periodMs), periodMs);
+      }
+    }
+    const targetTimeframes = options?.onlyTimeframes ?? [...warmupByTimeframe.keys()];
+    for (const timeframe of targetTimeframes) {
+      const warmupBars = warmupByTimeframe.get(timeframe);
+      if (warmupBars === undefined) continue;
+      const periodMs = higherTimeframe.HIGHER_TIMEFRAME_MS[timeframe];
+      this.htfNextRolloverAt[timeframe] = bucketEnd(bucketStart(now, periodMs), periodMs);
       // Cover the chart's own span plus the line's warm-up, counted in its own candles.
       const span = Math.ceil(Math.max(0, now - first.startTime) / periodMs) + 2;
       void higherTimeframe.requestHigherTimeframeCandles(
         (query, signal) => fetch.call(source, query, signal),
         // Rounded up so a chart that grows by a few bars is still answered from the cache.
-        { market, timeframe: request.timeframe, bars: Math.ceil((request.warmupBars + span) / 32) * 32 },
+        { market, timeframe, bars: Math.ceil((warmupBars + span) / 32) * 32 },
         now,
+        options?.retryOnStale ? { retryOnStale: true, now: () => Date.now() } : undefined,
       );
     }
   }
@@ -2607,8 +2684,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     if (this.disposed) return;
     this.disposed = true;
     this.oiRequestStates.clear();
+    this.htfNextRolloverAt.daily = null;
+    this.htfNextRolloverAt.weekly = null;
+    this.visibilityDocument?.removeEventListener?.("visibilitychange", this.onVisibilityChange);
+    this.visibilityDocument = null;
     this.unsubscribeHigherTimeframeCandles?.();
     this.unsubscribeHigherTimeframeCandles = null;
+    loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this, { pruneUnpinned: true });
     if (this.initialPlacementRafId !== null) {
       const win = this.panelRoot.ownerDocument.defaultView;
       if (win?.cancelAnimationFrame) win.cancelAnimationFrame(this.initialPlacementRafId);

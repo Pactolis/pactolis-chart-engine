@@ -4,7 +4,7 @@ import type { FootprintBar } from "../../core/types.js";
 import type { ChartHistoryServices } from "./ChartServicePorts.js";
 import { resolveTimeframeSpec, selectBaseTimeframe } from "../../core/timeframes.js";
 import { dedupeAndAggregateFootprintBars } from "../../core/model/aggregateFootprintBars.js";
-import { bucketStart } from "../../core/time.js";
+import { barEndTime, bucketStart } from "../../core/time.js";
 import { isFootprintSyncAllowed } from "../../core/syncAllowlist.js";
 import { retainPendingTimeframeAnchor } from "../../core/historySelection.js";
 import { finishLoadTrace, isLoadTraceEnabled, logLoadTrace } from "../../core/loadTrace.js";
@@ -853,7 +853,7 @@ export class ChartHistoryController {
         : (bars) => {
             const intervalMs = targetIntervalMs ?? this.host.pipeline.intervalMs;
             for (const bar of bars) {
-              if (bar.startTime + intervalMs > maxReplayBarEnd) futureReplayBars.set(bar.startTime, bar);
+              if (barEndTime(bar, intervalMs) > maxReplayBarEnd) futureReplayBars.set(bar.startTime, bar);
             }
           },
     });

@@ -171,8 +171,8 @@ export function crosshairTimeLabel(series: FootprintSeries, index: number): stri
     const bar = series.at(index);
     return bar ? tzDateTimeSeconds(barOpenTime(bar)) : null;
   }
-  const time = series.timeOfIndex(index);
-  return Number.isFinite(time) ? tzDateTimeHud(time, series.config.intervalMs) : null;
+  const time = TimeScaleModel.fromSeries(series).timeAtIndex(index);
+  return time !== null && Number.isFinite(time) ? tzDateTimeHud(time, series.config.intervalMs) : null;
 }
 
 function drawTimeMarkers(

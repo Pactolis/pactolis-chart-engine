@@ -94,6 +94,7 @@ import type { OrderbookHeatmapOverlay } from "../../orderbook/heatmapOverlay.js"
 import type { BookProfileController } from "../../orderbook/bookProfileController.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../../orderbook/bookProfileContracts.js";
 import {
+  loadedOptionalModule,
   loadOptionalModule,
   requestOptionalModule,
   type OptionalModule,
@@ -494,6 +495,7 @@ export class ChartWorkerPanelRuntime {
     timeframe: HigherTimeframe;
     candles: ReadonlyArray<HigherTimeframeCandle>;
   }> = [];
+  private readonly retainedHigherTimeframeTimeframes = new Set<HigherTimeframe>();
   private scheduledFrame: { cancel: () => void } | null = null;
   private flushingInputs = false;
   private initPromise: Promise<void> = Promise.resolve();
@@ -977,6 +979,8 @@ export class ChartWorkerPanelRuntime {
     this.bookProfile = null;
     this.bookProfileSnapshot = null;
     this.pendingHigherTimeframeSeeds.length = 0;
+    this.retainedHigherTimeframeTimeframes.clear();
+    loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this, { pruneUnpinned: true });
     this.overlay?.dispose();
     this.overlay = null;
     this.renderer?.dispose();
@@ -1450,6 +1454,13 @@ export class ChartWorkerPanelRuntime {
     if (this.disposed) return;
     let invalidate = false;
     for (const { market, timeframe, candles } of this.pendingHigherTimeframeSeeds.splice(0)) {
+      if (market === this.marketId) {
+        this.retainedHigherTimeframeTimeframes.add(timeframe);
+        module.retainHigherTimeframeCandles(
+          this,
+          [...this.retainedHigherTimeframeTimeframes].map((tf) => ({ market: this.marketId, timeframe: tf })),
+        );
+      }
       module.seedHigherTimeframeCandles(market, timeframe, candles);
       if (market === this.marketId) invalidate = true;
     }
