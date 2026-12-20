@@ -51,7 +51,11 @@ function makeBar(startTime, close) {
     volume: 10,
     delta: 1,
     count: 2,
-    cells: new Map([[Math.round(close), { priceBin: Math.round(close), buyVol: 6, sellVol: 4 }]]),
+    liquidationBuyVol: 0,
+    liquidationSellVol: 0,
+    sources: ["history"],
+    updatedAt: startTime,
+    cells: new Map([[Math.round(close), { priceBin: Math.round(close), buyVol: 6, sellVol: 4, count: 2, buyCount: 1, sellCount: 1, liquidationBuyVol: 0, liquidationSellVol: 0 }]]),
     hasRef: true,
     completeness: "complete",
   };
@@ -171,6 +175,14 @@ function makeFakeDom(width = 800, height = 600) {
         return child;
       },
       append(...nodes) { for (const n of nodes) el.appendChild(n); },
+      insertBefore(child, refNode) {
+        child.parentNode = el;
+        child.parentElement = el;
+        const idx = refNode ? children.indexOf(refNode) : -1;
+        if (idx >= 0) children.splice(idx, 0, child);
+        else children.push(child);
+        return child;
+      },
       replaceWith(next) {
         if (!el.parentNode) return;
         const idx = el.parentNode.children.indexOf(el);
@@ -300,8 +312,10 @@ function installCommonEnv(t) {
 
 async function mountIntradayChart(t, runtimes, { panelId, market = MARKET, timeframe = "15m", bars, lines }) {
   useFakeChartDataSource(t, {
-    history: () => ({
-      bars: bars.map((bar) => ({ ...bar, cells: new Map(bar.cells) })),
+    history: (query) => ({
+      bars: bars
+        .filter((bar) => (query.from === undefined || bar.startTime >= query.from) && (query.to === undefined || bar.startTime <= query.to))
+        .map((bar) => ({ ...bar, cells: new Map(bar.cells) })),
       meta: { schemaVersion: 2, footprint: { allowed: true, available: true } },
     }),
   });
@@ -386,7 +400,8 @@ async function mountIntradayChart(t, runtimes, { panelId, market = MARKET, timef
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setImmediate(r));
     env.win.runAllFrames();
-    if (surface.status === "ready" && runtimes.has(panelId)) break;
+    const candidate = runtimes.get(panelId);
+    if (surface.status === "ready" && candidate && candidate.pipeline.series.length > 0) break;
   }
   await new Promise((r) => setImmediate(r));
   env.win.runAllFrames();
@@ -394,6 +409,7 @@ async function mountIntradayChart(t, runtimes, { panelId, market = MARKET, timef
 
   const runtime = runtimes.get(panelId);
   assert.ok(runtime, `expected runtime ${panelId}`);
+  assert.ok(runtime.pipeline.series.length > 0, `expected series bars loaded for ${panelId}`);
   const annotationCanvas = env.panelRoot.children.find((el) => el.dataset.chartSurface === "annotation");
   const annotationLog = env.canvasLogs.get(annotationCanvas);
 
@@ -462,7 +478,7 @@ test("CE#658: daily SMA(2) refreshes at 00:00 UTC rollover (105 -> 120) with zer
   const runtimes = installSharedHost(t);
   const dec11Close = Date.UTC(2026, 11, 11, 0, 0);
   const dec11Start = Date.UTC(2026, 11, 11, 23, 45);
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: dec11Start });
+  t.mock.timers.enable({ apis: ["Date"], now: dec11Start });
   t.after(() => t.mock.timers.reset());
 
   let dailyCloses = [100, 110];
@@ -524,7 +540,7 @@ test("CE#658: Monday 00:00 UTC refreshes weekly; Tuesday 00:00 UTC refreshes dai
   const sunNight = Date.UTC(2026, 11, 13, 23, 45);
   const monDec14 = Date.UTC(2026, 11, 14, 0, 0);
   const tueDec15 = Date.UTC(2026, 11, 15, 0, 0);
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: sunNight });
+  t.mock.timers.enable({ apis: ["Date"], now: sunNight });
   t.after(() => t.mock.timers.reset());
 
   let dailyCloses = [100, 110];
@@ -588,7 +604,7 @@ test("CE#658: visibilitychange wake-from-sleep refreshes overdue HTF candles wit
   const runtimes = installSharedHost(t);
   const dec11 = Date.UTC(2026, 11, 11, 23, 45);
   const dec12Morning = Date.UTC(2026, 11, 12, 8, 15);
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: dec11 });
+  t.mock.timers.enable({ apis: ["Date"], now: dec11 });
   t.after(() => t.mock.timers.reset());
 
   let closes = [100, 110];
@@ -631,7 +647,7 @@ test("CE#658: consumers on the same market share one in-flight rollover request"
   const runtimes = installSharedHost(t);
   const dec11Night = Date.UTC(2026, 11, 11, 23, 45);
   const dec12 = Date.UTC(2026, 11, 12, 0, 0);
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: dec11Night });
+  t.mock.timers.enable({ apis: ["Date"], now: dec11Night });
   t.after(() => t.mock.timers.reset());
 
   let rolloverCalls = 0;
@@ -798,6 +814,9 @@ test("CE#658: worker transfer updates HTF series and triggers indicator redraw",
   );
   await runtime.waitUntilReady();
 
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => t.mock.timers.reset());
+
   const dec11 = Date.UTC(2026, 11, 11, 0, 0);
   const dec12 = Date.UTC(2026, 11, 12, 0, 0);
   const bars = makeIntradayBars(dec12, 8, M15, 130);
@@ -839,8 +858,6 @@ test("CE#658: worker transfer updates HTF series and triggers indicator redraw",
       lines: [{ id: "d2", method: "sma", period: 2, timeframe: "daily", color: "#44aaff", enabled: true }],
     },
   };
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  t.after(() => t.mock.timers.reset());
   bridge.sendStateUpdate({ indicators: [maIndicator] });
   bridge.sendHigherTimeframeCandles(MARKET, "daily", makeCandlesFromCloses(dec11, DAY, [100, 110]));
   await waitFor(() => peekHigherTimeframeCandles(MARKET, "daily") !== null, "worker initial seed");

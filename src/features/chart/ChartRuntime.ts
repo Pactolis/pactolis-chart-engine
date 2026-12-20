@@ -1337,10 +1337,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.analysisSelectionGeneration++;
     }
     if (marketChanged) {
+      this.oiRequestStates.clear();
       this.htfNextRolloverAt.daily = null;
       this.htfNextRolloverAt.weekly = null;
       loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this);
-      this.oiRequestStates.clear();
       this.replayCoordinator.exitForMarketChange(constrainedNext.market);
       if (!this.hostActive) this.pipeline.setPaused(true);
       this.analysisBridge.resetMarket(constrainedNext.market);

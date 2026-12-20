@@ -34,9 +34,9 @@ const { mountRuntimeForTest } = await import("./support/mountedChartRuntime.mjs"
 const MINUTE = 60_000;
 const DAY = HIGHER_TIMEFRAME_MS.daily;
 const WEEK = HIGHER_TIMEFRAME_MS.weekly;
-const BASE_DAY = Date.UTC(2026, 11, 1);
-
-function makeChartBars(count = 40, startTime = BASE_DAY - 40 * MINUTE) {
+function makeChartBars(count = 40) {
+  const end = Math.floor(Date.now() / MINUTE) * MINUTE;
+  const startTime = end - count * MINUTE;
   return Array.from({ length: count }, (_, i) => ({
     startTime: startTime + i * MINUTE,
     open: 100,
@@ -46,7 +46,11 @@ function makeChartBars(count = 40, startTime = BASE_DAY - 40 * MINUTE) {
     volume: 10,
     delta: 1,
     count: 2,
-    cells: new Map([[101, { priceBin: 101, buyVol: 6, sellVol: 4 }]]),
+    liquidationBuyVol: 0,
+    liquidationSellVol: 0,
+    sources: ["history"],
+    updatedAt: startTime + i * MINUTE,
+    cells: new Map([[101, { priceBin: 101, buyVol: 6, sellVol: 4, count: 2, buyCount: 1, sellCount: 1, liquidationBuyVol: 0, liquidationSellVol: 0 }]]),
     hasRef: true,
     completeness: "complete",
   }));
@@ -192,6 +196,7 @@ test("CE#654: main-thread runtime bounds HTF cache across 100 market switches an
     panelId: "main-654-100",
   });
 
+  await waitFor(() => mounted.runtime.pipeline.series.length > 0, "initial m0 series loaded");
   await waitFor(
     () => peekHigherTimeframeCandles("BINANCE_FUTURES:m0", "daily") !== null
       && peekHigherTimeframeCandles("BINANCE_FUTURES:m0", "weekly") !== null,
@@ -317,6 +322,10 @@ test("CE#654: closing one of two charts sharing a series keeps it pinned for the
   });
 
   await waitFor(
+    () => chartA.runtime.pipeline.series.length > 0 && chartB.runtime.pipeline.series.length > 0,
+    "shared chart series loaded",
+  );
+  await waitFor(
     () => peekHigherTimeframeCandles(sharedMarket, "daily") !== null
       && peekHigherTimeframeCandles(sharedMarket, "weekly") !== null,
     "shared series populated",
@@ -398,6 +407,7 @@ test("CE#654: re-selecting an evicted market fetches fresh candles", async (t) =
     panelId: "reselect-654",
   });
 
+  await waitFor(() => mounted.runtime.pipeline.series.length > 0, "initial reselect0 series loaded");
   await waitFor(() => peekHigherTimeframeCandles(m0, "daily") !== null, "initial m0 cached");
   assert.equal(peekHigherTimeframeCandles(m0, "daily")[0].close, 100);
 
