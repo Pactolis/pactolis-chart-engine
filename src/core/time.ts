@@ -56,3 +56,15 @@ export function stepBucketStart(anchorTime: number, steps: number, intervalMs: n
   }
   return anchorTime + steps * intervalMs;
 }
+
+/**
+ * Returns the bar's exclusive end timestamp. Calendar month time bars (1M/2M/3M/6M/12M)
+ * close at their real UTC calendar month end; fixed-duration and trade bars keep
+ * `bar.startTime + intervalMs`.
+ */
+export function barEndTime(bar: { startTime: number; tradeBar?: unknown }, intervalMs: number): number {
+  if (bar.tradeBar === undefined && monthSpan(intervalMs) > 0) {
+    return bucketEnd(bar.startTime, intervalMs);
+  }
+  return bar.startTime + intervalMs;
+}
