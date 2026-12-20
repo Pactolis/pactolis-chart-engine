@@ -444,6 +444,7 @@ test("#657: ChartHistoryController timeframe change (1d -> 1M) during replay def
     getMarket: () => state.market,
     getState: () => state,
     autoFit() {},
+    updateHook() {},
     shouldAutoFitSameBarLiveUpdate: () => false,
     setLoading() {},
     revealCandles() {},

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DAY_MS, MONTH_TOKEN_MS, WEEK_MS, stepBucketStart } from "../dist/core/time.js";
+import { DAY_MS, MONTH_TOKEN_MS, WEEK_MS, bucketStart, stepBucketStart } from "../dist/core/time.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { TimeScaleModel, continuousTimeScaleCalendar } from "../dist/core/model/timeScale.js";
 import { DEFAULT_TIME_SCALE_OPTIONS } from "../dist/core/model/timeScaleOptions.js";
@@ -231,8 +231,8 @@ test("#660: real loaded bar indices are preserved even across missing-month gaps
 });
 
 test("#660: fixed-duration intervals keep linear step projection", () => {
-  const anchor = Date.UTC(2026, 0, 15, 12, 0, 0);
   for (const intervalMs of [60_000, 60 * 60_000, DAY_MS, WEEK_MS, 29 * DAY_MS]) {
+    const anchor = bucketStart(Date.UTC(2026, 0, 15, 12, 0, 0), intervalMs);
     assert.equal(stepBucketStart(anchor, -3, intervalMs), anchor - 3 * intervalMs);
     assert.equal(stepBucketStart(anchor, 4, intervalMs), anchor + 4 * intervalMs);
 
@@ -269,8 +269,8 @@ test("#660: tick, volume, and range bars preserve null whitespace and bar open-t
 
   for (const barType of [
     { kind: "tick", count: 3 },
-    { kind: "volume", target: 5 },
-    { kind: "range", ticks: 2 },
+    { kind: "volume", amount: 5 },
+    { kind: "range", amount: 2 },
   ]) {
     const series = new FootprintSeries({ intervalMs: MONTH_TOKEN_MS, priceStep: 1, referenceMarket: market });
     series.setTradeBarType(barType, tradeBarBuilderKit);

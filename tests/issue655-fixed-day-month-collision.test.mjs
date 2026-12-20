@@ -161,6 +161,7 @@ test("#655: Feb, leap-year Feb, and 31-day month boundaries match across keyboar
     intervalMs: resolved29.ms,
     priceStep: 1,
     services: svc,
+    scheduler: { request: (cb) => { cb(); return 0; }, cancel: () => undefined },
   });
   t.after(() => pipeline.dispose());
 
@@ -170,16 +171,17 @@ test("#655: Feb, leap-year Feb, and 31-day month boundaries match across keyboar
   assert.equal(pipeline.series.at(1)?.startTime, bucket0 + 29 * DAY_MS);
 
   // Live trade on day 29 lands in the second 29d bucket, matching FootprintSeries
+  // (keep price within MAX_TICK_DEV = 0.003 of previous close 130 so OHLC updates)
   svc._emit(market, {
     id: "live-29d-1",
     time: bucket0 + 29 * DAY_MS + 1000,
-    price: 200,
+    price: 130.2,
     qty: 5,
     isBuy: true,
     market,
     source: "live",
   });
-  assert.equal(pipeline.series.at(1)?.close, 200);
+  assert.equal(pipeline.series.at(1)?.close, 130.2);
 
   // Explicit 1M series buckets leap Feb 29 into Feb 1 and Mar 1 into Mar 1
   const series1M = new FootprintSeries({ intervalMs: MONTH_TOKEN_MS, priceStep: 1, referenceMarket: market });
