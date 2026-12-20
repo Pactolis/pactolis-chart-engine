@@ -93,10 +93,14 @@ interface DeferredCellState {
   degraded: boolean;
   /** No deferred load starts before this time after a failure. */
   retryAfter: number;
+  /** Consecutive incomplete/degraded attempts per `${chunk.from}:${chunk.to}` chunk. */
+  readonly incompleteChunkAttempts: Map<string, number>;
 }
 
 /** Pause after a failed deferred cell load before the next demand may ask again. */
 const DEFERRED_CELL_RETRY_MS = 5_000;
+/** Max consecutive incomplete/degraded attempts for one deferred chunk before abandoning it. */
+const MAX_DEFERRED_INCOMPLETE_CHUNK_ATTEMPTS = 3;
 
 /** Subtract an inclusive range from sorted inclusive ranges. */
 function subtractRange(
@@ -181,6 +185,60 @@ function candleSnapshotOwnsRange(
     && Number.isFinite(coverage.snapshotAt)
     && Number.isFinite(coverage.closedThrough)
     && coverage.closedThrough! >= lastBucketEnd - 1;
+}
+
+export interface AggregatedBucketClassification {
+  readonly candleVerified: boolean;
+  readonly metaDegraded: boolean;
+  readonly missingBase: boolean;
+  readonly protectExistingOhlcv: boolean;
+  readonly cellsIncomplete: boolean;
+}
+
+export function classifyAggregatedBucket(
+  meta: EnvelopeMeta | undefined,
+  market: string,
+  bucket: number,
+  intervalMs: number,
+  baseCount: number,
+  expectedBaseCount: number,
+  includeFootprint = true,
+  requestTo?: number,
+): AggregatedBucketClassification {
+  const bucketEndMs = bucketEnd(bucket, intervalMs);
+  const isOpenBucket = requestTo !== undefined && bucketEndMs - 1 > requestTo;
+  const candleVerified = candleSnapshotOwnsBucket(meta?.candleCoverage ?? null, market, bucket, intervalMs);
+  const fc = meta?.footprintCoverage;
+  const footprintStatusDegraded = includeFootprint
+    && fc !== undefined
+    && (fc.status === "degraded" || fc.status === "error");
+  const hasProvenanceIssue = meta?.provenance?.some(
+    (entry) => Boolean(entry.error) || entry.completeness === "partial",
+  ) ?? false;
+  const metaDegraded = Boolean(meta?.degraded)
+    || meta?.candleCoverage?.status === "error"
+    || (includeFootprint && meta?.footprint?.available === false)
+    || (includeFootprint && (meta?.footprint?.droppedBars ?? 0) > 0)
+    || footprintStatusDegraded
+    || hasProvenanceIssue;
+  const missingBase = !isOpenBucket && expectedBaseCount > 1 && baseCount < expectedBaseCount;
+  const requiredCoveredThrough = isOpenBucket ? requestTo : bucketEndMs - 1;
+  const footprintUncovered = includeFootprint && fc !== undefined && !(
+    (fc.status === "complete" || fc.status === "verified")
+    && fc.coveredFrom !== null
+    && fc.coveredThrough !== null
+    && fc.coveredFrom <= bucket
+    && fc.coveredThrough >= requiredCoveredThrough
+  );
+  const protectExistingOhlcv = metaDegraded || (!candleVerified && missingBase);
+  const cellsIncomplete = protectExistingOhlcv || footprintUncovered;
+  return {
+    candleVerified,
+    metaDegraded,
+    missingBase,
+    protectExistingOhlcv,
+    cellsIncomplete,
+  };
 }
 
 export function samePriceStructure(previous: readonly FootprintBar[], next: readonly FootprintBar[]): boolean {
@@ -293,6 +351,7 @@ export class HistoryLoadCoordinator {
   private deferredCellsPromise: Promise<boolean> | null = null;
   private deferredCellsWanted: { from: number; to: number } | null = null;
   private readonly seenRequestRanges = new Set<string>();
+  private lastAggregatedPartialDiagAt = 0;
 
   constructor(private readonly host: HistoryLoadHost, series: FootprintSeries) {
     this.series = series;
@@ -326,6 +385,70 @@ export class HistoryLoadCoordinator {
     }
     if (this.seenRequestRanges.size >= 512) this.seenRequestRanges.delete(this.seenRequestRanges.values().next().value!);
     this.seenRequestRanges.add(key);
+  }
+
+  private recordAggregatedPartialKept(
+    keptCount: number,
+    market: string,
+    intervalMs: number,
+    traceId = this.activeHistoryTraceId,
+  ): void {
+    if (keptCount <= 0) return;
+    incrementPerformanceCounter("pipeline.history.aggregated_partial_kept", keptCount);
+    const now = Date.now();
+    if (now - this.lastAggregatedPartialDiagAt >= 60_000) {
+      this.lastAggregatedPartialDiagAt = now;
+      logLoadTrace(traceId, "pipeline.history.aggregated_partial_kept", {
+        kept: keptCount,
+        market,
+        intervalMs,
+      });
+    }
+  }
+
+  private prepareAggregatedBars(
+    receivedBars: readonly FootprintBar[],
+    intervalMs: number,
+    fetchIntervalMs: number,
+    aggregationFactor: number,
+    market: string,
+    meta: EnvelopeMeta | undefined,
+    includeFootprint: boolean,
+    requestTo?: number,
+  ): {
+    bars: FootprintBar[];
+    protectedBuckets: Set<number>;
+    incompleteBuckets: Set<number>;
+  } {
+    let bucketBaseCounts: Map<number, number> | undefined;
+    const aggregated = dedupeAndAggregateFootprintBars(receivedBars, intervalMs, {
+      baseIntervalMs: fetchIntervalMs,
+      onBucketBaseCounts: (counts) => { bucketBaseCounts = counts; },
+    });
+    const protectedBuckets = new Set<number>();
+    const incompleteBuckets = new Set<number>();
+    const bars = aggregated.map((bar) => {
+      const baseCount = bucketBaseCounts?.get(bar.startTime) ?? 0;
+      const classification = classifyAggregatedBucket(
+        meta,
+        market,
+        bar.startTime,
+        intervalMs,
+        baseCount,
+        aggregationFactor,
+        includeFootprint,
+        requestTo,
+      );
+      if (classification.protectExistingOhlcv) protectedBuckets.add(bar.startTime);
+      if (classification.cellsIncomplete) {
+        incompleteBuckets.add(bar.startTime);
+        if (bar.completeness !== "partial") {
+          return { ...bar, completeness: "partial" as const };
+        }
+      }
+      return bar;
+    });
+    return { bars, protectedBuckets, incompleteBuckets };
   }
 
   /**
@@ -642,7 +765,24 @@ export class HistoryLoadCoordinator {
               onMeta: onFastMeta,
             });
           if (this.abortIfStale(generation, signal)) return;
-          const fastBars = isAggregated ? dedupeAndAggregateFootprintBars(rawFastBars, intervalMs) : rawFastBars;
+          let fastProtectedBuckets: Set<number> | undefined;
+          let fastBars: FootprintBar[];
+          if (isAggregated) {
+            const prepared = this.prepareAggregatedBars(
+              rawFastBars,
+              intervalMs,
+              fetchIntervalMs,
+              aggregationFactor,
+              market,
+              fastWindowMeta,
+              false,
+              fastWindow.to,
+            );
+            fastBars = prepared.bars;
+            if (prepared.protectedBuckets.size > 0) fastProtectedBuckets = prepared.protectedBuckets;
+          } else {
+            fastBars = rawFastBars;
+          }
           opts.onHistoryBars?.(fastBars.filter((bar) => bar.startTime <= requestedToMax));
           this._seedOpenBucketFromHistory(fastBars, bootstrapFrom, requestedToMax, opts.maxVisibleBarEnd);
           const replaceTo = Math.min(fastWindow.to, bootstrapFrom);
@@ -665,6 +805,7 @@ export class HistoryLoadCoordinator {
             emittedFast ? "history-patched" : "history-loaded",
             true,
             false,
+            fastProtectedBuckets,
           )) return;
           logLoadTrace(traceId, "pipeline.candles.applied", { bars: replaceableBars.length, seriesBars: this.series.length });
           emittedFast = true;
@@ -734,6 +875,7 @@ export class HistoryLoadCoordinator {
           coverageComplete: true,
           degraded: false,
           retryAfter: 0,
+          incompleteChunkAttempts: new Map(),
         };
         incrementPerformanceCounter("history.cells.deferred");
         this.activeHistoryFootprintDegraded = loadHasDegradedMeta && this.activeHistoryCandleSourceGap === null;
@@ -783,7 +925,24 @@ export class HistoryLoadCoordinator {
           chunkWindows.unshift(split.newest);
           continue;
         }
-        const aggregatedBars = isAggregated ? dedupeAndAggregateFootprintBars(receivedBars, intervalMs) : receivedBars;
+        let phase2ProtectedBuckets: Set<number> | undefined;
+        let aggregatedBars: FootprintBar[];
+        if (isAggregated) {
+          const prepared = this.prepareAggregatedBars(
+            receivedBars,
+            intervalMs,
+            fetchIntervalMs,
+            aggregationFactor,
+            market,
+            windowMeta,
+            true,
+            chunk.to,
+          );
+          aggregatedBars = prepared.bars;
+          if (prepared.protectedBuckets.size > 0) phase2ProtectedBuckets = prepared.protectedBuckets;
+        } else {
+          aggregatedBars = receivedBars;
+        }
         opts.onHistoryBars?.(aggregatedBars.filter((bar) => bar.startTime <= requestedToMax));
         onHistoryMeta(windowMeta);
         // The meta callback may re-enter (server step correction -> setPriceStep)
@@ -795,8 +954,20 @@ export class HistoryLoadCoordinator {
           if (replaceableBars.length) {
             const batchFrom = replaceableBars[0].startTime;
             const batchTo = bucketEnd(replaceableBars[replaceableBars.length - 1]!.startTime, intervalMs);
-            if (receivedCells > 0) this.activeHistoryFootprintReceived = true;
-            if (!this._applyExplicitHistorySnapshot(batchFrom, batchTo, replaceableBars, generation, "history-patched", false, true)) return;
+            const hasAppliedFootprintCells = isAggregated
+              ? replaceableBars.some((bar) => !phase2ProtectedBuckets?.has(bar.startTime) && bar.cells.size > 0)
+              : receivedCells > 0;
+            if (hasAppliedFootprintCells) this.activeHistoryFootprintReceived = true;
+            if (!this._applyExplicitHistorySnapshot(
+              batchFrom,
+              batchTo,
+              replaceableBars,
+              generation,
+              "history-patched",
+              false,
+              true,
+              phase2ProtectedBuckets,
+            )) return;
             logLoadTrace(traceId, "pipeline.footprint.applied", {
               bars: replaceableBars.length, cells: receivedCells, newestChunk: chunkIndex === 0, seriesBars: this.series.length,
             });
@@ -859,7 +1030,24 @@ export class HistoryLoadCoordinator {
           queue.unshift(split.newest);
           continue;
         }
-        const aggregatedBars = isAggregated ? dedupeAndAggregateFootprintBars(receivedBars, intervalMs) : receivedBars;
+        let singlePhaseProtectedBuckets: Set<number> | undefined;
+        let aggregatedBars: FootprintBar[];
+        if (isAggregated) {
+          const prepared = this.prepareAggregatedBars(
+            receivedBars,
+            intervalMs,
+            fetchIntervalMs,
+            aggregationFactor,
+            market,
+            windowMeta,
+            true,
+            window.to,
+          );
+          aggregatedBars = prepared.bars;
+          if (prepared.protectedBuckets.size > 0) singlePhaseProtectedBuckets = prepared.protectedBuckets;
+        } else {
+          aggregatedBars = receivedBars;
+        }
         opts.onHistoryBars?.(aggregatedBars.filter((bar) => bar.startTime <= requestedToMax));
         onHistoryMeta(windowMeta);
         if (this.abortIfStale(generation, signal)) return;
@@ -878,8 +1066,12 @@ export class HistoryLoadCoordinator {
           emitted ? "history-patched" : "history-loaded",
           false,
           emitted,
+          singlePhaseProtectedBuckets,
         )) return;
-        if (receivedCells > 0) this.activeHistoryFootprintReceived = true;
+        const hasAppliedFootprintCells = isAggregated
+          ? replaceableBars.some((bar) => !singlePhaseProtectedBuckets?.has(bar.startTime) && bar.cells.size > 0)
+          : receivedCells > 0;
+        if (hasAppliedFootprintCells) this.activeHistoryFootprintReceived = true;
         logLoadTrace(traceId, "pipeline.footprint.applied", { bars: replaceableBars.length, cells: receivedCells, seriesBars: this.series.length });
         emitted = true;
       }
@@ -1539,14 +1731,64 @@ export class HistoryLoadCoordinator {
           this.handleMeta(windowMeta, false);
           if (stale()) return applied;
           this.noteDeferredCellCoverage(state, windowMeta);
-          const bars = state.isAggregated ? dedupeAndAggregateFootprintBars(receivedBars, intervalMs) : receivedBars;
-          if (receivedCells > 0) this.activeHistoryFootprintReceived = true;
+          let protectedBuckets: Set<number> | undefined;
+          let incompleteBuckets: Set<number> | undefined;
+          let bars: FootprintBar[];
+          if (state.isAggregated) {
+            const prepared = this.prepareAggregatedBars(
+              receivedBars,
+              intervalMs,
+              state.fetchIntervalMs,
+              state.aggregationFactor,
+              state.market,
+              windowMeta,
+              true,
+              chunk.to,
+            );
+            bars = prepared.bars;
+            if (prepared.protectedBuckets.size > 0) protectedBuckets = prepared.protectedBuckets;
+            if (prepared.incompleteBuckets.size > 0) incompleteBuckets = prepared.incompleteBuckets;
+          } else {
+            bars = receivedBars;
+          }
+          const hasAppliedFootprintCells = state.isAggregated
+            ? bars.some((bar) => !protectedBuckets?.has(bar.startTime) && bar.cells.size > 0)
+            : receivedCells > 0;
+          if (hasAppliedFootprintCells) this.activeHistoryFootprintReceived = true;
           if (sink) {
-            const incoming = this.deferredCellWindowBars(state, chunk.from, chunk.to, bars);
-            if (incoming.length > 0) sink(incoming);
-          } else if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars)) return applied;
-          applied = true;
-          state.pending = subtractRange(state.pending, chunk.from, chunk.to);
+            const incoming = this.deferredCellWindowBars(state, chunk.from, chunk.to, bars)
+              .filter((bar) => !protectedBuckets?.has(bar.startTime));
+            if (incoming.length > 0) {
+              sink(incoming);
+              applied = true;
+            }
+          } else {
+            if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars, protectedBuckets)) return applied;
+            applied = true;
+          }
+          const chunkIncomplete = Boolean(protectedBuckets?.size)
+            || Boolean(incompleteBuckets?.size)
+            || (state.isAggregated && (Boolean(windowMeta?.degraded) || windowMeta?.candleCoverage?.status === "error"));
+          const chunkKey = `${chunk.from}:${chunk.to}`;
+          if (!chunkIncomplete) {
+            state.incompleteChunkAttempts.delete(chunkKey);
+            state.pending = subtractRange(state.pending, chunk.from, chunk.to);
+          } else {
+            const attempts = (state.incompleteChunkAttempts.get(chunkKey) ?? 0) + 1;
+            if (attempts >= MAX_DEFERRED_INCOMPLETE_CHUNK_ATTEMPTS) {
+              state.incompleteChunkAttempts.delete(chunkKey);
+              state.pending = subtractRange(state.pending, chunk.from, chunk.to);
+              incrementPerformanceCounter("pipeline.history.deferred_partial_abandoned", 1);
+              logLoadTrace(state.traceId, "pipeline.footprint.deferred_partial_abandoned", {
+                from: chunk.from,
+                to: chunk.to,
+                attempts,
+                pendingRanges: state.pending.length,
+              });
+            } else {
+              state.incompleteChunkAttempts.set(chunkKey, attempts);
+            }
+          }
           logLoadTrace(state.traceId, "pipeline.footprint.deferred_applied", {
             bars: bars.length, cells: receivedCells, pendingRanges: state.pending.length, seriesBars: this.series.length,
           });
@@ -1605,7 +1847,13 @@ export class HistoryLoadCoordinator {
       && (state.maxVisibleBarEnd === undefined || barEndTime(bar, state.intervalMs) <= state.maxVisibleBarEnd));
   }
 
-  private applyDeferredCellBars(state: DeferredCellState, from: number, to: number, bars: readonly FootprintBar[]): boolean {
+  private applyDeferredCellBars(
+    state: DeferredCellState,
+    from: number,
+    to: number,
+    bars: readonly FootprintBar[],
+    protectedAggregatedBuckets?: ReadonlySet<number>,
+  ): boolean {
     const toExclusive = Math.min(to + 1, state.bootstrapFrom);
     const incoming = this.deferredCellWindowBars(state, from, to, bars);
     if (incoming.length === 0) return true;
@@ -1615,9 +1863,28 @@ export class HistoryLoadCoordinator {
     const first = lowerBoundByStartTime(ordered, from);
     const last = lowerBoundByStartTime(ordered, toExclusive);
     const currentBars = first < last ? ordered.slice(first, last) : [];
+    const currentByStart = new Map<number, FootprintBar>();
+    for (const bar of currentBars) currentByStart.set(bar.startTime, bar);
     const byStart = new Map<number, FootprintBar>();
-    for (const bar of incoming) byStart.set(bar.startTime, bar);
+    let keptPartialAggregated = 0;
+    for (const bar of incoming) {
+      if (protectedAggregatedBuckets?.has(bar.startTime)) {
+        const existing = currentByStart.get(bar.startTime);
+        if (existing) {
+          byStart.set(
+            bar.startTime,
+            existing.completeness === "partial" ? existing : { ...existing, completeness: "partial" },
+          );
+          keptPartialAggregated++;
+          continue;
+        }
+      }
+      byStart.set(bar.startTime, bar);
+    }
     for (const bar of currentBars) if (!byStart.has(bar.startTime)) byStart.set(bar.startTime, bar);
+    if (keptPartialAggregated > 0) {
+      this.recordAggregatedPartialKept(keptPartialAggregated, state.market, state.intervalMs, state.traceId);
+    }
     const merged = [...byStart.values()].sort((a, b) => a.startTime - b.startTime);
     const priceChanged = !samePriceStructure(currentBars, merged);
     const previous = snapshotFromSeries(this.series);
@@ -1634,6 +1901,7 @@ export class HistoryLoadCoordinator {
     kind: "history-loaded" | "history-patched",
     preserveCells: boolean,
     notifyBefore: boolean,
+    protectedAggregatedBuckets?: ReadonlySet<number>,
   ): boolean {
     const state = this.explicitHistoryReconcile;
     const intervalMs = this.host.getIntervalMs();
@@ -1672,11 +1940,40 @@ export class HistoryLoadCoordinator {
       if (this.explicitHistoryReconcile !== state || generation !== this.host.getGeneration() || this.host.isDisposed()) return false;
     }
 
-    const reconciledCandidates = candidates.filter((trade) => !blockedBuckets.has(bucketStart(trade.time, intervalMs)));
+    const protectedKeptBuckets = new Set<number>();
+    if (protectedAggregatedBuckets && protectedAggregatedBuckets.size > 0) {
+      for (const bar of bars) {
+        if (!blockedBuckets.has(bar.startTime)
+          && protectedAggregatedBuckets.has(bar.startTime)
+          && this.series.get(bar.startTime) !== undefined) {
+          protectedKeptBuckets.add(bar.startTime);
+        }
+      }
+    }
+    const reconciledCandidates = candidates.filter((trade) => {
+      const bucket = bucketStart(trade.time, intervalMs);
+      return !blockedBuckets.has(bucket) && !protectedKeptBuckets.has(bucket);
+    });
     const candidateSet = new Set(reconciledCandidates);
     const replacementByStart = new Map<number, FootprintBar>();
+    let keptPartialAggregated = 0;
     for (const bar of bars) {
-      if (!blockedBuckets.has(bar.startTime)) replacementByStart.set(bar.startTime, bar);
+      if (blockedBuckets.has(bar.startTime)) continue;
+      if (protectedKeptBuckets.has(bar.startTime)) {
+        const existing = this.series.get(bar.startTime);
+        if (existing) {
+          replacementByStart.set(
+            bar.startTime,
+            existing.completeness === "partial" ? existing : { ...existing, completeness: "partial" },
+          );
+          keptPartialAggregated++;
+          continue;
+        }
+      }
+      replacementByStart.set(bar.startTime, bar);
+    }
+    if (keptPartialAggregated > 0) {
+      this.recordAggregatedPartialKept(keptPartialAggregated, market, intervalMs);
     }
     for (const bucket of blockedBuckets) {
       const existing = this.series.get(bucket);
@@ -1706,7 +2003,7 @@ export class HistoryLoadCoordinator {
     const preservedCellBuckets = new Set<number>();
     if (preserveCells) {
       for (const bar of replacementBars) {
-        if (blockedBuckets.has(bar.startTime) || bar.startTime < from || bar.startTime >= to || bar.cells.size > 0) continue;
+        if (blockedBuckets.has(bar.startTime) || protectedKeptBuckets.has(bar.startTime) || bar.startTime < from || bar.startTime >= to || bar.cells.size > 0) continue;
         if ((this.series.get(bar.startTime)?.cells.size ?? 0) > 0) preservedCellBuckets.add(bar.startTime);
       }
     }
