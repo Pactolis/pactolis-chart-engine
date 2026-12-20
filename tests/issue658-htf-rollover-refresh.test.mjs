@@ -291,17 +291,13 @@ function installSharedHost(t) {
 }
 
 function installCommonEnv(t) {
-  const prevRaf = globalThis.requestAnimationFrame;
-  const prevCaf = globalThis.cancelAnimationFrame;
-  let rafSeq = 0;
-  globalThis.requestAnimationFrame = () => ++rafSeq;
-  globalThis.cancelAnimationFrame = () => {};
-  t.after(() => {
-    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
-    else globalThis.requestAnimationFrame = prevRaf;
-    if (prevCaf === undefined) delete globalThis.cancelAnimationFrame;
-    else globalThis.cancelAnimationFrame = prevCaf;
-  });
+  const prevLocation = globalThis.location;
+  if (prevLocation !== undefined) {
+    globalThis.location = { ...prevLocation, search: "" };
+    t.after(() => {
+      globalThis.location = prevLocation;
+    });
+  }
 
   resetHigherTimeframeCandlesForTests();
   t.after(() => resetHigherTimeframeCandlesForTests());
@@ -651,7 +647,14 @@ test("CE#658: visibilitychange wake-from-sleep refreshes overdue HTF candles wit
   chart.env.doc.dispatchEvent({ type: "visibilitychange" });
   await waitFor(() => calls === 2, "wake visibilitychange fetch");
   await chart.settle();
-  assert.equal(chart.latestMaValue("ma-d2"), 120);
+  const refreshed = peekHigherTimeframeCandles(MARKET, "daily");
+  assert.equal(refreshed?.length, 3, "visibilitychange refreshes overdue daily cache without live trades");
+  assert.equal(refreshed?.at(-1)?.close, 130);
+  assert.equal(refreshed?.at(-1)?.endTime, Date.UTC(2026, 11, 12, 0, 0));
+  assert.equal(chart.latestMaValue("ma-d2"), 105, "Dec 11 bar keeps Dec 10 close without lookahead");
+  chart.runtime.pipeline.series.upsertBar(makeIntradayBars(dec12Morning, 1, M15, 131)[0]);
+  assert.equal(chart.latestMaValue("ma-d2"), 120, "Dec 12 bar immediately reads refreshed daily close");
+  assert.equal(calls, 2, "no extra fetch needed after visibilitychange refresh");
 });
 
 test("CE#658: consumers on the same market share one in-flight rollover request", async (t) => {
@@ -803,10 +806,6 @@ test("CE#658: worker transfer updates HTF series and triggers indicator redraw",
     for (const item of batch) item.cb();
     return batch.length;
   };
-  t.after(() => {
-    globalThis.requestAnimationFrame = prevWorkerRaf;
-    globalThis.cancelAnimationFrame = prevWorkerCaf;
-  });
   const mainPorts = makePortPair();
   const historyPorts = makePortPair();
   const canvases = [];
@@ -832,7 +831,17 @@ test("CE#658: worker transfer updates HTF series and triggers indicator redraw",
       return c;
     },
   });
-  t.after(() => { runtime.dispose(); bridge.dispose(); });
+  t.after(() => {
+    try {
+      runtime.dispose();
+      bridge.dispose();
+    } finally {
+      if (prevWorkerRaf === undefined) delete globalThis.requestAnimationFrame;
+      else globalThis.requestAnimationFrame = prevWorkerRaf;
+      if (prevWorkerCaf === undefined) delete globalThis.cancelAnimationFrame;
+      else globalThis.cancelAnimationFrame = prevWorkerCaf;
+    }
+  });
   runtime.attachPorts({ mainPort: mainPorts.portB, historyPort: historyPorts.portB });
 
   const bridge = new WorkerChartHostBridge({ panelId: "worker-658", marketId: MARKET });

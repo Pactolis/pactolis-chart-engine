@@ -127,17 +127,13 @@ async function waitFor(predicate, label, rounds = 400) {
 }
 
 function installTestEnv(t) {
-  const prevRaf = globalThis.requestAnimationFrame;
-  const prevCaf = globalThis.cancelAnimationFrame;
-  let rafSeq = 0;
-  globalThis.requestAnimationFrame = () => ++rafSeq;
-  globalThis.cancelAnimationFrame = () => {};
-  t.after(() => {
-    if (prevRaf === undefined) delete globalThis.requestAnimationFrame;
-    else globalThis.requestAnimationFrame = prevRaf;
-    if (prevCaf === undefined) delete globalThis.cancelAnimationFrame;
-    else globalThis.cancelAnimationFrame = prevCaf;
-  });
+  const prevLocation = globalThis.location;
+  if (prevLocation !== undefined) {
+    globalThis.location = { ...prevLocation, search: "" };
+    t.after(() => {
+      globalThis.location = prevLocation;
+    });
+  }
 
   resetHigherTimeframeCandlesForTests();
   t.after(() => resetHigherTimeframeCandlesForTests());
@@ -333,25 +329,33 @@ test("CE#654: closing one of two charts sharing a series keeps it pinned for the
     panelId: "share-b",
   });
 
-  await waitFor(
-    () => chartA.runtime.pipeline.series.length > 0 && chartB.runtime.pipeline.series.length > 0,
-    "shared chart series loaded",
-  );
-  await waitFor(
-    () => peekHigherTimeframeCandles(sharedMarket, "daily") !== null
-      && peekHigherTimeframeCandles(sharedMarket, "weekly") !== null,
-    "shared series populated",
-  );
+  try {
+    await waitFor(
+      () => chartA.runtime.pipeline.series.length > 0 && chartB.runtime.pipeline.series.length > 0,
+      "shared chart series loaded",
+    );
+    await waitFor(
+      () => peekHigherTimeframeCandles(sharedMarket, "daily") !== null
+        && peekHigherTimeframeCandles(sharedMarket, "weekly") !== null,
+      "shared series populated",
+    );
 
-  chartA.handle.dispose();
-  assert.equal(peekHigherTimeframeCandles(sharedMarket, "daily")?.length, 300, "closing chart A keeps shared daily series");
-  assert.equal(peekHigherTimeframeCandles(sharedMarket, "weekly")?.length, 300, "closing chart A keeps shared weekly series");
-  assert.equal(higherTimeframeCacheStats().pinnedEntries, 2);
+    chartA.handle.dispose();
+    assert.equal(peekHigherTimeframeCandles(sharedMarket, "daily")?.length, 300, "closing chart A keeps shared daily series");
+    assert.equal(peekHigherTimeframeCandles(sharedMarket, "weekly")?.length, 300, "closing chart A keeps shared weekly series");
+    assert.equal(higherTimeframeCacheStats().pinnedEntries, 2);
 
-  chartB.handle.dispose();
-  assert.equal(peekHigherTimeframeCandles(sharedMarket, "daily"), null, "closing chart B unpins and prunes daily");
-  assert.equal(peekHigherTimeframeCandles(sharedMarket, "weekly"), null, "closing chart B unpins and prunes weekly");
-  assert.equal(higherTimeframeCacheStats().entries, 0);
+    chartB.handle.dispose();
+    assert.equal(peekHigherTimeframeCandles(sharedMarket, "daily"), null, "closing chart B unpins and prunes daily");
+    assert.equal(peekHigherTimeframeCandles(sharedMarket, "weekly"), null, "closing chart B unpins and prunes weekly");
+    assert.equal(higherTimeframeCacheStats().entries, 0);
+  } finally {
+    try {
+      chartA.handle.dispose();
+    } finally {
+      chartB.handle.dispose();
+    }
+  }
 });
 
 test("CE#654: late unpinned responses never breach entry or candle budgets", async (t) => {
@@ -419,25 +423,29 @@ test("CE#654: re-selecting an evicted market fetches fresh candles", async (t) =
     panelId: "reselect-654",
   });
 
-  await waitFor(() => mounted.runtime.pipeline.series.length > 0, "initial reselect0 series loaded");
-  await waitFor(() => peekHigherTimeframeCandles(m0, "daily") !== null, "initial m0 cached");
-  assert.equal(peekHigherTimeframeCandles(m0, "daily")[0].close, 100);
+  try {
+    await waitFor(() => mounted.runtime.pipeline.series.length > 0, "initial reselect0 series loaded");
+    await waitFor(() => peekHigherTimeframeCandles(m0, "daily") !== null, "initial m0 cached");
+    assert.equal(peekHigherTimeframeCandles(m0, "daily")[0].close, 100);
 
-  for (let i = 1; i <= 10; i++) {
-    const market = `BINANCE_FUTURES:other${i}`;
-    mounted.handle.updateState({ type: "chart", ...baseState, market });
+    for (let i = 1; i <= 10; i++) {
+      const market = `BINANCE_FUTURES:other${i}`;
+      mounted.handle.updateState({ type: "chart", ...baseState, market });
+      await mounted.settle();
+      await waitFor(
+        () => peekHigherTimeframeCandles(market, "daily") !== null
+          && peekHigherTimeframeCandles(market, "weekly") !== null,
+        `other ${i} cached`,
+      );
+    }
+    assert.equal(peekHigherTimeframeCandles(m0, "daily"), null, "m0 evicted after visiting 10 other markets (20 keys > 16)");
+
+    version = 2;
+    mounted.handle.updateState({ type: "chart", ...baseState, market: m0 });
     await mounted.settle();
-    await waitFor(
-      () => peekHigherTimeframeCandles(market, "daily") !== null
-        && peekHigherTimeframeCandles(market, "weekly") !== null,
-      `other ${i} cached`,
-    );
+    await waitFor(() => peekHigherTimeframeCandles(m0, "daily")?.[0]?.close === 777, "re-selected m0 fetched fresh data");
+    assert.ok(m0Calls.some((c) => c.version === 2 && c.timeframe === "daily"));
+  } finally {
+    mounted.handle.dispose();
   }
-  assert.equal(peekHigherTimeframeCandles(m0, "daily"), null, "m0 evicted after visiting 10 other markets (20 keys > 16)");
-
-  version = 2;
-  mounted.handle.updateState({ type: "chart", ...baseState, market: m0 });
-  await mounted.settle();
-  await waitFor(() => peekHigherTimeframeCandles(m0, "daily")?.[0]?.close === 777, "re-selected m0 fetched fresh data");
-  assert.ok(m0Calls.some((c) => c.version === 2 && c.timeframe === "daily"));
 });
