@@ -503,6 +503,8 @@ export class ChartWorkerPanelRuntime {
   private flushingInputs = false;
   private initPromise: Promise<void> = Promise.resolve();
   private stateUpdateChain: Promise<void> = Promise.resolve();
+  private stateUpdateQueue: Array<{ patch: WorkerChartStatePatch; resolve: () => void; reject: (err: unknown) => void }> = [];
+  private stateUpdateRunning = false;
   private lastRenderDurationMs = 0;
   private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
   private lastAutoFitTailTime: number | null = null;
@@ -1256,9 +1258,38 @@ export class ChartWorkerPanelRuntime {
   }
 
   private enqueueStateUpdate(patch: WorkerChartStatePatch): Promise<void> {
-    const next = this.stateUpdateChain.then(() => this.handleStateUpdate(patch));
-    this.stateUpdateChain = next.catch(() => {});
-    return next;
+    if (!this.stateUpdateRunning) {
+      return this.runStateUpdateNow(patch);
+    }
+    return new Promise<void>((resolve, reject) => {
+      this.stateUpdateQueue.push({ patch, resolve, reject });
+    });
+  }
+
+  private runStateUpdateNow(patch: WorkerChartStatePatch): Promise<void> {
+    this.stateUpdateRunning = true;
+    let result: Promise<void>;
+    try {
+      result = this.handleStateUpdate(patch);
+    } catch (err) {
+      result = Promise.reject(err);
+    }
+    const done = result.finally(() => {
+      const next = this.stateUpdateQueue.shift();
+      if (next) {
+        this.runStateUpdateNow(next.patch).then(next.resolve, next.reject);
+      } else {
+        this.stateUpdateRunning = false;
+      }
+    });
+    this.stateUpdateChain = done.catch(() => {});
+    return result;
+  }
+
+  private async drainPendingStateUpdates(): Promise<void> {
+    while (this.stateUpdateRunning) {
+      await this.stateUpdateChain;
+    }
   }
 
   private async handleStateUpdate(patch: WorkerChartStatePatch): Promise<void> {
@@ -2331,7 +2362,7 @@ export class ChartWorkerPanelRuntime {
     error?: string;
   }> {
     await this.initPromise;
-    await this.stateUpdateChain;
+    await this.drainPendingStateUpdates();
     if (this.disposed || !this.gpuSurface) {
       return { ok: false, error: "ChartWorkerPanelRuntime is not initialized or disposed" };
     }

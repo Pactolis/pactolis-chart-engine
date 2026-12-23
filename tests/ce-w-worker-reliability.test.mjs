@@ -152,6 +152,8 @@ test("CE#680: without rAF, frame scheduling adapts delay to remaining 16ms frame
   globalThis.clearTimeout = () => {};
   const rt = new ChartWorkerPanelRuntime({ panelId: "p-raf", marketId: "BTCUSDT", timeframe: "5m", intervalMs: 300_000, priceStep: 1 });
   try {
+    rt.scheduledFrame?.cancel();
+    rt.scheduledFrame = null;
     rt.lastRenderDurationMs = 4;
     rt.invalidate(1);
     assert.equal(delays.at(-1), 12);
@@ -187,7 +189,8 @@ test("CE#690: autoFit cache skips unchanged range scans and live same-bar ticks 
     const origAt = rt.series.at.bind(rt.series);
     rt.series.at = (idx) => { scans++; return origAt(idx); };
 
-    // First auto-fit populates cache & snapshot.
+    // First auto-fit populates cache & snapshot after invalidating chunk-load fit.
+    rt.invalidateAutoFitCache();
     rt.autoFitVisiblePrices();
     assert.ok(scans > 0);
     const afterFirst = scans;
