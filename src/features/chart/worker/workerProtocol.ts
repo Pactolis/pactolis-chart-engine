@@ -5,6 +5,7 @@
  * Strictly DOM-free: must never reference browser global DOM or window objects.
  */
 
+import type { HeatmapTier } from "../../orderbook/heatmapModel.js";
 import type { TradeBarWire } from "../../../core/tradeBars/tradeBarContract.js";
 import type { FootprintCellConsumer } from "../../../core/footprintCellDemand.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../../orderbook/bookProfileContracts.js";
@@ -381,7 +382,7 @@ export type HistoryWorkerMessage =
       "history",
       "history:heatmap-chunk",
       {
-        resolution?: "1m" | "5m" | "15m" | "1h";
+        resolution?: HeatmapTier["name"];
         bucketStep?: number;
         from?: number;
         to?: number;

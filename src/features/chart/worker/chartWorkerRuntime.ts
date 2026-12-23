@@ -7,6 +7,7 @@
  */
 
 import { formatBarType, panelTradeBarType, parseBarType, sameBarType } from "../../../core/tradeBars/barType.js";
+import type { HeatmapTier } from "../../orderbook/heatmapModel.js";
 import type { TradeBarModules } from "../../../core/tradeBars/tradeBarModules.js";
 import { loadWorkerTradeBarModules } from "../tradeBarModuleLoader.js";
 import { decideLiveSameBarAutoFit, type LiveAutoFitSnapshot } from "../liveAutoFit.js";
@@ -427,7 +428,7 @@ export class ChartWorkerPanelRuntime {
   private readonly aggregatedHistoryBuckets = new Map<number, Map<number, FootprintBar>>();
   private aggregatedHistorySourceMs = 0;
   private readonly pendingHeatmapChunks: Array<{
-    resolution?: "1m" | "5m" | "15m" | "1h";
+    resolution?: HeatmapTier["name"];
     bucketStep?: number;
     from?: number;
     to?: number;
@@ -1617,7 +1618,7 @@ export class ChartWorkerPanelRuntime {
   }
 
   private handleHeatmapChunk(payload: {
-    resolution?: "1m" | "5m" | "15m" | "1h";
+    resolution?: HeatmapTier["name"];
     bucketStep?: number;
     from?: number;
     to?: number;

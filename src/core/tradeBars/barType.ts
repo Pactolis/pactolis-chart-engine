@@ -86,8 +86,16 @@ export function sameBarType(a: BarType | null | undefined, b: BarType | null | u
 }
 
 function formatAmount(amount: number): string {
-  // Matches Rust `{}` for f64 in the range a bar size can take: 100 -> "100", 0.5 -> "0.5".
-  return String(amount);
+  // Matches Rust `{}` for f64, which never uses an exponent: 100 -> "100", 1e-7 -> "0.0000001".
+  const text = String(amount);
+  const parts = /^(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+  if (!parts) return text;
+  const digits = parts[1] + (parts[2] ?? "");
+  const point = parts[1].length + Number(parts[3]);
+  if (point <= 0) return `0.${"0".repeat(-point)}${digits}`;
+  return point >= digits.length
+    ? digits.padEnd(point, "0")
+    : `${digits.slice(0, point)}.${digits.slice(point)}`;
 }
 
 /** Chart types that can draw trade bars. Others keep time bars. */

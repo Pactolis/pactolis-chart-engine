@@ -55,6 +55,7 @@ export function aggregatePeriodCandles(
   sourceIntervalMs?: number
 ): PeriodCandle[] {
   const interval = PERIOD_INTERVAL[period];
+  const sourceMs = sourceIntervalMs && sourceIntervalMs > 0 ? sourceIntervalMs : undefined;
   const groups = new Map<number, FootprintBar[]>();
   const sortedBars = isSortedByStartTime(bars) ? bars : [...bars].sort((a, b) => a.startTime - b.startTime);
   for (const bar of sortedBars) {
@@ -63,6 +64,9 @@ export function aggregatePeriodCandles(
     if (group) group.push(bar);
     else groups.set(start, [bar]);
   }
+  // Without a declared interval, daily coverage counts bars; weekly or monthly bars would
+  // each pass for a full day.
+  const coarserThanDaily = sourceMs === undefined && smallestBarGap(sortedBars) > DAY_MS;
   return [...groups].sort((a, b) => a[0] - b[0]).map(([start, group]) => {
     const end = bucketEnd(start, interval);
     // `partial` is an envelope-level quality signal and may only mean that
@@ -86,9 +90,18 @@ export function aggregatePeriodCandles(
       high,
       low,
       close: ohlcBars[ohlcBars.length - 1]?.close ?? NaN,
-      complete: end <= now && completeCoverage(ohlcBars, start, end, sourceIntervalMs),
+      complete: end <= now && !coarserThanDaily && completeCoverage(ohlcBars, start, end, sourceMs),
     };
   });
+}
+
+function smallestBarGap(sortedBars: readonly FootprintBar[]): number {
+  let smallest = Number.POSITIVE_INFINITY;
+  for (let i = 1; i < sortedBars.length; i++) {
+    const gap = sortedBars[i].startTime - sortedBars[i - 1].startTime;
+    if (gap > 0 && gap < smallest) smallest = gap;
+  }
+  return Number.isFinite(smallest) ? smallest : 0;
 }
 
 function hasUsableOhlc(bar: FootprintBar): boolean {
@@ -105,7 +118,7 @@ function completeCoverage(
   end: number,
   sourceIntervalMs?: number
 ): boolean {
-  if (!sourceIntervalMs || sourceIntervalMs <= 0) return completeDailyCoverage(bars, start, end);
+  if (sourceIntervalMs === undefined) return completeDailyCoverage(bars, start, end);
   if (!bars.length || bars.some((bar) => bar.completeness === "provisional")) return false;
 
   let cursor = start;
@@ -113,6 +126,9 @@ function completeCoverage(
   for (const bar of sortedBars) {
     const barStart = bucketStart(bar.startTime, sourceIntervalMs);
     const barEnd = bucketEnd(barStart, sourceIntervalMs);
+    // A coarse bar reaching past the period carries days of the next one: a weekly bar is not
+    // a daily candle, and the week over a month end belongs to neither month alone.
+    if (barEnd > end + 1 && sourceIntervalMs >= DAY_MS) return false;
     if (barEnd <= cursor) continue;
     // Allow a tiny tolerance so millisecond rounding at calendar/month boundaries
     // never marks an otherwise exact source candle as incomplete.

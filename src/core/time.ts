@@ -57,6 +57,26 @@ export function stepBucketStart(anchorTime: number, steps: number, intervalMs: n
   return anchorTime + steps * intervalMs;
 }
 
+/** Time at a fractional number of bars from a bucket start; months keep their calendar length. */
+export function projectBarTime(anchorStart: number, bars: number, intervalMs: number): number {
+  if (!monthSpan(intervalMs)) return anchorStart + bars * intervalMs;
+  const whole = Math.floor(bars);
+  const start = stepBucketStart(anchorStart, whole, intervalMs);
+  if (whole === bars) return start;
+  return start + (bars - whole) * (stepBucketStart(anchorStart, whole + 1, intervalMs) - start);
+}
+
+/** Fractional number of bars from a bucket start to `time`; the inverse of `projectBarTime`. */
+export function projectBarOffset(anchorStart: number, time: number, intervalMs: number): number {
+  const months = monthSpan(intervalMs);
+  if (!months) return (time - anchorStart) / intervalMs;
+  const start = bucketStart(time, intervalMs);
+  const from = new Date(anchorStart);
+  const to = new Date(start);
+  const whole = ((to.getUTCFullYear() - from.getUTCFullYear()) * 12 + to.getUTCMonth() - from.getUTCMonth()) / months;
+  return whole + (time - start) / (bucketEnd(start, intervalMs) - start);
+}
+
 /**
  * Returns the bar's exclusive end timestamp. Calendar month time bars (1M/2M/3M/6M/12M)
  * close at their real UTC calendar month end; fixed-duration and trade bars keep
