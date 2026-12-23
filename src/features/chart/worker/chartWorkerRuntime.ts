@@ -101,6 +101,7 @@ import {
   requestOptionalModule,
   type OptionalModule,
 } from "../optionalModules.js";
+import { resolveChartWheelAction } from "../wheelPolicy.js";
 import type { ChartMemoryDiagnostics, ChartMemoryPeakTracker } from "../chartMemoryDiagnostics.js";
 import {
   configureOrderbookHeatmapSettingsSource,
@@ -2264,8 +2265,15 @@ export class ChartWorkerPanelRuntime {
         break;
       }
       case "wheel": {
-        const factor = event.deltaY < 0 ? 1.12 : 0.89;
-        this.view.zoomX(factor, event.x);
+        if (event.deltaY !== 0) this.view.zoomX(event.deltaY < 0 ? 1.12 : 0.89, event.x);
+        // The sideways part pans, as on the main thread.
+        const sideways = resolveChartWheelAction({
+          deltaX: event.deltaX, deltaY: 0, altKey: false, shiftKey: false, deltaMode: event.deltaMode,
+        });
+        if (sideways.kind === "pan-x") {
+          this.view.panX(-sideways.deltaPx);
+          this.view.clampOffsetX(this.series.length);
+        }
         if (this.view.isPriceAutoScale()) {
           this.autoFitVisiblePrices();
         }
