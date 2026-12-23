@@ -108,16 +108,28 @@ function rememberDecimalStep(step: number): void {
  * `tick * mantissa / 10^k`. Everything else still takes the string round trip.
  */
 export function quantizeToStep(value: number, step: number): number {
+  assertPriceStep(step, "quantizeToStep step");
+  if (!Number.isFinite(value)) return Number.NaN;
   const scaled = value / step;
   const nearest = Math.round(scaled);
   const tick = Math.abs(scaled - nearest) <= 1e-10 * Math.max(1, Math.abs(scaled)) ? nearest : Math.floor(scaled);
+  if (!Number.isFinite(tick) || Math.abs(tick) > Number.MAX_SAFE_INTEGER) {
+    throw new RangeError(`quantizeToStep tick exceeds MAX_SAFE_INTEGER (value=${value}, step=${step})`);
+  }
   if (step !== decimalStep) rememberDecimalStep(step);
   if (decimalDivisor !== 0) {
     const units = tick * decimalMantissa;
     // `+ 0` turns -0 into 0, as formatting and parsing it does.
     if (Math.abs(units) < MAX_EXACT_UNITS) return units / decimalDivisor + 0;
   }
-  return Number((tick * step).toPrecision(15));
+  const raw = tick * step + 0;
+  if (Math.abs(tick) < MAX_EXACT_UNITS) {
+    return Number(raw.toPrecision(15));
+  }
+  if ((tick + 1) * step === raw || (tick - 1) * step === raw) {
+    throw new RangeError(`quantizeToStep precision exhausted for tick/step (value=${value}, step=${step})`);
+  }
+  return raw;
 }
 
 /**
