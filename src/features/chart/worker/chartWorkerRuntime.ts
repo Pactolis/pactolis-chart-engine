@@ -2194,6 +2194,53 @@ export class ChartWorkerPanelRuntime {
     };
   }
 
+  private async compositeCaptureWithOverlays(format: "png" | "bitmap"): Promise<{
+    ok: boolean;
+    width?: number;
+    height?: number;
+    buffer?: ArrayBuffer;
+    error?: string;
+  } | null> {
+    if (!this.gpuSurface) return null;
+    const gpuCanvas = this.gpuSurface.canvas;
+    if (!gpuCanvas) return null;
+    const width = gpuCanvas.width ?? 0;
+    const height = gpuCanvas.height ?? 0;
+    if (!width || !height) return null;
+    const scratch = this.createScratchCanvas
+      ? this.createScratchCanvas()
+      : typeof OffscreenCanvas === "function"
+        ? (new OffscreenCanvas(width, height) as unknown as CanvasTarget)
+        : null;
+    if (!scratch) return null;
+    scratch.width = width;
+    scratch.height = height;
+    const ctx = scratch.getContext("2d") as Canvas2dContext | null;
+    if (!ctx || typeof ctx.drawImage !== "function") return null;
+    const drawLayer = (layer: CanvasTarget | null): void => {
+      if (!layer) return;
+      ctx.drawImage(layer as unknown as CanvasImageSource, 0, 0, width, height);
+    };
+    drawLayer(gpuCanvas);
+    drawLayer(this.annotationCanvas);
+    drawLayer(this.interactionCanvas);
+    if (format === "png" && "convertToBlob" in scratch && typeof scratch.convertToBlob === "function") {
+      try {
+        const blob = await scratch.convertToBlob({ type: "image/png" });
+        const buffer = await blob.arrayBuffer();
+        return { ok: true, width, height, buffer };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    if (typeof ctx.getImageData === "function") {
+      const image = ctx.getImageData(0, 0, width, height);
+      const copy = new Uint8ClampedArray(image.data);
+      return { ok: true, width: image.width, height: image.height, buffer: copy.buffer };
+    }
+    return null;
+  }
+
   private async handleCapture(payload: { format: "png" | "bitmap"; includeOverlays?: boolean }): Promise<{
     ok: boolean;
     width?: number;
@@ -2209,6 +2256,11 @@ export class ChartWorkerPanelRuntime {
 
     if (!this.paused) {
       this.renderNow();
+    }
+
+    if (payload.includeOverlays && (this.annotationCanvas || this.interactionCanvas)) {
+      const composite = await this.compositeCaptureWithOverlays(payload.format);
+      if (composite) return composite;
     }
 
     if (payload.format === "bitmap") {

@@ -98,3 +98,45 @@ test("CE#675: enqueueStateUpdate serializes concurrent patches without overlap o
     rt.dispose();
   }
 });
+
+test("CE#669: handleCapture composites annotation and interaction overlays only when includeOverlays is true", async () => {
+  const drawn = [];
+  const gpuCanvas = { id: "gpu", width: 100, height: 50 };
+  const annotationCanvas = { id: "annotation", width: 100, height: 50 };
+  const interactionCanvas = { id: "interaction", width: 100, height: 50 };
+  const rt = new ChartWorkerPanelRuntime({
+    panelId: "p-cap",
+    marketId: "BTCUSDT",
+    timeframe: "5m",
+    intervalMs: 300_000,
+    priceStep: 1,
+    createScratchCanvas: () => ({
+      width: 100,
+      height: 50,
+      getContext: (kind) => kind === "2d" ? {
+        drawImage: (layer) => drawn.push(layer.id),
+        getImageData: (_x, _y, w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }),
+      } : null,
+    }),
+  });
+  try {
+    rt.paused = true;
+    rt.gpuSurface = {
+      canvas: gpuCanvas,
+      requestCapture: async () => ({ width: 100, height: 50, data: new Uint8ClampedArray(100 * 50 * 4) }),
+      dispose: () => {},
+    };
+    rt.annotationCanvas = annotationCanvas;
+    rt.interactionCanvas = interactionCanvas;
+
+    const withoutOverlays = await rt.handleCapture({ format: "bitmap", includeOverlays: false });
+    assert.equal(withoutOverlays.ok, true);
+    assert.deepEqual(drawn, []);
+
+    const withOverlays = await rt.handleCapture({ format: "bitmap", includeOverlays: true });
+    assert.equal(withOverlays.ok, true);
+    assert.deepEqual(drawn, ["gpu", "annotation", "interaction"]);
+  } finally {
+    rt.dispose();
+  }
+});
