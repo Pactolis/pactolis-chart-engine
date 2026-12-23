@@ -199,7 +199,7 @@ jobs:
         with:
           name: pan-benchmark
           path: benchmark-results/pan-comparison/
-          retention-days: 7
+          retention-days: 3
           if-no-files-found: ignore
 
   ci-result:
