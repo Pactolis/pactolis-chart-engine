@@ -423,7 +423,9 @@ export class ChartWorkerPanelRuntime {
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   /** Validated custom heatmap palette (CE #540), mirrored from the main thread. */
   private heatmapCustomPalette: HeatmapPaletteDefinition | null = null;
+  /** Lower-timeframe bars by target bucket (CE #668), so a bucket split over chunks is rebuilt whole. */
   private readonly aggregatedHistoryBuckets = new Map<number, Map<number, FootprintBar>>();
+  private aggregatedHistorySourceMs = 0;
   private readonly pendingHeatmapChunks: Array<{
     resolution?: "1m" | "5m" | "15m" | "1h";
     bucketStep?: number;
@@ -502,9 +504,8 @@ export class ChartWorkerPanelRuntime {
   private scheduledFrame: { cancel: () => void } | null = null;
   private flushingInputs = false;
   private initPromise: Promise<void> = Promise.resolve();
-  private stateUpdateChain: Promise<void> = Promise.resolve();
-  private stateUpdateQueue: Array<{ patch: WorkerChartStatePatch; resolve: () => void; reject: (err: unknown) => void }> = [];
-  private stateUpdateRunning = false;
+  /** Async tails of state updates (overlay load, surface swap), run one at a time in arrival order. */
+  private stateUpdateTail: Promise<void> = Promise.resolve();
   private lastRenderDurationMs = 0;
   private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
   private lastAutoFitTailTime: number | null = null;
@@ -517,7 +518,6 @@ export class ChartWorkerPanelRuntime {
     priceScaleMode: string;
     priceTop: number;
     pricePerPx: number;
-    offsetX: number;
   } | null = null;
   private hasInitialFit = false;
   private expectedNextTickSeq: number | null = null;
@@ -651,7 +651,7 @@ export class ChartWorkerPanelRuntime {
           this.scheduleInputFlushFrame();
         },
         onStateUpdate: (payload) => {
-          void this.enqueueStateUpdate(payload);
+          void this.handleStateUpdate(payload);
         },
         onTick: (payload) => {
           this.handleTick(payload);
@@ -1043,6 +1043,7 @@ export class ChartWorkerPanelRuntime {
   }
 
   private applyChartConfig(): void {
+    this.invalidateAutoFitCache();
     const cfg = this.chartViewConfig();
     this.renderer?.setChartConfig(cfg);
     this.overlay?.setChartConfig(cfg);
@@ -1257,41 +1258,20 @@ export class ChartWorkerPanelRuntime {
     this.applyChartConfig();
   }
 
-  private enqueueStateUpdate(patch: WorkerChartStatePatch): Promise<void> {
-    if (!this.stateUpdateRunning) {
-      return this.runStateUpdateNow(patch);
-    }
-    return new Promise<void>((resolve, reject) => {
-      this.stateUpdateQueue.push({ patch, resolve, reject });
-    });
-  }
-
-  private runStateUpdateNow(patch: WorkerChartStatePatch): Promise<void> {
-    this.stateUpdateRunning = true;
-    let result: Promise<void>;
-    try {
-      result = this.handleStateUpdate(patch);
-    } catch (err) {
-      result = Promise.reject(err);
-    }
-    const done = result.finally(() => {
-      const next = this.stateUpdateQueue.shift();
-      if (next) {
-        this.runStateUpdateNow(next.patch).then(next.resolve, next.reject);
-      } else {
-        this.stateUpdateRunning = false;
-      }
-    });
-    this.stateUpdateChain = done.catch(() => {});
-    return result;
-  }
-
+  /** Resolves once the async tails of every state update received so far have finished. */
   private async drainPendingStateUpdates(): Promise<void> {
-    while (this.stateUpdateRunning) {
-      await this.stateUpdateChain;
-    }
+    let tail: Promise<void>;
+    do {
+      tail = this.stateUpdateTail;
+      await tail;
+    } while (tail !== this.stateUpdateTail);
   }
 
+  /**
+   * Applies the patch at once, so ticks and history that follow it in the same flush see its
+   * interval and settings. Only the async work it needs is queued behind that of earlier
+   * patches (CE #675), so two surface swaps never overlap.
+   */
   private async handleStateUpdate(patch: WorkerChartStatePatch): Promise<void> {
     if (this.disposed) return;
     if (patch.timeframe !== undefined || patch.intervalMs !== undefined) {
@@ -1496,20 +1476,30 @@ export class ChartWorkerPanelRuntime {
 
     this.applyChartConfig();
 
-    if (this.orderbookHeatmapMode !== "off") {
-      await this.ensureOrderbookHeatmap();
-    }
+    this.invalidate(ChartChange.Style | ChartChange.All);
 
-    if (patch.backendPreference !== undefined && patch.backendPreference !== this.requestedBackend) {
-      this.requestedBackend = patch.backendPreference;
-      await this.setupSurfaces(this.width, this.height, this.dpr, this.offscreenCanvases);
-    }
-
-    if (!this.disposed) {
-      this.invalidate(ChartChange.Style | ChartChange.All);
+    const loadHeatmap = this.orderbookHeatmapMode !== "off" && this.orderbookHeatmap === null;
+    if (loadHeatmap || patch.backendPreference !== undefined) {
+      const tail = this.stateUpdateTail.then(() => this.finishStateUpdate(loadHeatmap, patch.backendPreference));
+      this.stateUpdateTail = tail.catch(() => {});
+      await tail;
     }
     if (indicatorsReady) await indicatorsReady;
     this.reportFootprintCellDemand();
+  }
+
+  private async finishStateUpdate(
+    loadHeatmap: boolean,
+    backendPreference: WorkerChartStatePatch["backendPreference"],
+  ): Promise<void> {
+    if (this.disposed) return;
+    if (loadHeatmap) await this.ensureOrderbookHeatmap();
+    if (this.disposed) return;
+    if (backendPreference !== undefined && backendPreference !== this.requestedBackend) {
+      this.requestedBackend = backendPreference;
+      await this.setupSurfaces(this.width, this.height, this.dpr, this.offscreenCanvases);
+    }
+    if (!this.disposed) this.invalidate(ChartChange.Style | ChartChange.All);
   }
 
   private flushHigherTimeframeSeeds(module: OptionalModule<"higher-timeframe-ohlc">): void {
@@ -1763,6 +1753,9 @@ export class ChartWorkerPanelRuntime {
       const tail = tailIndex >= 0 ? this.series.at(tailIndex) : undefined;
       if (
         !tail
+        || this.lastAutoFitCache === null
+        || this.lastAutoFitCache.priceTop !== this.view.priceTop
+        || this.lastAutoFitCache.pricePerPx !== this.view.pricePerPx
         || this.series.length !== this.lastAutoFitSeriesLength
         || tail.startTime !== this.lastAutoFitTailTime
       ) {
@@ -1980,6 +1973,11 @@ export class ChartWorkerPanelRuntime {
         batch = [];
       }
       if (needsAggregation && batch.length > 0) {
+        // Bars of two source timeframes would overlap inside one bucket and count twice.
+        if (this.aggregatedHistorySourceMs !== sourceIntervalMs) {
+          this.aggregatedHistoryBuckets.clear();
+          this.aggregatedHistorySourceMs = sourceIntervalMs;
+        }
         const touchedBuckets = new Set<number>();
         for (const subBar of batch) {
           const targetStart = Math.floor(subBar.startTime / intervalMs) * intervalMs;
@@ -2119,7 +2117,6 @@ export class ChartWorkerPanelRuntime {
       && cache.priceTop === this.view.priceTop
       && cache.pricePerPx === this.view.pricePerPx
     ) {
-      cache.offsetX = this.view.offsetX;
       return;
     }
     let min = Number.POSITIVE_INFINITY;
@@ -2149,7 +2146,6 @@ export class ChartWorkerPanelRuntime {
         priceScaleMode: this.view.priceScaleMode,
         priceTop: this.view.priceTop,
         pricePerPx: this.view.pricePerPx,
-        offsetX: this.view.offsetX,
       };
     } else {
       this.invalidateAutoFitCache();

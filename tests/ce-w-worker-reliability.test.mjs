@@ -70,30 +70,60 @@ test("CE#668: split and duplicate 1m history chunks targeting one 5m bucket merg
   assert.equal(single.volume, 45);
 });
 
-test("CE#675: enqueueStateUpdate serializes concurrent patches without overlap or chain breakage", async () => {
+test("CE#675: patches apply at once while their surface swaps run one at a time in order", async () => {
   const rt = new ChartWorkerPanelRuntime({ panelId: "p-seq", marketId: "BTCUSDT", timeframe: "5m", intervalMs: 300_000, priceStep: 1 });
   const events = [];
-  let releaseFirst;
-  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
-  rt.handleStateUpdate = async (patch) => {
-    events.push(`start:${patch.id}`);
-    if (patch.id === 1) await firstGate;
-    if (patch.id === 2) throw new Error("boom");
-    events.push(`end:${patch.id}`);
+  const gates = [];
+  rt.setupSurfaces = async () => {
+    const backend = rt.requestedBackend;
+    events.push(`start:${backend}`);
+    await new Promise((resolve, reject) => gates.push({ resolve, reject }));
+    events.push(`end:${backend}`);
   };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
   try {
-    const p1 = rt.enqueueStateUpdate({ id: 1 });
-    const p2 = rt.enqueueStateUpdate({ id: 2 }).catch(() => "caught");
-    const p3 = rt.enqueueStateUpdate({ id: 3 });
+    const [first, second, third] = ["webgl2", "canvas2d", "webgpu"];
+    const p1 = rt.handleStateUpdate({ backendPreference: first });
+    const p2 = rt.handleStateUpdate({ backendPreference: second, intervalMs: 900_000 });
+    // The interval of the second patch is in place before the first swap ends, so history that follows it is not lost.
+    assert.equal(rt.series.config.intervalMs, 900_000);
+    const p3 = rt.handleStateUpdate({ backendPreference: third });
+    let drained = false;
+    const drain = rt.drainPendingStateUpdates().then(() => { drained = true; });
+    await settle();
+    assert.deepEqual(events, [`start:${first}`]);
 
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.deepEqual(events, ["start:1"]);
-
-    releaseFirst();
+    gates.shift().resolve();
     await p1;
-    assert.equal(await p2, "caught");
+    await settle();
+    assert.deepEqual(events, [`start:${first}`, `end:${first}`, `start:${second}`]);
+
+    // A failed swap does not block the ones behind it.
+    gates.shift().reject(new Error("boom"));
+    await assert.rejects(p2, /boom/);
+    await settle();
+    assert.deepEqual(events.at(-1), `start:${third}`);
+    assert.equal(drained, false);
+
+    gates.shift().resolve();
     await p3;
-    assert.deepEqual(events, ["start:1", "end:1", "start:2", "start:3", "end:3"]);
+    await drain;
+    assert.deepEqual(events.at(-1), `end:${third}`);
+  } finally {
+    rt.dispose();
+  }
+});
+
+test("CE#668: a second source timeframe does not count a bucket twice", () => {
+  const bucket = 1_700_000_100_000;
+  const rt = new ChartWorkerPanelRuntime({ panelId: "p-src", marketId: "BTCUSDT", timeframe: "15m", intervalMs: 900_000, priceStep: 1 });
+  const start = Math.floor(bucket / 900_000) * 900_000;
+  const bar = (time, volume) => ({ time, open: 100, high: 101, low: 99, close: 100, volume });
+  try {
+    rt.handleHistoryChunk({ timeframe: "1m", bars: Array.from({ length: 15 }, (_, i) => bar(start + i * 60_000, 1)), hasMore: true, chunkIndex: 0 });
+    rt.handleHistoryChunk({ timeframe: "5m", bars: Array.from({ length: 3 }, (_, i) => bar(start + i * 300_000, 5)), hasMore: false, chunkIndex: 1 });
+    assert.equal(rt.series.length, 1);
+    assert.equal(rt.series.at(0).volume, 15);
   } finally {
     rt.dispose();
   }
@@ -179,8 +209,8 @@ test("CE#690: autoFit cache skips unchanged range scans and live same-bar ticks 
     rt.handleHistoryChunk({
       timeframe: "5m",
       bars: [
-        { time: bucket, open: 100, high: 110, low: 90, close: 105, volume: 10 },
-        { time: bucket + 300_000, open: 105, high: 115, low: 95, close: 108, volume: 12 },
+        { time: bucket, open: 100, high: 100.1, low: 99.7, close: 100, volume: 10 },
+        { time: bucket + 300_000, open: 100, high: 100.2, low: 99.8, close: 100, volume: 12 },
       ],
       hasMore: false,
       chunkIndex: 0,
@@ -200,19 +230,27 @@ test("CE#690: autoFit cache skips unchanged range scans and live same-bar ticks 
     rt.autoFitVisiblePrices();
     assert.equal(scans, afterFirst);
 
-    // Same-bar live tick inside [90, 115] skips full scan despite revision bump.
-    rt.handleTick({ price: 107, size: 1, timestamp: bucket + 310_000, side: "buy" });
+    // Same-bar live tick inside [99.7, 100.2] skips full scan despite revision bump. Every
+    // step stays below the series' 0.3% single-tick outlier limit.
+    rt.handleTick({ price: 100.1, size: 1, timestamp: bucket + 310_000, side: "buy" });
     assert.ok(scans <= afterFirst + 1); // only tail bar read in finishTickUpdate
 
-    // Same-bar live tick breaking above 115 triggers a full re-scan.
+    // Same-bar live tick breaking above 100.2 triggers a full re-scan.
     const beforeBreak = scans;
-    rt.handleTick({ price: 130, size: 1, timestamp: bucket + 320_000, side: "buy" });
+    rt.handleTick({ price: 100.3, size: 1, timestamp: bucket + 320_000, side: "buy" });
     assert.ok(scans > beforeBreak + 1);
+    assert.equal(rt.lastAutoFitSnapshot.max, 100.3);
 
     // New-bar rollover tick invalidates same-bar cache and triggers a full re-scan.
     const beforeNewBar = scans;
-    rt.handleTick({ price: 110, size: 1, timestamp: bucket + 600_000, side: "buy" });
+    rt.handleTick({ price: 100.2, size: 1, timestamp: bucket + 600_000, side: "buy" });
     assert.ok(scans > beforeNewBar + 1);
+
+    // A price range the user moved is fitted again on the next tick once auto-scale is on.
+    const fitted = rt.view.priceTop;
+    rt.view.priceTop += 5;
+    rt.handleTick({ price: 100.2, size: 1, timestamp: bucket + 610_000, side: "buy" });
+    assert.equal(rt.view.priceTop, fitted);
   } finally {
     rt.dispose();
   }
