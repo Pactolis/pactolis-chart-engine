@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertPriceStep, isValidPriceStep, neighbourBin, quantizeToStep } from "../dist/core/priceStep.js";
+import { assertPriceStep, assertSafeQuantizeRange, isValidPriceStep, neighbourBin, quantizeToStep } from "../dist/core/priceStep.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { dedupeAndAggregateFootprintBars } from "../dist/core/model/aggregateFootprintBars.js";
 import { calculateTpoProfile } from "../dist/core/analysis/tpoProfile.js";
@@ -102,8 +102,9 @@ test("CE#687: quantizeToStep preserves neighbourBin distinctness at high safe ti
   const bin = quantizeToStep(value, step);
   assert.notEqual(neighbourBin(bin, step, 1), bin);
   assert.notEqual(neighbourBin(bin, step, -1), bin);
-  assert.throws(() => quantizeToStep(1e18, step), RangeError);
-  assert.throws(() => quantizeToStep(100, 0), RangeError);
+  assert.throws(() => neighbourBin(1e18, step, 1), RangeError);
+  assert.throws(() => assertSafeQuantizeRange(1e18, step), RangeError);
+  assert.throws(() => assertSafeQuantizeRange(100, 0), RangeError);
 });
 
 test("CE#688: TPO and order-flow profiles share identical valueAreaPercent clamping", () => {

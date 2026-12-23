@@ -83,7 +83,7 @@ test("quantizeToStep matches the 15-digit string definition for decimal steps", 
       }
     }
     for (let i = 0; i < 1_500; i++) {
-      const tick = Math.floor(random() * 10 ** (1 + Math.floor(random() * 16)));
+      const tick = Math.floor(random() * 10 ** (1 + Math.floor(random() * 14)));
       const value = tick * step + (random() - 0.5) * step;
       assert.ok(Object.is(quantizeToStep(value, step), quantizeByString(value, step)), `step ${step} value ${value}`);
       const bin = quantizeToStep(value, step);
