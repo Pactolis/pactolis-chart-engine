@@ -100,18 +100,26 @@ export function cellTextCacheKey(
   return `${mode}|${compact ? 1 : 0}|${showNotional ? 1 : 0}|${step}`;
 }
 
+/**
+ * Bars loaded from history carry no `cellRevision`; the series bumps it from
+ * `undefined` to 1 on the first trade that touches the bar, so `undefined`
+ * reads as revision 0 (same convention as the POC and drawing caches).
+ */
+export function barCellRevision(bar: FootprintBar): number {
+  return bar.cellRevision ?? 0;
+}
+
 export function getOrCreateBarCellTextEntries(
   cache: WeakMap<FootprintBar, BarCellTextCacheEntry>,
   bar: FootprintBar,
   cacheKey: string,
 ): Map<number, FormattedCellText> | null {
-  if (bar.cellRevision === undefined) return null;
   const existing = cache.get(bar);
-  if (existing && existing.key === cacheKey && existing.cellRevision === bar.cellRevision) {
+  if (existing && existing.key === cacheKey && existing.cellRevision === barCellRevision(bar)) {
     return existing.entries;
   }
   const entries = new Map<number, FormattedCellText>();
-  cache.set(bar, { key: cacheKey, cellRevision: bar.cellRevision, entries });
+  cache.set(bar, { key: cacheKey, cellRevision: barCellRevision(bar), entries });
   return entries;
 }
 
@@ -120,11 +128,10 @@ export function getOrCreateBarCellTextCache(
   bar: FootprintBar,
   cacheKey: string,
 ): BarCellTextCacheEntry | null {
-  if (bar.cellRevision === undefined) return null;
   const barKeysRev = getFootprintBarKeysRevision(bar);
   const existing = cache.get(bar);
   if (existing && existing.key === cacheKey) {
-    if (existing.cellRevision === bar.cellRevision) {
+    if (existing.cellRevision === barCellRevision(bar)) {
       return existing;
     }
     if (
@@ -141,14 +148,14 @@ export function getOrCreateBarCellTextCache(
           }
         }
       }
-      existing.cellRevision = bar.cellRevision;
+      existing.cellRevision = barCellRevision(bar);
       existing.cellKeysRevision = barKeysRev;
       return existing;
     }
   }
   const entry: BarCellTextCacheEntry = {
     key: cacheKey,
-    cellRevision: bar.cellRevision,
+    cellRevision: barCellRevision(bar),
     entries: new Map<number, FormattedCellText>(),
     cellRevisions: new Map<number, number>(),
     cellRefs: new Map<number, FootprintCell>(),
@@ -169,11 +176,12 @@ export function getOrFormatBarCellText(
   if (barCache !== null) {
     const cached = barCache.entries.get(cell.priceBin);
     if (cached !== undefined) {
-      if (barCache.cellKeysRevision === undefined) return cached;
-      const rev = getFootprintCellRevision(cell);
+      // The cell itself is compared too: a history repair may put a new cell in a bar whose
+      // revision did not move.
+      if (barCache.cellRefs === undefined) return cached;
       if (
-        barCache.cellRevisions?.get(cell.priceBin) === rev
-        && barCache.cellRefs?.get(cell.priceBin) === cell
+        barCache.cellRefs.get(cell.priceBin) === cell
+        && barCache.cellRevisions?.get(cell.priceBin) === getFootprintCellRevision(cell)
       ) {
         return cached;
       }

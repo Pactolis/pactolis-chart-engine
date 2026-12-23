@@ -321,3 +321,20 @@ test("ChartSession.replaceSurface transfers surface attributes and updates canva
   assert.equal(replacedCanvas, nextCanvas);
   assert.equal(renderer.surface, nextSurface);
 });
+
+test("#694 without the loaded WebGPU surface the synchronous path leaves the canvas unlocked for WebGL2", async () => {
+  // A fresh module copy: other tests load the surface class into the shared one.
+  const { createGpuSurface: createFresh } = await import("../dist/core/gpu/selectBackend.js?issue694");
+  const asked = [];
+  const fakeGl = makeFakeGl();
+  const canvas = {
+    width: 10,
+    height: 10,
+    getContext(kind) { asked.push(kind); return kind === "webgl2" ? fakeGl : {}; },
+  };
+  const handle = { device: {}, format: "rgba8unorm", isLost: () => false, onLost: () => () => {}, dispose() {} };
+  const surface = createFresh(canvas, "webgpu", undefined, handle);
+  assert.equal(surface.kind, "webgl2");
+  assert.equal(surface.canvas, canvas, "the original canvas is used, not a replacement");
+  assert.deepEqual(asked, ["webgl2"], "no webgpu context is taken from it");
+});

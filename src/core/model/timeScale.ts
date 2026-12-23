@@ -276,27 +276,38 @@ export class TimeScaleModel {
   }
 }
 
+function hourWeight(hour: number): TickMarkWeight {
+  if (hour % 12 === 0) return TickMarkWeight.Hour12;
+  if (hour % 6 === 0) return TickMarkWeight.Hour6;
+  if (hour % 3 === 0) return TickMarkWeight.Hour3;
+  return TickMarkWeight.Hour1;
+}
+
+function minuteWeight(minute: number): TickMarkWeight {
+  if (minute % 30 === 0) return TickMarkWeight.Minute30;
+  if (minute % 5 === 0) return TickMarkWeight.Minute5;
+  return TickMarkWeight.Minute1;
+}
+
 export function tickMarkWeight(time: number, prevTime: number | null): TickMarkWeight {
   if (prevTime === null) return TickMarkWeight.Year;
+  // UTC days, hours and minutes have a fixed length, so bars of the same day need no Date: an
+  // axis frame weighs every visible bar, and nearly all of them share the day with the one before.
+  const minutes = Math.floor(time / 60_000);
+  const prevMinutes = Math.floor(prevTime / 60_000);
+  if (Math.floor(minutes / 1440) === Math.floor(prevMinutes / 1440)) {
+    if (minutes === prevMinutes) return TickMarkWeight.Second;
+    const hours = Math.floor(minutes / 60);
+    return hours === Math.floor(prevMinutes / 60)
+      ? minuteWeight(minutes - hours * 60)
+      : hourWeight(hours - Math.floor(hours / 24) * 24);
+  }
   const prev = new Date(prevTime);
   const current = new Date(time);
 
   if (current.getUTCFullYear() !== prev.getUTCFullYear()) return TickMarkWeight.Year;
   if (current.getUTCMonth() !== prev.getUTCMonth()) return TickMarkWeight.Month;
   if (current.getUTCDate() !== prev.getUTCDate()) return TickMarkWeight.Day;
-  if (current.getUTCHours() !== prev.getUTCHours()) {
-    const hour = current.getUTCHours();
-    if (hour % 12 === 0) return TickMarkWeight.Hour12;
-    if (hour % 6 === 0) return TickMarkWeight.Hour6;
-    if (hour % 3 === 0) return TickMarkWeight.Hour3;
-    return TickMarkWeight.Hour1;
-  }
-  if (current.getUTCMinutes() !== prev.getUTCMinutes()) {
-    const minute = current.getUTCMinutes();
-    if (minute % 30 === 0) return TickMarkWeight.Minute30;
-    if (minute % 5 === 0) return TickMarkWeight.Minute5;
-    return TickMarkWeight.Minute1;
-  }
   return TickMarkWeight.Second;
 }
 

@@ -22,6 +22,7 @@ import {
   isPerformanceTelemetryEnabled,
   recordPerformanceDuration,
 } from "../../../../core/performanceTelemetry.js";
+import { CHART_RASTER_BUDGET } from "../../../../core/render/sharedRasterBudget.js";
 import { getHeatmapPackedRgbaLut, heatmapIntensity } from "../../../orderbook/heatmapModel.js";
 import {
   HEATMAP_TEXTURE_ABSENT,
@@ -240,6 +241,7 @@ export class HeatmapCellRasterCache {
     for (const chunk of this.chunks.values()) this.freeChunk(chunk);
     this.chunks.clear();
     this.residentBytes = 0;
+    CHART_RASTER_BUDGET.report(this, 0);
     this.syncKey = "";
     this.syncedTailRevision = -1;
     this.syncedBarCount = -1;
@@ -458,17 +460,19 @@ export class HeatmapCellRasterCache {
   private deleteChunk(chunk: ChunkState): void {
     this.freeChunk(chunk);
     this.residentBytes -= chunk.bytes;
+    CHART_RASTER_BUDGET.report(this, this.residentBytes);
     this.chunks.delete(chunk.index);
   }
 
   private makeRoom(bytes: number, needed: ReadonlySet<number>): boolean {
-    if (bytes > this.budgetBytes) return false;
+    const budget = CHART_RASTER_BUDGET.allowance(this, this.budgetBytes);
+    if (bytes > budget) return false;
     const evict = pickHeatmapTextureEvictions(
       [...this.chunks.values()].map((c) => ({ key: c.index, bytes: c.bytes, lastUsed: c.lastUsed })),
       needed,
       this.residentBytes,
       bytes,
-      this.budgetBytes,
+      budget,
     );
     if (evict === null) return false;
     for (const key of evict) {
@@ -522,6 +526,7 @@ export class HeatmapCellRasterCache {
       lastUsed: this.frameCounter,
     });
     this.residentBytes += bytes;
+    CHART_RASTER_BUDGET.report(this, this.residentBytes);
     this.stats.chunkBuilds++;
     incrementPerformanceCounter("chart.cpu.heatmap.cellRaster.chunkBuilds");
     return true;
@@ -558,6 +563,7 @@ export class HeatmapCellRasterCache {
       chunk.levels.set(key, level);
       chunk.bytes += levelBytes;
       this.residentBytes += levelBytes;
+      CHART_RASTER_BUDGET.report(this, this.residentBytes);
       this.stats.levelBuilds++;
       incrementPerformanceCounter("chart.cpu.heatmap.cellRaster.levelBuilds");
     }

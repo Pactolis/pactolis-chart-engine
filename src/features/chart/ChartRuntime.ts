@@ -2705,10 +2705,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.oiRequestStates.clear();
     this.levelContextController.dispose();
     this.disposeHeatmapGpuRenderer();
     this.magnetController.clearMagnetSnap();
-    this.oiRequestStates.clear();
     this.htfNextRolloverAt.daily = null;
     this.htfNextRolloverAt.weekly = null;
     this.visibilityDocument?.removeEventListener?.("visibilitychange", this.onVisibilityChange);
