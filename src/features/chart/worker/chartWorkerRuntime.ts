@@ -194,7 +194,6 @@ export interface ChartWorkerPanelOptions {
   heatmapStorage?: HeatmapStorageMode;
   /** Footprint cell deferral (CE #549), default `true`; same meaning as the main-thread mount option. */
   deferFootprintCells?: boolean;
-  partialTailRedrawEnabled?: boolean;
   interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
   initialGeneration?: number;
   createScratchCanvas?: () => CanvasTarget;
@@ -529,7 +528,6 @@ export class ChartWorkerPanelRuntime {
   private expectedNextTickSeq: number | null = null;
   private dragging = false;
   private lastPointerX = 0;
-  private partialTailRedrawEnabled = false;
   private interactionQualityController: InteractionQualityController | null = null;
   private interactionQualityUnsubscribe: (() => void) | null = null;
   private lastMotionAt: number | null = null;
@@ -620,9 +618,6 @@ export class ChartWorkerPanelRuntime {
     }
     if (options.deferFootprintCells !== undefined) {
       this.deferFootprintCellsEnabled = options.deferFootprintCells !== false;
-    }
-    if (options.partialTailRedrawEnabled !== undefined) {
-      this.partialTailRedrawEnabled = Boolean(options.partialTailRedrawEnabled);
     }
     if (options.interactionQuality !== undefined) {
       this.setInteractionQuality(options.interactionQuality);
@@ -939,15 +934,6 @@ export class ChartWorkerPanelRuntime {
     };
   }
 
-  setPartialTailRedrawEnabled(enabled: boolean): void {
-    this.partialTailRedrawEnabled = Boolean(enabled);
-    this.overlay?.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
-  }
-
-  isPartialTailRedrawEnabled(): boolean {
-    return this.overlay?.isPartialTailRedrawEnabled() ?? this.partialTailRedrawEnabled;
-  }
-
   setInteractionQuality(option: boolean | Partial<InteractionQualityPolicy>): void {
     if (this.disposed) return;
     const enabled = option === true || (typeof option === "object" && option !== null && option.enabled === true);
@@ -1071,9 +1057,6 @@ export class ChartWorkerPanelRuntime {
     if (this.disposed) return;
     if (payload.backendPreference) {
       this.requestedBackend = payload.backendPreference;
-    }
-    if (payload.partialTailRedrawEnabled !== undefined) {
-      this.setPartialTailRedrawEnabled(payload.partialTailRedrawEnabled);
     }
     if (payload.interactionQuality !== undefined) {
       this.setInteractionQuality(payload.interactionQuality);
@@ -1256,7 +1239,6 @@ export class ChartWorkerPanelRuntime {
           this.overlay.updateInteractionContext(interactionCtx);
         }
       }
-      this.overlay.setPartialTailRedrawEnabled(this.partialTailRedrawEnabled);
       this.overlay.setInteractionQualityController(this.interactionQualityController);
       this.overlay.setBookProfileLayer(this.bookProfile);
       // TPO markers (CE #535) load on demand; repaint once their painter arrives.
@@ -1469,9 +1451,6 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.telemetryEnabled !== undefined) {
       configurePerformanceTelemetry({ enabled: patch.telemetryEnabled });
-    }
-    if (patch.partialTailRedrawEnabled !== undefined) {
-      this.setPartialTailRedrawEnabled(patch.partialTailRedrawEnabled);
     }
     if (patch.interactionQuality !== undefined) {
       this.setInteractionQuality(patch.interactionQuality);

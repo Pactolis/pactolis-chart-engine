@@ -288,7 +288,6 @@ export class WorkerChartHostBridge {
     options?: {
       backendPreference?: "auto" | "webgpu" | "webgl2" | "canvas2d";
       offscreenCanvases?: Partial<Record<WorkerSurfaceRole, OffscreenCanvas>>;
-      partialTailRedrawEnabled?: boolean;
       interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
     },
   ): void {
@@ -307,7 +306,6 @@ export class WorkerChartHostBridge {
         viewport,
         ...(options?.backendPreference !== undefined ? { backendPreference: options.backendPreference } : {}),
         ...(options?.offscreenCanvases !== undefined ? { offscreenCanvases: options.offscreenCanvases } : {}),
-        ...(options?.partialTailRedrawEnabled !== undefined ? { partialTailRedrawEnabled: options.partialTailRedrawEnabled } : {}),
         ...(options?.interactionQuality !== undefined ? { interactionQuality: options.interactionQuality } : {}),
       },
     });

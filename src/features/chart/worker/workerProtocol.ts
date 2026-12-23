@@ -154,7 +154,6 @@ export interface WorkerChartStatePatch {
   stackedImbalance?: boolean;
   imbalanceRatio?: ImbalanceRatio;
   imbalanceMinShare?: number;
-  partialTailRedrawEnabled?: boolean;
   interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
   /** Order book profile snapshot (`null` clears it). */
   bookProfile?: BookProfileSnapshot | null;
@@ -167,7 +166,6 @@ export interface WorkerChartInit {
   viewport: { width: number; height: number; dpr: number };
   backendPreference?: "auto" | "webgpu" | "webgl2" | "canvas2d";
   offscreenCanvases?: Partial<Record<WorkerSurfaceRole, OffscreenCanvas>>;
-  partialTailRedrawEnabled?: boolean;
   interactionQuality?: boolean | Partial<InteractionQualityPolicy>;
 }
 
