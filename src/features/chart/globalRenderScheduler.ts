@@ -26,8 +26,12 @@ interface ScheduledEntry {
   enqueuedAt: number;
 }
 
+/**
+ * On by default: with 4 to 16 linked charts panning, the longest frames spend about 25-40% less
+ * main-thread time, and one chart costs the same as with its own callback (CE #509).
+ */
 const DEFAULT_CONFIG: GlobalRenderSchedulerConfig = {
-  enabled: false,
+  enabled: true,
   frameBudgetMs: 10,
   maxStalenessMs: 100,
 };
@@ -90,6 +94,9 @@ export function getGlobalRenderScheduler(
  * - Coalescing: multiple requests for the same panel token before vsync collapse to 1 callback.
  * - Priority tiers: `urgent` > `active` > `visible` > `hidden`, with age-based anti-starvation
  *   promotion (`maxStalenessMs`) and round-robin fairness within tiers.
+ * - The focused panel (the one receiving pointer or wheel input) runs first in every frame, so
+ *   input latency does not grow with the panel count. When it uses up the budget alone, one panel
+ *   that has waited longer than `maxStalenessMs` still runs in the same frame.
  */
 export class GlobalRenderScheduler {
   private readonly win: SchedulerWindow;
@@ -103,6 +110,7 @@ export class GlobalRenderScheduler {
   private readonly hiddenQueue: ScheduledEntry[] = [];
   private readonly orderedQueue: ScheduledEntry[] = [];
   private rafId: number | null = null;
+  private focused: object | null = null;
 
   constructor(win: SchedulerWindow, now: () => number = defaultNow) {
     this.win = win;
@@ -119,6 +127,16 @@ export class GlobalRenderScheduler {
 
   getPriority(token: object): ChartRenderPriority {
     return this.priorities.get(token) ?? "visible";
+  }
+
+  /** Mark the panel that receives user input; it keeps the first slot until another panel does. */
+  setFocus(token: object): void {
+    this.focused = token;
+  }
+
+  /** Forget a disposed panel. */
+  clearFocus(token: object): void {
+    if (this.focused === token) this.focused = null;
   }
 
   schedule(
@@ -201,7 +219,11 @@ export class GlobalRenderScheduler {
     hiddenQueue.length = 0;
     ordered.length = 0;
 
+    const focusedEntry = this.focused ? this.pending.get(this.focused) : undefined;
+    if (focusedEntry) ordered.push(focusedEntry);
+
     for (const entry of this.pending.values()) {
+      if (entry === focusedEntry) continue;
       const age = frameStart - entry.enqueuedAt;
       if (entry.priority !== "active" && age >= maxStalenessMs) {
         incrementPerformanceCounter("chart.scheduler.starvationBoost");
@@ -228,6 +250,9 @@ export class GlobalRenderScheduler {
     for (let i = 0; i < hiddenQueue.length; i++) ordered.push(hiddenQueue[i]);
 
     let executedCount = 0;
+    const minimumRuns = focusedEntry && ordered.length > 1 && frameStart - ordered[1].enqueuedAt >= maxStalenessMs
+      ? 2
+      : 1;
 
     try {
       for (let i = 0; i < ordered.length; i++) {
@@ -236,8 +261,8 @@ export class GlobalRenderScheduler {
         if (!this.pending.has(entry.token)) continue;
 
         // Bound every tier (including consecutive urgent callbacks) to the frame budget
-        // after at least one entry has made progress in this frame.
-        if (executedCount > 0 && this.now() - frameStart >= frameBudgetMs) {
+        // after the guaranteed entries have made progress in this frame.
+        if (executedCount >= minimumRuns && this.now() - frameStart >= frameBudgetMs) {
           break;
         }
 

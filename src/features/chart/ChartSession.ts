@@ -169,7 +169,7 @@ export interface ChartSessionOptions {
   maxDevicePixelRatio?: number | null;
   /** WebGL context attributes used for every session-owned context acquisition. */
   webglOptions?: ChartWebGlOptions;
-  /** Opt-in to the shared per-window multi-chart render scheduler. Defaults to global scheduler config. */
+  /** Draw through the shared per-window render scheduler. Defaults to the global scheduler config (on). */
   useGlobalScheduler?: boolean;
   /** Initial render priority when using the global render scheduler. Defaults to "visible". */
   renderPriority?: ChartRenderPriority;
@@ -563,6 +563,7 @@ export class ChartSession {
     this.interactionQualityController?.dispose();
     this.interactionQualityController = null;
     this.cancelRaf();
+    getGlobalRenderScheduler(this.ownerDocument.defaultView)?.clearFocus(this);
     this.rejectPendingCapture("chart session was destroyed during capture");
     this.lifecycle.dispose();
     this.disposeDprWatcher?.();
@@ -584,6 +585,12 @@ export class ChartSession {
     if (win !== null) {
       getGlobalRenderScheduler(win)?.setPriority(this, priority);
     }
+  }
+
+  /** The user points at, drags or scrolls this chart: draw it first in every shared frame. */
+  noteUserInput(): void {
+    if (this.destroyed || !this.isUsingGlobalScheduler()) return;
+    getGlobalRenderScheduler(this.ownerDocument.defaultView)?.setFocus(this);
   }
 
   private isUsingGlobalScheduler(): boolean {

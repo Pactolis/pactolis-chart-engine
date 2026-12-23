@@ -491,31 +491,27 @@ test("hidden panel retains state and renders fresh when unhidden via ChartRender
   }
 });
 
-test("opt-in feature flag defaults to disabled and falls back to legacy per-session RAF", () => {
+test("charts share one RAF by default; switching the scheduler off gives each chart its own (CE #509)", () => {
+  const mount = (options) => {
+    configurePerformanceTelemetry({ enabled: true });
+    const win = makeWindow();
+    const charts = [makeSession({ win, ...options }), makeSession({ win, ...options })];
+    for (const { session } of charts) session.activate();
+    const rafs = win.queuedRafs();
+    for (let frame = 0; frame < rafs; frame++) win.runNextFrame();
+    assert.deepEqual(charts.map(({ counts }) => counts.gpu), [1, 1]);
+    const schedulerFrames = snapshotPerformanceTelemetry().counters["chart.scheduler.frames"] ?? 0;
+    for (const { session } of charts) session.destroy();
+    resetAll();
+    return { rafs, schedulerFrames };
+  };
   resetAll();
   try {
-    configurePerformanceTelemetry({ enabled: true });
-    assert.equal(getGlobalRenderSchedulerConfig().enabled, false);
-
-    const win = makeWindow();
-    const s1 = makeSession({ win });
-    const s2 = makeSession({ win });
-
-    s1.session.activate();
-    s2.session.activate();
-
-    // Legacy per-session RAF queues one RAF per session directly on win.
-    assert.equal(win.queuedRafs(), 2);
-    win.runNextFrame();
-    win.runNextFrame();
-    assert.equal(s1.counts.gpu, 1);
-    assert.equal(s2.counts.gpu, 1);
-
-    const { counters } = snapshotPerformanceTelemetry();
-    assert.equal(counters["chart.scheduler.frames"], undefined);
-
-    s1.session.destroy();
-    s2.session.destroy();
+    assert.equal(getGlobalRenderSchedulerConfig().enabled, true);
+    assert.deepEqual(mount({}), { rafs: 1, schedulerFrames: 1 });
+    assert.deepEqual(mount({ useGlobalScheduler: false }), { rafs: 2, schedulerFrames: 0 });
+    configureGlobalRenderScheduler({ enabled: false });
+    assert.deepEqual(mount({}), { rafs: 2, schedulerFrames: 0 });
   } finally {
     resetAll();
   }
@@ -647,6 +643,68 @@ test("#411: scheduler stays consistent across reentrant schedule, unregister dur
     win.runNextFrame(nowMs + 16);
     assert.deepEqual(log, ["first", "thrower", "reentrant"]);
     assert.equal(scheduler.getPendingCount(), 0);
+  } finally {
+    resetAll();
+  }
+});
+
+test("CE#509: the panel under the pointer runs first, and waiting panels still progress", () => {
+  resetAll();
+  try {
+    configureGlobalRenderScheduler({ enabled: true, frameBudgetMs: 5, maxStalenessMs: 20 });
+    let clock = 0;
+    let cost = 2;
+    let ran = [];
+    const win = makeWindow();
+    const scheduler = new GlobalRenderScheduler(win, () => clock);
+    const panels = Array.from({ length: 6 }, (_, id) => ({ id }));
+    const schedule = (panel, priority = "active") => scheduler.schedule(panel, () => {
+      ran.push(panel.id);
+      clock += cost;
+    }, { priority });
+    const frame = () => {
+      ran = [];
+      win.runNextFrame();
+      return ran;
+    };
+    for (const panel of panels) schedule(panel, panel.id === 5 ? "active" : "visible");
+    assert.deepEqual(frame(), [5, 0, 1], "active first, within the budget");
+
+    scheduler.setFocus(panels[5]);
+    schedule(panels[5]);
+    clock += 100;
+    assert.deepEqual(frame(), [5, 2, 3], "overdue panels do not overtake the focused one");
+
+    // The focused panel alone exceeds the budget: exactly one overdue panel still runs.
+    cost = 8;
+    schedule(panels[5]);
+    clock += 100;
+    assert.deepEqual(frame(), [5, 4]);
+    for (const panel of panels) schedule(panel);
+    assert.deepEqual(frame(), [5], "nobody is overdue yet");
+
+    scheduler.clearFocus(panels[0]);
+    schedule(panels[5]);
+    assert.deepEqual(frame(), [5], "clearing another panel keeps the focus");
+    scheduler.clearFocus(panels[5]);
+    schedule(panels[5]);
+    assert.deepEqual(frame(), [0], "without focus the longest waiting panel goes first");
+  } finally {
+    resetAll();
+  }
+});
+
+test("CE#509: pointer input focuses the session, destroy releases it", () => {
+  resetAll();
+  try {
+    const fixture = makeSession();
+    const focused = () => getGlobalRenderScheduler(fixture.win).focused;
+    fixture.session.noteUserInput();
+    assert.equal(focused(), fixture.session);
+    fixture.session.destroy();
+    assert.equal(focused(), null);
+    fixture.session.noteUserInput();
+    assert.equal(focused(), null, "a destroyed session cannot take the focus back");
   } finally {
     resetAll();
   }
