@@ -69,3 +69,32 @@ test("CE#668: split and duplicate 1m history chunks targeting one 5m bucket merg
   assert.deepEqual(duplicated, single);
   assert.equal(single.volume, 45);
 });
+
+test("CE#675: enqueueStateUpdate serializes concurrent patches without overlap or chain breakage", async () => {
+  const rt = new ChartWorkerPanelRuntime({ panelId: "p-seq", marketId: "BTCUSDT", timeframe: "5m", intervalMs: 300_000, priceStep: 1 });
+  const events = [];
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  rt.handleStateUpdate = async (patch) => {
+    events.push(`start:${patch.id}`);
+    if (patch.id === 1) await firstGate;
+    if (patch.id === 2) throw new Error("boom");
+    events.push(`end:${patch.id}`);
+  };
+  try {
+    const p1 = rt.enqueueStateUpdate({ id: 1 });
+    const p2 = rt.enqueueStateUpdate({ id: 2 }).catch(() => "caught");
+    const p3 = rt.enqueueStateUpdate({ id: 3 });
+
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(events, ["start:1"]);
+
+    releaseFirst();
+    await p1;
+    assert.equal(await p2, "caught");
+    await p3;
+    assert.deepEqual(events, ["start:1", "end:1", "start:2", "start:3", "end:3"]);
+  } finally {
+    rt.dispose();
+  }
+});

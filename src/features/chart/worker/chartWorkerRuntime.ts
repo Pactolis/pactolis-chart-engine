@@ -500,6 +500,7 @@ export class ChartWorkerPanelRuntime {
   private scheduledFrame: { cancel: () => void } | null = null;
   private flushingInputs = false;
   private initPromise: Promise<void> = Promise.resolve();
+  private stateUpdateChain: Promise<void> = Promise.resolve();
   private hasInitialFit = false;
   private expectedNextTickSeq: number | null = null;
   private dragging = false;
@@ -631,7 +632,7 @@ export class ChartWorkerPanelRuntime {
           this.scheduleInputFlushFrame();
         },
         onStateUpdate: (payload) => {
-          void this.handleStateUpdate(payload);
+          void this.enqueueStateUpdate(payload);
         },
         onTick: (payload) => {
           this.handleTick(payload);
@@ -1233,6 +1234,12 @@ export class ChartWorkerPanelRuntime {
     }
 
     this.applyChartConfig();
+  }
+
+  private enqueueStateUpdate(patch: WorkerChartStatePatch): Promise<void> {
+    const next = this.stateUpdateChain.then(() => this.handleStateUpdate(patch));
+    this.stateUpdateChain = next.catch(() => {});
+    return next;
   }
 
   private async handleStateUpdate(patch: WorkerChartStatePatch): Promise<void> {
@@ -2195,6 +2202,7 @@ export class ChartWorkerPanelRuntime {
     error?: string;
   }> {
     await this.initPromise;
+    await this.stateUpdateChain;
     if (this.disposed || !this.gpuSurface) {
       return { ok: false, error: "ChartWorkerPanelRuntime is not initialized or disposed" };
     }
