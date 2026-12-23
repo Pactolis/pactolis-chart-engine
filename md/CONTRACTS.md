@@ -141,7 +141,8 @@ Kaynak: [src/features/indicators/builtins/liveTradeBubbles.ts](../src/features/i
 ## Trade bar sözleşmesi (CE #533)
 
 Kaynak: [src/core/tradeBars/](../src/core/tradeBars/), testler `tests/tradeBars533.test.mjs`,
-`tests/tradeBarSeries533.test.mjs`, `tests/tradeBarRuntime533.test.mjs`, `tests/tradeBarAxisDuration533.test.mjs`.
+`tests/tradeBarSeries533.test.mjs`, `tests/tradeBarRuntime533.test.mjs`, `tests/tradeBarAxisDuration533.test.mjs`,
+`tests/tradeBarGapRepair731.test.mjs`.
 
 - Tel biçimi backend fixture'ındaki `GET /history/trade-bars` vakalarıyla aynıdır
   (`tests/fixtures/tradeBars/backendHttpTradeBars.json`): bar alanları `ot, ct, o, h, l, c, v, bv, sv, n, tc,
@@ -151,5 +152,6 @@ Kaynak: [src/core/tradeBars/](../src/core/tradeBars/), testler `tests/tradeBars5
 - Seri anahtarı `max(ot, öncekiAnahtar + 1)` olur; gerçek açılış zamanı `bar.tradeBar.openTime` içindedir.
   Anahtarlar benzersiz ve artandır, eksen bar indeksine göre çizilir.
 - Canlı ve geçmiş aynı sınırda kapanır: `TradeBarBuilder` backend kurallarını uygular, agg trade id'leri
-  kesin artar, boşluklar sayılır. Ana iş parçacığı ve worker aynı girdiyle aynı barları üretir.
+  kesin artar. Bir boşluk, onu kapsayan geçmiş sayfası gelene dek `FootprintSeries.tradeBarGap` içinde
+  durur (CE #731). Ana iş parçacığı ve worker aynı girdiyle aynı barları üretir.
 - Zaman modunda davranış ve istekler değişmez; mevcut testler değiştirilmedi.

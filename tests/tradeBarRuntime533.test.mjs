@@ -7,9 +7,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { TradeBarBuilder, tradeBarInputFromAggTrade } from "../dist/core/tradeBars/tradeBarBuilder.js";
 import { tradeBarToWire } from "../dist/core/tradeBars/tradeBarContract.js";
+import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { mountRuntimeForTest } from "./support/mountedChartRuntime.mjs";
 import { configureOrderbookHeatmapSettingsSource, orderbookHeatmapSettingsSource } from "../dist/features/orderbook/heatmapSettingsSource.js";
 import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
+import { INGRESS_TICKS_STRIDE_V2 } from "../dist/features/chart/worker/workerProtocol.js";
 import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
 
 const MARKET = "BINANCE_FUTURES:btcusdt";
@@ -363,7 +365,8 @@ async function mountWorker(panelId) {
     createScratchCanvas: () => makeScratchCanvas(),
   });
   runtime.attachPorts({ mainPort: mainPorts.portB, historyPort: historyPorts.portB, ingressPort: ingressPorts.portB });
-  const bridge = new WorkerChartHostBridge({ panelId, marketId: MARKET });
+  const diagnostics = [];
+  const bridge = new WorkerChartHostBridge({ panelId, marketId: MARKET, onDiagnostic: (payload) => diagnostics.push(payload) });
   bridge.attachPorts({ mainPort: mainPorts.portA });
   bridge.sendInit(
     [
@@ -377,10 +380,23 @@ async function mountWorker(panelId) {
   await runtime.waitUntilReady();
   let historySeq = 0;
   let ingressSeq = 0;
+  let tickSeq = 1;
   const envelope = (channel, kind, payload, seq) => ({ channel, kind, panelId, marketId: MARKET, generation: 0, seq, revision: seq, payload });
   return {
     runtime,
     bridge,
+    diagnostics,
+    sendTradeBatch: (trades) => {
+      const values = new Float64Array(trades.length * INGRESS_TICKS_STRIDE_V2);
+      trades.forEach((trade, i) => values.set(
+        [trade.time, trade.price, trade.qty, trade.isBuy ? 1 : -1, Number(trade.id), trade.tradeCount, 0],
+        i * INGRESS_TICKS_STRIDE_V2,
+      ));
+      ingressPorts.portA.postMessage(envelope("ingress", "ingress:ticks", {
+        buffer: values.buffer, count: trades.length, firstSeq: tickSeq, schema: 2,
+      }, ++ingressSeq));
+      tickSeq += trades.length;
+    },
     sendTradeBars: (payload) => historyPorts.portA.postMessage(envelope("history", "history:trade-bars", payload, ++historySeq)),
     sendTrade: (trade) => ingressPorts.portA.postMessage(envelope("ingress", "ingress:tick", {
       price: trade.price,
@@ -388,6 +404,7 @@ async function mountWorker(panelId) {
       timestamp: trade.time,
       side: trade.isBuy ? "buy" : "sell",
       tradeId: trade.id,
+      liquidation: trade.liquidation,
     }, ++ingressSeq)),
     dispose: () => { runtime.dispose(); bridge.dispose(); },
   };
@@ -450,4 +467,65 @@ test("CE#533 worker parity: the same trade-bar history and live trades give the 
   for (const trade of fresh) worker.sendTrade(trade);
   await tick();
   assert.deepEqual(worker.runtime.series.listReadonly().map(shape), referenceBars({ kind: "tick", count: 4 }, fresh).map(shape));
+});
+
+test("CE#733 + CE#731 worker trade bars: batches that overlap history count once, and a gap is announced and repaired", async (t) => {
+  withHeatmapOff(t);
+  const type = { kind: "tick", count: 4 };
+  const trades = makeTrades(60, Date.now() - 30 * 60_000);
+  const wire = (from, to) => referenceBars(type, trades.slice(0, to)).map((bar) => tradeBarToWire(bar, STEP)).filter((bar) => bar.ot >= from);
+  const page = (placement, from, to) => ({ barType: "tick:4", placement, priceStep: STEP, bars: wire(from, to) });
+  const worker = await mountWorker("wp-trade-bars-733");
+  t.after(() => worker.dispose());
+  worker.bridge.sendStateUpdate({ chartType: "footprint", barType: "tick:4", priceStep: STEP });
+  await tick();
+  worker.sendTradeBars(page("latest", 0, 25));
+  await tick();
+  worker.sendTradeBatch(trades.slice(10, 32));
+  await tick();
+  const bars = () => worker.runtime.series.listReadonly().map((bar) => ({ ...shape(bar), count: bar.count }));
+  const expected = (count) => referenceBars(type, trades.slice(0, count)).map((bar) => ({ ...shape(bar), count: bar.count }));
+  assert.deepEqual(bars(), expected(32));
+  const gaps = () => worker.diagnostics.filter((payload) => payload.type === "trade-bar-gap");
+  assert.deepEqual(gaps(), []);
+
+  worker.sendTradeBatch(trades.slice(40, 50));
+  await tick();
+  const [gap] = gaps();
+  assert.equal(gap.open, true);
+  assert.equal(gap.to, trades[49].time);
+  assert.equal(gap.from, worker.runtime.series.listReadonly().find((bar) => bar.tradeBar.lastId >= 1032).tradeBar.openTime);
+  worker.sendTradeBars(page("repair", gap.from, 45));
+  await tick();
+  assert.deepEqual(bars(), expected(50));
+  assert.deepEqual(gaps().at(-1), { type: "trade-bar-gap", open: false, from: null, to: null });
+
+  // Without history to load from, the host answers `none` and the bars go on.
+  worker.sendTradeBatch(trades.slice(55, 57));
+  await tick();
+  assert.equal(gaps().at(-1).open, true);
+  worker.sendTradeBars({ ...page("none", 0, 0), bars: [] });
+  await tick();
+  assert.equal(gaps().at(-1).open, false);
+  assert.equal(worker.runtime.series.tradeBarDiagnostics().pending, 0);
+});
+
+test("CE#733 worker ticks: a liquidation that carries a trade's id does not hide it, nor the other way round", async (t) => {
+  withHeatmapOff(t);
+  const worker = await mountWorker("wp-liquidation-733");
+  t.after(() => worker.dispose());
+  const [first, second] = makeTrades(2, Math.floor(Date.now() / 60_000) * 60_000);
+  worker.sendTrade(first);
+  worker.sendTrade({ ...first, liquidation: true });
+  worker.sendTrade({ ...second, liquidation: true });
+  worker.sendTrade(second);
+  await tick();
+  const main = new FootprintSeries(worker.runtime.series.config);
+  for (const trade of [first, second]) {
+    main.addTrade({ ...trade, tradeCount: undefined });
+    main.addTrades([{ ...trade, tradeCount: undefined, liquidation: true }], { dedupe: false });
+  }
+  const total = (series) => series.listReadonly().map((bar) => [bar.startTime, bar.volume, bar.count, bar.liquidationBuyVol, bar.liquidationSellVol]);
+  assert.deepEqual(total(worker.runtime.series), total(main));
+  assert.equal(main.listReadonly().reduce((sum, bar) => sum + bar.volume, 0), first.qty + second.qty);
 });

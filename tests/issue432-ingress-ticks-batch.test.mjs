@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { FootprintSeries } from "../dist/core/model/footprint.js";
 import {
   BoundedWorkerPortQueue,
+  INGRESS_TICK_LIQUIDATION,
   INGRESS_TICKS_STRIDE,
+  INGRESS_TICKS_STRIDE_V2,
 } from "../dist/features/chart/worker/workerProtocol.js";
 import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
 import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
@@ -369,4 +372,54 @@ test("#432: BoundedWorkerPortQueue evicts singular ingress:tick on overflow but 
   assert.equal(drained.length, 2);
   assert.equal(drained[0].kind, "ingress:ticks");
   assert.equal(drained[1].kind, "ingress:ticks");
+});
+
+test("CE#733: schema 2 batches count identified trades exactly as the main-thread series does", () => {
+  const market = "BINANCE_FUTURES:btcusdt";
+  const time = Date.UTC(2026, 11, 21, 10);
+  const trade = (id, extra = {}) => ({ id, time, price: 50_000, qty: 0.5, isBuy: true, market, source: "live", ...extra });
+  const trades = [
+    trade("900", { tradeCount: 3 }),
+    trade("901"), // same millisecond, price, size and side: a trade of its own
+    trade("900", { tradeCount: 3 }), // re-delivery
+    trade(String(Number.MAX_SAFE_INTEGER), { isBuy: false, tradeCount: 2 }),
+    trade("9f2c-text-id"),
+    trade("9f2c-text-id"), // re-delivery
+    trade(undefined),
+    trade(undefined), // nothing tells it from a repeat, so it counts, as on the main thread
+    trade(undefined, { liquidation: true, qty: 7 }),
+  ];
+  const main = new FootprintSeries({ intervalMs: 60_000, priceStep: 1, referenceMarket: market });
+  for (const item of trades) {
+    if (item.id && !item.liquidation) main.addTrade(item);
+    else main.addTrades([item], { dedupe: false });
+  }
+
+  const ports = makePortPair();
+  const mainPorts = makePortPair();
+  const runtime = new ChartWorkerPanelRuntime({
+    panelId: "p-733", marketId: market, intervalMs: 60_000, priceStep: 1,
+    backendPreference: "canvas2d", createScratchCanvas: () => makeMockCanvas(),
+  });
+  runtime.attachPorts({ mainPort: mainPorts.portB, ingressPort: ports.portB });
+  const values = new Float64Array(trades.length * INGRESS_TICKS_STRIDE_V2);
+  const ids = [];
+  trades.forEach((item, i) => {
+    const numeric = /^[0-9]+$/.test(item.id ?? "") ? Number(item.id) : -1;
+    if (item.id && numeric < 0) ids.push([i, item.id]);
+    values.set([
+      item.time, item.price, item.qty, item.isBuy ? 1 : -1, numeric, item.tradeCount ?? 0, item.liquidation ? INGRESS_TICK_LIQUIDATION : 0,
+    ], i * INGRESS_TICKS_STRIDE_V2);
+  });
+  ports.portA.postMessage({
+    channel: "ingress", kind: "ingress:ticks", panelId: "p-733", marketId: market, generation: 0, seq: 1, revision: 1,
+    payload: { buffer: values.buffer, count: trades.length, firstSeq: 1, schema: 2, ids },
+  });
+
+  assert.deepEqual(snapshotSeries(runtime.series), snapshotSeries(main));
+  const [bar] = snapshotSeries(runtime.series);
+  assert.equal(bar.volume, 3);
+  assert.equal(bar.count, 3 + 1 + 2 + 1 + 1 + 1);
+  assert.equal(runtime.series.at(0).liquidationBuyVol, 7);
+  runtime.dispose();
 });
