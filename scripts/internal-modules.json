@@ -61,6 +61,7 @@
   "core/render/rgbaPixels",
   "core/render/scene/chartLayerPreset",
   "core/render/scene/chartScene",
+  "core/render/sharedRasterBudget",
   "core/render/timeAxisRenderer",
   "core/render/touchControlsRenderer",
   "core/tradeBars/tradeBarModules",

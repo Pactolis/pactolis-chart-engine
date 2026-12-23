@@ -193,6 +193,8 @@ export function heatmapCellRasterColor(
 
 export class HeatmapCellRasterCache {
   private readonly chunks = new Map<number, ChunkState>();
+  /** Value bytes of the chunks the budget refused, by chunk index. */
+  private readonly refusedChunkBytes = new Map<number, number>();
   private syncKey = "";
   private syncedTailRevision = -1;
   private syncedBarCount = -1;
@@ -242,6 +244,7 @@ export class HeatmapCellRasterCache {
     this.chunks.clear();
     this.residentBytes = 0;
     CHART_RASTER_BUDGET.report(this, 0);
+    this.refusedChunkBytes.clear();
     this.syncKey = "";
     this.syncedTailRevision = -1;
     this.syncedBarCount = -1;
@@ -496,6 +499,10 @@ export class HeatmapCellRasterCache {
       existing.lastUsed = this.frameCounter;
       return true;
     }
+    // A chunk the budget refused is not packed again on every frame only to be refused again.
+    const refusedBytes = this.refusedChunkBytes.get(index);
+    if (refusedBytes !== undefined && !this.makeRoom(refusedBytes, needed)) return "budget";
+    this.refusedChunkBytes.delete(index);
     const startBar = index * HEATMAP_TEXTURE_CHUNK_BARS;
     const holdsLiveTail = frame.barCount - 1 < startBar + HEATMAP_TEXTURE_CHUNK_BARS;
     const packed = packHeatmapTextureChunk(
@@ -513,7 +520,10 @@ export class HeatmapCellRasterCache {
     incrementPerformanceCounter("chart.cpu.heatmap.cellRaster.prepCells", packed.cells);
     const values = packed.texels ? packed.texels.slice(0, HEATMAP_TEXTURE_CHUNK_BARS * packed.rowCount) : null;
     const bytes = values ? values.byteLength : 0;
-    if (!this.makeRoom(bytes, needed)) return "budget";
+    if (!this.makeRoom(bytes, needed)) {
+      this.refusedChunkBytes.set(index, bytes);
+      return "budget";
+    }
     this.chunks.set(index, {
       index,
       startBar,

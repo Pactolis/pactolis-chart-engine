@@ -399,10 +399,17 @@ test("#673 a frame that throws keeps its surfaces owed, rejects the waiting capt
   assert.throws(() => harness.win.runNextFrame(), /draw failed/);
   assert.equal(harness.win.queuedRafs(), 0, "a permanent fault does not throw on every frame");
 
-  failing = false;
+  const pointer = harness.counts.interaction;
   harness.session.invalidate(ChartChange.Interaction);
   harness.win.runNextFrame();
-  assert.equal(harness.counts.annotation, drawn + 1, "the next frame repays the surfaces of the failed one");
+  assert.equal(harness.counts.interaction, pointer + 1, "the crosshair keeps drawing while the scene is broken");
+
+  failing = false;
+  const scene = harness.counts.gpu;
+  harness.session.invalidateSurface(ChartSurfaceDirty.Annotation);
+  harness.win.runNextFrame();
+  assert.equal(harness.counts.gpu, scene + 1, "the next scene or annotation frame repays the failed one");
+  assert.equal(harness.counts.annotation, drawn + 1);
   assert.equal(harness.win.queuedRafs(), 0);
   harness.session.destroy();
 });

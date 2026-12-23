@@ -269,6 +269,9 @@ export class ChartSession {
   private destroyed = false;
   /** Frames in a row that threw; a finished frame resets it. */
   private failedFrames = 0;
+  /** What failed frames left undrawn. */
+  private owedSurfaces: ChartSurfaceDirty = ChartSurfaceDirty.None;
+  private owedChanges: ChartChange = ChartChange.None;
   private interactionQualityController: InteractionQualityController | null = null;
   private interactionQualityUnsubscribe: (() => void) | null = null;
 
@@ -652,19 +655,26 @@ export class ChartSession {
       this.inPreSnapshotFrame = false;
     }
     incrementPerformanceCounter("chart.raf.frames");
+    if (this.dirtySurfaces & ~ChartSurfaceDirty.Interaction) {
+      this.dirtySurfaces |= this.owedSurfaces;
+      this.pendingChanges |= this.owedChanges;
+      this.owedSurfaces = ChartSurfaceDirty.None;
+      this.owedChanges = ChartChange.None;
+    }
     const dirty = this.dirtySurfaces;
     const changes = this.pendingChanges;
     try {
       this.renderDirtySurfaces();
     } catch (error) {
-      // The frame did not finish: its surfaces are still owed, and a capture waiting for it
-      // must not wait forever. One retry covers a passing fault; after that the next
-      // invalidation repays the debt, so a permanent fault does not throw on every frame.
-      this.dirtySurfaces |= dirty;
-      this.pendingChanges |= changes;
+      // The frame did not finish: its surfaces are still owed, and a capture waiting for it must
+      // not wait forever. One retry covers a passing fault. After that the debt waits for the
+      // next frame that draws the scene or the annotations anyway, so a permanent fault neither
+      // throws on every frame nor stops the crosshair.
       this.rejectPendingCapture("a chart frame failed during capture");
       this.failedFrames++;
-      if (this.failedFrames === 1) this.startRaf();
+      this.owedSurfaces |= dirty;
+      this.owedChanges |= changes;
+      if (this.failedFrames === 1) this.invalidateSurface(dirty);
       throw error;
     }
     this.failedFrames = 0;

@@ -431,6 +431,11 @@ test("#545: chunks stay under the byte budget, dropping the one drawn longest ag
   cache.release();
   assert.equal(cache.draw(makeTarget(), makeFrame(bars, barCount, view), plot), "skipped");
   assert.equal(cache.getStats().lastSkipReason, "budget");
+  // The refused chunk is not packed again just to be refused again (CE #678).
+  const packed = cache.getStats().prepCells;
+  assert.equal(cache.draw(makeTarget(), makeFrame(bars, barCount, view), plot), "skipped");
+  assert.equal(cache.getStats().lastSkipReason, "budget");
+  assert.equal(cache.getStats().prepCells, packed);
   assert.equal(HEATMAP_CELL_RASTER_BUDGET_BYTES, 64 * 1024 * 1024);
 });
 
