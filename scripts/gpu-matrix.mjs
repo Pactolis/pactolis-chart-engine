@@ -118,13 +118,13 @@ try {
   await server.close();
   const lines = ["# GPU matrix", "", "Profile " + meta.profile + " · " + meta.sha, "",
     "Device requested: " + (hardware ? "hardware" : "software (no performance evidence)"), "",
-    "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p95 submit ms | p95 GPU ms | p50 GPU ms | p50 bytes | Texture MB | Wrong pixels % | p95 upload ms |",
-    "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"];
+    "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p50 chart ms | p50 charts drawn | p95 submit ms | p95 GPU ms | p50 GPU ms | p50 bytes | Texture MB | Wrong pixels % | p95 upload ms |",
+    "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"];
   for (const { row, repeat, device, status, reason, pixelMatch, metrics, image, textureBytes, wrongPixelPct } of results) {
     const { issue, ...scenario } = row;
     const detail = Object.entries(scenario).map(([k, v]) => k + "=" + v).join(" ");
     const outcome = image ? "[" + status + "](" + image + ")" : status + (reason ? " " + reason.split("\n")[0] : "");
-    lines.push("| " + [issue, repeat, detail, device, outcome, pixelMatch, metrics?.frameMs?.p95,
+    lines.push("| " + [issue, repeat, detail, device, outcome, pixelMatch, metrics?.frameMs?.p95, metrics?.chartMs?.p50, metrics?.chartsDrawn?.p50,
       metrics?.submitMs?.p95, metrics?.gpuMs?.p95, metrics?.gpuMs?.p50, metrics?.uploadBytes?.p50,
       textureBytes === undefined ? undefined : textureBytes / 1048576, wrongPixelPct, metrics?.uploadMs?.p95]
       .map(v => typeof v === "number" ? Math.round(v * 1000) / 1000 : v ?? "—").join(" | ") + " |");
