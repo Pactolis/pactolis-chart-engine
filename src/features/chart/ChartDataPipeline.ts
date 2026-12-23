@@ -664,13 +664,13 @@ export class ChartDataPipeline {
   /** Applies one trade-bar history page (CE #533): the newest bars, older bars in front, or a gap's bars again. */
   applyTradeBarPage(bars: readonly FootprintBar[], placement: "latest" | "older" | "repair", generation = this.generation): boolean {
     if (this.disposed || this.tradeBarType === null || generation !== this.generation) return false;
-    const kind = placement === "latest" ? "history-loaded" : "history-patched";
+    // Bars loaded again for a gap are a background repair: the view stays where the user has it.
+    const kind = placement === "latest" && this.series.tradeBarGap === null ? "history-loaded" : "history-patched";
     const previous = snapshotFromSeries(this.series);
     this.onBeforeUpdate?.(kind);
     this.series.loadTradeBars(bars, placement);
     const last = this.series.at(this.series.length - 1);
     if (last?.tradeBar) this.recordLastAppliedTradeTime(last.tradeBar.closeTime);
-    if (placement === "repair") this.tradeQueueCoordinator.syncBarCloseTracking();
     this._emitUpdate(kind, "history", previous);
     this.syncTradeBarGap();
     return true;
@@ -691,6 +691,13 @@ export class ChartDataPipeline {
   reportTradeBarGapUnrepaired(): void {
     if (this.disposed || this.reportedTradeBarGap === null) return;
     this.integrityReporter?.report("error", tradeBarGapDetail(this.reportedTradeBarGap));
+  }
+
+  /** The chart has no history to load the missing trades from: it goes on, with their bars partial (CE #731). */
+  dropTradeBarGap(): void {
+    if (this.disposed || this.tradeBarType === null) return;
+    this.series.dropTradeBarGap();
+    this.syncTradeBarGap();
   }
 
   /** Reports a new trade-bar gap and asks for its repair, or clears the report once a page covered it. */

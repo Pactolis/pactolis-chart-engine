@@ -240,11 +240,6 @@ export class LiveTradeQueueCoordinator {
     this.lastBarStart = -1;
   }
 
-  /** Takes the newest bar as already seen after a repair rebuilt the end of the series. */
-  syncBarCloseTracking(): void {
-    this.lastBarStart = this.series.at(this.series.length - 1)?.startTime ?? -1;
-  }
-
   markReconciled(): void {
     this.pendingTradeDataLoss = false;
     this.pendingTradeOverloaded = false;

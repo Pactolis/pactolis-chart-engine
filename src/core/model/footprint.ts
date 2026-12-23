@@ -131,6 +131,18 @@ export interface TradeBarGap {
   readonly from: number | null;
 }
 
+/** True when the bars hold every trade from their first one to past the gap, with no hole of their own. */
+function reachesPastGap(bars: readonly FootprintBar[], gap: TradeBarGap): boolean {
+  let previousId: number | null = null;
+  for (const bar of bars) {
+    const { firstId, lastId, aggTrades } = bar.tradeBar!;
+    if (firstId === null || lastId === null || lastId - firstId + 1 !== aggTrades) return false;
+    if (previousId !== null && firstId !== previousId + 1) return false;
+    previousId = lastId;
+  }
+  return previousId !== null && previousId >= gap.beforeId - 1;
+}
+
 /** Tick, volume or range bar state of a series (CE #533). */
 interface TradeBarMode {
   readonly barType: TradeBarType;
@@ -1351,7 +1363,8 @@ export class FootprintSeries {
    * replaces the series and resumes the live builder after its newest bar, replaying
    * the live trades held while waiting; `older` goes in front of the oldest bar.
    * `repair` replaces the bars from `tradeBarGap.from` on and replays the live trades
-   * received since the gap; a page that does not reach past the gap changes nothing.
+   * received since the gap. While trades are missing, a `latest` or `repair` page that does
+   * not hold all of them changes nothing.
    * Returns the number of bars added.
    */
   loadTradeBars(bars: readonly FootprintBar[], placement: "latest" | "older" | "repair"): number {
@@ -1365,6 +1378,7 @@ export class FootprintSeries {
       incoming.push(bar);
     }
     if (placement === "latest") {
+      if (mode.gap !== null && !reachesPastGap(incoming, mode.gap)) return 0;
       const pending = mode.pending;
       this.clear();
       mode.awaitingHistory = false;
@@ -1415,12 +1429,22 @@ export class FootprintSeries {
     this.replayPendingTradeBarInputs(mode);
   }
 
+  /**
+   * Goes on without the missing trades, for a chart whose history cannot be loaded. The bars
+   * they belong to stay `partial`.
+   */
+  dropTradeBarGap(): void {
+    const mode = this.tradeBarMode;
+    if (mode === null || mode.gap === null) return;
+    mode.gap = null;
+    mode.pending = createBoundedTradeRing();
+  }
+
   /** Swaps the bars the gap made wrong for backend bars, then continues with the trades received since (CE #731). */
   private repairTradeBars(mode: TradeBarMode, incoming: FootprintBar[]): number {
     const gap = mode.gap;
     const firstId = incoming[0]?.tradeBar!.firstId ?? null;
-    const lastId = incoming[incoming.length - 1]?.tradeBar!.lastId ?? null;
-    if (gap === null || firstId === null || lastId === null || lastId < gap.beforeId - 1) return 0;
+    if (gap === null || firstId === null || firstId > gap.afterId + 1 || !reachesPastGap(incoming, gap)) return 0;
     const kept: FootprintBar[] = [];
     for (const bar of this.listReadonly()) {
       const info = bar.tradeBar!;

@@ -1127,7 +1127,8 @@ export class WorkerChartEndpoint {
 
   private handleIngressMessage(msg: IngressWorkerMessage): void {
     if (msg.kind === "ingress:tick") {
-      const tradeId = msg.payload.tradeId;
+      // A liquidation can carry the id of its trade; it is not a repeat of it.
+      const tradeId = msg.payload.liquidation === true ? undefined : msg.payload.tradeId;
       if (tradeId) {
         if (this.seenTradeIds.has(tradeId)) {
           this.droppedDuplicate++;

@@ -57,7 +57,7 @@ function shape(bar) {
   return { ...wire, v: round(wire.v), bv: round(wire.bv), sv: round(wire.sv), cells: wire.cells.map((row) => row.map(round)) };
 }
 
-const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+const settle = async () => { for (let i = 0; i < 400; i++) await Promise.resolve(); };
 
 /**
  * One panel's pipeline and trade-bar controller. The backend serves the bars of
@@ -66,7 +66,7 @@ const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(
 function mount(t, barTypeText, barType, options = {}) {
   const tradeListeners = new Set();
   const readinessListeners = new Set();
-  const h = { served: [], requests: [], sleeps: [], degraded: [], reports: [], answer: null, maxBars: 5000 };
+  const h = { served: [], requests: [], updates: [], closes: [], now: null, fetch: true, sleeps: [], degraded: [], reports: [], answer: null, maxBars: 5000 };
   let frame = null;
   const pipeline = new ChartDataPipeline({
     market: MARKET,
@@ -84,10 +84,12 @@ function mount(t, barTypeText, barType, options = {}) {
     scheduler: { request: (cb) => { frame = cb; return 1; }, cancel: () => { frame = null; } },
     onDataDegraded: (degraded, detail) => h.degraded.push([degraded, detail]),
   });
-  const now = () => (h.served.at(-1)?.time ?? START) + 1;
+  pipeline.onUpdate = (event) => h.updates.push(event.kind);
+  pipeline.onBarClose = (bar) => h.closes.push(bar.tradeBar.firstId);
+  const now = () => h.now ?? (h.served.at(-1)?.time ?? START) + 1;
   const controller = new ChartTradeBarController({
     pipeline,
-    fetchTradeBars: () => async (query) => {
+    fetchTradeBars: () => !h.fetch ? null : async (query) => {
       h.requests.push({ from: query.from, to: query.to });
       if (h.answer) return h.answer(query);
       const inWindow = wireBars(barType, h.served).filter((bar) => bar.ot >= query.from && bar.ot < query.to);
@@ -277,8 +279,6 @@ test("CE#731 a gap too long for one repair, and a chart without history, load th
   long.maxBars = 10;
   const before = long.requests.length;
   await long.wake();
-  await settle();
-  await settle();
   assert.equal(long.requests[before].from, long.requests[before + TRADE_BAR_REPAIR_MAX_PAGES - 1].from);
   assert.equal(long.degraded.at(-1)[0], false);
   const tail = referenceBars(barType, trades).map(shape);
@@ -314,4 +314,177 @@ test("CE#731 a repair keeps the bars before the gap and refuses a page that woul
   assert.equal(series.tradeBarGap, null);
   assert.equal(series.at(4), kept);
   assert.deepEqual(series.listReadonly().map(shape), referenceBars(barType, trades.slice(0, 42)).map(shape));
+});
+
+test("CE#731 a page with a hole of its own, or one that starts after the gap, repairs nothing", () => {
+  const barType = { kind: "tick", count: 5 };
+  const trades = makeTrades(60);
+  const bars = () => wireBars(barType, trades).map((bar) => tradeBarFromWire(bar, STEP));
+  const series = new FootprintSeries({ intervalMs: 60_000, priceStep: STEP, referenceMarket: MARKET });
+  series.setTradeBarType(barType, tradeBarBuilderKit);
+  series.loadTradeBars(bars().slice(0, 4), "latest");
+  for (const trade of trades.slice(30, 34)) series.addTrade(trade);
+  const gap = series.tradeBarGap;
+  assert.deepEqual([gap.afterId, gap.beforeId], [5019, 5030]);
+  const held = series.listReadonly().map(shape);
+  assert.equal(series.loadTradeBars(bars().slice(7), "repair"), 0, "starts after the gap");
+  assert.equal(series.loadTradeBars(bars().filter((_, i) => i >= 3 && i !== 4), "repair"), 0, "a bar is missing");
+  const short = bars().slice(3);
+  short[1].tradeBar.aggTrades -= 1;
+  assert.equal(series.loadTradeBars(short, "repair"), 0, "a trade inside a bar is missing");
+  assert.equal(series.loadTradeBars([], "latest"), 0);
+  assert.equal(series.loadTradeBars(bars().slice(0, 5), "latest"), 0, "ends before the gap does");
+  assert.equal(series.tradeBarGap, gap);
+  assert.deepEqual(series.listReadonly().map(shape), held);
+  series.loadTradeBars(bars().slice(3, 7), "repair");
+  assert.equal(series.tradeBarGap, null);
+  assert.deepEqual(series.listReadonly().map(shape), referenceBars(barType, trades.slice(0, 35)).map(shape));
+});
+
+test("CE#731 a page the series rejects counts as a failed try", async (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const [text, barType] = TYPES[0];
+  const trades = makeTrades(200);
+  const h = mount(t, text, barType);
+  await openChart(h, trades, 100);
+  h.emit(trades.slice(120, 160));
+  h.flush();
+  const broken = async (query) => {
+    const bars = wireBars(barType, trades).filter((bar) => bar.ot >= query.from && bar.ot < query.to);
+    bars[0] = { ...bars[0], c: bars[0].h + 10 };
+    return { status: 200, body: { ok: true, data: {
+      market: MARKET, barType: text, priceStep: STEP, from: query.from, to: query.to, bars, days: [],
+      degraded: false, truncated: false, nextTo: null, limits: { maxBars: 5000, maxDays: 3 },
+    } } };
+  };
+  h.answer = broken;
+  for (let i = 0; i < TRADE_BAR_REPAIR_DELAYS_MS.length; i++) await h.wake();
+  assert.equal(console.warn.mock.callCount(), TRADE_BAR_REPAIR_DELAYS_MS.length);
+  assert.equal(h.lastReport()[0], "error");
+  h.answer = null;
+  h.served = trades.slice(0, 160);
+  h.reconnect();
+  await h.wake();
+  assert.deepEqual(h.bars(), referenceBars(barType, trades.slice(0, 160)).map(shape));
+});
+
+test("CE#731 a chart without trade-bar history goes on after a lost trade", async (t) => {
+  const [text, barType] = TYPES[0];
+  const trades = makeTrades(200);
+  const h = mount(t, text, barType);
+  h.fetch = false;
+  await h.controller.reload();
+  h.emit(trades.slice(0, 50));
+  h.emit(trades.slice(60, 120));
+  h.flush();
+  await settle();
+  assert.equal(h.series.tradeBarGap, null);
+  assert.equal(h.series.tradeBarDiagnostics().pending, 0);
+  assert.deepEqual(h.degraded.at(-1), [false, ""]);
+  assert.equal(h.lastReport()[0], "healthy");
+  assert.equal(h.series.listReadonly().filter((bar) => bar.completeness === "partial").length, 1);
+
+  // The backend turning the endpoint off while a repair runs ends the same way.
+  const off = mount(t, text, barType);
+  await openChart(off, trades, 100);
+  off.answer = async () => ({ status: 404, body: { ok: false, error: { code: "TRADE_BARS_DISABLED", message: "off" } } });
+  off.emit(trades.slice(120, 160));
+  off.flush();
+  await off.wake();
+  assert.equal(off.series.tradeBarGap, null);
+  assert.equal(off.lastReport()[0], "healthy");
+  off.emit(trades.slice(170));
+  off.flush();
+  assert.equal(off.series.tradeBarGap, null);
+  assert.equal(off.sleeps.length, 0);
+});
+
+test("CE#731 bars that closed during the gap still report their close", async (t) => {
+  const [text, barType] = TYPES[0];
+  const trades = makeTrades(200);
+  const h = mount(t, text, barType);
+  await openChart(h, trades, 100);
+  h.emit(trades.slice(100, 102));
+  h.flush();
+  h.closes.length = 0;
+  h.emit(trades.slice(140, 142));
+  h.flush();
+  h.served = trades.slice(0, 142);
+  await h.wake();
+  h.emit(trades.slice(142, 148));
+  h.flush();
+  const missed = referenceBars(barType, trades.slice(0, 148)).slice(0, -1).map((bar) => bar.tradeBar.firstId).filter((id) => id >= 5098);
+  assert.deepEqual(h.closes.filter((id) => missed.includes(id)), missed);
+});
+
+test("CE#731 a second gap gets its own tries", async (t) => {
+  const [text, barType] = TYPES[0];
+  const trades = makeTrades(300);
+  const h = mount(t, text, barType);
+  await openChart(h, trades, 100);
+  h.emit(trades.slice(110, 150));
+  h.flush();
+  h.answer = async () => ({ status: 400, body: null });
+  for (let i = 0; i < TRADE_BAR_REPAIR_DELAYS_MS.length - 1; i++) await h.wake();
+  h.emit(trades.slice(200, 220));
+  h.flush();
+  h.answer = null;
+  h.served = trades.slice(0, 150);
+  await h.wake();
+  assert.equal(h.series.tradeBarGap.afterId, 5149, "the last try closed the first gap only");
+  assert.notEqual(h.lastReport()[0], "error");
+  assert.deepEqual(h.sleeps.map((entry) => entry.ms), [TRADE_BAR_REPAIR_DELAYS_MS[0]]);
+  h.served = trades.slice(0, 220);
+  await h.wake();
+  assert.deepEqual(h.bars(), referenceBars(barType, trades.slice(0, 220)).map(shape));
+});
+
+test("CE#731 a slow local clock does not keep a gap open", async (t) => {
+  const [text, barType] = TYPES[0];
+  const trades = makeTrades(200);
+  const h = mount(t, text, barType);
+  await openChart(h, trades, 100);
+  h.now = START - 5 * 60_000;
+  h.emit(trades.slice(120, 160));
+  h.flush();
+  h.served = trades.slice(0, 160);
+  await h.wake();
+  assert.deepEqual(h.bars(), referenceBars(barType, trades.slice(0, 160)).map(shape));
+});
+
+test("CE#731 a gap that needs the newest bars again keeps the view, and older bars load on from there", async (t) => {
+  const [text, barType] = TYPES[0];
+  const trades = makeTrades(900);
+  const h = mount(t, text, barType);
+  h.answer = async () => ({ status: 400, body: null });
+  await h.controller.reload();
+  h.emit(trades.slice(500, 520));
+  h.emit(trades.slice(530));
+  h.flush();
+  h.answer = null;
+  // The bar that is filling opened before the first window: the load looks further back for it.
+  h.now = trades.at(-1).time + 90 * 60_000;
+  h.served = trades.slice(0, 525);
+  h.updates.length = 0;
+  await h.wake();
+  assert.notEqual(h.series.tradeBarGap, null, "the page ended before the lost trades did");
+  h.served = trades;
+  await h.wake();
+  assert.equal(h.series.tradeBarGap, null);
+  assert.ok(h.updates.length > 0 && h.updates.every((kind) => kind === "history-patched"), "no reset to the newest bar");
+  assert.deepEqual(h.bars(), referenceBars(barType, trades).map(shape));
+  assert.equal(h.controller.status.history, "ready");
+});
+
+test("CE#731 the bar that opened before the first history window is the one live trades continue", async (t) => {
+  const [text, barType] = ["tick:500", { kind: "tick", count: 500 }];
+  const trades = makeTrades(700);
+  for (const trade of trades.slice(560)) trade.time += 2 * 60 * 60_000;
+  const h = mount(t, text, barType);
+  h.served = trades.slice(0, 600);
+  const loading = h.controller.reload();
+  h.emit(trades.slice(590));
+  h.flush();
+  await loading;
+  assert.deepEqual(h.bars(), referenceBars(barType, trades).map(shape));
 });

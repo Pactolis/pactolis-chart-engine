@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { TradeBarBuilder, tradeBarInputFromAggTrade } from "../dist/core/tradeBars/tradeBarBuilder.js";
 import { tradeBarToWire } from "../dist/core/tradeBars/tradeBarContract.js";
+import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { mountRuntimeForTest } from "./support/mountedChartRuntime.mjs";
 import { configureOrderbookHeatmapSettingsSource, orderbookHeatmapSettingsSource } from "../dist/features/orderbook/heatmapSettingsSource.js";
 import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
@@ -403,6 +404,7 @@ async function mountWorker(panelId) {
       timestamp: trade.time,
       side: trade.isBuy ? "buy" : "sell",
       tradeId: trade.id,
+      liquidation: trade.liquidation,
     }, ++ingressSeq)),
     dispose: () => { runtime.dispose(); bridge.dispose(); },
   };
@@ -496,4 +498,33 @@ test("CE#733 + CE#731 worker trade bars: batches that overlap history count once
   await tick();
   assert.deepEqual(bars(), expected(50));
   assert.deepEqual(gaps().at(-1), { type: "trade-bar-gap", open: false, from: null });
+
+  // Without history to load from, the host answers `none` and the bars go on.
+  worker.sendTradeBatch(trades.slice(55, 57));
+  await tick();
+  assert.equal(gaps().at(-1).open, true);
+  worker.sendTradeBars({ ...page("none", 0, 0), bars: [] });
+  await tick();
+  assert.equal(gaps().at(-1).open, false);
+  assert.equal(worker.runtime.series.tradeBarDiagnostics().pending, 0);
+});
+
+test("CE#733 worker ticks: a liquidation that carries a trade's id does not hide it, nor the other way round", async (t) => {
+  withHeatmapOff(t);
+  const worker = await mountWorker("wp-liquidation-733");
+  t.after(() => worker.dispose());
+  const [first, second] = makeTrades(2, Math.floor(Date.now() / 60_000) * 60_000);
+  worker.sendTrade(first);
+  worker.sendTrade({ ...first, liquidation: true });
+  worker.sendTrade({ ...second, liquidation: true });
+  worker.sendTrade(second);
+  await tick();
+  const main = new FootprintSeries(worker.runtime.series.config);
+  for (const trade of [first, second]) {
+    main.addTrade({ ...trade, tradeCount: undefined });
+    main.addTrades([{ ...trade, tradeCount: undefined, liquidation: true }], { dedupe: false });
+  }
+  const total = (series) => series.listReadonly().map((bar) => [bar.startTime, bar.volume, bar.count, bar.liquidationBuyVol, bar.liquidationSellVol]);
+  assert.deepEqual(total(worker.runtime.series), total(main));
+  assert.equal(main.listReadonly().reduce((sum, bar) => sum + bar.volume, 0), first.qty + second.qty);
 });

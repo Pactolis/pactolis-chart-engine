@@ -168,8 +168,10 @@ hiçbir istek değişmez.
   hemen `degraded` bildirir, boşluğu kapsayan bar `partial` olur. Boşluğun başladığı bardan itibaren barlar
   aynı porttan yeniden istenir ve boşluktan beri gelen işlemler üzerine oynatılır. En çok 6 deneme yapılır
   (1, 5, 15, 30, 60, 60 sn arayla), bitmezse bütünlük durumu `error` olur ve yeni bağlantı onarımı yeniden
-  başlatır. 3 sayfadan uzun boşlukta ya da geçmişsiz başlayan grafikte en yeni sayfa baştan yüklenir.
-  Boşluk yoksa yeniden bağlanma istek üretmez.
+  başlatır. 3 sayfadan uzun boşlukta ya da geçmişsiz başlayan grafikte en yeni barlar baştan yüklenir,
+  görünüm yerinde kalır. Kendi içinde boşluğu olan ya da eksik işlemlerin tamamını kapsamayan sayfa
+  uygulanmaz. Geçmiş portu yoksa ya da backend `unsupported` yanıtı veriyorsa onarım mümkün değildir: bar
+  `partial` kalır, grafik canlı işlemlerle devam eder. Boşluk yoksa yeniden bağlanma istek üretmez.
 - Saatle hizalanan göstergeler bu modda çizilmez, başlıkta "Not supported on tick, volume or range bars"
   yazar ve analiz özetinde `status: "unsupported"` olur: `vwap`, `volume-profile`, open interest,
   funding, likidasyon, pozisyonlanma, `new-money`, `whale-vs-crowd`, `options-expected-move`,
@@ -189,6 +191,7 @@ hiçbir istek değişmez.
   barları yalnız canlı işlemlerden kurar. Tanılamada `barType` alanı vardır.
   Eksik işlemde worker `main:diagnostic` ile `{ type: "trade-bar-gap", open: true, from }` gönderir; host
   `from` ve sonrasında açılan barları `repair` sayfası olarak yollar (`from` null ise `latest`).
+  Yüklenecek geçmiş yoksa `none` boşluğu düşürür.
   Boşluk kapanınca `open: false` gelir. Deneme döngüsü `core/tradeBars/tradeBarHistory` içindeki
   `TradeBarGapRepair` sınıfındadır (CE #731).
 - Worker'a toplu işlem `ingress:ticks` ile gider. Şema 2 (`INGRESS_TICKS_STRIDE_V2`) işlem başına

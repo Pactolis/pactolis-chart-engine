@@ -1940,6 +1940,7 @@ export class ChartWorkerPanelRuntime {
     }
     if (payload.placement === "none") {
       this.series.startTradeBarsWithoutHistory();
+      this.series.dropTradeBarGap();
     } else {
       const step = payload.priceStep > 0 ? payload.priceStep : this.series.config.priceStep;
       this.series.loadTradeBars(payload.bars.map((wire) => modules.contract.tradeBarFromWire(wire, step)), payload.placement);
