@@ -371,7 +371,7 @@ function decodeWorkerHeatmapBars(
   return bars;
 }
 
-function scheduleWorkerFrame(callback: () => void): { cancel: () => void } {
+function scheduleWorkerFrame(callback: () => void, targetDelayMs = 16): { cancel: () => void } {
   const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => number }).requestAnimationFrame;
   const caf = (globalThis as { cancelAnimationFrame?: (id: number) => void }).cancelAnimationFrame;
   if (typeof raf === "function") {
@@ -382,7 +382,8 @@ function scheduleWorkerFrame(callback: () => void): { cancel: () => void } {
       },
     };
   }
-  const timerId = setTimeout(callback, 16);
+  const delayMs = Math.max(0, Math.min(16, Math.round(targetDelayMs)));
+  const timerId = setTimeout(callback, delayMs);
   return {
     cancel: () => {
       clearTimeout(timerId);
@@ -501,6 +502,7 @@ export class ChartWorkerPanelRuntime {
   private flushingInputs = false;
   private initPromise: Promise<void> = Promise.resolve();
   private stateUpdateChain: Promise<void> = Promise.resolve();
+  private lastRenderDurationMs = 0;
   private hasInitialFit = false;
   private expectedNextTickSeq: number | null = null;
   private dragging = false;
@@ -801,6 +803,7 @@ export class ChartWorkerPanelRuntime {
     }
 
     const renderMs = performance.now() - frameStartedAt;
+    this.lastRenderDurationMs = renderMs;
     recordPerformanceDuration("chart.frame.render.ms", renderMs);
     incrementPerformanceCounter("chart.raf.frames");
     if (dirty & ChartSurfaceDirty.GpuScene) {
@@ -2372,6 +2375,14 @@ export class ChartWorkerPanelRuntime {
     }
   }
 
+  private scheduleFrame(): void {
+    const remainingBudgetMs = Math.max(0, 16 - this.lastRenderDurationMs);
+    this.scheduledFrame = scheduleWorkerFrame(() => {
+      this.scheduledFrame = null;
+      this.renderNow(true);
+    }, remainingBudgetMs);
+  }
+
   private scheduleInputFlushFrame(): void {
     if (
       this.disposed
@@ -2383,30 +2394,21 @@ export class ChartWorkerPanelRuntime {
     ) {
       return;
     }
-    this.scheduledFrame = scheduleWorkerFrame(() => {
-      this.scheduledFrame = null;
-      this.renderNow(true);
-    });
+    this.scheduleFrame();
   }
 
   private invalidateSurface(surfaces: number): void {
     if (this.disposed) return;
     this.pendingSurfaces |= surfaces;
     if (this.paused || this.scheduledFrame || this.flushingInputs) return;
-    this.scheduledFrame = scheduleWorkerFrame(() => {
-      this.scheduledFrame = null;
-      this.renderNow(true);
-    });
+    this.scheduleFrame();
   }
 
   private invalidate(changes: number): void {
     if (this.disposed) return;
     this.pendingChanges |= changes;
     if (this.paused || this.scheduledFrame || this.flushingInputs) return;
-    this.scheduledFrame = scheduleWorkerFrame(() => {
-      this.scheduledFrame = null;
-      this.renderNow(true);
-    });
+    this.scheduleFrame();
   }
 }
 

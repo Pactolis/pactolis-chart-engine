@@ -140,3 +140,31 @@ test("CE#669: handleCapture composites annotation and interaction overlays only 
     rt.dispose();
   }
 });
+
+test("CE#680: without rAF, frame scheduling adapts delay to remaining 16ms frame budget", () => {
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevSetTimeout = globalThis.setTimeout;
+  const prevClearTimeout = globalThis.clearTimeout;
+  const delays = [];
+  let nextId = 1;
+  globalThis.requestAnimationFrame = undefined;
+  globalThis.setTimeout = (_fn, ms) => { delays.push(ms); return nextId++; };
+  globalThis.clearTimeout = () => {};
+  const rt = new ChartWorkerPanelRuntime({ panelId: "p-raf", marketId: "BTCUSDT", timeframe: "5m", intervalMs: 300_000, priceStep: 1 });
+  try {
+    rt.lastRenderDurationMs = 4;
+    rt.invalidate(1);
+    assert.equal(delays.at(-1), 12);
+
+    rt.scheduledFrame?.cancel();
+    rt.scheduledFrame = null;
+    rt.lastRenderDurationMs = 25;
+    rt.invalidate(1);
+    assert.equal(delays.at(-1), 0);
+  } finally {
+    rt.dispose();
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.setTimeout = prevSetTimeout;
+    globalThis.clearTimeout = prevClearTimeout;
+  }
+});
