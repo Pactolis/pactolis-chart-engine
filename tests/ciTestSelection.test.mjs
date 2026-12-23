@@ -20,6 +20,7 @@ test("docs, Node unit tests and other workflows select no browser test", () => {
   assert.equal(result.browser, "none");
   assert.equal(result.census, false);
   assert.equal(result.lifecycle, false);
+  assert.equal(result.pan, false);
 });
 
 test("a changed browser spec selects only that spec", () => {
@@ -29,6 +30,7 @@ test("a changed browser spec selects only that spec", () => {
   assert.deepEqual(result.specs, [spec]);
   assert.equal(result.census, false);
   assert.equal(result.lifecycle, false);
+  assert.equal(result.pan, false);
 });
 
 test("a changed census spec runs census only", () => {
@@ -36,6 +38,7 @@ test("a changed census spec runs census only", () => {
   assert.equal(result.browser, "none");
   assert.equal(result.census, true);
   assert.equal(result.lifecycle, false);
+  assert.equal(result.pan, false);
 });
 
 test("a changed lifecycle spec runs lifecycle only", () => {
@@ -44,14 +47,16 @@ test("a changed lifecycle spec runs lifecycle only", () => {
   assert.deepEqual(result.specs, []);
   assert.equal(result.census, false);
   assert.equal(result.lifecycle, true);
+  assert.equal(result.pan, false);
 });
 
-test("a changed heatmap pan benchmark spec stays excluded from the default browser project", () => {
+test("a changed heatmap pan benchmark spec runs the pan job only (CE #679)", () => {
   const result = selectTests([HEATMAP_PAN_SPEC], closures);
   assert.equal(result.browser, "none");
   assert.deepEqual(result.specs, []);
   assert.equal(result.census, false);
   assert.equal(result.lifecycle, false);
+  assert.equal(result.pan, true);
 });
 
 test("engine source runs every browser test, including harness-driven specs (ChartRuntime regression)", () => {
@@ -61,6 +66,7 @@ test("engine source runs every browser test, including harness-driven specs (Cha
     assert.equal(result.browser, "all", file);
     assert.equal(result.census, true, file);
     assert.equal(result.lifecycle, true, file);
+    assert.equal(result.pan, true, file);
   }
 });
 
@@ -70,6 +76,7 @@ test("shared browser test support runs every browser test", () => {
     assert.equal(result.browser, "all", file);
     assert.equal(result.census, true, file);
     assert.equal(result.lifecycle, true, file);
+    assert.equal(result.pan, true, file);
   }
 });
 
@@ -88,6 +95,7 @@ test("fail-safe: shared config, unreached sources, unknown paths and odd names r
     assert.equal(result.browser, "all", JSON.stringify(changed));
     assert.equal(result.census, true, JSON.stringify(changed));
     assert.equal(result.lifecycle, true, JSON.stringify(changed));
+    assert.equal(result.pan, true, JSON.stringify(changed));
   }
 });
 
