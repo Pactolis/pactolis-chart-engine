@@ -1382,6 +1382,7 @@ export class FootprintSeries {
       const pending = mode.pending;
       this.clear();
       mode.awaitingHistory = false;
+      mode.liveOnly = incoming.length === 0;
       this.rekeyTradeBars(incoming);
       // clear() gave the mode a fresh builder; it resumes after the page.
       this.requireTradeBarBuilder(mode).resumeAfter(incoming[incoming.length - 1]);

@@ -488,3 +488,19 @@ test("CE#731 the bar that opened before the first history window is the one live
   await loading;
   assert.deepEqual(h.bars(), referenceBars(barType, trades).map(shape));
 });
+
+test("CE#731 bars started after an empty history are loaded from scratch once history is there", async (t) => {
+  const [text, barType] = TYPES[0];
+  const trades = makeTrades(200);
+  const h = mount(t, text, barType);
+  await h.controller.reload();
+  assert.equal(h.controller.status.history, "ready");
+  h.emit(trades.slice(50, 80));
+  h.emit(trades.slice(90, 120));
+  h.flush();
+  assert.equal(h.series.tradeBarGap.from, null);
+  h.served = trades.slice(0, 120);
+  await h.wake();
+  assert.deepEqual(h.bars(), referenceBars(barType, trades.slice(0, 120)).map(shape));
+  assert.equal(h.lastReport()[0], "healthy");
+});
