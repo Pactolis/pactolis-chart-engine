@@ -65,6 +65,9 @@ async function mountPanel(t) {
         });
       }
     },
+    wheel: (deltaX, deltaY, deltaMode = 0) => {
+      send(main, "main", "main:input", { type: "wheel", x: 300, y: 100, deltaX, deltaY, deltaMode, timestamp: Date.now() });
+    },
     panBack: (count) => { view.offsetX += count * view.colWidth; },
     /** Time (first trade for trade bars) and place of every bar on screen. */
     screen: () => series.listReadonly()
@@ -153,3 +156,36 @@ for (const [name, sameMs] of [["", 1], [" that share their open time", 12]]) {
     assert.deepEqual(panel.screen(), before);
   });
 }
+
+test("CE#738 a sideways wheel pans a worker chart to its oldest bar and on through older pages", async (t) => {
+  const panel = await mountPanel(t);
+  panel.timeBars(minuteBars(300, 400));
+  await settle();
+  const { view } = panel;
+  const swipe = async (...delta) => { panel.wheel(...delta); await settle(); await new Promise((resolve) => setTimeout(resolve, 30)); };
+  const { colWidth, offsetX } = view;
+  await swipe(-100, 0);
+  assert.equal(view.colWidth, colWidth, "no zoom");
+  assert.equal(view.offsetX, offsetX + 50, "half the wheel distance, as on the main thread");
+  await swipe(100, 0);
+  assert.equal(view.offsetX, offsetX);
+  await swipe(-2, 0, 1);
+  assert.equal(view.offsetX, offsetX + 32, "a wheel that counts lines");
+
+  // Diagonal: both parts act. Only up and down: the bar under the pointer stays.
+  await swipe(-100, 100);
+  assert.ok(view.colWidth < colWidth);
+  const under = view.indexOfX(300);
+  await swipe(0, -100);
+  assert.ok(Math.abs(view.indexOfX(300) - under) < 1e-6);
+
+  for (let from = 300; from > 0; from -= 100) {
+    for (let i = 0; i < 20; i++) await swipe(-1_200, 0);
+    assert.ok(view.xOfIndex(0) > view.area.left, "the oldest bar is on screen");
+    assert.ok(view.xOfIndex(0) < view.area.left + view.area.width, "and does not leave it");
+    const before = panel.screen();
+    panel.timeBars(minuteBars(from - 100, from));
+    const after = new Map(panel.screen());
+    for (const [time, x] of before) assert.ok(Math.abs(after.get(time) - x) < 1e-6);
+  }
+});
