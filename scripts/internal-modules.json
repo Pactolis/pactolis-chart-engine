@@ -191,6 +191,7 @@
   "features/orderbook/heatmapGpuMotion",
   "features/orderbook/heatmapHover",
   "features/orderbook/heatmapResidentScene",
+  "features/orderbook/heatmapRunColumns",
   "features/orderbook/heatmapScreenRaster",
   "features/orderbook/heatmapVisibility"
 ]
