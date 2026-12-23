@@ -4,7 +4,7 @@ import { WEEK_MS, bucketEnd, bucketStart, monthSpan } from "../time.js";
 import { enforceFootprintPolicy, footprintEnabledAt } from "../footprintPolicy.js";
 import { tradeFingerprint, validateBar, validateTrade } from "../dataContracts.js";
 import { addDeltaBySize } from "../analysis/calc/ta.js";
-import { quantizeToStep } from "../priceStep.js";
+import { assertPriceStep, quantizeToStep } from "../priceStep.js";
 import { getFootprintSupport } from "../syncAllowlist.js";
 import { RecentTradeIds, payloadFlags } from "./recentTradeIds.js";
 import type { TradeBarBuilder, TradeBarBuilderKit, TradeBarInput } from "../tradeBars/tradeBarBuilder.js";
@@ -322,6 +322,7 @@ export class FootprintSeries {
   private tradeBarMode: TradeBarMode | null = null;
 
   constructor(private readonly cfg: FootprintConfig) {
+    assertPriceStep(cfg.priceStep, "FootprintSeries priceStep");
     this.referenceMarket = cfg.referenceMarket;
     this.pricePrecisionExplicit = cfg.pricePrecision !== undefined;
   }
@@ -374,6 +375,7 @@ export class FootprintSeries {
   }
 
   setPriceStep(step: number): void {
+    assertPriceStep(step, "FootprintSeries priceStep");
     this.cfg.priceStep = step;
     this.clear();
   }

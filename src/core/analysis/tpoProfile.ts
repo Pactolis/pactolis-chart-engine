@@ -20,7 +20,7 @@ import {
   type TpoPriceView,
   type TpoProfilePeriod,
 } from "../settings.js";
-import { quantizeToStep } from "../priceStep.js";
+import { isValidPriceStep, quantizeToStep } from "../priceStep.js";
 import { chartLocale } from "../chartLocale.js";
 import { sessionWindowIndexAt, sessionWindowIndexAtOrBefore, type SessionWindow } from "./sessionWindows.js";
 import { trText } from "../chartLocaleFallbacks.js";
@@ -638,7 +638,7 @@ export function calculateTpoProfile(
   let fromTime: number | null = null;
   let toTime: number | null = null;
 
-  if (!(priceStep > 0) || !Number.isFinite(priceStep) || bars.length === 0) {
+  if (!isValidPriceStep(priceStep) || bars.length === 0) {
     return { levels: [], totalCount: 0, poc: null, vah: null, val: null, fromTime, toTime, truncated: false, ...EMPTY_MARKERS };
   }
 

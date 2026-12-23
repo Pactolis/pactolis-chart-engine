@@ -10,7 +10,7 @@
 // The backend refuses an out-of-order id; at the live edge such a trade is a repeat
 // delivery, so it is skipped instead.
 import type { AggTrade, FootprintBar, FootprintCell, TradeBarCloseReason } from "../types.js";
-import { quantizeToStep } from "../priceStep.js";
+import { assertPriceStep, quantizeToStep } from "../priceStep.js";
 import type { TradeBarType } from "./barType.js";
 
 export const DAY_MS = 86_400_000;
@@ -69,7 +69,7 @@ export class TradeBarBuilder {
 
   constructor(barType: TradeBarType, priceStep: number) {
     this.barType = barType;
-    this.priceStep = Number.isFinite(priceStep) && priceStep > 0 ? priceStep : 1;
+    this.priceStep = assertPriceStep(priceStep, "TradeBarBuilder priceStep");
   }
 
   /** Missing aggregate ids seen between applied trades. */

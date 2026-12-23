@@ -1,3 +1,16 @@
+/** Returns true when `step` is a finite positive price step. */
+export function isValidPriceStep(step: unknown): step is number {
+  return typeof step === "number" && Number.isFinite(step) && step > 0;
+}
+
+/** Validates that `step` is a finite positive number and throws `RangeError` otherwise. */
+export function assertPriceStep(step: number, context = "priceStep"): number {
+  if (!isValidPriceStep(step)) {
+    throw new RangeError(`${context} must be a finite positive number (got ${String(step)})`);
+  }
+  return step;
+}
+
 /**
  * Compute a "nice" footprint price-step for a given last price.
  * 0.04% of price, rounded to 1 / 2.5 / 5 / 10 × a power of ten.

@@ -1,4 +1,4 @@
-import { quantizeToStep } from "../priceStep.js";
+import { isValidPriceStep, quantizeToStep } from "../priceStep.js";
 import type { FootprintBar, FootprintCell } from "../types.js";
 import type { OiDeltaDisplay } from "../orderFlowProfileSettings.js";
 
@@ -185,9 +185,7 @@ export interface OrderFlowProfileAccumulator {
 function resolveProfileOptions(options: OrderFlowProfileOptions): ResolvedProfileOptions {
   const profileMetric = normalizeMetric(options.profileMetric);
   const requestedSide = normalizeSide(options.profileSide);
-  const priceStep = typeof options.priceStep === "number" && Number.isFinite(options.priceStep) && options.priceStep > 0
-    ? options.priceStep
-    : undefined;
+  const priceStep = isValidPriceStep(options.priceStep) ? options.priceStep : undefined;
   return {
     profileMetric,
     profileSide: profileMetric === "delta" || profileMetric === "oi-delta" ? "total" : requestedSide,
