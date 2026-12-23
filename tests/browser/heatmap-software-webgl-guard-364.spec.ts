@@ -5,8 +5,9 @@ import {
   FUNCTIONAL_WEBGL_ARGS,
   openHarness,
 } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 const HOOK_SELECTOR = '[data-testid="chart-hook"]:not([data-ft-synthetic="1"])';
 

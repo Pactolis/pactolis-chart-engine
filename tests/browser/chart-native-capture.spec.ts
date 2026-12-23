@@ -1,5 +1,6 @@
 import { openHarness } from "./support/history.js";
 import { expect, test } from "@playwright/test";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 const FUNCTIONAL_WEBGL_ARGS = [
   "--use-gl=angle",
@@ -7,7 +8,7 @@ const FUNCTIONAL_WEBGL_ARGS = [
   "--enable-unsafe-swiftshader",
 ];
 
-test.use({ launchOptions: { args: FUNCTIONAL_WEBGL_ARGS } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 test("native capture reads the current WebGL framebuffer, flips it, composites annotation, and excludes interaction", async ({ page }) => {
   await openHarness(page);

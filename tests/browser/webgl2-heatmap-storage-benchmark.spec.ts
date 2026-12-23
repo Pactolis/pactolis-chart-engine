@@ -435,6 +435,8 @@ test("WebGL2 resident heatmap texStorage2D vs bucket capacity benchmark (#257)",
       expect(bucResize!.textureAllocCount).toBeLessThan(mutResize!.textureAllocCount);
       expect(bucResize!.textureAllocCount).toBeLessThan(immResize!.textureAllocCount);
     }
+
+    test.skip(HARDWARE_MODE && !hardwareValid, "Hardware mode without a valid GPU: nothing was evaluated");
   } finally {
     await browser.close().catch(() => {});
   }

@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { buildBars, FUNCTIONAL_WEBGL_ARGS, installHistory, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 test("WebGPU onLost fallback updates hook, diagnostics and preserves host context options", async ({ page }) => {
   await installHistory(page, { bars: buildBars(100) });

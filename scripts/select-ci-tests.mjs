@@ -88,7 +88,9 @@ export function specClosures(root) {
   };
   const browserDir = join(root, "tests", "browser");
   const closures = new Map();
-  for (const name of readdirSync(browserDir).filter((entry) => entry.endsWith(".spec.ts")).sort()) {
+  // Playwright collects specs from subdirectories too.
+  const specs = readdirSync(browserDir, { recursive: true, encoding: "utf8" }).filter((entry) => entry.endsWith(".spec.ts"));
+  for (const name of specs.sort()) {
     const start = join(browserDir, name);
     const seen = new Set([start]);
     const stack = [start];

@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 const FUNCTIONAL_WEBGL_ARGS = [
   "--use-gl=angle",
@@ -7,7 +8,7 @@ const FUNCTIONAL_WEBGL_ARGS = [
   "--enable-unsafe-swiftshader",
 ];
 
-test.use({ launchOptions: { args: FUNCTIONAL_WEBGL_ARGS } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 for (const backendPreference of ["webgl2", "canvas2d", "auto"] as const) {
   test(`DedicatedWorker OffscreenCanvas renders, handles input/queries, captures non-empty pixels, and recovers via recreateAndTransfer (${backendPreference})`, async ({ page }) => {

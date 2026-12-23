@@ -1,12 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { buildBars, FUNCTIONAL_WEBGL_ARGS, installHistory, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 /**
  * FE#1484: the main-thread ChartRuntime reports per-resource memory estimates only when asked,
  * keeps peaks across calls and forgets them on reset.
  */
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 test("FE#1484 main-thread getDiagnostics memory section", async ({ page }) => {
   await installHistory(page, { bars: buildBars(120) });

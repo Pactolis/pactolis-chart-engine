@@ -880,4 +880,6 @@ test("WebGPU native footprint cell text share pre-gate and SDF glyph A/B benchma
       expect(row.footprintText?.p95Ms ?? 0).toBeLessThan(0.5);
     }
   }
+
+  test.skip(HARDWARE_MODE && !hardwareValid, `Hardware mode without a valid GPU: nothing was evaluated (${hardwareInvalidReasons.join(", ")})`);
 });

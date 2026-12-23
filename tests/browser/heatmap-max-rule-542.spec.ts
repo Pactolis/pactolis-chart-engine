@@ -4,6 +4,7 @@ import type { FootprintSeries } from "../../src/core/model/footprint.js";
 import type { ChartPanelState } from "../../src/core/chartPanelState.js";
 import type { HeatmapPaletteInput } from "../../src/core/orderbookHeatmap/heatmapPalette.js";
 import { buildBars, FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 // CE #542 / #532: on a linear axis the WebGL2 heatmap samples per-chunk data
 // textures and takes the max of the cells a pixel covers. Three bars share one
@@ -11,7 +12,7 @@ import { buildBars, FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, openHarness } from "./sup
 // 50M color. The run path (kept for log axes and fallbacks) is sampled too, to
 // show the old order-dependent result.
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 const BARS_COUNT = 72;
 const BASE_PRICE = 65_000;

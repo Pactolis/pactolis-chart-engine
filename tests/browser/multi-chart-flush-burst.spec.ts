@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { ChartPanelState } from "../../src/core/chartPanelState.js";
 import { buildBars, FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, INTERVAL_MS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 // #147 multi-panel flush & frame budget census across 1, 2, 4, and 8 active charts (2x4 grid).
 // Measures real mounted ChartDataPipeline + ChartSession WebGL2/2D runtimes under two burst
@@ -8,10 +9,7 @@ import { buildBars, FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, INTERVAL_MS, openHarness 
 const VIEWPORT = { width: 1280, height: 720 };
 
 test.use({
-  launchOptions: {
-    args: [...FUNCTIONAL_WEBGL_ARGS],
-    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
-  },
+  launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS),
   viewport: VIEWPORT,
 });
 

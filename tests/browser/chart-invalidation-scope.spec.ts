@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { installHistory, openHarness } from "./support/history.js";
 import { buildBars, FROZEN_NOW } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 /**
  * Issue #316 (T05-A) - invalidation scope vocabulary on the real ChartRuntime, sampled natively.
@@ -89,7 +90,7 @@ interface TailProbe { time: number; open: number; high: number; low: number; clo
 interface CorrectedProbe { close: number; volume: number; count: number }
 
 // Worker-scoped browser launch options belong to the whole file, not to one DPR group.
-test.use({ launchOptions: { args: FUNCTIONAL_WEBGL_ARGS } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 for (const deviceScaleFactor of [1, 2]) {
   test.describe(`native compositor DPR=${deviceScaleFactor}`, () => {

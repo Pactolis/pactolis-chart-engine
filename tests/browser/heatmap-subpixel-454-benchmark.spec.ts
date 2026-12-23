@@ -4,11 +4,12 @@ import type { View } from "../../src/core/engine/view.js";
 import type { FootprintSeries } from "../../src/core/model/footprint.js";
 import type { ChartPanelState } from "../../src/core/chartPanelState.js";
 import { buildBars, FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, INTERVAL_MS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 test.use({
   viewport: { width: 1200, height: 600 },
   deviceScaleFactor: 2,
-  launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] },
+  launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS),
 });
 
 const BARS_COUNT = 15_000;

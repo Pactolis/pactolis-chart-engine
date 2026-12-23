@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 /**
  * Issues #377 and #392 - four and eight visible charts: capacity and financial
@@ -77,7 +78,7 @@ const VIEWPORT = { width: 1280, height: 720 };
 // HEAP_CEILING_BYTES).
 const HEAP_ARGS = ["--enable-precise-memory-info", "--js-flags=--expose-gc"];
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS, ...HEAP_ARGS] }, viewport: VIEWPORT });
+test.use({ launchOptions: chromiumLaunchOptions([...FUNCTIONAL_WEBGL_ARGS, ...HEAP_ARGS]), viewport: VIEWPORT });
 
 /**
  * #308 memory decisions (2026-10-09, "Kalıcı bellek" and "Kapı"): the 1 GB

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { ChartPanelState } from "../../src/core/chartPanelState.js";
 import { FUNCTIONAL_WEBGL_ARGS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 // #411 1/4/8-panel heatmap + footprint replay scheduler benchmark.
 // Measures GlobalRenderScheduler vs legacy per-session RAF and pre-#418 unbudgeted-urgent
@@ -8,14 +9,11 @@ import { FUNCTIONAL_WEBGL_ARGS, openHarness } from "./support/history.js";
 const VIEWPORT = { width: 1280, height: 720 };
 
 test.use({
-  launchOptions: {
-    args: [
+  launchOptions: chromiumLaunchOptions([
       ...FUNCTIONAL_WEBGL_ARGS,
       "--enable-precise-memory-info",
       "--js-flags=--expose-gc",
-    ],
-    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
-  },
+    ]),
   viewport: VIEWPORT,
 });
 

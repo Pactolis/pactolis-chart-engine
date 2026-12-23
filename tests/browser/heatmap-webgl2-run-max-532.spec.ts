@@ -4,8 +4,9 @@ import type { ChartRuntime } from "../../src/features/chart/ChartRuntime.js";
 import type { HeatmapGpuRect } from "../../src/features/chart/heatmap/gpu/heatmapGpuRenderer.js";
 import type { ChartWorkerDiagnostics } from "../../src/features/chart/worker/chartWorkerRuntime.js";
 import { buildBars, FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
-test.use({ deviceScaleFactor: 1, launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ deviceScaleFactor: 1, launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 const MARKET = "BINANCE_FUTURES:btcusdt";
 const BUCKET_STEP = 25;

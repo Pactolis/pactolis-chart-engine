@@ -125,7 +125,8 @@ Each public module is its own entry point, listed under `exports` in
 [package.json](package.json), for example `@pactolis/chart-engine/core/engine/view`.
 Separate entry points keep bundlers able to split the engine across lazy chunks.
 The package also ships its TypeScript sources with source maps for debugging.
-Other files in the package are internal and may change in any release.
+Other files in the package are internal and may change in any release. A new source file is
+either exported there or listed in [scripts/internal-modules.json](scripts/internal-modules.json).
 
 ## Development
 
@@ -133,7 +134,7 @@ Other files in the package are internal and may change in any release.
 npm ci
 npm run check                       # type check
 npm test                            # build, then run the unit tests with node --test
-npm run check:exports               # every entry point exists and loads
+npm run check:exports               # every entry point exists and loads, every module is public or internal
 npm run check:default-import-graph  # verify ChartRuntime static graph excludes optional GPU modules
 npm run check:browser               # type check Playwright browser specs
 npm run test:browser                # Playwright specs against the harness page in Chromium

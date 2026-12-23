@@ -12,6 +12,7 @@ import {
   formatFootprintTextMarkdown,
   resolveFootprintTextFixture,
 } from "../harness/footprintTextGateBenchmark.mjs";
+import { benchmarkExitCode } from "./benchmarkExit.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_OUTPUT_DIR = resolve(ROOT, "benchmark-results/footprint-text-gate");
@@ -205,9 +206,7 @@ async function main() {
   console.log(`hardwareValid=${report.hardwareValid}`);
   console.log(`json=${jsonPath}`);
   console.log(`markdown=${mdPath}`);
-  if (child.status !== 0 && !rawReport) {
-    process.exitCode = child.status ?? 1;
-  }
+  process.exitCode = benchmarkExitCode({ childStatus: child.status, hardwareValid: Boolean(report.hardwareValid) });
 }
 
 if (process.argv[1] !== undefined && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

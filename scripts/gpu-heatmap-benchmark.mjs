@@ -14,6 +14,7 @@ import {
   WEBGPU_FLUSH_FIXTURE,
   WEBGPU_FLUSH_SCENARIOS,
 } from "../harness/webgpuFlushBenchmark.mjs";
+import { benchmarkExitCode } from "./benchmarkExit.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_OUTPUT_DIR = resolve(ROOT, "benchmark-results/gpu-benchmark");
@@ -58,7 +59,10 @@ Owner hardware command:
 The command runs the #74 heatmap matrix and #88 WebGPU vs WebGL2 flush suite,
 then writes one JSON and one Markdown report. Set CHROMIUM_PATH to select Chromium.
 The harness does not force SwiftShader; a software renderer or missing WebGPU
-adapter is reported as hardware-invalid and cannot produce a hardware decision.`);
+adapter is reported as hardware-invalid and cannot produce a hardware decision.
+
+Exit codes: 0 every decision is GO, 1 the run failed, 2 bad arguments,
+3 nothing evaluated (no valid hardware or incomplete data), 4 measured with a NO_GO.`);
 }
 
 function parseArgs(argv) {
@@ -597,6 +601,11 @@ async function main() {
   console.log(`issue88Decision=${report.decisionByIssue.issue88}`);
   console.log(`json=${jsonPath}`);
   console.log(`markdown=${markdownPath}`);
+  process.exitCode = benchmarkExitCode({
+    childStatus: report.webgpuFlush.playwrightExitCode,
+    hardwareValid: report.hardwareValid,
+    decisions: Object.values(report.decisionByIssue),
+  });
 }
 
 if (process.argv[1] !== undefined && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
