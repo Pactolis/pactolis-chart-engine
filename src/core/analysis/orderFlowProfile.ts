@@ -1,4 +1,5 @@
-import { quantizeToStep } from "../priceStep.js";
+import { isValidPriceStep, quantizeToStep } from "../priceStep.js";
+import { clampValueAreaPercent } from "./valueArea.js";
 import type { FootprintBar, FootprintCell } from "../types.js";
 import type { OiDeltaDisplay } from "../orderFlowProfileSettings.js";
 
@@ -185,14 +186,12 @@ export interface OrderFlowProfileAccumulator {
 function resolveProfileOptions(options: OrderFlowProfileOptions): ResolvedProfileOptions {
   const profileMetric = normalizeMetric(options.profileMetric);
   const requestedSide = normalizeSide(options.profileSide);
-  const priceStep = typeof options.priceStep === "number" && Number.isFinite(options.priceStep) && options.priceStep > 0
-    ? options.priceStep
-    : undefined;
+  const priceStep = isValidPriceStep(options.priceStep) ? options.priceStep : undefined;
   return {
     profileMetric,
     profileSide: profileMetric === "delta" || profileMetric === "oi-delta" ? "total" : requestedSide,
     oiDeltaDisplay: options.oiDeltaDisplay === "split" ? "split" : "net",
-    valueAreaPercent: clamp(options.valueAreaPercent ?? 0.7, 0.01, 0.99),
+    valueAreaPercent: clampValueAreaPercent(options.valueAreaPercent),
     developing: options.developing === true,
     priceStep,
     allowOhlcvEstimate: options.allowOhlcvEstimate === true,
@@ -398,7 +397,7 @@ export function calculateOrderFlowProfileVolumeLevels(
   acc: OrderFlowProfileAccumulator,
   valueAreaPercent = 0.7,
 ): OrderFlowProfileVolumeLevels {
-  const va = clamp(valueAreaPercent, 0.01, 0.99);
+  const va = clampValueAreaPercent(valueAreaPercent);
   const weighted: Array<{ priceBin: number; value: number }> = [];
   let partial = false;
   let estimated = false;
@@ -938,6 +937,4 @@ function isValidPriceRange(low: unknown, high: unknown): boolean {
   );
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
+

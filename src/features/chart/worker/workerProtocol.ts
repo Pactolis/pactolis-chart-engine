@@ -583,7 +583,12 @@ export interface BoundedQueueStats {
 }
 
 function isOrderedBarrierMessage(msg: WorkerProtocolMessage): boolean {
-  if (msg.kind === "main:resize" || msg.kind === "main:capture-request" || msg.kind === "main:lifecycle") {
+  if (
+    msg.kind === "main:resize" ||
+    msg.kind === "main:capture-request" ||
+    msg.kind === "main:lifecycle" ||
+    msg.kind === "main:state-update"
+  ) {
     return true;
   }
   if (msg.kind === "main:input") {
@@ -798,19 +803,24 @@ export class BoundedWorkerPortQueue<T extends WorkerProtocolMessage = WorkerProt
         candidate.generation === incoming.generation &&
         candidate.payload.type === incoming.payload.type
       ) {
+        let replacement: T;
         if (incoming.payload.type === "wheel" && candidate.payload.type === "wheel") {
           const mergedWheel: WorkerInputEvent = {
             ...incoming.payload,
             deltaX: candidate.payload.deltaX + incoming.payload.deltaX,
             deltaY: candidate.payload.deltaY + incoming.payload.deltaY,
           };
-          this.ring[idx] = {
+          replacement = {
             ...incoming,
             payload: mergedWheel,
           } as T;
         } else {
-          this.ring[idx] = incoming as unknown as T;
+          replacement = incoming as unknown as T;
         }
+        // Remove the older slot and append at the tail so queued seq numbers stay monotonic.
+        this.removeOffsetAt(offset);
+        this.ring[this.slotIndex(this.count)] = replacement;
+        this.count++;
         return true;
       }
     }

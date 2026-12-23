@@ -9,6 +9,7 @@
 import { formatBarType, panelTradeBarType, parseBarType, sameBarType } from "../../../core/tradeBars/barType.js";
 import type { TradeBarModules } from "../../../core/tradeBars/tradeBarModules.js";
 import { loadWorkerTradeBarModules } from "../tradeBarModuleLoader.js";
+import { decideLiveSameBarAutoFit, type LiveAutoFitSnapshot } from "../liveAutoFit.js";
 import {
   resolveHeatmapPaletteUpdate,
   type HeatmapPaletteDefinition,
@@ -22,7 +23,7 @@ import { getGpuDiagnostics, type GpuDiagnosticsSnapshot } from "../../../core/gp
 import { normalizeHeatmapStorage, readGpuSettings, type GpuBackendPreference, type HeatmapStorageMode } from "../../../core/gpu/gpuSettings.js";
 import { createGpuSurfaceAsync } from "../../../core/gpu/selectBackend.js";
 import { FootprintSeries } from "../../../core/model/footprint.js";
-import { dedupeAndAggregateFootprintBars } from "../../../core/model/aggregateFootprintBars.js";
+import { dedupeAndAggregateFootprintBars, shouldReplaceDedupedBar } from "../../../core/model/aggregateFootprintBars.js";
 import { bucketStart } from "../../../core/time.js";
 import { resolveTimeframeSpec, timeframeLabelForInterval } from "../../../core/timeframes.js";
 import {
@@ -371,7 +372,7 @@ function decodeWorkerHeatmapBars(
   return bars;
 }
 
-function scheduleWorkerFrame(callback: () => void): { cancel: () => void } {
+function scheduleWorkerFrame(callback: () => void, targetDelayMs = 16): { cancel: () => void } {
   const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => number }).requestAnimationFrame;
   const caf = (globalThis as { cancelAnimationFrame?: (id: number) => void }).cancelAnimationFrame;
   if (typeof raf === "function") {
@@ -382,7 +383,8 @@ function scheduleWorkerFrame(callback: () => void): { cancel: () => void } {
       },
     };
   }
-  const timerId = setTimeout(callback, 16);
+  const delayMs = Math.max(0, Math.min(16, Math.round(targetDelayMs)));
+  const timerId = setTimeout(callback, delayMs);
   return {
     cancel: () => {
       clearTimeout(timerId);
@@ -421,6 +423,9 @@ export class ChartWorkerPanelRuntime {
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   /** Validated custom heatmap palette (CE #540), mirrored from the main thread. */
   private heatmapCustomPalette: HeatmapPaletteDefinition | null = null;
+  /** Lower-timeframe bars by target bucket (CE #668), so a bucket split over chunks is rebuilt whole. */
+  private readonly aggregatedHistoryBuckets = new Map<number, Map<number, FootprintBar>>();
+  private aggregatedHistorySourceMs = 0;
   private readonly pendingHeatmapChunks: Array<{
     resolution?: "1m" | "5m" | "15m" | "1h";
     bucketStep?: number;
@@ -499,6 +504,22 @@ export class ChartWorkerPanelRuntime {
   private scheduledFrame: { cancel: () => void } | null = null;
   private flushingInputs = false;
   private initPromise: Promise<void> = Promise.resolve();
+  /** Async tails of state updates (overlay load, surface swap), run one at a time in arrival order. */
+  private stateUpdateTail: Promise<void> = Promise.resolve();
+  private lastRenderDurationMs = 0;
+  private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
+  private lastAutoFitTailTime: number | null = null;
+  private lastAutoFitSeriesLength = 0;
+  private lastAutoFitNonTailRevision = -1;
+  private lastAutoFitCache: {
+    from: number;
+    to: number;
+    seriesRevision: number;
+    areaHeight: number;
+    priceScaleMode: string;
+    priceTop: number;
+    pricePerPx: number;
+  } | null = null;
   private hasInitialFit = false;
   private expectedNextTickSeq: number | null = null;
   private dragging = false;
@@ -556,6 +577,7 @@ export class ChartWorkerPanelRuntime {
       onLayoutChange: () => {
         if (this.disposed) return;
         this.updateViewLayout();
+        this.invalidateAutoFitCache();
         this.invalidate(ChartChange.Layout | ChartChange.Viewport);
       },
       onInvalidate: (changes) => {
@@ -799,6 +821,7 @@ export class ChartWorkerPanelRuntime {
     }
 
     const renderMs = performance.now() - frameStartedAt;
+    this.lastRenderDurationMs = renderMs;
     recordPerformanceDuration("chart.frame.render.ms", renderMs);
     incrementPerformanceCounter("chart.raf.frames");
     if (dirty & ChartSurfaceDirty.GpuScene) {
@@ -973,6 +996,7 @@ export class ChartWorkerPanelRuntime {
     this.heatmapGpuCoordinator = null;
     this.pendingHeatmapChunks.length = 0;
     this.pendingHeatmapTails.length = 0;
+    this.aggregatedHistoryBuckets.clear();
     this.orderbookHeatmap?.dispose();
     this.orderbookHeatmap = null;
     this.bookProfile?.dispose();
@@ -1020,6 +1044,7 @@ export class ChartWorkerPanelRuntime {
   }
 
   private applyChartConfig(): void {
+    this.invalidateAutoFitCache();
     const cfg = this.chartViewConfig();
     this.renderer?.setChartConfig(cfg);
     this.overlay?.setChartConfig(cfg);
@@ -1105,6 +1130,7 @@ export class ChartWorkerPanelRuntime {
     this.height = safeH;
     this.dpr = safeDpr;
     this.updateViewLayout();
+    this.invalidateAutoFitCache();
 
     const makeCanvas = (role: WorkerSurfaceRole): CanvasTarget => {
       const provided = offscreenCanvases?.[role];
@@ -1233,6 +1259,20 @@ export class ChartWorkerPanelRuntime {
     this.applyChartConfig();
   }
 
+  /** Resolves once the async tails of every state update received so far have finished. */
+  private async drainPendingStateUpdates(): Promise<void> {
+    let tail: Promise<void>;
+    do {
+      tail = this.stateUpdateTail;
+      await tail;
+    } while (tail !== this.stateUpdateTail);
+  }
+
+  /**
+   * Applies the patch at once, so ticks and history that follow it in the same flush see its
+   * interval and settings. Only the async work it needs is queued behind that of earlier
+   * patches (CE #675), so two surface swaps never overlap.
+   */
   private async handleStateUpdate(patch: WorkerChartStatePatch): Promise<void> {
     if (this.disposed) return;
     if (patch.timeframe !== undefined || patch.intervalMs !== undefined) {
@@ -1249,6 +1289,8 @@ export class ChartWorkerPanelRuntime {
       }
       if (nextIntervalMs !== undefined && nextIntervalMs > 0 && nextIntervalMs !== this.series.config.intervalMs) {
         this.series.setInterval(nextIntervalMs);
+        this.aggregatedHistoryBuckets.clear();
+        this.invalidateAutoFitCache();
         this.hasInitialFit = false;
       }
     }
@@ -1305,6 +1347,7 @@ export class ChartWorkerPanelRuntime {
     if (patch.scaleMode !== undefined) {
       this.scaleMode = patch.scaleMode;
       this.view.setScaleMode(patch.scaleMode);
+      this.invalidateAutoFitCache();
     }
     if (patch.candles !== undefined) {
       this.candlesVisible = patch.candles;
@@ -1434,20 +1477,30 @@ export class ChartWorkerPanelRuntime {
 
     this.applyChartConfig();
 
-    if (this.orderbookHeatmapMode !== "off") {
-      await this.ensureOrderbookHeatmap();
-    }
+    this.invalidate(ChartChange.Style | ChartChange.All);
 
-    if (patch.backendPreference !== undefined && patch.backendPreference !== this.requestedBackend) {
-      this.requestedBackend = patch.backendPreference;
-      await this.setupSurfaces(this.width, this.height, this.dpr, this.offscreenCanvases);
-    }
-
-    if (!this.disposed) {
-      this.invalidate(ChartChange.Style | ChartChange.All);
+    const loadHeatmap = this.orderbookHeatmapMode !== "off" && this.orderbookHeatmap === null;
+    if (loadHeatmap || patch.backendPreference !== undefined) {
+      const tail = this.stateUpdateTail.then(() => this.finishStateUpdate(loadHeatmap, patch.backendPreference));
+      this.stateUpdateTail = tail.catch(() => {});
+      await tail;
     }
     if (indicatorsReady) await indicatorsReady;
     this.reportFootprintCellDemand();
+  }
+
+  private async finishStateUpdate(
+    loadHeatmap: boolean,
+    backendPreference: WorkerChartStatePatch["backendPreference"],
+  ): Promise<void> {
+    if (this.disposed) return;
+    if (loadHeatmap) await this.ensureOrderbookHeatmap();
+    if (this.disposed) return;
+    if (backendPreference !== undefined && backendPreference !== this.requestedBackend) {
+      this.requestedBackend = backendPreference;
+      await this.setupSurfaces(this.width, this.height, this.dpr, this.offscreenCanvases);
+    }
+    if (!this.disposed) this.invalidate(ChartChange.Style | ChartChange.All);
   }
 
   private flushHigherTimeframeSeeds(module: OptionalModule<"higher-timeframe-ohlc">): void {
@@ -1637,6 +1690,7 @@ export class ChartWorkerPanelRuntime {
     this.height = safeH;
     this.dpr = safeDpr;
     this.updateViewLayout();
+    this.invalidateAutoFitCache();
 
     this.gpuSurface?.resize(bitmapW, bitmapH, safeDpr);
     if (this.annotationCanvas) {
@@ -1695,7 +1749,26 @@ export class ChartWorkerPanelRuntime {
     if (!this.hasInitialFit) {
       this.fitViewToSeries();
     } else if (this.view.isPriceAutoScale()) {
-      this.autoFitVisiblePrices();
+      const { from, to } = this.visibleAutoFitRange();
+      const tailIndex = this.series.length - 1;
+      const tail = tailIndex >= 0 ? this.series.at(tailIndex) : undefined;
+      if (
+        !tail
+        || this.lastAutoFitCache === null
+        || this.lastAutoFitCache.priceTop !== this.view.priceTop
+        || this.lastAutoFitCache.pricePerPx !== this.view.pricePerPx
+        || this.series.length !== this.lastAutoFitSeriesLength
+        || tail.startTime !== this.lastAutoFitTailTime
+        // A late trade can move the extrema of an earlier bar.
+        || this.series.nonTailRevision !== this.lastAutoFitNonTailRevision
+      ) {
+        this.invalidateAutoFitCache();
+        this.autoFitVisiblePrices();
+      } else if (
+        decideLiveSameBarAutoFit(this.lastAutoFitSnapshot, { from, to }, tailIndex, tail.low, tail.high).shouldAutoFit
+      ) {
+        this.autoFitVisiblePrices();
+      }
     }
     this.invalidate(ChartChange.DataTail);
   }
@@ -1903,10 +1976,40 @@ export class ChartWorkerPanelRuntime {
         batch = [];
       }
       if (needsAggregation && batch.length > 0) {
-        batch = dedupeAndAggregateFootprintBars(batch, intervalMs);
+        // Bars of two source timeframes would overlap inside one bucket and count twice.
+        if (this.aggregatedHistorySourceMs !== sourceIntervalMs) {
+          this.aggregatedHistoryBuckets.clear();
+          this.aggregatedHistorySourceMs = sourceIntervalMs;
+        }
+        const touchedBuckets = new Set<number>();
+        for (const subBar of batch) {
+          const targetStart = bucketStart(subBar.startTime, intervalMs);
+          let bucketMap = this.aggregatedHistoryBuckets.get(targetStart);
+          if (!bucketMap) {
+            bucketMap = new Map<number, FootprintBar>();
+            this.aggregatedHistoryBuckets.set(targetStart, bucketMap);
+          }
+          const cached = bucketMap.get(subBar.startTime);
+          if (!cached || shouldReplaceDedupedBar(cached, subBar)) bucketMap.set(subBar.startTime, subBar);
+          touchedBuckets.add(targetStart);
+        }
+        const combinedSourceBars: FootprintBar[] = [];
+        for (const targetStart of touchedBuckets) {
+          const bucketMap = this.aggregatedHistoryBuckets.get(targetStart);
+          if (!bucketMap) continue;
+          for (const subBar of bucketMap.values()) combinedSourceBars.push(subBar);
+        }
+        batch = dedupeAndAggregateFootprintBars(combinedSourceBars, intervalMs);
+        // Only after the touched buckets are read: one chunk can span more than the limit.
+        while (this.aggregatedHistoryBuckets.size > 4096) {
+          const oldestKey = this.aggregatedHistoryBuckets.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.aggregatedHistoryBuckets.delete(oldestKey);
+        }
       }
 
       if (batch.length > 0) {
+        this.invalidateAutoFitCache();
         if (this.series.length === 0) {
           this.series.loadBars(batch);
         } else {
@@ -1987,15 +2090,44 @@ export class ChartWorkerPanelRuntime {
     return views;
   }
 
+  private invalidateAutoFitCache(): void {
+    this.lastAutoFitSnapshot = null;
+    this.lastAutoFitTailTime = null;
+    this.lastAutoFitSeriesLength = 0;
+    this.lastAutoFitNonTailRevision = -1;
+    this.lastAutoFitCache = null;
+  }
+
+  private visibleAutoFitRange(): { from: number; to: number } {
+    const rawFrom = Math.max(0, Math.floor(this.view.indexOfX(this.view.area.left)));
+    const rawTo = Math.min(this.series.length, Math.ceil(this.view.indexOfX(this.view.area.left + this.view.area.width)));
+    return rawFrom < rawTo
+      ? { from: rawFrom, to: rawTo }
+      : { from: Math.max(0, this.series.length - 50), to: this.series.length };
+  }
+
   private autoFitVisiblePrices(): void {
-    if (this.series.length === 0) return;
-    const from = Math.max(0, Math.floor(this.view.indexOfX(this.view.area.left)));
-    const to = Math.min(this.series.length, Math.ceil(this.view.indexOfX(this.view.area.left + this.view.area.width)));
+    if (this.series.length === 0) {
+      this.invalidateAutoFitCache();
+      return;
+    }
+    const { from, to } = this.visibleAutoFitRange();
+    const cache = this.lastAutoFitCache;
+    if (
+      cache
+      && cache.from === from
+      && cache.to === to
+      && cache.seriesRevision === this.series.revision
+      && cache.areaHeight === this.view.area.height
+      && cache.priceScaleMode === this.view.priceScaleMode
+      && cache.priceTop === this.view.priceTop
+      && cache.pricePerPx === this.view.pricePerPx
+    ) {
+      return;
+    }
     let min = Number.POSITIVE_INFINITY;
     let max = Number.NEGATIVE_INFINITY;
-    const start = from < to ? from : Math.max(0, this.series.length - 50);
-    const end = from < to ? to : this.series.length;
-    for (let i = start; i < end; i++) {
+    for (let i = from; i < to; i++) {
       const bar = this.series.at(i);
       if (!bar) continue;
       if (bar.low < min) min = bar.low;
@@ -2008,6 +2140,22 @@ export class ChartWorkerPanelRuntime {
       } else {
         this.view.fitPriceRange(min, max);
       }
+      this.lastAutoFitSnapshot = { from, to, min, max };
+      const tailBar = this.series.at(this.series.length - 1);
+      this.lastAutoFitTailTime = tailBar ? tailBar.startTime : null;
+      this.lastAutoFitSeriesLength = this.series.length;
+      this.lastAutoFitNonTailRevision = this.series.nonTailRevision;
+      this.lastAutoFitCache = {
+        from,
+        to,
+        seriesRevision: this.series.revision,
+        areaHeight: this.view.area.height,
+        priceScaleMode: this.view.priceScaleMode,
+        priceTop: this.view.priceTop,
+        pricePerPx: this.view.pricePerPx,
+      };
+    } else {
+      this.invalidateAutoFitCache();
     }
   }
 
@@ -2162,6 +2310,53 @@ export class ChartWorkerPanelRuntime {
     };
   }
 
+  private async compositeCaptureWithOverlays(format: "png" | "bitmap"): Promise<{
+    ok: boolean;
+    width?: number;
+    height?: number;
+    buffer?: ArrayBuffer;
+    error?: string;
+  } | null> {
+    if (!this.gpuSurface) return null;
+    const gpuCanvas = this.gpuSurface.canvas;
+    if (!gpuCanvas) return null;
+    const width = gpuCanvas.width ?? 0;
+    const height = gpuCanvas.height ?? 0;
+    if (!width || !height) return null;
+    const scratch = this.createScratchCanvas
+      ? this.createScratchCanvas()
+      : typeof OffscreenCanvas === "function"
+        ? (new OffscreenCanvas(width, height) as unknown as CanvasTarget)
+        : null;
+    if (!scratch) return null;
+    scratch.width = width;
+    scratch.height = height;
+    const ctx = scratch.getContext("2d") as Canvas2dContext | null;
+    if (!ctx || typeof ctx.drawImage !== "function") return null;
+    const drawLayer = (layer: CanvasTarget | null): void => {
+      if (!layer) return;
+      ctx.drawImage(layer as unknown as CanvasImageSource, 0, 0, width, height);
+    };
+    drawLayer(gpuCanvas);
+    drawLayer(this.annotationCanvas);
+    drawLayer(this.interactionCanvas);
+    if (format === "png" && "convertToBlob" in scratch && typeof scratch.convertToBlob === "function") {
+      try {
+        const blob = await scratch.convertToBlob({ type: "image/png" });
+        const buffer = await blob.arrayBuffer();
+        return { ok: true, width, height, buffer };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+    if (typeof ctx.getImageData === "function") {
+      const image = ctx.getImageData(0, 0, width, height);
+      const copy = new Uint8ClampedArray(image.data);
+      return { ok: true, width: image.width, height: image.height, buffer: copy.buffer };
+    }
+    return null;
+  }
+
   private async handleCapture(payload: { format: "png" | "bitmap"; includeOverlays?: boolean }): Promise<{
     ok: boolean;
     width?: number;
@@ -2170,12 +2365,18 @@ export class ChartWorkerPanelRuntime {
     error?: string;
   }> {
     await this.initPromise;
+    await this.drainPendingStateUpdates();
     if (this.disposed || !this.gpuSurface) {
       return { ok: false, error: "ChartWorkerPanelRuntime is not initialized or disposed" };
     }
 
     if (!this.paused) {
       this.renderNow();
+    }
+
+    if (payload.includeOverlays && (this.annotationCanvas || this.interactionCanvas)) {
+      const composite = await this.compositeCaptureWithOverlays(payload.format);
+      if (composite) return composite;
     }
 
     if (payload.format === "bitmap") {
@@ -2287,6 +2488,14 @@ export class ChartWorkerPanelRuntime {
     }
   }
 
+  private scheduleFrame(): void {
+    const remainingBudgetMs = Math.max(0, 16 - this.lastRenderDurationMs);
+    this.scheduledFrame = scheduleWorkerFrame(() => {
+      this.scheduledFrame = null;
+      this.renderNow(true);
+    }, remainingBudgetMs);
+  }
+
   private scheduleInputFlushFrame(): void {
     if (
       this.disposed
@@ -2298,30 +2507,21 @@ export class ChartWorkerPanelRuntime {
     ) {
       return;
     }
-    this.scheduledFrame = scheduleWorkerFrame(() => {
-      this.scheduledFrame = null;
-      this.renderNow(true);
-    });
+    this.scheduleFrame();
   }
 
   private invalidateSurface(surfaces: number): void {
     if (this.disposed) return;
     this.pendingSurfaces |= surfaces;
     if (this.paused || this.scheduledFrame || this.flushingInputs) return;
-    this.scheduledFrame = scheduleWorkerFrame(() => {
-      this.scheduledFrame = null;
-      this.renderNow(true);
-    });
+    this.scheduleFrame();
   }
 
   private invalidate(changes: number): void {
     if (this.disposed) return;
     this.pendingChanges |= changes;
     if (this.paused || this.scheduledFrame || this.flushingInputs) return;
-    this.scheduledFrame = scheduleWorkerFrame(() => {
-      this.scheduledFrame = null;
-      this.renderNow(true);
-    });
+    this.scheduleFrame();
   }
 }
 

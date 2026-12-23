@@ -247,7 +247,7 @@ function bar(startTime) {
   return {
     startTime, open: 100, high: 101, low: 99, close: 100,
     volume: 1, delta: 1, count: 1, liquidationBuyVol: 0, liquidationSellVol: 0,
-    cells: new Map([[100, { price: 100, buyVol: 1, sellVol: 0, buyLiqVol: 0, sellLiqVol: 0, buyCount: 1, sellCount: 0, delta: 1 }]]),
+    cells: new Map([[100, { priceBin: 100, buyVol: 1, sellVol: 0, buyLiqVol: 0, sellLiqVol: 0, buyCount: 1, sellCount: 0, delta: 1 }]]),
     hasRef: true, completeness: "complete", sources: ["history"], updatedAt: startTime,
   };
 }
