@@ -60,3 +60,21 @@ test("CE#684: loaded cells are normalized onto cfg.priceStep grid and reject non
     (err) => err instanceof DataContractError && err.code === "INVALID_CELL_PRICE_BIN",
   );
 });
+
+test("CE#695: loadBars and upsertBars are atomic when a later bar fails validation", () => {
+  const start = 1_700_000_040_000;
+  const series = new FootprintSeries({ intervalMs: INTERVAL, priceStep: 1 });
+  series.loadBars([makeBar(start)]);
+  const revBefore = series.revision;
+
+  const badBar = { ...makeBar(start + 2 * INTERVAL), high: 90, low: 110 };
+  assert.throws(() => series.loadBars([makeBar(start + INTERVAL), badBar]), DataContractError);
+  assert.equal(series.length, 1);
+  assert.equal(series.at(0).startTime, start);
+  assert.equal(series.revision, revBefore);
+
+  assert.throws(() => series.upsertBars([makeBar(start + INTERVAL), badBar]), DataContractError);
+  assert.equal(series.length, 1);
+  assert.equal(series.at(0).startTime, start);
+  assert.equal(series.revision, revBefore);
+});

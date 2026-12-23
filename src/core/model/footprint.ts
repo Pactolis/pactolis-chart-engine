@@ -435,15 +435,19 @@ export class FootprintSeries {
   loadBars(bars: FootprintBar[]): void {
     // Time-bar writers do nothing while the series holds trade bars (CE #533).
     if (this.tradeBarMode !== null) return;
-    this.clear();
+    const validated: FootprintBar[] = [];
     for (const b of bars) {
       const safeBar = normalizeBarCellsToPriceStep(enforceFootprintPolicy(b), this.cfg.priceStep);
       validateBar(safeBar, this.cfg.intervalMs);
+      validated.push(safeBar);
+    }
+    this.clear();
+    for (const safeBar of validated) {
       if (!this.bars.has(safeBar.startTime)) this.order.push(safeBar.startTime);
       this.bars.set(safeBar.startTime, safeBar);
     }
     this.order.sort((a, b) => a - b);
-    this.inferPricePrecision(bars);
+    this.inferPricePrecision(validated);
     this.pruneLegacyCalendarOverlaps();
     const lastStart = this.order[this.order.length - 1];
     if (lastStart !== undefined) this.refPrice = this.bars.get(lastStart)!.close;
@@ -461,6 +465,14 @@ export class FootprintSeries {
       this.loadBars([...bars]);
       return this.length;
     }
+    // Validate and normalize every bar before mutating series state so an invalid
+    // bar mid-batch never leaves partial updates behind.
+    const validated: FootprintBar[] = [];
+    for (const b of bars) {
+      const safeBar = normalizeBarCellsToPriceStep(enforceFootprintPolicy(b), this.cfg.priceStep);
+      validateBar(safeBar, this.cfg.intervalMs);
+      validated.push(safeBar);
+    }
     const prepared: FootprintBar[] = [];
     const incomingStarts: number[] = [];
     const seenIncoming = new Set<number>();
@@ -468,9 +480,7 @@ export class FootprintSeries {
     let historicalMutated = false;
     const prevLast = this.order[this.order.length - 1];
 
-    for (const b of bars) {
-      const safeBar = normalizeBarCellsToPriceStep(enforceFootprintPolicy(b), this.cfg.priceStep);
-      validateBar(safeBar, this.cfg.intervalMs);
+    for (const safeBar of validated) {
       if (this.repairOwnership.has(safeBar.startTime) || this.repairFences.has(safeBar.startTime)) continue;
       if (prevLast === undefined || safeBar.startTime !== prevLast) tailOnlyUpdate = false;
       if (prevLast !== undefined && safeBar.startTime < prevLast) historicalMutated = true;
