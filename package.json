@@ -1,6 +1,6 @@
 {
   "name": "@pactolis/chart-engine",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Canvas chart engine behind Pactolis: footprint and candlestick rendering, scales, indicators, order book heatmaps and drawing tools.",
   "license": "Apache-2.0",
   "author": "Pactolis",
@@ -34,10 +34,6 @@
     "./core/analysis/expectedMove": {
       "types": "./dist/core/analysis/expectedMove.d.ts",
       "default": "./dist/core/analysis/expectedMove.js"
-    },
-    "./core/analysis/liquidationModel": {
-      "types": "./dist/core/analysis/liquidationModel.d.ts",
-      "default": "./dist/core/analysis/liquidationModel.js"
     },
     "./core/analysis/mondayRange": {
       "types": "./dist/core/analysis/mondayRange.d.ts",
@@ -83,14 +79,6 @@
       "types": "./dist/core/analysis/topTradingDays.d.ts",
       "default": "./dist/core/analysis/topTradingDays.js"
     },
-    "./core/analysis/tpoOrderFlowProfile": {
-      "types": "./dist/core/analysis/tpoOrderFlowProfile.d.ts",
-      "default": "./dist/core/analysis/tpoOrderFlowProfile.js"
-    },
-    "./core/analysis/tpoProfile": {
-      "types": "./dist/core/analysis/tpoProfile.d.ts",
-      "default": "./dist/core/analysis/tpoProfile.js"
-    },
     "./core/analysis/volumeProfile": {
       "types": "./dist/core/analysis/volumeProfile.d.ts",
       "default": "./dist/core/analysis/volumeProfile.js"
@@ -106,10 +94,6 @@
     "./core/analysisSnapshot": {
       "types": "./dist/core/analysisSnapshot.d.ts",
       "default": "./dist/core/analysisSnapshot.js"
-    },
-    "./core/analysisSnapshotPolicy": {
-      "types": "./dist/core/analysisSnapshotPolicy.d.ts",
-      "default": "./dist/core/analysisSnapshotPolicy.js"
     },
     "./core/cache/boundedCache": {
       "types": "./dist/core/cache/boundedCache.d.ts",
@@ -139,25 +123,9 @@
       "types": "./dist/core/envelope.d.ts",
       "default": "./dist/core/envelope.js"
     },
-    "./core/footprintCellDemand": {
-      "types": "./dist/core/footprintCellDemand.d.ts",
-      "default": "./dist/core/footprintCellDemand.js"
-    },
     "./core/footprintPolicy": {
       "types": "./dist/core/footprintPolicy.d.ts",
       "default": "./dist/core/footprintPolicy.js"
-    },
-    "./core/gpu/canvas2d/canvas2dSurface": {
-      "types": "./dist/core/gpu/canvas2d/canvas2dSurface.d.ts",
-      "default": "./dist/core/gpu/canvas2d/canvas2dSurface.js"
-    },
-    "./core/gpu/canvasTarget": {
-      "types": "./dist/core/gpu/canvasTarget.d.ts",
-      "default": "./dist/core/gpu/canvasTarget.js"
-    },
-    "./core/gpu/gpuBackend": {
-      "types": "./dist/core/gpu/gpuBackend.d.ts",
-      "default": "./dist/core/gpu/gpuBackend.js"
     },
     "./core/gpu/gpuDiagnostics": {
       "types": "./dist/core/gpu/gpuDiagnostics.d.ts",
@@ -167,26 +135,6 @@
       "types": "./dist/core/gpu/gpuSettings.d.ts",
       "default": "./dist/core/gpu/gpuSettings.js"
     },
-    "./core/gpu/selectBackend": {
-      "types": "./dist/core/gpu/selectBackend.d.ts",
-      "default": "./dist/core/gpu/selectBackend.js"
-    },
-    "./core/gpu/webgl2/webgl2Surface": {
-      "types": "./dist/core/gpu/webgl2/webgl2Surface.d.ts",
-      "default": "./dist/core/gpu/webgl2/webgl2Surface.js"
-    },
-    "./core/gpu/webgpu/webgpuDevice": {
-      "types": "./dist/core/gpu/webgpu/webgpuDevice.d.ts",
-      "default": "./dist/core/gpu/webgpu/webgpuDevice.js"
-    },
-    "./core/gpu/webgpu/webgpuQuadPipeline": {
-      "types": "./dist/core/gpu/webgpu/webgpuQuadPipeline.d.ts",
-      "default": "./dist/core/gpu/webgpu/webgpuQuadPipeline.js"
-    },
-    "./core/gpu/webgpu/webgpuSurface": {
-      "types": "./dist/core/gpu/webgpu/webgpuSurface.d.ts",
-      "default": "./dist/core/gpu/webgpu/webgpuSurface.js"
-    },
     "./core/indicatorTypes": {
       "types": "./dist/core/indicatorTypes.d.ts",
       "default": "./dist/core/indicatorTypes.js"
@@ -194,10 +142,6 @@
     "./core/loadTrace": {
       "types": "./dist/core/loadTrace.d.ts",
       "default": "./dist/core/loadTrace.js"
-    },
-    "./core/model/aggregateFootprintBars": {
-      "types": "./dist/core/model/aggregateFootprintBars.d.ts",
-      "default": "./dist/core/model/aggregateFootprintBars.js"
     },
     "./core/model/footprint": {
       "types": "./dist/core/model/footprint.d.ts",
@@ -243,17 +187,9 @@
       "types": "./dist/core/timeframes.d.ts",
       "default": "./dist/core/timeframes.js"
     },
-    "./core/tradeBars/barDuration": {
-      "types": "./dist/core/tradeBars/barDuration.d.ts",
-      "default": "./dist/core/tradeBars/barDuration.js"
-    },
     "./core/tradeBars/barType": {
       "types": "./dist/core/tradeBars/barType.d.ts",
       "default": "./dist/core/tradeBars/barType.js"
-    },
-    "./core/tradeBars/tradeBarBuilder": {
-      "types": "./dist/core/tradeBars/tradeBarBuilder.d.ts",
-      "default": "./dist/core/tradeBars/tradeBarBuilder.js"
     },
     "./core/tradeBars/tradeBarContract": {
       "types": "./dist/core/tradeBars/tradeBarContract.d.ts",
@@ -447,10 +383,6 @@
       "types": "./dist/features/replay/replayController.d.ts",
       "default": "./dist/features/replay/replayController.js"
     },
-    "./testing/core/dataUpdateEvent": {
-      "types": "./dist/core/dataUpdateEvent.d.ts",
-      "default": "./dist/core/dataUpdateEvent.js"
-    },
     "./testing/core/analysis/calc/ta": {
       "types": "./dist/core/analysis/calc/ta.d.ts",
       "default": "./dist/core/analysis/calc/ta.js"
@@ -475,11 +407,7 @@
       "types": "./dist/features/indicators/seriesMutationSummary.d.ts",
       "default": "./dist/features/indicators/seriesMutationSummary.js"
     },
-    "./package.json": "./package.json",
-    "./core/analysis/swings": {
-      "types": "./dist/core/analysis/swings.d.ts",
-      "default": "./dist/core/analysis/swings.js"
-    }
+    "./package.json": "./package.json"
   },
   "files": [
     "dist/**/*.js",

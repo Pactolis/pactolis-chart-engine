@@ -38,7 +38,6 @@ test("pack filename resolver accepts stable and prerelease npm filenames and rej
 });
 
 const testingSubpaths = [
-  "core/dataUpdateEvent",
   "core/analysis/calc/ta",
   "features/chart/ChartDataPipeline",
   "features/chart/ChartSession",
@@ -80,17 +79,15 @@ test("testing exports resolve from the packed consumer package at runtime and in
     writeFileSync(join(consumer, "package.json"), JSON.stringify({ type: "module" }));
     const typesScript = join(consumer, "consumer.ts");
     writeFileSync(typesScript, [
-      'import type { ChartDataUpdateKind } from "@pactolis/chart-engine/testing/core/dataUpdateEvent";',
       'import type { OhlcvInput } from "@pactolis/chart-engine/testing/core/analysis/calc/ta";',
       'import type { ChartDataPipeline } from "@pactolis/chart-engine/testing/features/chart/ChartDataPipeline";',
       'import type { ChartSession } from "@pactolis/chart-engine/testing/features/chart/ChartSession";',
       'import type { ChartSyncController } from "@pactolis/chart-engine/testing/features/chart/ChartSyncController";',
       'import type { HeatmapGpuRenderer } from "@pactolis/chart-engine/testing/features/chart/heatmap/gpu/heatmapGpuRenderer";',
       'import type { IndicatorSeriesMutationSummary } from "@pactolis/chart-engine/testing/features/indicators/seriesMutationSummary";',
-      'const kind: ChartDataUpdateKind = "history-loaded";',
       'const bar: OhlcvInput = { time: 1, open: 1, high: 1, low: 1, close: 1, volume: 1 };',
       'type ConsumerTypes = [ChartDataPipeline, ChartSession, ChartSyncController, HeatmapGpuRenderer, IndicatorSeriesMutationSummary];',
-      'const typedValues: [ChartDataUpdateKind, OhlcvInput] = [kind, bar];',
+      'const typedValues: [OhlcvInput] = [bar];',
       'void typedValues;',
       'export type { ConsumerTypes };',
     ].join("\n"));

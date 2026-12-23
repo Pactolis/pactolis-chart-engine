@@ -7,7 +7,6 @@ const packageJson = JSON.parse(
 );
 
 const moduleSubpaths = [
-  "core/dataUpdateEvent",
   "core/analysis/calc/ta",
   "features/chart/ChartDataPipeline",
   "features/chart/ChartSession",
