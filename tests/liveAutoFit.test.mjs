@@ -17,16 +17,16 @@ test("same-bar live autofit is skipped only when the cached viewport proves it s
 });
 
 test("live update wiring gates only same-bar autoFit and snapshots raw visible extrema", async () => {
-  const [history, runtime, autoscale] = await Promise.all([
+  const [history, autoFit, autoscale] = await Promise.all([
     readFile(new URL("../src/features/chart/ChartHistoryController.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/features/chart/ChartRuntime.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/features/chart/ChartAutoFit.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/core/model/footprintAutoscale.ts", import.meta.url), "utf8"),
   ]);
 
   assert.match(history, /event\.source === "live" && event\.kind === "same-bar-update"/);
   assert.match(history, /shouldAutoFitSameBarLiveUpdate\(\)/);
-  assert.match(runtime, /decideLiveSameBarAutoFit\(this\.lastAutoFitSnapshot/);
-  assert.match(runtime, /footprintVisiblePriceRange\(series, \{ from, to \}\)/);
-  assert.match(runtime, /chart\.liveUpdate\.autoFit\.\$\{decision\.shouldAutoFit \? "fit" : "skip"\}/);
+  assert.match(autoFit, /decideLiveSameBarAutoFit\(this\.snapshot/);
+  assert.match(autoFit, /footprintVisiblePriceRange\(series, \{ from, to \}\)/);
+  assert.match(autoFit, /chart\.liveUpdate\.autoFit\.\$\{decision\.shouldAutoFit \? "fit" : "skip"\}/);
   assert.match(autoscale, /export function footprintVisiblePriceRange/);
 });

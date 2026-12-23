@@ -379,8 +379,8 @@ test("#281 Auto P96 freezes color range during pan/zoom, settles once when quiet
 
       // Initial settled draw on bars [0..4] (20 BTC) -> 1 scan
       overlay.draw(ctx, view, series, [0, 4]);
-      const initialFloor = overlay.visibleFloor;
-      const initialCeiling = overlay.visibleCeiling;
+      const initialFloor = overlay.shown.floor;
+      const initialCeiling = overlay.shown.ceiling;
       assert.equal(snapshotPerformanceTelemetry().counters["chart.heatmap.scale.scan.count"], 1);
 
       // Opacity & palette change must NOT trigger a new P96 scan
@@ -392,8 +392,8 @@ test("#281 Auto P96 freezes color range during pan/zoom, settles once when quiet
       now += 16;
       view.offsetX = -100;
       overlay.draw(ctx, view, series, [5, 9]);
-      assert.equal(overlay.visibleFloor, initialFloor);
-      assert.equal(overlay.visibleCeiling, initialCeiling);
+      assert.equal(overlay.shown.floor, initialFloor);
+      assert.equal(overlay.shown.ceiling, initialCeiling);
       assert.equal(snapshotPerformanceTelemetry().counters["chart.heatmap.scale.scan.count"], 1);
 
       // Live update while moving -> coalesced, still 0 new scans
@@ -407,7 +407,7 @@ test("#281 Auto P96 freezes color range during pan/zoom, settles once when quiet
       now += 200;
       overlay.draw(ctx, view, series, [5, 9]);
       assert.equal(snapshotPerformanceTelemetry().counters["chart.heatmap.scale.scan.count"], 2);
-      assert.ok(overlay.visibleCeiling > initialCeiling);
+      assert.ok(overlay.shown.ceiling > initialCeiling);
 
       // Fixed ceiling mode -> 0 scans
       const scansBeforeFixed = snapshotPerformanceTelemetry().counters["chart.heatmap.scale.scan.count"];

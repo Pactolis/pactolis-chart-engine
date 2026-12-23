@@ -232,9 +232,9 @@ test("CE#599: cell counting stops immediately at 95,325 across below/exact/over 
     assert.equal(overlay.getGpuPrepareStats().countedCells - beforeLin, GPU_MAX_PREPARED_CELLS);
     assert.equal(overlay.getGpuPrepareStats().earlyCapStops, 1);
     const scaleDiag = overlay.getAutoScaleDiagnostics();
-    assert.equal(overlay.visibleThreshold, 100);
+    assert.equal(overlay.shown.threshold, 100);
     assert.equal(scaleDiag.visibleCeiling, 500);
-    assert.equal(overlay.visibleOpacity, 0.77);
+    assert.equal(overlay.shown.opacity, 0.77);
 
     // Log axis over limit
     view.setScaleMode("log");

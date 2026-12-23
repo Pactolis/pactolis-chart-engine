@@ -1,4 +1,6 @@
 import type { View } from "../../core/engine/view.js";
+import type { FootprintBar } from "../../core/types.js";
+import type { Drawing } from "../../core/drawingTypes.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import { settings } from "../../core/settings.js";
 import { isDrawingMagnetEnabled, snapPriceToOhlc, WEAK_MAGNET_THRESHOLD_PX } from "./ChartInputController.js";
@@ -23,6 +25,8 @@ export interface ChartMagnetHost {
   readonly overlay?: { getActiveVolumeProfileLevels?(): { poc: number | null; vah: number | null; val: number | null } | null };
   setHookAttr?(name: string, value: string): void;
   analysisContextForChart(): AnalysisContext;
+  /** Replay time while a replay runs; drawings from after it are not snap targets. */
+  replayAsOfTime(): number | undefined;
 }
 
 /**
@@ -30,6 +34,17 @@ export interface ChartMagnetHost {
  */
 export class ChartMagnetController {
   activeMagnetSnap: MagnetSnapTarget | null = null;
+  private magnetPocCache = new WeakMap<
+    FootprintBar,
+    { cellRevision: number; priceStep: number; cellsSize: number; pocPrice: number | null }
+  >();
+  private magnetAnchorCache: {
+    listRef: readonly Drawing[] | null;
+    revision: number | null;
+    market: string;
+    asOfTime: number | undefined;
+    anchors: Array<{ time: number; price: number; drawingId: string }>;
+  } | null = null;
 
   constructor(private readonly host: ChartMagnetHost) {}
 
@@ -37,7 +52,7 @@ export class ChartMagnetController {
     if (this.activeMagnetSnap !== null) {
       this.activeMagnetSnap = null;
       this.host.setHookAttr?.("data-magnet-snap", "");
-      this.host.session?.invalidate(typeof ChartChange !== "undefined" ? ChartChange.Interaction : (1 << 4));
+      this.host.session?.invalidate(ChartChange.Interaction);
     }
   }
 
@@ -73,7 +88,7 @@ export class ChartMagnetController {
     return this.resolveMagnetSnap(cx, cy, rawPrice, defaultTime, idx, temporaryMagnet);
   }
 
-  magnetSnapPrice(idx: number, cy: number, rawPrice: number, forceNearest: boolean): number {
+  private magnetSnapPrice(idx: number, cy: number, rawPrice: number, forceNearest: boolean): number {
     const bar = this.host.pipeline.series.at(Math.round(idx));
     if (!bar) return rawPrice;
     return snapPriceToOhlc(
@@ -85,7 +100,7 @@ export class ChartMagnetController {
     );
   }
 
-  resolveMagnetSnap(
+  private resolveMagnetSnap(
     cx: number,
     cy: number,
     rawPrice: number,
@@ -102,26 +117,107 @@ export class ChartMagnetController {
       label: string;
       distancePx: number;
     }
-    const candidates: SnapCandidate[] = [];
+    let best: SnapCandidate | null = null;
+    const considerCandidate = (
+      x: number,
+      y: number,
+      price: number,
+      time: number,
+      label: string,
+      distancePx: number,
+    ) => {
+      if (best === null || distancePx < best.distancePx) {
+        best = { x, y, price, time, label, distancePx };
+      }
+    };
 
     // 1. Drawing anchors
     const drawings = this.host.analysisContextForChart().drawings;
     if (drawings) {
-      const currentList = drawings.listCurrentReadonly ? drawings.listCurrentReadonly() : (drawings.listCurrent?.() ?? []);
+      const panelMarket = this.host.state.market;
+      const asOfTime = this.host.replayAsOfTime();
+      const currentList = drawings.listCurrentReadonly
+        ? drawings.listCurrentReadonly()
+        : (drawings.listCurrent?.() ?? []);
+      const revision = (drawings as { getRevision?: () => number }).getRevision?.() ?? null;
       const isDragActive = drawings.isPointerDragActive?.() === true;
-      const selectedSet = new Set(drawings.getSelectedIds?.() ?? []);
-      for (const d of currentList) {
-        if (!d.visible) continue;
-        if (isDragActive && selectedSet.has(d.id)) continue;
-        for (const pt of d.points) {
-          if (typeof pt.price !== "number" || typeof pt.time !== "number") continue;
-          const ptIdx = this.host.pipeline.series.indexOfTime(pt.time);
-          const ax = this.host.view.xOfIndex(ptIdx);
-          const ay = this.host.view.yOfPrice(pt.price);
-          if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
-          const dist = Math.hypot(ax - cx, ay - cy);
-          if (forceNearest || dist <= MAGNET_SNAP_THRESHOLD_CSS_PX) {
-            candidates.push({ x: ax, y: ay, price: pt.price, time: pt.time, label: "ANCHOR", distancePx: dist });
+      const selectedSet = isDragActive ? new Set(drawings.getSelectedIds?.() ?? []) : null;
+
+      let anchorCache = this.magnetAnchorCache;
+      if (
+        !anchorCache
+        || anchorCache.listRef !== currentList
+        || anchorCache.revision !== revision
+        || anchorCache.market !== panelMarket
+        || anchorCache.asOfTime !== asOfTime
+      ) {
+        const anchors: Array<{ time: number; price: number; drawingId: string }> = [];
+        for (const d of currentList) {
+          if (!d.visible) continue;
+          if (d.market !== panelMarket) continue;
+          if (asOfTime !== undefined && !d.points.every((pt) => pt.time <= asOfTime)) continue;
+          for (const pt of d.points) {
+            if (typeof pt.price !== "number" || typeof pt.time !== "number") continue;
+            anchors.push({ time: pt.time, price: pt.price, drawingId: d.id });
+          }
+        }
+        anchors.sort((a, b) => a.time - b.time);
+        anchorCache = {
+          listRef: currentList,
+          revision,
+          market: panelMarket,
+          asOfTime,
+          anchors,
+        };
+        this.magnetAnchorCache = anchorCache;
+      }
+
+      const anchors = anchorCache.anchors;
+      if (anchors.length > 0) {
+        if (!forceNearest) {
+          const tLeft = this.indexToTime(this.host.view.indexOfX(cx - MAGNET_SNAP_THRESHOLD_CSS_PX));
+          const tRight = this.indexToTime(this.host.view.indexOfX(cx + MAGNET_SNAP_THRESHOLD_CSS_PX));
+          if (tLeft !== null && tRight !== null) {
+            const minTime = Math.min(tLeft, tRight) - 1;
+            const maxTime = Math.max(tLeft, tRight) + 1;
+            const pA = this.host.view.priceOfY(cy - MAGNET_SNAP_THRESHOLD_CSS_PX);
+            const pB = this.host.view.priceOfY(cy + MAGNET_SNAP_THRESHOLD_CSS_PX);
+            const minPrice = Math.min(pA, pB);
+            const maxPrice = Math.max(pA, pB);
+
+            let lo = 0;
+            let hi = anchors.length;
+            while (lo < hi) {
+              const mid = (lo + hi) >>> 1;
+              if (anchors[mid].time < minTime) lo = mid + 1;
+              else hi = mid;
+            }
+
+            for (let i = lo; i < anchors.length; i++) {
+              const anchor = anchors[i];
+              if (anchor.time > maxTime) break;
+              if (anchor.price < minPrice || anchor.price > maxPrice) continue;
+              if (selectedSet !== null && selectedSet.has(anchor.drawingId)) continue;
+              const ptIdx = this.host.pipeline.series.indexOfTime(anchor.time);
+              const ax = this.host.view.xOfIndex(ptIdx);
+              const ay = this.host.view.yOfPrice(anchor.price);
+              if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
+              const dist = Math.hypot(ax - cx, ay - cy);
+              if (dist <= MAGNET_SNAP_THRESHOLD_CSS_PX) {
+                considerCandidate(ax, ay, anchor.price, anchor.time, "ANCHOR", dist);
+              }
+            }
+          }
+        } else {
+          for (let i = 0; i < anchors.length; i++) {
+            const anchor = anchors[i];
+            if (selectedSet !== null && selectedSet.has(anchor.drawingId)) continue;
+            const ptIdx = this.host.pipeline.series.indexOfTime(anchor.time);
+            const ax = this.host.view.xOfIndex(ptIdx);
+            const ay = this.host.view.yOfPrice(anchor.price);
+            if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
+            const dist = Math.hypot(ax - cx, ay - cy);
+            considerCandidate(ax, ay, anchor.price, anchor.time, "ANCHOR", dist);
           }
         }
       }
@@ -133,35 +229,47 @@ export class ChartMagnetController {
     if (bar) {
       const barX = this.host.view.xOfIndex(barIdx);
       const barTime = this.indexToTime(barIdx) ?? bar.startTime;
-      const ohlcLevels: Array<{ price: number; label: string }> = [
-        { price: bar.open, label: "O" },
-        { price: bar.high, label: "H" },
-        { price: bar.low, label: "L" },
-        { price: bar.close, label: "C" },
-      ];
 
-      // Bar POC if footprint cells exist
-      if (bar.cells && bar.cells.size > 0) {
-        let maxVol = 0;
-        let pocPrice: number | null = null;
-        const step = this.host.pipeline.series.config?.priceStep ?? 0;
-        for (const cell of bar.cells.values()) {
-          const v = cell.buyVol + cell.sellVol;
-          if (v > maxVol) {
-            maxVol = v;
-            pocPrice = cell.priceBin + step / 2;
-          }
-        }
-        if (pocPrice !== null) {
-          ohlcLevels.push({ price: pocPrice, label: "POC" });
-        }
-      }
-
-      for (const { price: lvlPrice, label: lvlLabel } of ohlcLevels) {
+      const considerBarLevel = (lvlPrice: number, lvlLabel: string) => {
         const lvlY = this.host.view.yOfPrice(lvlPrice);
         const distY = Math.abs(lvlY - cy);
         if (forceNearest || distY <= WEAK_MAGNET_THRESHOLD_PX) {
-          candidates.push({ x: barX, y: lvlY, price: lvlPrice, time: barTime, label: lvlLabel, distancePx: distY });
+          considerCandidate(barX, lvlY, lvlPrice, barTime, lvlLabel, distY);
+        }
+      };
+
+      considerBarLevel(bar.open, "O");
+      considerBarLevel(bar.high, "H");
+      considerBarLevel(bar.low, "L");
+      considerBarLevel(bar.close, "C");
+
+      // Bar POC if footprint cells exist
+      if (bar.cells && bar.cells.size > 0) {
+        const step = this.host.pipeline.series.config?.priceStep ?? 0;
+        const cellRevision = bar.cellRevision ?? 0;
+        const cellsSize = bar.cells.size;
+        const pocCache = this.magnetPocCache;
+        let cachedPoc = pocCache.get(bar);
+        if (
+          !cachedPoc
+          || cachedPoc.cellRevision !== cellRevision
+          || cachedPoc.priceStep !== step
+          || cachedPoc.cellsSize !== cellsSize
+        ) {
+          let maxVol = 0;
+          let pocPrice: number | null = null;
+          for (const cell of bar.cells.values()) {
+            const v = cell.buyVol + cell.sellVol;
+            if (v > maxVol) {
+              maxVol = v;
+              pocPrice = cell.priceBin + step / 2;
+            }
+          }
+          cachedPoc = { cellRevision, priceStep: step, cellsSize, pocPrice };
+          pocCache.set(bar, cachedPoc);
+        }
+        if (cachedPoc.pocPrice !== null) {
+          considerBarLevel(cachedPoc.pocPrice, "POC");
         }
       }
     }
@@ -177,7 +285,7 @@ export class ChartMagnetController {
         const nY = this.host.view.yOfPrice(nPrice);
         const dist = Math.hypot(nX - cx, nY - cy);
         if (forceNearest || dist <= WEAK_MAGNET_THRESHOLD_PX) {
-          candidates.push({ x: nX, y: nY, price: nPrice, time: nTime, label: nLabel, distancePx: dist });
+          considerCandidate(nX, nY, nPrice, nTime, nLabel, dist);
         }
       }
     }
@@ -195,18 +303,23 @@ export class ChartMagnetController {
         const vpY = this.host.view.yOfPrice(vpPrice);
         const vpDistY = Math.abs(vpY - cy);
         if (forceNearest || vpDistY <= WEAK_MAGNET_THRESHOLD_PX) {
-          candidates.push({ x: cx, y: vpY, price: vpPrice, time: defaultTime, label: vpLabel, distancePx: vpDistY });
+          considerCandidate(cx, vpY, vpPrice, defaultTime, vpLabel, vpDistY);
         }
       }
     }
 
-    if (candidates.length > 0) {
-      candidates.sort((a, b) => a.distancePx - b.distancePx);
-      const best = candidates[0];
-      this.activeMagnetSnap = { x: best.x, y: best.y, price: best.price, time: best.time, label: best.label };
-      this.host.setHookAttr?.("data-magnet-snap", best.label);
-      this.host.session?.invalidate(typeof ChartChange !== "undefined" ? ChartChange.Interaction : (1 << 4));
-      return { time: best.time, price: best.price };
+    const resolvedBest = best as SnapCandidate | null;
+    if (resolvedBest !== null) {
+      this.activeMagnetSnap = {
+        x: resolvedBest.x,
+        y: resolvedBest.y,
+        price: resolvedBest.price,
+        time: resolvedBest.time,
+        label: resolvedBest.label,
+      };
+      this.host.setHookAttr?.("data-magnet-snap", resolvedBest.label);
+      this.host.session?.invalidate(ChartChange.Interaction);
+      return { time: resolvedBest.time, price: resolvedBest.price };
     }
 
     this.clearMagnetSnap();

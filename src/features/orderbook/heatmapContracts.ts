@@ -129,3 +129,8 @@ export interface OrderbookHeatmapRuntimeStatus {
   /** True when excess cells per bar were trimmed under the `top-usd-per-bar` retention policy. */
   readonly cellsTrimmed?: boolean;
 }
+
+export type OrderbookHeatmapFetch = (
+  request: OrderbookHeatmapRequest,
+  signal?: AbortSignal,
+) => Promise<OrderbookHeatmapResponse>;

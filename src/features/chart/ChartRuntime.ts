@@ -6,9 +6,14 @@
  * stable product-facing API and composes those capabilities for one panel.
  */
 
-import { type ChartPanelState, type ChartType, type LinkGroupColor, type TpoMode } from "../../core/chartPanelState.js";
+import {
+  type ChartPanelState,
+  type ChartType,
+  type LinkGroupColor,
+  type TpoMode,
+} from "../../core/chartPanelState.js";
 import type { AnalysisContext, AutomaticLevelsAsOf } from "../../core/analysisContext.js";
-import type { AnalysisTpoProfileSnapshot, ChartAnalysisSnapshot, AnalysisSnapshotOptions } from "../../core/analysisSnapshot.js";
+import type { ChartAnalysisSnapshot, AnalysisSnapshotOptions } from "../../core/analysisSnapshot.js";
 import { createBarCloseNotifier, type ChartRuntimeServices } from "./ChartServicePorts.js";
 import {
   constrainChartTypeForMarket,
@@ -26,7 +31,7 @@ import {
   syncInteractionCanvasAriaLabel,
 } from "./chartCanvasAccessibility.js";
 import { requestChartPanelMaximize } from "./chartPanelFocus.js";
-import { ChartInputController, isDrawingMagnetEnabled, snapPriceToOhlc, WEAK_MAGNET_THRESHOLD_PX, type ChartInputHost } from "./ChartInputController.js";
+import { ChartInputController, type ChartInputHost } from "./ChartInputController.js";
 import { captureRawSource, resolveRawCursor } from "./rawViewContract.js";
 import { View } from "../../core/engine/view.js";
 import { FootprintRenderer } from "../../core/render/footprintRenderer.js";
@@ -39,13 +44,11 @@ import {
 import { ChartChange, ChartSurfaceDirty } from "../../core/render/scene/chartScene.js";
 import { onExtendedDrawingToolsLoaded } from "../drawings/extendedDrawingToolsLoader.js";
 import { TIMEFRAMES, resolveTimeframeSpec } from "../../core/timeframes.js";
-import { bucketEnd, bucketStart } from "../../core/time.js";
-import type { HigherTimeframe } from "../indicators/higherTimeframeOhlc.js";
 import type { NakedPocLevel } from "../../core/analysis/nakedPoc.js";
 import type { ReplaySnapshot } from "../replay/replayController.js";
 import { chartHost } from "./chartHost.js";
 import { drawIndicatorPaneBackground } from "../indicators/IndicatorManager.js";
-import { indicatorDataSource, tryIndicatorDataSource } from "../indicators/indicatorDataSource.js";
+import { indicatorDataSource } from "../indicators/indicatorDataSource.js";
 import { INDICATOR_WARMUP_MAX_BARS } from "./historyWindowPolicy.js";
 import type { OpenInterestRequestInput, OpenInterestSeriesState } from "../indicators/metricContracts.js";
 import {
@@ -56,7 +59,6 @@ import {
 import { isLoadTraceEnabled } from "../../core/loadTrace.js";
 import type { ChartMemoryDiagnostics, ChartMemoryPeakTracker } from "./chartMemoryDiagnostics.js";
 import type { IndicatorInstance, IndicatorPaneScaleMode } from "../indicators/types.js";
-import { footprintVisiblePriceRange } from "../../core/model/footprintAutoscale.js";
 import { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
 import {
   LEGACY_TPO_PRICE_VIEW,
@@ -82,12 +84,17 @@ import {
   type SessionWindow,
 } from "../../core/settings.js";
 import { normalizeSessionWindows, sessionWindowsKey } from "../../core/analysis/sessionWindows.js";
-import { TimeScaleModel } from "../../core/model/timeScale.js";
 import type { ChartCaptureReadiness } from "./captureReadiness.js";
 import { evaluateChartDataState, type ChartDataState } from "./chartDataState.js";
 import { getChartWebGl2Context, type NativeChartCapture } from "./nativeCapture.js";
 import { createGpuSurface, createGpuSurfaceAsync } from "../../core/gpu/selectBackend.js";
-import { isWebGpuSupported, normalizeHeatmapStorage, onGpuSettingsChange, readGpuSettings, type HeatmapStorageMode } from "../../core/gpu/gpuSettings.js";
+import {
+  isWebGpuSupported,
+  normalizeHeatmapStorage,
+  onGpuSettingsChange,
+  readGpuSettings,
+  type HeatmapStorageMode,
+} from "../../core/gpu/gpuSettings.js";
 import type { GpuSurface } from "../../core/gpu/gpuBackend.js";
 import {
   resolveChartDisplayOptions,
@@ -105,9 +112,7 @@ import { ChartIndicatorController } from "./ChartIndicatorController.js";
 import { ChartMagnetController, type MagnetSnapTarget } from "./ChartMagnetController.js";
 import { ChartHeatmapGpuCoordinator, type HeatmapGpuRenderFrame } from "./ChartHeatmapGpuCoordinator.js";
 import { ChartLevelContextController } from "./ChartLevelContextController.js";
-import { buildChartAnalysisSnapshot, copyAnalysisSnapshot, countClosedBars } from "./analysisSnapshot.js";
-import { decideLiveSameBarAutoFit, type LiveAutoFitSnapshot } from "./liveAutoFit.js";
-import { buildTpoProfileGroups, effectiveTpoBracketMs, tpoRecentProfilesStartIndex } from "../../core/analysis/tpoProfile.js";
+import { tpoRecentProfilesStartIndex } from "../../core/analysis/tpoProfile.js";
 import {
   HorizontalViewMemory,
   applyBarSpacingAt,
@@ -120,13 +125,11 @@ import {
   type ChartHorizontalViews,
   type HorizontalViewMode,
 } from "../../core/engine/horizontalViewModes.js";
-import { calculateTpoSessionOrderFlowProfile } from "../../core/analysis/tpoOrderFlowProfile.js";
-import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook/heatmapOverlay.js";
 import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../orderbook/bookProfileContracts.js";
 import type { BookProfileController } from "../orderbook/bookProfileController.js";
-import { loadedOptionalModule, loadOptionalModule, requestOptionalModule, type OptionalModule } from "./optionalModules.js";
+import { loadOptionalModule, requestOptionalModule, type OptionalModule } from "./optionalModules.js";
 import { orderbookHeatmapSettingsSource } from "../orderbook/heatmapSettingsSource.js";
 import { isOrderbookHeatmapMarket } from "../../core/orderbookHeatmap/settings.js";
 import {
@@ -136,246 +139,43 @@ import {
 } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type { HeatmapGpuCellFrame } from "./heatmap/gpu/heatmapGpuRenderer.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
-import type { FootprintBar } from "../../core/types.js";
-import { drawingIsAvailableAsOf, type Drawing } from "../../core/drawingTypes.js";
-import { normalizeFixedRangeOrderFlowProfileSettings } from "../../core/orderFlowProfileSettings.js";
-import { footprintCellConsumers, type FootprintCellConsumer } from "../../core/footprintCellDemand.js";
-import { indicatorReadsFootprintCells } from "../indicators/registry.js";
+import { type FootprintCellConsumer } from "../../core/footprintCellDemand.js";
 import { abortableDelay } from "./abortableDelay.js";
 import { chartDataSource } from "./chartDataSource.js";
-import type { ChartTradeBarController, ChartTradeBarHost, TradeBarStatus } from "./ChartTradeBarController.js";
-import { formatBarType, panelTradeBarType, parseBarType, type TradeBarType } from "../../core/tradeBars/barType.js";
+import type {
+  ChartTradeBarController,
+  ChartTradeBarHost,
+  TradeBarStatus,
+} from "./ChartTradeBarController.js";
+import {
+  formatBarType,
+  panelTradeBarType,
+  parseBarType,
+  type TradeBarType,
+} from "../../core/tradeBars/barType.js";
 import { loadedTradeBarModules } from "../../core/tradeBars/tradeBarModules.js";
 import { loadChartTradeBarModules } from "./tradeBarModuleLoader.js";
+import type {
+  ChartInteractionQualityOption,
+  ChartMountHandle,
+  ChartRuntime,
+  MountChartRuntimeOptions,
+} from "./chartRuntimeContract.js";
+import { ChartAnalysisSnapshots, type ChartAnalysisSnapshotsHost } from "./ChartAnalysisSnapshots.js";
+import { ChartAutoFit, type ChartAutoFitHost } from "./ChartAutoFit.js";
+import { ChartFixedRangeOi, type ChartFixedRangeOiHost } from "./ChartFixedRangeOi.js";
+import { ChartFootprintCellDemand, type ChartFootprintCellDemandHost } from "./ChartFootprintCellDemand.js";
+import { ChartHigherTimeframeSync, type ChartHigherTimeframeSyncHost } from "./ChartHigherTimeframeSync.js";
+import { ChartTestHook, createChartTestHook, type ChartTestHookHost } from "./ChartTestHook.js";
 import type { ChartSurfaceModel } from "./chartSurfaceModel.js";
 
 export type { MagnetSnapTarget, HeatmapGpuRenderFrame, OrderbookHeatmapRuntimeStatus };
-
-export interface ChartRuntime {
-  /**
-   * Applies a panel state. Indicators and `horizontalViews` are compared by content, not by
-   * reference: an equal copy changes nothing, and an edited object is applied even when it is the
-   * same object as last time.
-   */
-  updateState(next: ChartPanelState): void;
-  getState(): ChartPanelState;
-  getAnalysisSnapshot(options?: AnalysisSnapshotOptions): ChartAnalysisSnapshot;
-  /** Invalidate or push live tail orderbook heatmap data. */
-  invalidateOrderbookHeatmapLiveTail?(event?: LiveHeatmapTailEvent): void;
-  /** Read-only orderbook heatmap loading/error/source-coverage status for this chart panel. */
-  getOrderbookHeatmapStatus?(): OrderbookHeatmapRuntimeStatus;
-  /** Subscribe to orderbook heatmap status transitions for this chart panel. */
-  subscribeOrderbookHeatmapStatus?(listener: (status: OrderbookHeatmapRuntimeStatus) => void): () => void;
-  /** Order book profile snapshot drawn on the chart (`null` clears it). Off until enabled in settings. */
-  setBookProfile?(snapshot: BookProfileSnapshot | null): void;
-  /** Merge order book profile settings; `enabled: true` loads and shows the profile. */
-  setBookProfileSettings?(settings: Partial<BookProfileSettings>): void;
-  getBookProfileSettings?(): Partial<BookProfileSettings>;
-  /**
-   * Indicator warm-up (CE #541), off by default. On: the chart loads OHLC-only history to the left
-   * for the visible indicators' warm-up, does not draw their unwarmed values and labels them.
-   */
-  setIndicatorWarmup?(enabled: boolean): void;
-  getIndicatorWarmup?(): boolean;
-  /**
-   * Draws the orderbook heatmap with a custom palette given as data: 2-16
-   * stops `[position, r, g, b, alpha]` with strictly increasing positions from
-   * 0 to 1. Returns false and keeps the current palette when the input is
-   * invalid; `null` returns to the settings palette. GPU paths re-upload one
-   * LUT texture and compile no shader (CE #540).
-   */
-  setHeatmapPalette?(input: HeatmapPaletteInput | null): boolean;
-  /**
-   * WebGL2 heatmap storage (CE #566). Hosts normally set it through
-   * `GpuSettings.heatmapStorage`; `"runs"` turns the data-texture path off.
-   */
-  setHeatmapStorage?(mode: HeatmapStorageMode): void;
-  getHeatmapStorage?(): HeatmapStorageMode;
-  /**
-   * True when something on the chart reads footprint cells (CE #549): a footprint chart type,
-   * the TPO order flow profile, a cell-reading indicator or drawing, the drawing magnet while
-   * drawing, replay, an analysis snapshot or the host's own analysis.
-   */
-  needsFootprintCells?(): boolean;
-  /** The cell readers behind `needsFootprintCells()`, for diagnostics; empty when none. */
-  getFootprintCellConsumers?(): FootprintCellConsumer[];
-  /**
-   * Cell deferral (CE #549), on by default: when nothing reads cells, a two-phase history load
-   * stops after the candles, and cells load for the visible range once a reader appears.
-   * `false` loads all cells as before; turning it off loads the cells still deferred.
-   */
-  setDeferFootprintCells?(enabled: boolean): void;
-  getDeferFootprintCells?(): boolean;
-  /**
-   * Bars the chart holds now, the open bar included. During replay this is the replayed part.
-   * Unlike `getAnalysisSnapshot()` it reads no footprint cells and works during replay.
-   */
-  getBarCount?(): number;
-  activate(): void;
-  deactivate(): void;
-  setPanelPriority(priority: ChartRenderPriority): void;
-  getPanelPriority(): ChartRenderPriority;
-  setPartialTailRedrawEnabled(enabled: boolean): void;
-  isPartialTailRedrawEnabled(): boolean;
-  setInteractionQuality(option: ChartInteractionQualityOption): void;
-  getInteractionQualityController(): InteractionQualityController | null;
-  refreshHostLifecycle(): void;
-  /** Re-read `ChartHost.displayOptions()` and re-lay the chart out when the answer changed. */
-  refreshDisplayOptions(): void;
-  dispose(): void;
-  onStateChange?: (next: ChartPanelState) => void;
-
-  startReplay(): void;
-  replayPlay(): void;
-  replayPause(): void;
-  replayStep(): void;
-  replaySetSpeed(speed: number): void;
-  replaySeek(time: number): void;
-  replaySelectFirst(): void;
-  replaySelectRandom(): void;
-  exitReplay(): void;
-  getReplaySnapshot(): ReplaySnapshot | null;
-  onReplayState?: (snap: ReplaySnapshot | null) => void;
-  subscribeReplayState(cb: (snap: ReplaySnapshot | null) => void): () => void;
-  applyExternalReplay(snapshot: ReplaySnapshot | null): void;
-  /**
-   * Runtime diagnostics. With `{ memory: true }` the result also carries per-resource memory
-   * estimates and their peaks; they are computed from counters only on such a call. The memory
-   * module loads on the first such call (CE #574), so `memory` is undefined until it has
-   * arrived; `requestMemoryDiagnostics()` waits for it.
-   */
-  getDiagnostics(options?: { memory?: boolean }): {
-    disposed: boolean;
-    replayActive: boolean;
-    gpuBackend: string | null;
-    heatmap: ReturnType<ChartHeatmapGpuCoordinator["getDiagnostics"]>;
-    heatmapRaster: ReturnType<OrderbookHeatmapOverlay["getRasterDiagnostics"]> | null;
-    memory?: ChartMemoryDiagnostics;
-  };
-  /** Forget the memory peaks reported by `getDiagnostics({ memory: true })`. */
-  resetMemoryPeaks(): void;
-  /**
-   * Memory estimates and peaks, loading the memory module first if needed (CE #574). Same
-   * result and options as the worker bridge's `requestMemoryDiagnostics`.
-   */
-  requestMemoryDiagnostics(options?: { resetPeaks?: boolean }): Promise<ChartMemoryDiagnostics>;
-  invalidate(changes?: ChartChange): void;
-  getNpocLevels(): readonly NakedPocLevel[];
-  subscribeNpoc(listener: () => void): () => void;
-  getReplayAutomaticLevels(): AutomaticLevelsAsOf | null;
-
-  getPriceStep(): number;
-  getCaptureReadiness(): ChartCaptureReadiness;
-  /** OHLC correctness, footprint completeness and freshness as separate states (#314). */
-  getDataState(now: number, transportOffline: boolean): ChartDataState;
-  subscribeCaptureReadiness(cb: (snapshot: ChartCaptureReadiness) => void): () => void;
-  captureNativePng(): Promise<NativeChartCapture>;
-  setPriceStep(step: number | null): Promise<void>;
-  /** `preserveViewport` keeps the user's pan/zoom (background refreshes). */
-  refreshHistory(rebuildKlines?: boolean, options?: { preserveViewport?: boolean }): Promise<void>;
-  cancelMaintenanceRefresh(): void;
-  refreshDay(dayTs: number): void;
-  focusTradingDay(dayStart: number): Promise<void>;
-  resetPriceScale(): void;
-  resetTimeScale(): void;
-  resetAllScales(): void;
-  goLatest(): void;
-  togglePriceAutoScale(): boolean;
-  togglePriceScaleMode(): ChartPanelState["scaleMode"];
-  isPriceAutoScale(): boolean;
-  isLogScale(): boolean;
-  refreshAutoScale(): void;
-  resetIndicatorPaneScale(paneId: string): boolean;
-  toggleIndicatorPaneAutoScale(paneId: string): boolean;
-  toggleIndicatorScaleModeFromControl(paneId: string): IndicatorPaneScaleMode | null;
-  toggleIndicatorAutoCapFullScaleFromControl(paneId: string): boolean | null;
-  toggleIndicatorPanes(): void;
-  togglePanelMaximize(): void;
-
-  getVisibleTimeRange(): { from: number; to: number } | null;
-  setVisibleTimeRange(range: { from: number; to: number }): void;
-  subscribeVisibleRangeChange(cb: (r: { from: number; to: number }) => void): () => void;
-  subscribeCrosshairMove(cb: (e: { time: number | null; price: number | null }) => void): () => void;
-  subscribeTimeframeChange(cb: (tf: string) => void): () => void;
-  subscribeMarketChange(cb: (market: string) => void): () => void;
-  showSyncCrosshair(time: number): void;
-  hideSyncCrosshair(): void;
-  applyExternalTimeframe(timeframe: string): void;
-  applyExternalMarket(market: string): void;
-  adoptReplayClock(): void;
-  setLinkGroup(color: LinkGroupColor | null): void;
-  subscribeLinkGroupChange(cb: (previous: LinkGroupColor | undefined) => void): () => void;
-
-  setChartType(type: ChartType): void;
-  setCellData(mode: FootprintCellData): void;
-  setTpoMode(mode: TpoMode): void;
-  setTpoProfilePeriod(period: TpoProfilePeriod): void;
-  /**
-   * User session windows (UTC ms) for the TPO `"session"` period and session-mode volume
-   * profiles. The host builds them; `null` clears them. Runtime input, not saved in the panel state.
-   */
-  setSessionWindows(windows: readonly SessionWindow[] | null): void;
-  getSessionWindows(): readonly SessionWindow[] | null;
-  setTpoBracketSize(size: TpoBracketSize): void;
-  setTpoPriceView(view: TpoPriceView): void;
-  getTpoPriceView(): TpoPriceView;
-  setTpoOrderFlowProfile(profile: Partial<TpoOrderFlowProfileSettings>): void;
-  getTpoOrderFlowProfile(): ResolvedTpoOrderFlowProfileSettings;
-  /** Candlestick sub-mode (CE #534). Saved per panel; only a candlestick chart draws it. */
-  setCandleStyle(style: CandlestickStyle): void;
-  getCandleStyle(): CandlestickStyle;
-  /**
-   * Bar type of the panel (CE #533): `"time"` (default), `"tick:N"`, `"volume:V"` or
-   * `"range:R"`. Candlestick and footprint charts draw tick, volume and range bars; other
-   * chart types keep time bars and report `"time"` here.
-   */
-  getBarType(): string;
-  /** Sets the bar type; returns false (and changes nothing) for a value the backend would reject. */
-  setBarType(barType: string): boolean;
-  /** Trade-bar history state (CE #533): `unsupported` when the backend endpoint is off. */
-  getTradeBarStatus(): TradeBarStatus;
-  /** TPO single print / poor high-low / Initial Balance markers (CE #535); partial updates merge. */
-  setTpoMarkers(markers: Partial<TpoMarkerSettings>): void;
-  getTpoMarkers(): Required<TpoMarkerSettings>;
-  /** OFP/TPO gap and OFP width share (CE #531). Saved per panel; partial updates merge. */
-  setTpoLayout(layout: Partial<TpoLayoutSettings>): void;
-  getTpoLayout(): Required<TpoLayoutSettings>;
-  /** Saved horizontal zoom per view, the current view included (CE #531). */
-  getHorizontalViews(): ChartHorizontalViews;
-  mergeTpoProfileLeft(sessionStart: number): boolean;
-  undoTpoProfileMerges(sessionStarts: readonly number[]): boolean;
-  listIndicators(): IndicatorInstance[];
-  setIndicatorVisible(id: string, visible: boolean): void;
-  removeIndicator(id: string): void;
-  openIndicatorSettings(id: string): void;
-}
-
-export type ChartInteractionQualityOption = boolean | Partial<InteractionQualityPolicy>;
-
-export interface MountChartRuntimeOptions {
-  readonly panelPriority?: ChartRenderPriority;
-  readonly useGlobalScheduler?: boolean;
-  readonly partialTailRedrawEnabled?: boolean;
-  readonly interactionQuality?: ChartInteractionQualityOption;
-  /**
-   * Defer footprint cells while nothing on the chart reads them (CE #549). Default `true`;
-   * `false` keeps loading every cell with the candles. See `ChartRuntime.setDeferFootprintCells`.
-   */
-  readonly deferFootprintCells?: boolean;
-}
-
-export interface ChartMountHandle {
-  dispose(): void;
-  updateState(next: ChartPanelState): void;
-  setPanelPriority?(priority: ChartRenderPriority): void;
-  setPartialTailRedrawEnabled?(enabled: boolean): void;
-  setInteractionQuality?(option: ChartInteractionQualityOption): void;
-  /** Same contract as `ChartRuntime.setHeatmapPalette`; a palette set before the chart is ready applies when it mounts. */
-  setHeatmapPalette?(input: HeatmapPaletteInput | null): boolean;
-}
-
-/** Least deferred-cell buffer on each side of the visible range, in bars (CE #549). */
-const FOOTPRINT_DEMAND_MIN_BUFFER_BARS = 50;
+export type {
+  ChartInteractionQualityOption,
+  ChartMountHandle,
+  ChartRuntime,
+  MountChartRuntimeOptions,
+} from "./chartRuntimeContract.js";
 
 function indicatorsKey(instances: readonly IndicatorInstance[] | undefined): string {
   return JSON.stringify(instances ?? []);
@@ -413,24 +213,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private disposed = false;
   /** Indicator warm-up mode (CE #541); off by default. */
   private indicatorWarmupEnabled = false;
-  /** Footprint cell deferral (CE #549); on by default. */
-  private deferFootprintCellsEnabled = true;
-  /** Set once the host asked for an analysis snapshot; the snapshot reports cell profiles. */
-  private analysisSnapshotRequested = false;
-  /** Set once the temporary modifier magnet snapped a drawing point; it reads bar cell POCs. */
-  private temporaryMagnetUsed = false;
-  private footprintDemandQueued = false;
-  private indicatorDataSyncQueued = false;
-  private unsubscribeHigherTimeframeCandles: (() => void) | null = null;
-  private htfNextRolloverAt: Record<HigherTimeframe, number | null> = {
-    daily: null,
-    weekly: null,
-  };
   private visibilityDocument: Document | null = null;
   private readonly onVisibilityChange = (): void => {
     const doc = this.visibilityDocument ?? this.panelRoot.ownerDocument;
     if (doc?.visibilityState !== "visible" || this.disposed) return;
-    this.checkHigherTimeframeRollover();
+    this.higherTimeframes.checkRollover();
   };
   /** Aborted on dispose so background waits started for this chart end with it. */
   private readonly disposal = new AbortController();
@@ -468,45 +255,17 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   /** Bumped by every `setPriceStep` call, so an older pending lookup cannot apply its answer. */
   private priceStepRequest = 0;
   private sessionWindows: readonly SessionWindow[] | null = null;
-  private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
-  private lastAutoFitCache: {
-    from: number;
-    to: number;
-    seriesRevision: number;
-    areaHeight: number;
-    priceScaleMode: string;
-    priceTop: number;
-    pricePerPx: number;
-    marginTop: number;
-    marginBottom: number;
-    offsetX: number;
-  } | null = null;
-  private analysisSelectionGeneration = 0;
   private hostActive = true;
   /** Set once construction is done: from then on every non-interaction invalidation refreshes the test hook. */
   private hookFollowsInvalidation = false;
-  /** One hook refresh per task: a burst of invalidations (wheel, pan, live tick) collapses into one write. */
-  private hookUpdateQueued = false;
 
-  private lastAnalysisSnapshotCache: {
-    readonly snapshot: ChartAnalysisSnapshot;
-    readonly market: string;
-    readonly timeframe: string;
-    readonly intervalMs: number;
-    readonly seriesRevision: number;
-    readonly seriesResetEpoch: number;
-    readonly closedCount: number;
-    readonly selectionGeneration: number;
-    readonly analysisSignature: string;
-    readonly drawingsSignature: string;
-    readonly indicatorsSignature: string;
-    readonly tpoSignature: string;
-    readonly timeRangeFrom: number | undefined;
-    readonly timeRangeTo: number | undefined;
-    readonly priceRangeLow: number | undefined;
-    readonly priceRangeHigh: number | undefined;
-    readonly optionsSignature: string;
-  } | null = null;
+  private readonly partsHost = this.createPartsHost();
+  private readonly testHook = new ChartTestHook(this.partsHost);
+  private readonly autoFitter = new ChartAutoFit(this.partsHost);
+  private readonly fixedRangeOi = new ChartFixedRangeOi(this.partsHost);
+  private readonly higherTimeframes = new ChartHigherTimeframeSync(this.partsHost);
+  private readonly cellDemand = new ChartFootprintCellDemand(this.partsHost);
+  private readonly analysisSnapshots = new ChartAnalysisSnapshots(this.partsHost);
   private readonly replayCoordinator: ChartReplayCoordinator;
   private readonly captureCoordinator: ChartCaptureCoordinator;
   private readonly analysisBridge: ChartAnalysisBridge;
@@ -520,80 +279,16 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private readonly magnetController: ChartMagnetController;
   private readonly heatmapGpuCoordinator: ChartHeatmapGpuCoordinator;
   private readonly levelContextController: ChartLevelContextController;
-  private readonly hookAttrCache = new Map<string, string>();
-  private lastSeriesTailSig: string | null = null;
-  private lastSeriesTailJson: string = "[]";
   private pendingFirstCandleMark = false;
-  private magnetPocCache = new WeakMap<
-    FootprintBar,
-    { cellRevision: number; priceStep: number; cellsSize: number; pocPrice: number | null }
-  >();
-  private magnetAnchorCache: {
-    listRef: readonly Drawing[] | null;
-    revision: number | null;
-    market: string;
-    asOfTime: number | undefined;
-    anchors: Array<{ time: number; price: number; drawingId: string }>;
-  } | null = null;
-  private readonly oiRequestStates = new Map<string, { key: string; gen: number }>();
   private panelPriority: ChartRenderPriority;
   private interactionQualityController: InteractionQualityController | null = null;
-
-  activeMagnetSnap: MagnetSnapTarget | null = null;
-
-  private pruneOiRequestStates(): void {
-    if (this.oiRequestStates.size === 0) return;
-    const drawings = this.analysisContextForChart().drawings;
-    if (!drawings) {
-      this.oiRequestStates.clear();
-      return;
-    }
-    for (const drawingId of this.oiRequestStates.keys()) {
-      if (!drawings.findDrawingById?.(drawingId)) {
-        this.oiRequestStates.delete(drawingId);
-      }
-    }
-  }
-
-  private createFrvpOiUpdateCallback(drawingId: string, requestKey: string): () => void {
-    const prev = this.oiRequestStates.get(drawingId);
-    const gen = prev && prev.key === requestKey ? prev.gen : (prev?.gen ?? 0) + 1;
-    if (!prev || prev.key !== requestKey) {
-      this.oiRequestStates.set(drawingId, { key: requestKey, gen });
-    }
-    const capturedMarket = this.state.market;
-    const capturedTimeframe = this.state.timeframe;
-    return () => {
-      if (this.disposed) return;
-      if (this.state.market !== capturedMarket || this.state.timeframe !== capturedTimeframe) return;
-      const currentState = this.oiRequestStates.get(drawingId);
-      if (!currentState || currentState.gen !== gen) return;
-      const drawing = this.analysisContextForChart().drawings?.findDrawingById?.(drawingId);
-      if (!drawing) {
-        this.oiRequestStates.delete(drawingId);
-        return;
-      }
-      if (!drawing.visible || drawing.market !== capturedMarket || drawing.points.length < 2) return;
-      const settings = normalizeFixedRangeOrderFlowProfileSettings(drawing as unknown as Record<string, unknown>);
-      if (settings.profileMetric !== "oi-delta") return;
-      const asOfTime = this.replayCoordinator?.getSnapshot()?.virtualTime;
-      if (!drawingIsAvailableAsOf(drawing, asOfTime)) return;
-      const from = Math.min(drawing.points[0].time, drawing.points[1].time);
-      const to = Math.max(drawing.points[0].time, drawing.points[1].time);
-      const left = this.view.xOfIndex(this.pipeline.series.indexOfTime(from));
-      const right = this.view.xOfIndex(this.pipeline.series.indexOfTime(to)) + this.view.colWidth;
-      if (!Number.isFinite(left) || !Number.isFinite(right)) return;
-      if (right < this.view.area.left || left > this.view.area.left + this.view.area.width) return;
-      this.session.invalidateSurface(ChartSurfaceDirty.Annotation);
-    };
-  }
 
   get heatmapTexturePrototypeEnabled(): boolean {
     return this.heatmapGpuCoordinator.isHeatmapTexturePrototypeEnabled();
   }
   set heatmapTexturePrototypeEnabled(enabled: boolean) {
     this.heatmapGpuCoordinator.setHeatmapTexturePrototypeEnabled(enabled);
-    this.setHookAttr("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
+    this.testHook.set("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
   }
 
   get heatmapGpuFrame(): unknown {
@@ -636,7 +331,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     if (switched) this.appliedHorizontalViewsKey = horizontalViewsKey(this.state.horizontalViews);
     if (switched) {
       // The price axis follows the new view with the state already in place.
-      this._autoFit();
+      this.autoFitter.fit();
       this.session?.invalidate(ChartChange.Viewport);
     }
     syncInteractionCanvasAriaLabel(this.interactionCanvas, this.state);
@@ -682,16 +377,6 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.releaseFocusStyle();
     this.focusStyleDocument = nextDoc;
     this.releaseFocusStyle = acquireInteractionCanvasFocusStyle(nextDoc, this.panelRoot);
-  }
-
-  private isDebugHookEnabled(): boolean {
-    return chartHost().exposeDebugGlobals() || isLoadTraceEnabled();
-  }
-
-  private setHookAttr(name: string, value: string): void {
-    if (this.hookAttrCache.get(name) === value) return;
-    this.hookAttrCache.set(name, value);
-    this._hook.setAttribute(name, value);
   }
 
   onStateChange?: (next: ChartPanelState) => void;
@@ -764,12 +449,12 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this.emitStateChange();
         this.renderCoordinator?.applyConfig(this.chartViewConfig());
         chartHost().indicatorsChanged();
-        this.scheduleIndicatorDataSync();
+        this.higherTimeframes.schedule();
       },
       onLayoutChange: () => {
         this._layoutFromCurrentSize();
         // Lazy definitions report in here once loaded; their data needs count from then on.
-        this.scheduleIndicatorDataSync();
+        this.higherTimeframes.schedule();
       },
       onInvalidate: (changes) => this.session.invalidate(changes),
       getChartContext: () => ({
@@ -818,15 +503,18 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.ensureOrderbookHeatmap();
     this.heatmapGpuCoordinator.setGl(gl);
     this.heatmapGpuCoordinator.setSurface(gpuSurface);
-    this.setHookAttr("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
+    this.testHook.set("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
     this.magnetController = new ChartMagnetController({
       view: this.view,
       pipeline: this.pipeline,
       get state() { return self.state; },
       get session() { return self.session; },
       get overlay() { return self.overlay; },
-      setHookAttr: (name, value) => this.setHookAttr(name, value),
+      setHookAttr: (name, value) => this.testHook.set(name, value),
       analysisContextForChart: () => this.analysisContextForChart(),
+      replayAsOfTime: () => this.replayCoordinator.isActive()
+        ? this.replayCoordinator.getSnapshot()?.virtualTime
+        : undefined,
     });
 
     this.overlay = new Overlay(
@@ -867,10 +555,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
               {
                 timeframe: this.state.timeframe,
                 requestOpenInterestSeries,
-                createOiUpdateCallback: (drawingId, requestKey) => this.createFrvpOiUpdateCallback(drawingId, requestKey),
+                createOiUpdateCallback: (drawingId, requestKey) => this.fixedRangeOi.createUpdateCallback(drawingId, requestKey),
               },
             );
-            this.pruneOiRequestStates();
+            this.fixedRangeOi.prune();
           });
           measurePerformance("chart.annotation.drawings.static.ms", () => {
             analysisCtx.drawings.render(
@@ -897,7 +585,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       () => this.indicatorController.getPriceOverlayRenders(),
       () => this.syncController?.ghostCrosshairTime ?? null,
       (text) => {
-        if (this.isDebugHookEnabled()) this.setHookAttr("data-hud", text ?? "");
+        if (this.testHook.isDetailed()) this.testHook.set("data-hud", text ?? "");
       },
       drawIndicatorPaneBackground,
       () => this.indicatorController.isPaneMaximized(),
@@ -916,8 +604,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         ctx.clip();
         try {
           drawings.renderSelection(ctx, activeView, drawingTime, this.state.market);
-          if (this.activeMagnetSnap) {
-            this.drawMagnetSnapRing(ctx, activeView, this.activeMagnetSnap);
+          const snap = this.magnetController.activeMagnetSnap;
+          if (snap) {
+            this.magnetController.drawMagnetSnapRing(ctx, activeView, snap);
           }
         } finally {
           ctx.restore();
@@ -969,7 +658,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     });
     const renderer = {
       render: (v: View, s: typeof series) => {
-        if (this.timeViewport.ensurePendingLatestPlacement(s.length)) this._autoFit();
+        if (this.timeViewport.ensurePendingLatestPlacement(s.length)) this.autoFitter.fit();
         // Reset the completed-GPU-frame claim BEFORE this attempt; the density
         // decision below owns the whole frame, never a partial GPU+annotation mix.
         this.heatmapGpuCoordinator.beginFrameAttempt();
@@ -995,8 +684,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
               this.currentGpuSurface?.flushNativeComposite?.();
             }
             const heatmapDiag = this.heatmapGpuCoordinator.getDiagnostics();
-            this.setHookAttr("data-heatmap-path", heatmapDiag.heatmapPath);
-            this.setHookAttr("data-heatmap-fallback-reason", heatmapDiag.fallbackReason ?? "none");
+            this.testHook.set("data-heatmap-path", heatmapDiag.heatmapPath);
+            this.testHook.set("data-heatmap-fallback-reason", heatmapDiag.fallbackReason ?? "none");
           } catch (error) {
             heatmapFrame?.preparedLease?.release();
             heatmapFrame = null;
@@ -1027,7 +716,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
             : null,
         );
         this.heatmapGpuCoordinator.setSurface(nextSurface);
-        this.setHookAttr("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
+        this.testHook.set("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
       },
     };
 
@@ -1073,7 +762,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this.renderer = new FootprintRenderer(this.session.getSurface());
         this.renderer.setShowNotional(this.overlay.showNotional);
         this.heatmapGpuCoordinator.onRestoreContext(restoredGl);
-        this.setHookAttr("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
+        this.testHook.set("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
         this.overlay.invalidateAxisCache();
         this.renderCoordinator.applyConfig(this.chartViewConfig());
         this.session.invalidate();
@@ -1107,15 +796,15 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this._applyLayout(w, h);
         this.timeViewport.applyResize(series.length);
         this.syncController?.applyPendingVisibleTimeRange();
-        if (series.length > 0) this._autoFit();
+        if (series.length > 0) this.autoFitter.fit();
         this._maybeApplyNpoc();
       },
       onInvalidate: (changes) => {
         if ((changes & ChartChange.Viewport) !== 0) this.tradeBarController?.onViewportChanged();
         // A cell reader may have appeared (chart type, indicator, drawing tool): check once per task.
-        if (this.hookFollowsInvalidation && this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
-        if (!this.isDebugHookEnabled() && changes === ChartChange.Viewport) return;
-        if (this.hookFollowsInvalidation && changes !== ChartChange.Interaction) this._queueHookUpdate();
+        if (this.hookFollowsInvalidation && this.pipeline.footprintCellsDeferred) this.cellDemand.queueCheck();
+        if (!this.testHook.isDetailed() && changes === ChartChange.Viewport) return;
+        if (this.hookFollowsInvalidation && changes !== ChartChange.Interaction) this.testHook.queueUpdate();
       },
       onRendered: (surfaces) => {
         if (surfaces & ChartSurfaceDirty.Annotation) this.analysisBridge?.onAnnotationRendered();
@@ -1136,8 +825,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.session.setFrameCompletedObserver((info) => {
       if (this.heatmapGpuCoordinator.observeRenderedFrame(info)) {
         const heatmapDiag = this.heatmapGpuCoordinator.getDiagnostics();
-        this.setHookAttr("data-heatmap-path", heatmapDiag.heatmapPath);
-        this.setHookAttr("data-heatmap-fallback-reason", heatmapDiag.fallbackReason ?? "none");
+        this.testHook.set("data-heatmap-path", heatmapDiag.heatmapPath);
+        this.testHook.set("data-heatmap-fallback-reason", heatmapDiag.fallbackReason ?? "none");
       }
     });
 
@@ -1159,7 +848,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.setInteractionQuality(mountOptions.interactionQuality);
     }
     if (mountOptions?.deferFootprintCells !== undefined) {
-      this.deferFootprintCellsEnabled = mountOptions.deferFootprintCells !== false;
+      this.cellDemand.deferEnabled = mountOptions.deferFootprintCells !== false;
     }
 
     this.captureCoordinator = new ChartCaptureCoordinator({
@@ -1178,8 +867,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       svc: this.svc,
       isDisposed: () => this.disposed,
       getMarket: () => this.state.market,
-      autoFit: () => this._autoFit(),
-      updateHook: () => this._updateHook(),
+      autoFit: () => this.autoFitter.fit(),
+      updateHook: () => this.testHook.update(),
       loadHistory: () => this.historyController.loadHistory(),
       onReplaySettled: () => this.historyController.flushDeferredDayRefreshes(),
     });
@@ -1199,13 +888,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this.setPanelState({ ...next });
         this.emitStateChange();
       },
-      autoFit: () => this._autoFit(),
+      autoFit: () => this.autoFitter.fit(),
       applyExternalReplay: (snapshot) => this.applyExternalReplay(snapshot),
       subscribeReplayState: (cb) => this.subscribeReplayState(cb),
       fillVisibleFootprintRange: (range) => {
         // Deferred cells (CE #549) are missing on purpose: load them for a reader, never refill them.
         if (this.pipeline.footprintCellsDeferred) {
-          this.queueFootprintCellDemandCheck();
+          this.cellDemand.queueCheck();
           return;
         }
         if (chartHost().isFootprintAutoFillEnabled()) this.pipeline.fillMissingCells(range.from, range.to);
@@ -1228,7 +917,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       session: this.session,
       isDisposed: () => this.disposed,
       getMarket: () => this.state.market,
-      updateHook: () => this._updateHook(),
+      updateHook: () => this.testHook.update(),
       noteAnalysisRevision: () => this.captureCoordinator.notify(),
       noteAnalysisPaint: (market, revision) => this.captureCoordinator.noteAnalysisPaint(market, revision),
     });
@@ -1247,8 +936,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       replay: this.replayCoordinator,
       isDisposed: () => this.disposed,
       getState: () => this.getState(),
-      autoFit: () => this._autoFit(),
-      shouldAutoFitSameBarLiveUpdate: () => this._shouldAutoFitSameBarLiveUpdate(),
+      autoFit: () => this.autoFitter.fit(),
+      shouldAutoFitSameBarLiveUpdate: () => this.autoFitter.shouldFitLiveUpdate(),
       setLoading: (loading) => this._setHistoryLoading(loading),
       revealCandles: () => this._revealHistoryCandles(),
       setFootprintAvailable: (available) => {
@@ -1256,10 +945,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       },
       notifyHistorySettled: (market, timeframe) => {
         this._notifyNpocHistorySettled(market, timeframe);
-        this.syncHigherTimeframeCandles();
-        if (this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
+        this.higherTimeframes.sync();
+        if (this.pipeline.footprintCellsDeferred) this.cellDemand.queueCheck();
       },
-      shouldDeferFootprintCells: () => this.deferFootprintCellsEnabled && !this.needsFootprintCells(),
+      shouldDeferFootprintCells: () => this.cellDemand.deferEnabled && !this.needsFootprintCells(),
       getIndicatorWarmup: () => this.indicatorWarmupEnabled
         ? { bars: this.indicatorController.warmupBars(), maxBars: INDICATOR_WARMUP_MAX_BARS }
         : null,
@@ -1275,13 +964,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     });
     pipeline.onBarClose = (closed) => {
       baseBarCloseNotifier(closed);
-      this.checkHigherTimeframeRollover();
+      this.higherTimeframes.checkRollover();
     };
     const basePipelineUpdate = pipeline.onUpdate;
     pipeline.onUpdate = (event) => {
       basePipelineUpdate?.(event);
       if (event.source === "live") {
-        this.checkHigherTimeframeRollover();
+        this.higherTimeframes.checkRollover();
       }
     };
     this.visibilityDocument = panelRoot.ownerDocument;
@@ -1297,7 +986,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     });
     chartHost().registerRuntime(panelId, this);
     this.session.activate();
-    this._updateHook();
+    this.testHook.update();
     this.historyController.start();
     this._beginNpocRequest(this.state.market);
 
@@ -1312,11 +1001,44 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
           if (this.disposed || series.length === 0) return;
           if (view.area.width <= 1 || view.area.height <= 1) return;
           this.timeViewport.placeLatestAfterDataReset(series.length);
-          this._autoFit();
+          this.autoFitter.fit();
           this.session.invalidate(ChartChange.Viewport);
         });
       }
     }
+  }
+
+  /** The live view of this chart that its parts read; each part declares the members it needs. */
+  private createPartsHost(): ChartAnalysisSnapshotsHost
+    & ChartAutoFitHost
+    & ChartFixedRangeOiHost
+    & ChartFootprintCellDemandHost
+    & ChartHigherTimeframeSyncHost
+    & ChartTestHookHost {
+    const chart = this;
+    return {
+      get disposed() { return chart.disposed; },
+      get panelId() { return chart.panelId; },
+      get state() { return chart.state; },
+      get svc() { return chart.svc; },
+      get view() { return chart.view; },
+      get pipeline() { return chart.pipeline; },
+      get session() { return chart.session; },
+      get renderer() { return chart.renderer; },
+      get hook() { return chart._hook; },
+      get timeViewport() { return chart.timeViewport; },
+      get sessionWindows() { return chart.sessionWindows; },
+      get tpoMergeLeftSessionStarts() { return chart.tpoMergeLeftSessionStarts; },
+      get indicatorWarmupEnabled() { return chart.indicatorWarmupEnabled; },
+      get indicatorController() { return chart.indicatorController; },
+      get historyController() { return chart.historyController; },
+      get replayCoordinator() { return chart.replayCoordinator; },
+      get syncController() { return chart.syncController; },
+      get levelContextController() { return chart.levelContextController; },
+      get cellDemand() { return chart.cellDemand; },
+      analysisContextForChart: () => chart.analysisContextForChart(),
+      getTpoOrderFlowProfile: () => chart.getTpoOrderFlowProfile(),
+    };
   }
 
   isDisposed(): boolean {
@@ -1328,7 +1050,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   updateHook(): void {
-    this._updateHook();
+    this.testHook.update();
   }
 
   get onReplayState(): ((snap: ReplaySnapshot | null) => void) | undefined {
@@ -1361,13 +1083,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.setPanelState(constrainedNext);
     if (marketChanged || timeframeChanged) {
       this.captureCoordinator.noteSelectionChange();
-      this.analysisSelectionGeneration++;
+      this.analysisSnapshots.noteSelection();
     }
     if (marketChanged) {
-      this.oiRequestStates.clear();
-      this.htfNextRolloverAt.daily = null;
-      this.htfNextRolloverAt.weekly = null;
-      loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this);
+      this.fixedRangeOi.clear();
+      this.higherTimeframes.release();
       this.replayCoordinator.exitForMarketChange(constrainedNext.market);
       if (!this.hostActive) this.pipeline.setPaused(true);
       this.analysisBridge.resetMarket(constrainedNext.market);
@@ -1388,7 +1108,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     const scaleModeChanged = constrainedNext.scaleMode !== prev.scaleMode;
     this.view.setScaleMode(constrainedNext.scaleMode);
     if (scaleModeChanged) {
-      this._autoFit();
+      this.autoFitter.fit();
       this.session.invalidate(ChartChange.Viewport);
     }
 
@@ -1410,184 +1130,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   getIndicatorWarmup(): boolean { return this.indicatorWarmupEnabled; }
 
-  getFootprintCellConsumers(): FootprintCellConsumer[] {
-    const drawings = this.analysisContextForChart().drawings;
-    const market = this.state.market;
-    return footprintCellConsumers({
-      chartType: this.state.chartType,
-      tpoOrderFlowProfile: this.state.chartType === "tpo" ? this.getTpoOrderFlowProfile() : null,
-      indicators: this.indicatorController.listInstances(),
-      indicatorReadsCells: indicatorReadsFootprintCells,
-      drawingTypes: drawings?.hasFootprintCellDrawings(market) ? ["fixed-range-volume-profile"] : [],
-      activeDrawingTool: drawings?.activeTool ?? null,
-      drawingSelected: drawings?.hasSelectedDrawing() ?? false,
-      magnetEnabled: Boolean(settings.magnet) || this.temporaryMagnetUsed,
-      replayActive: this.replayCoordinator.isActive(),
-      analysisSnapshotRequested: this.analysisSnapshotRequested,
-      hostAnalysisReadsCells: this.svc.analysisReadsFootprintCells?.(market) === true,
-    });
-  }
+  getFootprintCellConsumers(): FootprintCellConsumer[] { return this.cellDemand.consumers(); }
 
-  needsFootprintCells(): boolean {
-    return this.getFootprintCellConsumers().length > 0;
-  }
+  needsFootprintCells(): boolean { return this.cellDemand.needsCells(); }
 
-  setDeferFootprintCells(enabled: boolean): void {
-    const next = enabled !== false;
-    if (this.disposed || next === this.deferFootprintCellsEnabled) return;
-    this.deferFootprintCellsEnabled = next;
-    // Off: the cells a load deferred are loaded now, as a non-deferring load would have.
-    if (!next && this.pipeline.footprintCellsDeferred) void this.loadAllDeferredFootprintCells();
-  }
+  setDeferFootprintCells(enabled: boolean): void { this.cellDemand.setDeferEnabled(enabled); }
 
-  getDeferFootprintCells(): boolean { return this.deferFootprintCellsEnabled; }
-
-  /** One cell demand check per task, however many invalidations asked (CE #549). */
-  private queueFootprintCellDemandCheck(): void {
-    if (this.footprintDemandQueued || this.disposed) return;
-    this.footprintDemandQueued = true;
-    queueMicrotask(() => {
-      this.footprintDemandQueued = false;
-      this.checkFootprintCellDemand();
-    });
-  }
-
-  /**
-   * While cells are deferred and a reader appeared, load the cells of the visible range and a
-   * buffer of one visible span (at least 50 bars) on each side, newest window first. Panning
-   * left asks again for the older bars.
-   */
-  private checkFootprintCellDemand(): void {
-    if (this.disposed || !this.pipeline.footprintCellsDeferred) return;
-    // Replay loads every deferred cell into its own bars; the series is replay's until exit.
-    if (this.replayCoordinator.isActive()) return;
-    if (!this.deferFootprintCellsEnabled) {
-      void this.loadAllDeferredFootprintCells();
-      return;
-    }
-    if (!this.needsFootprintCells()) return;
-    const range = this.footprintCellDemandRange();
-    if (range) void this.historyController.loadDeferredFootprintCells(range.from, range.to);
-  }
-
-  private footprintCellDemandRange(): { from: number; to: number } | null {
-    const pending = this.pipeline.deferredCellRanges();
-    if (pending.length === 0) return null;
-    const visible = this.syncController.getVisibleTimeRange();
-    // Not laid out yet: the newest deferred bars are where the chart opens.
-    if (!visible) return { from: pending[pending.length - 1].from, to: pending[pending.length - 1].to };
-    const intervalMs = Math.max(1, this.pipeline.intervalMs);
-    const buffer = Math.max(visible.to - visible.from, FOOTPRINT_DEMAND_MIN_BUFFER_BARS * intervalMs);
-    return { from: visible.from - buffer, to: visible.to + buffer };
-  }
-
-  /** Loads every deferred cell, newest window first; resolves once none is left or a load made no progress. */
-  private async loadAllDeferredFootprintCells(): Promise<void> {
-    // A load already running for a smaller range answers the first call; the next one covers the rest.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const pending = this.pipeline.deferredCellRanges();
-      if (this.disposed || pending.length === 0) return;
-      const applied = await this.historyController.loadDeferredFootprintCells(pending[0].from, pending[pending.length - 1].to);
-      if (!applied) return;
-    }
-  }
-
-  /** Coalesces indicator data needs (warm-up history, HTF candles) to one pass per task. */
-  private scheduleIndicatorDataSync(): void {
-    if (this.indicatorDataSyncQueued || this.disposed) return;
-    this.indicatorDataSyncQueued = true;
-    queueMicrotask(() => {
-      this.indicatorDataSyncQueued = false;
-      // The indicator controller can report in before the history controller exists.
-      if (this.disposed || !this.historyController) return;
-      if (this.indicatorWarmupEnabled) void this.historyController.ensureIndicatorWarmup();
-      this.syncHigherTimeframeCandles();
-    });
-  }
-
-  private checkHigherTimeframeRollover(now = Date.now()): void {
-    if (this.disposed || this.replayCoordinator.isActive()) return;
-    const dailyDue = this.htfNextRolloverAt.daily !== null && now >= this.htfNextRolloverAt.daily;
-    const weeklyDue = this.htfNextRolloverAt.weekly !== null && now >= this.htfNextRolloverAt.weekly;
-    if (!dailyDue && !weeklyDue) return;
-    const onlyTimeframes: HigherTimeframe[] = [];
-    if (dailyDue) onlyTimeframes.push("daily");
-    if (weeklyDue) onlyTimeframes.push("weekly");
-    this.syncHigherTimeframeCandles({ onlyTimeframes, now, retryOnStale: true });
-  }
-
-  /**
-   * Asks the host for the daily/weekly candles the visible HTF moving averages read (CE #541).
-   * Without the optional data port the indicator derives them from the chart's bars as before.
-   */
-  private syncHigherTimeframeCandles(options?: {
-    onlyTimeframes?: readonly HigherTimeframe[];
-    now?: number;
-    retryOnStale?: boolean;
-  }): void {
-    if (this.disposed) return;
-    const source = tryIndicatorDataSource();
-    const fetch = source?.fetchHigherTimeframeOhlc;
-    if (!source || !fetch) {
-      this.htfNextRolloverAt.daily = null;
-      this.htfNextRolloverAt.weekly = null;
-      loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this);
-      return;
-    }
-    const requests = this.indicatorController.higherTimeframeRequests();
-    if (requests.length === 0) {
-      this.htfNextRolloverAt.daily = null;
-      this.htfNextRolloverAt.weekly = null;
-      loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this);
-      return;
-    }
-    // Sized by the chart's span, so wait for its history; history settling calls back here.
-    const first = this.pipeline.series.at(0);
-    if (!first) return;
-    // The cache module loads the first time an HTF line asks for candles (CE #574).
-    const higherTimeframe = requestOptionalModule("higher-timeframe-ohlc", () => this.syncHigherTimeframeCandles());
-    if (!higherTimeframe) return;
-    this.unsubscribeHigherTimeframeCandles ??= higherTimeframe.subscribeHigherTimeframeCandles((market) => {
-      if (!this.disposed && market === this.state.market) this.indicatorController.invalidatePreparedData();
-    });
-    const now = options?.now ?? Date.now();
-    const market = this.state.market;
-    const warmupByTimeframe = new Map<HigherTimeframe, number>();
-    for (const request of requests) {
-      const prev = warmupByTimeframe.get(request.timeframe) ?? 0;
-      if (request.warmupBars >= prev) warmupByTimeframe.set(request.timeframe, request.warmupBars);
-    }
-    higherTimeframe.retainHigherTimeframeCandles(
-      this,
-      [...warmupByTimeframe.keys()].map((timeframe) => ({ market, timeframe })),
-    );
-    for (const timeframe of ["daily", "weekly"] as const) {
-      if (!warmupByTimeframe.has(timeframe)) {
-        this.htfNextRolloverAt[timeframe] = null;
-        continue;
-      }
-      const periodMs = higherTimeframe.HIGHER_TIMEFRAME_MS[timeframe];
-      if (!options?.onlyTimeframes) {
-        this.htfNextRolloverAt[timeframe] = bucketEnd(bucketStart(now, periodMs), periodMs);
-      }
-    }
-    const targetTimeframes = options?.onlyTimeframes ?? [...warmupByTimeframe.keys()];
-    for (const timeframe of targetTimeframes) {
-      const warmupBars = warmupByTimeframe.get(timeframe);
-      if (warmupBars === undefined) continue;
-      const periodMs = higherTimeframe.HIGHER_TIMEFRAME_MS[timeframe];
-      this.htfNextRolloverAt[timeframe] = bucketEnd(bucketStart(now, periodMs), periodMs);
-      // Cover the chart's own span plus the line's warm-up, counted in its own candles.
-      const span = Math.ceil(Math.max(0, now - first.startTime) / periodMs) + 2;
-      void higherTimeframe.requestHigherTimeframeCandles(
-        (query, signal) => fetch.call(source, query, signal),
-        // Rounded up so a chart that grows by a few bars is still answered from the cache.
-        { market, timeframe, bars: Math.ceil((warmupBars + span) / 32) * 32 },
-        now,
-        options?.retryOnStale ? { retryOnStale: true, now: () => Date.now() } : undefined,
-      );
-    }
-  }
+  getDeferFootprintCells(): boolean { return this.cellDemand.deferEnabled; }
 
   /** The state as it should be saved: the requested chart type unless the server ruled it out. */
   getPersistableState(): ChartPanelState {
@@ -1747,182 +1296,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   getAnalysisSnapshot(options: AnalysisSnapshotOptions = {}): ChartAnalysisSnapshot {
-    if (this.replayCoordinator.isActive()) throw new Error("AI analysis is unavailable during replay");
-    if (!this.analysisSnapshotRequested) {
-      // The snapshot reports cell profiles: from now on this chart reads cells (CE #549).
-      this.analysisSnapshotRequested = true;
-      if (this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
-    }
-    const now = options.now ?? Date.now();
-    const series = this.pipeline.series;
-    const closedCount = countClosedBars(series.listReadonly(), this.pipeline.intervalMs, now);
-
-    const runtimeTimeRange = options.visibleTimeRange ?? this.syncController.getVisibleTimeRange() ?? undefined;
-    const priceRange = this.view.area.height > 1 ? this.view.priceRange() : null;
-    const runtimePriceRange = options.visiblePriceRange ?? (priceRange ? {
-      low: priceRange.minValue(),
-      high: priceRange.maxValue(),
-    } : undefined);
-
-    const analysisCtx = this.analysisContextForChart();
-    const analysisRevision = this.svc.getAnalysisRevisionSnapshot(this.state.market);
-    const tpoSnapshot = this.state.chartType === "tpo" ? {
-      period: this.state.tpoProfilePeriod ?? settings.tpoProfilePeriod,
-      bracketSize: this.state.tpoBracketSize ?? settings.tpoBracketSize,
-      priceStep: series.config.priceStep,
-      valueAreaPercent: analysisCtx.profileSettings.valueAreaPercent,
-      partialLabel: tOr("analysis.tpo.partial"),
-      mergeLeftSessionStarts: [...this.tpoMergeLeftSessionStarts].sort((a, b) => a - b),
-      sessionWindows: this.sessionWindows ?? undefined,
-      orderFlow: this.getTpoOrderFlowProfile(),
-    } : null;
-    const tpoOrderFlowKey = tpoSnapshot?.orderFlow.enabled
-      ? `ofp:${tpoSnapshot.orderFlow.metric}:${tpoSnapshot.orderFlow.side}:${tpoSnapshot.orderFlow.allowOhlcvEstimate ? 1 : 0}`
-      : "ofp:0";
-    const tpoSignature = tpoSnapshot
-      ? [tpoSnapshot.period, tpoSnapshot.bracketSize, tpoSnapshot.priceStep, tpoSnapshot.valueAreaPercent, tpoSnapshot.partialLabel, tpoOrderFlowKey, ...tpoSnapshot.mergeLeftSessionStarts].join(":")
-        + (tpoSnapshot.period === "session" ? `:${sessionWindowsKey(tpoSnapshot.sessionWindows)}` : "")
-      : "";
-
-    const excludedIdsKey = options.excludedSourceIds ? Array.from(options.excludedSourceIds).sort().join(",") : "";
-    const optionsSignature = `${options.maxCandles ?? ""}:${options.maxLevelsAndDrawings ?? ""}:${options.maxIndicatorSamples ?? ""}:${options.maxBytes ?? ""}:${options.includeHiddenSources ?? false}:${excludedIdsKey}`;
-
-    const rawDrawings = analysisCtx.drawings?.listForMarket ? analysisCtx.drawings.listForMarket(this.state.market) : [];
-    const drawingsSignature = rawDrawings.length === 0
-      ? "0"
-      : rawDrawings.map((d) => `${d.id}:${d.type}:${d.visible ?? true}:${d.points?.map((p) => `${p.time},${p.price}`).join(",") ?? ""}`).join(";");
-
-    const indicatorInstances = this.indicatorController.listInstances();
-    const indicatorsSignature = indicatorInstances.length === 0
-      ? "0"
-      // Settings are part of the key: a changed metric or period must not reuse the old snapshot.
-      : indicatorInstances.map((inst) => `${inst.id}:${inst.type}:${inst.visible ?? true}:${JSON.stringify(inst.settings ?? null)}`).join(";");
-
-    // The whole revision: a new run or another failed period can keep the revision and status.
-    const analysisSignature = JSON.stringify(analysisRevision);
-
-    const cached = this.lastAnalysisSnapshotCache;
-    if (
-      cached
-      && cached.market === this.state.market
-      && cached.timeframe === this.state.timeframe
-      && cached.intervalMs === this.pipeline.intervalMs
-      && cached.seriesRevision === series.revision
-      && cached.seriesResetEpoch === series.resetEpoch
-      && cached.closedCount === closedCount
-      && cached.selectionGeneration === this.analysisSelectionGeneration
-      && cached.analysisSignature === analysisSignature
-      && cached.timeRangeFrom === runtimeTimeRange?.from
-      && cached.timeRangeTo === runtimeTimeRange?.to
-      && cached.priceRangeLow === runtimePriceRange?.low
-      && cached.priceRangeHigh === runtimePriceRange?.high
-      && cached.optionsSignature === optionsSignature
-      && cached.drawingsSignature === drawingsSignature
-      && cached.indicatorsSignature === indicatorsSignature
-      && cached.tpoSignature === tpoSignature
-    ) {
-      return copyAnalysisSnapshot(cached.snapshot, now);
-    }
-
-    let analysisRange: [number, number] = [Math.max(0, closedCount - 100), closedCount];
-    if (runtimeTimeRange && closedCount > 0) {
-      const fromTime = Math.min(runtimeTimeRange.from, runtimeTimeRange.to);
-      const toTime = Math.max(runtimeTimeRange.from, runtimeTimeRange.to);
-      const fromIndex = Math.max(0, Math.min(closedCount, Math.floor(series.indexOfTime(fromTime))));
-      const toIndex = Math.max(fromIndex, Math.min(closedCount, Math.ceil(series.indexOfTime(toTime)) + 1));
-      if (toIndex > fromIndex) analysisRange = [fromIndex, toIndex];
-    }
-    const visibleSampleCount = Math.max(1, analysisRange[1] - analysisRange[0]);
-    const tpoGroupSet = tpoSnapshot
-      ? buildTpoProfileGroups(
-        series.listReadonly(),
-        analysisRange[0],
-        analysisRange[1],
-        tpoSnapshot.period,
-        effectiveTpoBracketMs(tpoSnapshot.bracketSize, this.pipeline.intervalMs),
-        this.pipeline.intervalMs,
-        tpoSnapshot.priceStep,
-        tpoSnapshot.valueAreaPercent,
-        new Set(tpoSnapshot.mergeLeftSessionStarts),
-        tpoSnapshot.sessionWindows,
-      )
-      : null;
-    const tpoProfiles = tpoSnapshot && tpoGroupSet
-      ? tpoGroupSet.groups.map((group): AnalysisTpoProfileSnapshot => {
-        // CE #571: the order-flow profile's own volume levels, in their own field.
-        const ofp = tpoSnapshot.orderFlow.enabled
-          ? calculateTpoSessionOrderFlowProfile(series.listReadonly(), group, (index) => tpoGroupSet.brackets[index], {
-            metric: tpoSnapshot.orderFlow.metric,
-            side: tpoSnapshot.orderFlow.side,
-            priceStep: tpoSnapshot.priceStep,
-            valueAreaPercent: tpoSnapshot.valueAreaPercent,
-            allowOhlcvEstimate: tpoSnapshot.orderFlow.allowOhlcvEstimate,
-            ...(tpoSnapshot.period === "session" ? { sessionWindows: tpoSnapshot.sessionWindows ?? [] } : {}),
-          }).volumeLevels
-          : null;
-        return {
-          sessionStarts: [...group.sessionStarts],
-          status: group.partial ? "partial" as const : "complete" as const,
-          ...(group.partial ? { label: tpoSnapshot.partialLabel } : {}),
-          poc: group.result.poc,
-          vah: group.result.vah,
-          val: group.result.val,
-          ...(ofp ? {
-            orderFlowLevels: {
-              poc: ofp.poc,
-              vah: ofp.vah,
-              val: ofp.val,
-              status: ofp.estimated ? "estimated" as const : ofp.missingData ? "missing" as const : "complete" as const,
-            },
-          } : {}),
-        };
-      })
-      : undefined;
-    const indicators = this.indicatorController.getAnalysisSnapshots(
-      series,
-      analysisRange,
-      options.maxIndicatorSamples ?? visibleSampleCount,
-    );
-    const snapshot = buildChartAnalysisSnapshot({
-      panelId: this.panelId,
-      market: this.state.market,
-      timeframe: this.state.timeframe,
-      intervalMs: this.pipeline.intervalMs,
-      selectionGeneration: this.analysisSelectionGeneration,
-      series,
-      analysis: analysisCtx,
-      analysisRevision,
-      indicators,
-      ...(tpoProfiles ? { tpoProfiles } : {}),
-      options: {
-        ...options,
-        now,
-        ...(runtimeTimeRange ? { visibleTimeRange: runtimeTimeRange } : {}),
-        ...(runtimePriceRange ? { visiblePriceRange: runtimePriceRange } : {}),
-      },
-    });
-
-    this.lastAnalysisSnapshotCache = {
-      snapshot,
-      market: this.state.market,
-      timeframe: this.state.timeframe,
-      intervalMs: this.pipeline.intervalMs,
-      seriesRevision: series.revision,
-      seriesResetEpoch: series.resetEpoch,
-      closedCount,
-      selectionGeneration: this.analysisSelectionGeneration,
-      analysisSignature,
-      drawingsSignature,
-      indicatorsSignature,
-      tpoSignature,
-      timeRangeFrom: runtimeTimeRange?.from,
-      timeRangeTo: runtimeTimeRange?.to,
-      priceRangeLow: runtimePriceRange?.low,
-      priceRangeHigh: runtimePriceRange?.high,
-      optionsSignature,
-    };
-
-    return copyAnalysisSnapshot(snapshot, now);
+    return this.analysisSnapshots.take(options);
   }
 
   activate(): void {
@@ -2154,8 +1528,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   private publishTradeBarStatus(status: TradeBarStatus): void {
     this.tradeBarStatusBeforeController = status;
-    this.setHookAttr("data-bar-type", status.mode === "time" ? "time" : status.barType);
-    this.setHookAttr("data-trade-bar-history", status.mode === "time" ? "off" : status.history);
+    this.testHook.set("data-bar-type", status.mode === "time" ? "time" : status.barType);
+    this.testHook.set("data-trade-bar-history", status.mode === "time" ? "off" : status.history);
     this.indicatorController.invalidatePreparedData();
     this.session.invalidate();
   }
@@ -2316,19 +1690,14 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   get applyingExternal(): boolean { return this.syncController.isApplyingExternal; }
-  autoFit(): void { this._autoFit(); }
+  autoFit(): void { this.autoFitter.fit(); }
   emitVisibleRange(): void { this.syncController.emitVisibleRange(); }
   indexToTime(index: number): number | null { return this._indexToTime(index); }
   screenToDrawingPoint(cx: number, cy: number, temporaryMagnet = false): { time: number; price: number } {
-    return this._screenToDrawingPoint(cx, cy, temporaryMagnet);
+    if (temporaryMagnet) this.cellDemand.noteTemporaryMagnet();
+    return this.magnetController.screenToDrawingPoint(cx, cy, temporaryMagnet);
   }
-  clearMagnetSnap(): void {
-    if (this.activeMagnetSnap !== null) {
-      this.activeMagnetSnap = null;
-      this.setHookAttr?.("data-magnet-snap", "");
-      this.session?.invalidate(typeof ChartChange !== "undefined" ? ChartChange.Interaction : (1 << 4));
-    }
-  }
+  clearMagnetSnap(): void { this.magnetController.clearMagnetSnap(); }
   setPriceAutoScaleFromControl(autoScale: boolean): void { this._setPriceAutoScaleFromControl(autoScale); }
   togglePriceScaleModeFromControl(): ChartPanelState["scaleMode"] { return this._togglePriceScaleModeFromControl(); }
   toggleIndicatorScaleModeFromControl(paneId: string): IndicatorPaneScaleMode | null {
@@ -2373,289 +1742,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   private _indexToTime(index: number): number | null {
-    const series = this.pipeline.series;
-    return series.length === 0 ? null : series.timeOfIndex(index);
-  }
-
-  private _screenToDrawingPoint(cx: number, cy: number, temporaryMagnet = false): { time: number; price: number } {
-    const idx = this.view.indexOfX(cx);
-    const magnetEnabled = isDrawingMagnetEnabled(settings.magnet, temporaryMagnet);
-    if (temporaryMagnet && !this.temporaryMagnetUsed) {
-      this.temporaryMagnetUsed = true;
-      if (this.pipeline.footprintCellsDeferred) this.queueFootprintCellDemandCheck();
-    }
-    let defaultTime: number;
-    if (!magnetEnabled && this.analysisContextForChart().drawings?.activeTool === "brush") {
-      // Brush drafts keep fractional sub-bar x; raw logical x sits on a column edge, so recenter by half a column.
-      defaultTime = this._indexToTime(idx - 0.5) ?? Date.now();
-    } else {
-      defaultTime = this._indexToTime(Math.round(idx)) ?? Date.now();
-    }
-    const rawPrice = this.view.priceOfY(cy);
-
-    if (!magnetEnabled) {
-      this.clearMagnetSnap?.();
-      return { time: defaultTime, price: rawPrice };
-    }
-
-    if (this.analysisContextForChart().drawings?.activeTool === "brush") {
-      this.clearMagnetSnap?.();
-      const forceNearest = settings.magnetMode === "strong" || temporaryMagnet;
-      const snappedPrice = this._magnetSnapPrice(idx, cy, rawPrice, forceNearest);
-      return { time: defaultTime, price: snappedPrice };
-    }
-
-    return this._resolveMagnetSnap(cx, cy, rawPrice, defaultTime, idx, temporaryMagnet);
-  }
-
-  private _magnetSnapPrice(idx: number, cy: number, rawPrice: number, forceNearest: boolean): number {
-    const bar = this.pipeline.series.at(Math.round(idx));
-    if (!bar) return rawPrice;
-    return snapPriceToOhlc(
-      rawPrice,
-      cy,
-      [bar.open, bar.high, bar.low, bar.close],
-      (value) => this.view.yOfPrice(value),
-      forceNearest,
-    );
-  }
-
-  private _resolveMagnetSnap(
-    cx: number,
-    cy: number,
-    rawPrice: number,
-    defaultTime: number,
-    idx: number,
-    temporaryMagnet: boolean,
-  ): { time: number; price: number } {
-    const forceNearest = settings.magnetMode === "strong" || temporaryMagnet;
-    interface SnapCandidate {
-      x: number;
-      y: number;
-      price: number;
-      time: number;
-      label: string;
-      distancePx: number;
-    }
-    let best: SnapCandidate | null = null;
-    const considerCandidate = (
-      x: number,
-      y: number,
-      price: number,
-      time: number,
-      label: string,
-      distancePx: number,
-    ) => {
-      if (best === null || distancePx < best.distancePx) {
-        best = { x, y, price, time, label, distancePx };
-      }
-    };
-
-    // 1. Drawing anchors
-    const drawings = this.analysisContextForChart().drawings;
-    if (drawings) {
-      const panelMarket = this.state?.market ?? "";
-      const replaySnap = this.replayCoordinator?.getSnapshot?.();
-      const asOfTime = this.replayCoordinator?.isActive
-        ? (this.replayCoordinator.isActive() ? replaySnap?.virtualTime : undefined)
-        : replaySnap?.virtualTime;
-      const currentList = drawings.listCurrentReadonly
-        ? drawings.listCurrentReadonly()
-        : (drawings.listCurrent?.() ?? []);
-      const revision = (drawings as { getRevision?: () => number }).getRevision?.() ?? null;
-      const isDragActive = drawings.isPointerDragActive?.() === true;
-      const selectedSet = isDragActive ? new Set(drawings.getSelectedIds?.() ?? []) : null;
-
-      let anchorCache = this.magnetAnchorCache;
-      if (
-        !anchorCache
-        || anchorCache.listRef !== currentList
-        || anchorCache.revision !== revision
-        || anchorCache.market !== panelMarket
-        || anchorCache.asOfTime !== asOfTime
-      ) {
-        const anchors: Array<{ time: number; price: number; drawingId: string }> = [];
-        for (const d of currentList) {
-          if (!d.visible) continue;
-          if (d.market !== panelMarket) continue;
-          if (asOfTime !== undefined && !d.points.every((pt) => pt.time <= asOfTime)) continue;
-          for (const pt of d.points) {
-            if (typeof pt.price !== "number" || typeof pt.time !== "number") continue;
-            anchors.push({ time: pt.time, price: pt.price, drawingId: d.id });
-          }
-        }
-        anchors.sort((a, b) => a.time - b.time);
-        anchorCache = {
-          listRef: currentList,
-          revision,
-          market: panelMarket,
-          asOfTime,
-          anchors,
-        };
-        this.magnetAnchorCache = anchorCache;
-      }
-
-      const anchors = anchorCache.anchors;
-      if (anchors.length > 0) {
-        if (!forceNearest) {
-          const WEAK_ANCHOR_THRESHOLD_PX = 14;
-          const tLeft = this._indexToTime(this.view.indexOfX(cx - WEAK_ANCHOR_THRESHOLD_PX));
-          const tRight = this._indexToTime(this.view.indexOfX(cx + WEAK_ANCHOR_THRESHOLD_PX));
-          if (tLeft !== null && tRight !== null) {
-            const minTime = Math.min(tLeft, tRight) - 1;
-            const maxTime = Math.max(tLeft, tRight) + 1;
-            const pA = this.view.priceOfY(cy - WEAK_ANCHOR_THRESHOLD_PX);
-            const pB = this.view.priceOfY(cy + WEAK_ANCHOR_THRESHOLD_PX);
-            const minPrice = Math.min(pA, pB);
-            const maxPrice = Math.max(pA, pB);
-
-            let lo = 0;
-            let hi = anchors.length;
-            while (lo < hi) {
-              const mid = (lo + hi) >>> 1;
-              if (anchors[mid].time < minTime) lo = mid + 1;
-              else hi = mid;
-            }
-
-            for (let i = lo; i < anchors.length; i++) {
-              const anchor = anchors[i];
-              if (anchor.time > maxTime) break;
-              if (anchor.price < minPrice || anchor.price > maxPrice) continue;
-              if (selectedSet !== null && selectedSet.has(anchor.drawingId)) continue;
-              const ptIdx = this.pipeline.series.indexOfTime(anchor.time);
-              const ax = this.view.xOfIndex(ptIdx);
-              const ay = this.view.yOfPrice(anchor.price);
-              if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
-              const dist = Math.hypot(ax - cx, ay - cy);
-              if (dist <= WEAK_ANCHOR_THRESHOLD_PX) {
-                considerCandidate(ax, ay, anchor.price, anchor.time, "ANCHOR", dist);
-              }
-            }
-          }
-        } else {
-          for (let i = 0; i < anchors.length; i++) {
-            const anchor = anchors[i];
-            if (selectedSet !== null && selectedSet.has(anchor.drawingId)) continue;
-            const ptIdx = this.pipeline.series.indexOfTime(anchor.time);
-            const ax = this.view.xOfIndex(ptIdx);
-            const ay = this.view.yOfPrice(anchor.price);
-            if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
-            const dist = Math.hypot(ax - cx, ay - cy);
-            considerCandidate(ax, ay, anchor.price, anchor.time, "ANCHOR", dist);
-          }
-        }
-      }
-    }
-
-    // 2. Primary Bar OHLC + POC
-    const barIdx = Math.round(idx);
-    const bar = this.pipeline.series.at(barIdx);
-    if (bar) {
-      const barX = this.view.xOfIndex(barIdx);
-      const barTime = this._indexToTime(barIdx) ?? bar.startTime;
-
-      const considerBarLevel = (lvlPrice: number, lvlLabel: string) => {
-        const lvlY = this.view.yOfPrice(lvlPrice);
-        const distY = Math.abs(lvlY - cy);
-        if (forceNearest || distY <= WEAK_MAGNET_THRESHOLD_PX) {
-          considerCandidate(barX, lvlY, lvlPrice, barTime, lvlLabel, distY);
-        }
-      };
-
-      considerBarLevel(bar.open, "O");
-      considerBarLevel(bar.high, "H");
-      considerBarLevel(bar.low, "L");
-      considerBarLevel(bar.close, "C");
-
-      // Bar POC if footprint cells exist
-      if (bar.cells && bar.cells.size > 0) {
-        const step = this.pipeline.series.config?.priceStep ?? 0;
-        const cellRevision = bar.cellRevision ?? 0;
-        const cellsSize = bar.cells.size;
-        const pocCache = (this.magnetPocCache ??= new WeakMap());
-        let cachedPoc = pocCache.get(bar);
-        if (
-          !cachedPoc
-          || cachedPoc.cellRevision !== cellRevision
-          || cachedPoc.priceStep !== step
-          || cachedPoc.cellsSize !== cellsSize
-        ) {
-          let maxVol = 0;
-          let pocPrice: number | null = null;
-          for (const cell of bar.cells.values()) {
-            const v = cell.buyVol + cell.sellVol;
-            if (v > maxVol) {
-              maxVol = v;
-              pocPrice = cell.priceBin + step / 2;
-            }
-          }
-          cachedPoc = { cellRevision, priceStep: step, cellsSize, pocPrice };
-          pocCache.set(bar, cachedPoc);
-        }
-        if (cachedPoc.pocPrice !== null) {
-          considerBarLevel(cachedPoc.pocPrice, "POC");
-        }
-      }
-    }
-
-    // 3. Neighbor Bar (+-1 bar wicks: High / Low)
-    for (const offset of [-1, 1]) {
-      const nIdx = barIdx + offset;
-      const nBar = this.pipeline.series.at(nIdx);
-      if (!nBar) continue;
-      const nX = this.view.xOfIndex(nIdx);
-      const nTime = this._indexToTime(nIdx) ?? nBar.startTime;
-      for (const [nPrice, nLabel] of [[nBar.high, "H"], [nBar.low, "L"]] as const) {
-        const nY = this.view.yOfPrice(nPrice);
-        const dist = Math.hypot(nX - cx, nY - cy);
-        if (forceNearest || dist <= WEAK_MAGNET_THRESHOLD_PX) {
-          considerCandidate(nX, nY, nPrice, nTime, nLabel, dist);
-        }
-      }
-    }
-
-    // 4. Volume Profile levels (PPOC, VAH, VAL)
-    const vpLevels = this.overlay?.getActiveVolumeProfileLevels?.() ?? null;
-    if (vpLevels) {
-      const profileItems: Array<{ price: number | null; label: string }> = [
-        { price: vpLevels.poc, label: "PPOC" },
-        { price: vpLevels.vah, label: "VAH" },
-        { price: vpLevels.val, label: "VAL" },
-      ];
-      for (const { price: vpPrice, label: vpLabel } of profileItems) {
-        if (vpPrice === null || !Number.isFinite(vpPrice)) continue;
-        const vpY = this.view.yOfPrice(vpPrice);
-        const vpDistY = Math.abs(vpY - cy);
-        if (forceNearest || vpDistY <= WEAK_MAGNET_THRESHOLD_PX) {
-          considerCandidate(cx, vpY, vpPrice, defaultTime, vpLabel, vpDistY);
-        }
-      }
-    }
-
-    const resolvedBest = best as SnapCandidate | null;
-    if (resolvedBest !== null) {
-      this.activeMagnetSnap = {
-        x: resolvedBest.x,
-        y: resolvedBest.y,
-        price: resolvedBest.price,
-        time: resolvedBest.time,
-        label: resolvedBest.label,
-      };
-      this.setHookAttr?.("data-magnet-snap", resolvedBest.label);
-      this.session?.invalidate(typeof ChartChange !== "undefined" ? ChartChange.Interaction : (1 << 4));
-      return { time: resolvedBest.time, price: resolvedBest.price };
-    }
-
-    this.clearMagnetSnap?.();
-    return { time: defaultTime, price: rawPrice };
-  }
-
-  drawMagnetSnapRing(
-    ctx: CanvasRenderingContext2D,
-    view: View,
-    snap: { x: number; y: number; label: string },
-  ): void {
-    this.magnetController.drawMagnetSnapRing(ctx, view, snap);
+    return this.magnetController.indexToTime(index);
   }
 
   private bindInputController(): void {
@@ -2705,17 +1792,12 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.oiRequestStates.clear();
+    this.fixedRangeOi.clear();
     this.levelContextController.dispose();
     this.disposeHeatmapGpuRenderer();
-    this.magnetController.clearMagnetSnap();
-    this.htfNextRolloverAt.daily = null;
-    this.htfNextRolloverAt.weekly = null;
+    this.higherTimeframes.dispose();
     this.visibilityDocument?.removeEventListener?.("visibilitychange", this.onVisibilityChange);
     this.visibilityDocument = null;
-    this.unsubscribeHigherTimeframeCandles?.();
-    this.unsubscribeHigherTimeframeCandles = null;
-    loadedOptionalModule("higher-timeframe-ohlc")?.releaseHigherTimeframeCandles(this, { pruneUnpinned: true });
     if (this.initialPlacementRafId !== null) {
       const win = this.panelRoot.ownerDocument.defaultView;
       if (win?.cancelAnimationFrame) win.cancelAnimationFrame(this.initialPlacementRafId);
@@ -2939,14 +2021,14 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   resetPriceScale(): void {
     if (this.disposed) return;
     this.view.resetPriceScale();
-    this._autoFit();
+    this.autoFitter.fit();
     this.session.invalidate(ChartChange.Viewport);
   }
   resetTimeScale(): void {
     if (this.disposed) return;
     this.historyController.clearPendingTimeframeAnchor();
     this.timeViewport.resetToDefault(this.pipeline.series.length);
-    this._autoFit();
+    this.autoFitter.fit();
     this.session.invalidate(ChartChange.Viewport);
     this.syncController.emitVisibleRange();
   }
@@ -2955,7 +2037,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.historyController.clearPendingTimeframeAnchor();
     this.timeViewport.resetToDefault(this.pipeline.series.length);
     this.view.resetPriceScale();
-    this._autoFit();
+    this.autoFitter.fit();
     this.session.invalidate(ChartChange.Viewport);
     this.syncController.emitVisibleRange();
   }
@@ -2963,7 +2045,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     if (this.disposed) return;
     this.historyController.clearPendingTimeframeAnchor();
     this.timeViewport.goLatest(this.pipeline.series.length);
-    this._autoFit();
+    this.autoFitter.fit();
     this.session.invalidate(ChartChange.Viewport);
     this.syncController.emitVisibleRange();
   }
@@ -2977,140 +2059,16 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   isLogScale(): boolean { return this.view.isLogScale(); }
   refreshAutoScale(): void {
     if (!this.disposed && this.view.isPriceAutoScale()) {
-      this._fitToData();
+      this.autoFitter.fitToData();
       this.session.invalidate(ChartChange.Viewport);
     }
   }
   refreshDay(dayTs: number): void { this.historyController.refreshDay(dayTs); }
   focusTradingDay(dayStart: number): Promise<void> { return this.historyController.focusTradingDay(dayStart); }
 
-  private _queueHookUpdate(): void {
-    if (this.hookUpdateQueued) return;
-    this.hookUpdateQueued = true;
-    queueMicrotask(() => {
-      this.hookUpdateQueued = false;
-      if (!this.disposed) this._updateHook();
-    });
-  }
-
-  private _updateHook(): void {
-    const series = this.pipeline.series;
-    const seriesLen = series.length;
-    this.setHookAttr("data-series-len", String(seriesLen));
-    this.setHookAttr("data-series-first", String(series.at(0)?.startTime ?? ""));
-    this.setHookAttr("data-series-last", String(series.at(seriesLen - 1)?.startTime ?? ""));
-    this.setHookAttr("data-series-interval", String(series.config.intervalMs));
-    this.setHookAttr("data-market", this.state.market);
-    this.setHookAttr("data-timeframe", this.state.timeframe);
-    this.setHookAttr("data-npoc-count", String(this.levelContextController.getNpocLevelsRaw().length));
-    this.setHookAttr("data-npoc-pending", String(this.levelContextController.getPendingNpocCount()));
-    this.setHookAttr("data-npoc-history-ready", String(this.levelContextController.isNpocHistoryReady()));
-
-    if (!this.isDebugHookEnabled()) return;
-
-    if (isLoadTraceEnabled()) {
-      let seriesCellCount = 0;
-      let barsWithCells = 0;
-      for (let index = 0; index < seriesLen; index++) {
-        const cells = series.at(index)?.cells.size ?? 0;
-        seriesCellCount += cells;
-        if (cells > 0) barsWithCells++;
-      }
-      this.setHookAttr("data-series-cells", String(seriesCellCount));
-      this.setHookAttr("data-bars-with-cells", String(barsWithCells));
-      const timeMarks = TimeScaleModel.fromSeries(series).marks(this.view);
-      this.setHookAttr("data-time-mark-count", String(timeMarks.length));
-      this.setHookAttr("data-time-mark-coords", JSON.stringify(timeMarks.map((mark) => ({
-        x: Math.round(mark.coord * 10) / 10,
-        label: mark.label,
-        weight: mark.weight,
-      }))));
-      this.setHookAttr("data-col-width", String(this.view.colWidth));
-      this.setHookAttr("data-plot-width", String(this.view.area.width));
-      const traceMidPrice = this.view.priceOfY(this.view.area.top + this.view.area.height / 2);
-      this.setHookAttr("data-price-step", String(series.config.priceStep));
-      this.setHookAttr("data-cell-height", String(Math.abs(
-        this.view.yOfPrice(traceMidPrice)
-          - this.view.yOfPrice(traceMidPrice + series.config.priceStep),
-      )));
-    }
-
-    let tailSig = String(seriesLen);
-    const tailCount = Math.min(5, seriesLen);
-    for (let i = 0; i < tailCount; i++) {
-      const b = series.at(seriesLen - 1 - i);
-      if (b) {
-        tailSig += "|" + b.startTime + ":" + b.open + ":" + b.high + ":" + b.low + ":" + b.close + ":" + b.volume + ":" + b.count;
-      }
-    }
-    if (tailSig !== this.lastSeriesTailSig) {
-      this.lastSeriesTailSig = tailSig;
-      this.lastSeriesTailJson = JSON.stringify(
-        Array.from({ length: tailCount }, (_, offset) => {
-          const bar = series.at(seriesLen - 1 - offset);
-          return bar ? {
-            time: bar.startTime,
-            open: bar.open,
-            high: bar.high,
-            low: bar.low,
-            close: bar.close,
-            volume: bar.volume,
-            count: bar.count,
-          } : null;
-        }),
-      );
-    }
-    this.setHookAttr("data-series-tail", this.lastSeriesTailJson);
-
-    const analysis = this.analysisContextForChart();
-    const drawings = analysis.drawings;
-    const drawingSummary = drawings.marketSummary(this.state.market);
-    const range = this.syncController?.getVisibleTimeRange() ?? null;
-    const replay = this.replayCoordinator?.getSnapshot() ?? null;
-
-    let automaticPriceCount = 0;
-    let automaticPriceMin = Infinity;
-    let automaticPriceMax = -Infinity;
-    for (const group of [
-      analysis.previousWeekStrategyLevels,
-      analysis.mondayRangeLevels,
-      analysis.nakedPocs,
-      analysis.referenceLevels,
-    ]) {
-      for (const level of group) {
-        const price = level.price;
-        if (price === undefined || !Number.isFinite(price)) continue;
-        automaticPriceCount++;
-        if (price < automaticPriceMin) automaticPriceMin = price;
-        if (price > automaticPriceMax) automaticPriceMax = price;
-      }
-    }
-    const analysisRevision = this.svc.getAnalysisRevisionSnapshot(this.state.market).revision;
-
-    this.setHookAttr("data-analysis-market", analysis.market);
-    this.setHookAttr("data-analysis-revision", String(analysisRevision));
-    this.setHookAttr("data-npoc-visible-count", String(analysis.nakedPocs.length));
-    this.setHookAttr("data-automatic-level-count", String(automaticPriceCount));
-    this.setHookAttr("data-automatic-price-min", automaticPriceCount ? String(automaticPriceMin) : "");
-    this.setHookAttr("data-automatic-price-max", automaticPriceCount ? String(automaticPriceMax) : "");
-    this.setHookAttr("data-price-auto-scale", String(this.view.isPriceAutoScale()));
-    this.setHookAttr("data-active-tool", drawings.activeTool ?? "");
-    this.setHookAttr("data-selected", drawingSummary.selectedId ?? "");
-    this.setHookAttr("data-selected-count", String(drawingSummary.selectedCount));
-    this.setHookAttr("data-drawing-count", String(drawingSummary.types.length));
-    this.setHookAttr("data-drawing-types", drawingSummary.types.join(","));
-    this.setHookAttr("data-sync-time", this.syncController?.ghostCrosshairTime != null ? String(this.syncController.ghostCrosshairTime) : "");
-    this.setHookAttr("data-visible-range", range ? Math.round(range.from) + ":" + Math.round(range.to) : "");
-    this.setHookAttr("data-follow-latest", String(this.timeViewport.followsLatest()));
-    this.setHookAttr("data-link-group", this.state.linkGroup ?? "");
-    this.setHookAttr("data-replay-state", replay?.state ?? "");
-    this.setHookAttr("data-replay-visible", replay ? String(replay.visibleBars) : "");
-    this.setHookAttr("data-replay-total", replay ? String(replay.totalBars) : "");
-  }
-
   private _setPriceAutoScaleFromControl(autoScale: boolean): void {
     this.view.setPriceAutoScale(autoScale);
-    if (autoScale) this._autoFit();
+    if (autoScale) this.autoFitter.fit();
     this.session.invalidate(ChartChange.Viewport);
   }
 
@@ -3119,107 +2077,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.view.setScaleMode(nextMode);
     this.setPanelState({ ...this.state, scaleMode: nextMode });
     this.emitStateChange();
-    this._autoFit();
+    this.autoFitter.fit();
     this.session.invalidate(ChartChange.Viewport);
     return nextMode;
-  }
-
-  private _fitToData(): void {
-    this.view.setScaleMargins(settings.scaleMarginTop, settings.scaleMarginBottom);
-    const series = this.pipeline.series;
-    if (series.length === 0) {
-      this.lastAutoFitSnapshot = null;
-      this.lastAutoFitCache = null;
-      return;
-    }
-    const [from, to] = this.renderer.autoscaleRange(this.view, series.length);
-    const dataRange = footprintVisiblePriceRange(series, { from, to });
-    const range = this.view.priceScale.autoscaleRange(
-      { from, to },
-      [
-        {
-          // Reuse the single raw visible-range scan above; recomputing the same
-          // visible OHLC high/low through footprintAutoscaleSource doubles the work.
-          visible: () => series.length > 0,
-          autoscaleInfo: () => (dataRange ? { priceRange: dataRange } : null),
-        },
-      ],
-      { minMove: series.config.priceStep },
-    );
-    if (range !== null && dataRange !== null) {
-      this.view.setScaleRange(range);
-      this.lastAutoFitSnapshot = {
-        from,
-        to,
-        min: dataRange.minValue(),
-        max: dataRange.maxValue(),
-      };
-    } else {
-      this.lastAutoFitSnapshot = null;
-      this.lastAutoFitCache = null;
-    }
-  }
-
-  private _shouldAutoFitSameBarLiveUpdate(): boolean {
-    if (!this.view.isPriceAutoScale()) {
-      incrementPerformanceCounter("chart.liveUpdate.autoFit.skip.manual-scale");
-      return false;
-    }
-    const series = this.pipeline.series;
-    if (series.length === 0) {
-      incrementPerformanceCounter("chart.liveUpdate.autoFit.skip.empty");
-      return false;
-    }
-    const [from, to] = this.renderer.autoscaleRange(this.view, series.length);
-    const tailIndex = series.length - 1;
-    const tail = series.at(tailIndex);
-    if (!tail) return true;
-    const decision = decideLiveSameBarAutoFit(this.lastAutoFitSnapshot, { from, to }, tailIndex, tail.low, tail.high);
-    incrementPerformanceCounter(`chart.liveUpdate.autoFit.${decision.shouldAutoFit ? "fit" : "skip"}.${decision.reason}`);
-    return decision.shouldAutoFit;
-  }
-
-  private _autoFit(): void {
-    if (!this.view.isPriceAutoScale()) return;
-    const series = this.pipeline.series;
-    if (series.length > 0 && this.lastAutoFitCache) {
-      const [from, to] = this.renderer.autoscaleRange(this.view, series.length);
-      const cache = this.lastAutoFitCache;
-      if (
-        cache.from === from
-        && cache.to === to
-        && cache.seriesRevision === series.revision
-        && cache.areaHeight === this.view.area.height
-        && cache.priceScaleMode === this.view.priceScaleMode
-        && cache.priceTop === this.view.priceTop
-        && cache.pricePerPx === this.view.pricePerPx
-        && cache.marginTop === settings.scaleMarginTop
-        && cache.marginBottom === settings.scaleMarginBottom
-        && cache.offsetX !== this.view.offsetX
-      ) {
-        cache.offsetX = this.view.offsetX;
-        incrementPerformanceCounter("chart.autoFit.skip.subbar-pan");
-        return;
-      }
-    }
-    incrementPerformanceCounter("chart.autoFit.count");
-    measurePerformance("chart.autoFit", () => this._fitToData());
-    if (series.length > 0 && this.lastAutoFitSnapshot !== null) {
-      this.lastAutoFitCache = {
-        from: this.lastAutoFitSnapshot.from,
-        to: this.lastAutoFitSnapshot.to,
-        seriesRevision: series.revision,
-        areaHeight: this.view.area.height,
-        priceScaleMode: this.view.priceScaleMode,
-        priceTop: this.view.priceTop,
-        pricePerPx: this.view.pricePerPx,
-        marginTop: settings.scaleMarginTop,
-        marginBottom: settings.scaleMarginBottom,
-        offsetX: this.view.offsetX,
-      };
-    } else {
-      this.lastAutoFitCache = null;
-    }
   }
 
   private _applyLayout(width: number, height: number): void {
@@ -3244,7 +2104,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this._applyLayout(size.width, size.height);
     this.timeViewport.applyResize(this.pipeline.series.length);
     this.syncController?.applyPendingVisibleTimeRange();
-    if (this.pipeline.series.length > 0) this._autoFit();
+    if (this.pipeline.series.length > 0) this.autoFitter.fit();
     this.session.invalidate(ChartChange.Layout | ChartChange.Viewport);
     this._maybeApplyNpoc();
   }
@@ -3278,7 +2138,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   setResidentHeatmapEnabled(enabled: boolean, explicitOverride = false): void {
     this.heatmapGpuCoordinator.setResidentHeatmapEnabled(enabled, explicitOverride);
-    this.setHookAttr("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
+    this.testHook.set("data-heatmap-path", this.heatmapGpuCoordinator.getDiagnostics().heatmapPath);
   }
 
   /**
@@ -3307,41 +2167,6 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       ? this.orderbookHeatmapPromise.then(() => undefined)
       : Promise.resolve();
   }
-}
-
-function createChartTestHook(doc: Document, panelId: string): HTMLElement {
-  const hook = doc.createElement("div");
-  hook.setAttribute("data-testid", "chart-hook");
-  hook.setAttribute("aria-hidden", "true");
-  hook.setAttribute("data-panel-id", panelId);
-  hook.setAttribute("data-hud", "");
-  hook.setAttribute("data-series-len", "0");
-  hook.setAttribute("data-series-first", "");
-  hook.setAttribute("data-series-last", "");
-  hook.setAttribute("data-series-interval", "");
-  hook.setAttribute("data-series-cells", "0");
-  hook.setAttribute("data-bars-with-cells", "0");
-  hook.setAttribute("data-series-tail", "[]");
-  hook.setAttribute("data-active-tool", "");
-  hook.setAttribute("data-selected", "");
-  hook.setAttribute("data-selected-count", "0");
-  hook.setAttribute("data-drawing-count", "0");
-  hook.setAttribute("data-drawing-types", "");
-  hook.setAttribute("data-sync-time", "");
-  hook.setAttribute("data-visible-range", "");
-  hook.setAttribute("data-follow-latest", "true");
-  hook.setAttribute("data-history-loading", "false");
-  hook.setAttribute("data-history-overlay", "false");
-  hook.setAttribute("data-history-background", "false");
-  hook.setAttribute("data-timeframe", "");
-  hook.setAttribute("data-link-group", "");
-  hook.setAttribute("data-replay-state", "");
-  hook.setAttribute("data-replay-visible", "");
-  hook.setAttribute("data-replay-total", "");
-  hook.setAttribute("data-gpu-backend", "webgl2");
-  hook.setAttribute("data-heatmap-path", "cpu");
-  hook.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none;";
-  return hook;
 }
 
 const PRICE_STEP_MOUNT_FALLBACK = 10;
