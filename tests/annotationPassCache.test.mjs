@@ -30,7 +30,9 @@ test("pass interests retain closed output through tail frames and invalidate on 
   const draw = () => { paints++; return 7; };
   const paint = (changes, key = "fixed") => {
     cache.begin(changes, key);
-    return cache.render(ctx, annotationPass("axis"), "", changes, draw, (value) => { effects += value; });
+    const result = cache.render(ctx, annotationPass("axis"), "", changes, draw, (value) => { effects += value; });
+    if (result === false) draw(); // as the overlay does
+    return result;
   };
   assert.equal(paint(ChartChange.All), "miss");
   assert.equal(paint(ChartChange.DataTail), "hit");
@@ -123,6 +125,47 @@ test("full-frame invalidation redraws into the same pass backing store", () => {
   assert.equal(images[1][0], images[2][0]);
   cache.clear();
   assert.equal(images[0][0].width, 0);
+});
+
+test("CE#746: moving frames copy nothing, the first still frame copies once and the tail reuses it", () => {
+  for (const change of [ChartChange.Viewport, ChartChange.Layout, ChartChange.DataTail | ChartChange.Viewport]) {
+    for (const id of ["axis", "drawings", "closed-footprint-text", "naked-poc"]) {
+      const cache = new AnnotationPassCache();
+      const { ctx, images } = fixture();
+      let paints = 0;
+      const frame = (changes, key) => {
+        cache.begin(changes, key);
+        return cache.render(ctx, annotationPass(id), "", changes, () => { paints++; }, () => {});
+      };
+      assert.equal(frame(ChartChange.All, "start"), "miss");
+      images.length = 0;
+      for (let i = 0; i < 5; i++) assert.equal(frame(change, `moved-${i}`), false);
+      assert.equal(images.length, 0, "no bitmap is copied while the view moves");
+      assert.equal(frame(ChartChange.DataTail, "moved-4"), "miss");
+      assert.equal(frame(ChartChange.DataTail, "moved-4"), "hit");
+      assert.equal(frame(ChartChange.DataTail, "moved-4"), "hit");
+      assert.equal(paints, 2, "the start frame and the first still frame");
+      cache.clear();
+    }
+  }
+});
+
+test("CE#746: releasing a pass frees its bitmap for another one", () => {
+  const cache = new AnnotationPassCache();
+  const { ctx, images } = fixture();
+  ctx.canvas.width = 1800;
+  ctx.canvas.height = 1040;
+  const render = (id) => cache.render(ctx, annotationPass(id), "", ChartChange.All, () => {}, () => {});
+  cache.begin(ChartChange.All, "k");
+  assert.equal(render("strategy-levels"), "miss");
+  assert.equal(render("axis"), "miss");
+  assert.equal(render("closed-footprint-text"), false, "the cap is full");
+  const bitmap = images[0][0];
+  cache.release("strategy-levels");
+  cache.release("strategy-levels");
+  assert.equal(bitmap.width, 0);
+  assert.equal(render("closed-footprint-text"), "miss");
+  cache.clear();
 });
 
 function makeOverlayMockDocument() {
@@ -401,6 +444,89 @@ test("naked-poc, strategy-levels, and reference-levels redraw updated levels on 
   } finally {
     configurePerformanceTelemetry({ enabled: wasEnabled });
   }
+});
+
+test("CE#746: a layer holds a bitmap only while it has something to draw", () => {
+  const { mainCtx } = makeOverlayMockDocument();
+  const { baseTime, series } = makeOverlaySeries();
+  const view = makeOverlayView();
+  const crosshair = { x: 0, y: 0, visible: false };
+  const span = { sourceStart: baseTime, sourceEnd: baseTime + 60_000 };
+  const pwLevel = { id: "pw-1", kind: "line", price: 62_140, label: "PW-1", color: "#fbbf24", ...span };
+  const nakedPoc = { id: "np-1", market: "BTCUSDT", period: "daily", periodStart: baseTime, periodEnd: baseTime + 60_000, price: 62_120, age: 1, complete: true };
+  const refLevel = { id: "ref-1", family: "level", period: "daily", label: "REF-1", price: 62_130, color: "#38bdf8", ...span };
+  let filled = false;
+  let suppressed = false;
+  let drawn = 0;
+  let pwSettings = normalizePreviousWeekStrategySettings({ enabled: true });
+  const overlay = new Overlay(
+    mainCtx,
+    () => { drawn++; },
+    () => ({ ...DEFAULT_VOLUME_PROFILE_SETTINGS, enabled: false }),
+    () => pwSettings,
+    () => filled ? [pwLevel] : [],
+    () => normalizeMondayRangeSettings({ enabled: true }),
+    () => [],
+    () => filled ? [nakedPoc] : [],
+    () => filled ? [refLevel] : [],
+    undefined, undefined, undefined, undefined, undefined,
+    () => suppressed,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    () => filled,
+  );
+  const layers = ["strategy-levels", "naked-poc", "reference-levels", "drawings", "axis"];
+  const frame = (changes = ChartChange.DataTail) => {
+    const start = mainCtx.calls.length;
+    overlay.renderAnnotations(view, series, crosshair, [0, 20], layers, changes);
+    const calls = mainCtx.calls.slice(start);
+    const bitmaps = calls.filter((call) => call.op === "drawImage").map((call) => call.image);
+    const text = [mainCtx, ...bitmaps.map((canvas) => canvas.recordedCtx)]
+      .flatMap((ctx) => ctx.calls).filter((call) => call.op === "fillText").map((call) => call.text).join(" ");
+    return { bitmaps, text, strokes: calls.filter((call) => call.op === "stroke").length };
+  };
+
+  frame(ChartChange.All);
+  const initial = frame();
+  assert.equal(initial.bitmaps.length, 1, "only the axis is retained");
+  assert.equal(drawn, 2, "a layer that reports nothing is still painted");
+
+  filled = true;
+  const full = frame();
+  assert.equal(full.bitmaps.length, 5, "each filled layer is retained");
+  for (const label of ["PW-1", "REF-1", "D-NPOC"]) assert.ok(full.text.includes(label), label);
+  assert.equal(frame().bitmaps.length, 5);
+  assert.equal(drawn, 3, "the filled drawing layer is reused");
+  const layerBitmaps = full.bitmaps.slice(0, 4);
+
+  suppressed = true;
+  assert.equal(frame(ChartChange.All).bitmaps.length, 1, "a maximized indicator pane hides the layers");
+  suppressed = false;
+  assert.equal(frame(ChartChange.All).bitmaps.length, 5);
+
+  pwSettings = normalizePreviousWeekStrategySettings({ enabled: false });
+  assert.equal(frame(ChartChange.Style).bitmaps.length, 4, "a disabled strategy has nothing to draw");
+
+  filled = false;
+  const emptied = frame();
+  assert.equal(emptied.bitmaps.length, 1);
+  assert.equal(emptied.strokes, initial.strokes, "removed levels leave the picture");
+  assert.ok(layerBitmaps.every((canvas) => canvas.width === 0), "their bitmaps are freed at once");
+  overlay.dispose();
+});
+
+test("CE#746: a drawing manager reports visible drawings of the asked market only", () => {
+  const manager = new DrawingManager(() => {});
+  const market = "BINANCE_FUTURES:btcusdt";
+  const line = { id: "h1", type: "horizontal", points: [{ time: 1, price: 100 }], color: "#fff", lineWidth: 1, locked: false, visible: true, market };
+  manager.setMarket(market);
+  assert.equal(manager.hasVisibleDrawings(market), false);
+  manager.replace([{ ...line, visible: false }, { ...line, id: "h2", market: "OKX:ethusdt" }]);
+  assert.equal(manager.hasVisibleDrawings(market), false);
+  assert.equal(manager.hasVisibleDrawings("OKX:ethusdt"), true);
+  manager.replace([line]);
+  assert.equal(manager.hasVisibleDrawings(market), true);
+  manager.update("h1", { visible: false });
+  assert.equal(manager.hasVisibleDrawings(market), false);
 });
 
 test("ChartLevelContextController.maybeApplyNpoc emits a non-tail invalidation", async () => {

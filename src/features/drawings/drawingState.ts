@@ -336,6 +336,11 @@ export abstract class DrawingState extends DrawingNotifications {
     return this.marketSummary(market).hasLiveSeriesDrawings;
   }
 
+  /** True when the market has at least one visible drawing, the in-progress draft included. */
+  hasVisibleDrawings(market = this.currentMarket): boolean {
+    return this.marketSummary(market).hasVisibleDrawings;
+  }
+
   update(id: string, patch: Partial<Drawing>, notify = true): void {
     const drawing = this.drawings.find((item) => item.id === id);
     if (!drawing) return;

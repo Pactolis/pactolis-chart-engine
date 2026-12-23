@@ -115,6 +115,20 @@ export function lineLabelPriority(text: string): number {
   return 40;
 }
 
+/** Whether either strategy has a level to draw; levels outside the price range count too. */
+export function hasStrategyLevels(host: AnnotationRendererHost): boolean {
+  return visibleStrategyLevels(host.getPreviousWeekStrategySettings?.(), host.getPreviousWeekStrategyLevels?.()).length > 0
+    || visibleStrategyLevels(host.getMondayRangeSettings?.(), host.getMondayRangeLevels?.()).length > 0;
+}
+
+function visibleStrategyLevels<TLevel extends { id: string }>(
+  cfg: { enabled: boolean; visible: Partial<Record<TLevel["id"], boolean>> } | undefined,
+  levels: readonly TLevel[] | undefined,
+): TLevel[] {
+  if (!cfg?.enabled || !levels) return [];
+  return levels.filter((level) => cfg.visible[level.id as TLevel["id"]] !== false);
+}
+
 export function drawPreviousWeekStrategy(host: AnnotationRendererHost, view: View, series: FootprintSeries): void {
   const cfg = host.getPreviousWeekStrategySettings?.();
   if (!cfg) return;
@@ -134,8 +148,7 @@ function drawStrategyLevels<TId extends string, TGroup extends string>(
   cfg: { enabled: boolean; visible: Record<TId, boolean> },
   rawLevels: readonly StrategyLevel<TId, TGroup>[]
 ): void {
-  if (!cfg.enabled) return;
-  const levels = rawLevels.filter((level) => cfg.visible[level.id] !== false);
+  const levels = visibleStrategyLevels(cfg, rawLevels);
   if (!levels.length) return;
   const ctx = host.ctx;
   const x = levelStartX(view, series, levels[0].sourceEnd);
@@ -377,8 +390,10 @@ function drawProfileLevel(
   host.queueLineObject(price, label, color);
 }
 
-export function drawCells(host: AnnotationRendererHost, view: View, series: FootprintSeries, [from, to]: [number, number]): void {
-  const ctx = host.ctx;
+/** What drawCells writes in each cell at this zoom, or null when it writes nothing. */
+export function resolveCellText(host: AnnotationRendererHost, view: View, series: FootprintSeries): {
+  mode: typeof settings.clusterCellData; compact: boolean; cellH: number; candleW: number; fpW: number;
+} | null {
   const step = series.config.priceStep;
   // Representative row height at the screen midpoint (varies per-price in log).
   const midPrice = view.priceOfY(view.area.top + view.area.height / 2);
@@ -389,17 +404,25 @@ export function drawCells(host: AnnotationRendererHost, view: View, series: Foot
   let mode: typeof settings.clusterCellData;
   if (chartCfg.chartType === "footprint") mode = chartCfg.clusterCellData;
   else if (chartCfg.chartType === "footprintProfile") mode = chartCfg.profileCellData;
-  else return;
-  if (!chartCfg.cellNumbers) return;
+  else return null;
+  if (!chartCfg.cellNumbers) return null;
 
   const candleW = view.candleStripWidth();
   const fpW = view.colWidth - candleW;
   const textMode = cellTextModeFor(cellH, fpW);
-  if (textMode === "none") return;
+  if (textMode === "none") return null;
   // Between the heat layer's threshold and a full bid/ask pair there is a wide band
   // where cells were shaded but never labelled. There, one centred value per cell is
   // readable where two are not.
-  const compact = textMode === "compact";
+  return { mode, compact: textMode === "compact", cellH, candleW, fpW };
+}
+
+export function drawCells(host: AnnotationRendererHost, view: View, series: FootprintSeries, [from, to]: [number, number]): void {
+  const cellText = resolveCellText(host, view, series);
+  if (!cellText) return;
+  const { mode, compact, cellH, candleW, fpW } = cellText;
+  const ctx = host.ctx;
+  const step = series.config.priceStep;
   const pTop = view.priceOfY(view.area.top);
   const pBot = view.priceOfY(view.area.top + view.area.height);
   const minVisPrice = Math.min(pTop, pBot) - step;

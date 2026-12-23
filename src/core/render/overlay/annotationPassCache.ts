@@ -40,10 +40,14 @@ export class AnnotationPassCache<T> {
   private entries = new Map<string, Entry<T>>();
   private frameKey = "";
   private sameGeometry = false;
+  /** The viewport or layout moved since the previous frame, so the next one likely moves too. */
+  private moving = false;
   private bytes = 0;
 
   begin(changes: ChartChange, key: string): void {
     this.sameGeometry = key === this.frameKey;
+    this.moving = !this.sameGeometry && this.frameKey !== ""
+      && (changes & (ChartChange.Viewport | ChartChange.Layout)) !== 0;
     if (!isCachePreservingChange(changes) || !this.sameGeometry) {
       for (const entry of this.entries.values()) entry.valid = false;
     }
@@ -54,15 +58,21 @@ export class AnnotationPassCache<T> {
       }
       entry.staleFrames += 1;
       if (entry.staleFrames >= MAX_STALE_FRAMES) {
-        const entryBytes = entry.canvas.width * entry.canvas.height * 4;
-        entry.canvas.width = 0;
-        entry.canvas.height = 0;
-        this.bytes = Math.max(0, this.bytes - entryBytes);
-        CHART_RASTER_BUDGET.report(this, this.bytes);
-        this.entries.delete(id);
+        this.release(id);
       }
     }
     this.frameKey = key;
+  }
+
+  /** Frees one pass's bitmap, for a pass that has nothing to draw. */
+  release(id: string): void {
+    const entry = this.entries.get(id);
+    if (!entry) return;
+    this.bytes = Math.max(0, this.bytes - entry.canvas.width * entry.canvas.height * 4);
+    entry.canvas.width = 0;
+    entry.canvas.height = 0;
+    this.entries.delete(id);
+    CHART_RASTER_BUDGET.report(this, this.bytes);
   }
 
   clear(): void {
@@ -70,6 +80,7 @@ export class AnnotationPassCache<T> {
     this.entries.clear();
     this.frameKey = "";
     this.sameGeometry = false;
+    this.moving = false;
     this.bytes = 0;
     CHART_RASTER_BUDGET.report(this, 0);
   }
@@ -87,8 +98,9 @@ export class AnnotationPassCache<T> {
       this.blit(ctx, retained.canvas);
       return "hit";
     }
-    // A moving viewport cannot reuse a capture on the following frame.
-    if (pass.captureMain && !this.sameGeometry) return false;
+    // A moving viewport cannot reuse a capture on the following frame, so the
+    // first frame that stands still pays for it instead (CE #746).
+    if (this.moving || (pass.captureMain && !this.sameGeometry)) return false;
     const { canvas } = ctx;
     const required = canvas.width * canvas.height * 4;
     const previousBytes = retained ? retained.canvas.width * retained.canvas.height * 4 : 0;
