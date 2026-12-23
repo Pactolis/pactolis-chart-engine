@@ -65,6 +65,7 @@ import {
   heatmapChunksFor,
   heatmapIntensity,
   heatmapStepDecimalPlaces,
+  HEATMAP_TIERS,
   heatmapTierFor,
   heatmapValueInUnit,
   lastHeatmapSubBar,
@@ -363,6 +364,7 @@ export class OrderbookHeatmapOverlay {
   private static readonly ESTIMATED_BYTES_PER_BAR = 96;
   private static readonly ESTIMATED_BYTES_PER_CELL = 48;
   private static readonly MAX_EMPTY_CHUNK_KEYS = 64;
+  private static readonly MAX_HARD_EVICTED_CHUNKS = 256;
   private readonly fetchHeatmap?: OrderbookHeatmapFetch;
   private readonly invalidate: () => void;
   private readonly invalidateHover: () => void;
@@ -1194,14 +1196,7 @@ export class OrderbookHeatmapOverlay {
   ): number {
     if (this.disposed || !this.active()) return 0;
     const settings = this.settings;
-    if (!this.currentTier) {
-      const intervalMs =
-        response.resolution === "1h" ? 3_600_000 :
-        response.resolution === "15m" ? 900_000 :
-        response.resolution === "5m" ? 300_000 :
-        60_000;
-      this.currentTier = heatmapTierFor(intervalMs);
-    }
+    this.currentTier ??= this.workerTierFor(response.resolution);
     if (this.dataKey === "") {
       this.dataKey = this.dataKeyFor(settings, this.currentTier);
     }
@@ -1226,14 +1221,20 @@ export class OrderbookHeatmapOverlay {
   /** Public DOM-free seam: ingests a live heatmap tail push in worker/headless mode. */
   ingestWorkerHeatmapTail(event: LiveHeatmapTailEvent): void {
     if (this.disposed || !this.active()) return;
-    if (!this.currentTier) {
-      this.currentTier = heatmapTierFor(60_000);
-    }
+    this.currentTier ??= this.workerTierFor();
     if (this.dataKey === "") {
       this.dataKey = this.dataKeyFor(this.settings, this.currentTier);
     }
     this.handleLiveTailEvent(event);
     this.evictExcessWorkerBars();
+  }
+
+  /** Tier of worker-fed bars: their own resolution, else the chart interval, else the finest. */
+  private workerTierFor(resolution?: HeatmapTier["name"]): HeatmapTier {
+    const named = HEATMAP_TIERS.find((tier) => tier.name === resolution);
+    if (named) return named;
+    const intervalMs = this.getIntervalMs?.();
+    return heatmapTierFor(intervalMs !== undefined && Number.isFinite(intervalMs) && intervalMs > 0 ? intervalMs : 60_000);
   }
 
   private evictExcessWorkerBars(): boolean {
@@ -1323,6 +1324,7 @@ export class OrderbookHeatmapOverlay {
       unit,
       fullThreshold,
       fullUnit,
+      ...(state?.stale ? { stale: true } : {}),
     });
     const controller = new AbortController();
     this.inFlight.add(controller);
@@ -1355,6 +1357,8 @@ export class OrderbookHeatmapOverlay {
         unit,
         fullThreshold,
         fullUnit,
+        // A tail read leaves the compacted part as it was; only a full read restores it.
+        stale: refreshFrom > chunkStart && Boolean(this.chunks.get(chunkStart)?.stale),
       });
       this.evictStaleChunks(tier);
       if (dataChanged || state?.status !== "ready") this.invalidate();
@@ -1367,6 +1371,7 @@ export class OrderbookHeatmapOverlay {
         unit: state?.unit ?? unit,
         fullThreshold: state?.fullThreshold ?? fullThreshold,
         fullUnit: state?.fullUnit ?? fullUnit,
+        stale: Boolean(this.chunks.get(chunkStart)?.stale),
       });
     }).finally(() => {
       this.inFlight.delete(controller);
@@ -1398,7 +1403,6 @@ export class OrderbookHeatmapOverlay {
       this.scratchValues = new Float64Array(1024);
     }
     this.subpixelColMaxVal = null;
-    this.subpixelColEndY = null;
     this.subpixelColActiveYs = null;
     this.reset("");
     this.statusListeners.clear();
@@ -2913,6 +2917,15 @@ export class OrderbookHeatmapOverlay {
           height,
         }, undefined, transform);
         offCtx.restore();
+        const bounds = this.rasterCacheBlitBounds;
+        if (bounds) {
+          // The repainted tail can reach past the cells the cache was built with.
+          const x = Math.max(0, Math.min(bounds.x, pxClearLeft));
+          const y = Math.max(0, Math.min(bounds.y, Math.floor(top * d + f)));
+          const pxRight = Math.min(canvasWidth, Math.max(bounds.x + bounds.w, Math.ceil(right * a + e)));
+          const pxBottom = Math.min(canvasHeight, Math.max(bounds.y + bounds.h, Math.ceil((top + height) * d + f)));
+          this.rasterCacheBlitBounds = { x, y, w: pxRight - x, h: pxBottom - y };
+        }
       }
     }
 
@@ -3218,7 +3231,6 @@ export class OrderbookHeatmapOverlay {
     const useColumnBucket = Boolean(u32 && packedLut && useSubpixelImageData);
 
     let colMaxVal: Float64Array | null = null;
-    let colEndY: Int32Array | null = null;
     let colActiveYs: Int32Array | null = null;
     let colActiveCount = 0;
     let curPx = -1;
@@ -3226,46 +3238,47 @@ export class OrderbookHeatmapOverlay {
     if (useColumnBucket) {
       const scratch = this.ensureSubpixelScratchBuffers(canvasH);
       colMaxVal = scratch.colMaxVal;
-      colEndY = scratch.colEndY;
       colActiveYs = scratch.colActiveYs;
       colMaxVal.fill(-1, clipPxTop, clipPxBottom);
     }
 
     const flushColumn = (): void => {
-      if (colActiveCount === 0 || curPx < 0 || !u32 || !packedLut || !colMaxVal || !colEndY || !colActiveYs) {
+      if (colActiveCount === 0 || curPx < 0 || !u32 || !packedLut || !colMaxVal || !colActiveYs) {
         colActiveCount = 0;
         return;
       }
       const pxStart = curPx;
       const pxEnd = curPxEnd;
+      let packedVal = -1;
+      let srcPacked = 0;
       for (let i = 0; i < colActiveCount; i++) {
-        const iy0 = colActiveYs[i];
-        const val = colMaxVal[iy0];
-        colMaxVal[iy0] = -1;
-        if (val < 0) continue;
-        let k = 0;
-        if (val > 0) {
-          if (hasPositiveFloor) {
-            if (logSpan > 0) {
-              const ratio = Math.log10(val / floor) / logSpan;
+        const py = colActiveYs[i];
+        const val = colMaxVal[py];
+        colMaxVal[py] = -1;
+        // Rows of one cell follow each other, so its color is resolved once.
+        if (val !== packedVal) {
+          packedVal = val;
+          let k = 0;
+          if (val > 0) {
+            if (hasPositiveFloor) {
+              if (logSpan > 0) {
+                const ratio = Math.log10(val / floor) / logSpan;
+                k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
+              }
+            } else if (ceiling > 0) {
+              const ratio = Math.log10(1 + (val / ceiling) * 100) / log10_101;
+              k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
+            } else {
+              const ratio = Math.log10(1 + val) / 8;
               k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
             }
-          } else if (ceiling > 0) {
-            const ratio = Math.log10(1 + (val / ceiling) * 100) / log10_101;
-            k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
-          } else {
-            const ratio = Math.log10(1 + val) / 8;
-            k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
           }
+          srcPacked = packedLut[Math.round(k * 1000)];
         }
-        const srcPacked = packedLut[Math.round(k * 1000)];
         if (srcPacked === 0) continue;
-        const iy1 = colEndY[iy0];
-        for (let py = iy0; py < iy1; py++) {
-          const rowOffset = py * canvasW;
-          for (let px = pxStart; px < pxEnd; px++) {
-            u32[rowOffset + px] = srcPacked;
-          }
+        const rowOffset = py * canvasW;
+        for (let px = pxStart; px < pxEnd; px++) {
+          u32[rowOffset + px] = srcPacked;
         }
       }
       colActiveCount = 0;
@@ -3283,7 +3296,7 @@ export class OrderbookHeatmapOverlay {
       frame,
       null,
       (x, yTop, cellHeight, value) => {
-        if (useColumnBucket && colMaxVal && colEndY && colActiveYs) {
+        if (useColumnBucket && colMaxVal && colActiveYs) {
           const px0 = x * ta + te;
           const px1 = (x + drawWidth) * ta + te;
           const py0 = yTop * td + tf;
@@ -3306,13 +3319,10 @@ export class OrderbookHeatmapOverlay {
             } else if (ix1 > curPxEnd) {
               curPxEnd = ix1;
             }
-            if (colMaxVal[iy0] < 0) {
-              colActiveYs[colActiveCount++] = iy0;
-              colMaxVal[iy0] = value;
-              colEndY[iy0] = iy1;
-            } else {
-              if (value > colMaxVal[iy0]) colMaxVal[iy0] = value;
-              if (iy1 > colEndY[iy0]) colEndY[iy0] = iy1;
+            for (let py = iy0; py < iy1; py++) {
+              const rowMax = colMaxVal[py];
+              if (rowMax < 0) colActiveYs[colActiveCount++] = py;
+              if (value > rowMax) colMaxVal[py] = value;
             }
           }
         } else {
@@ -3550,6 +3560,8 @@ export class OrderbookHeatmapOverlay {
           : view.yOfPrice(priceStart);
         if (yBottom < clipTop || yTop > clipBottom) continue;
         const value = sparseValues ? sparseValues[c] : heatmapValueInUnit(heatmapCellUsd(cell), priceStart, step, unit);
+        // One bad cell would fail the GPU frame's validation or push the ceiling to infinity.
+        if (!Number.isFinite(value)) continue;
         if (threshold > 0 && value < threshold) continue;
         if (value > ceiling) ceiling = value;
         if (cellLimit !== null && emitted >= cellLimit) return ceiling;
@@ -4059,8 +4071,8 @@ export class OrderbookHeatmapOverlay {
       // The WebGPU scene drops zero cells; the texture scene keeps them as the
       // canvas path does (a present zero is drawn, an absent bucket is not).
       const skipValue = keepPresentZero
-        ? (value: number): boolean => !(value >= 0) || (uploadThreshold > 0 && value < uploadThreshold)
-        : (value: number): boolean => value <= 0 || (uploadThreshold > 0 && value < uploadThreshold);
+        ? (value: number): boolean => !(value >= 0 && value < Infinity) || (uploadThreshold > 0 && value < uploadThreshold)
+        : (value: number): boolean => !(value > 0 && value < Infinity) || (uploadThreshold > 0 && value < uploadThreshold);
       return {
         syncGeneration: this.gpuSyncGeneration,
         tailSyncRevision: this.liveTailSyncRevision,
@@ -4516,7 +4528,7 @@ export class OrderbookHeatmapOverlay {
             const yBottom = view.yOfPrice(priceStart);
             if (yBottom < view.area.top || yTop > view.area.top + view.area.height) continue;
             const value = heatmapValueInUnit(heatmapCellUsd(cell), priceStart, step, unit);
-            if (threshold > 0 && value < threshold) continue;
+            if (!Number.isFinite(value) || (threshold > 0 && value < threshold)) continue;
             liveCells++;
             if (value > 0) this.pushLiveScratchValue(value);
           }
@@ -4577,7 +4589,7 @@ export class OrderbookHeatmapOverlay {
         const yBottom = view.yOfPrice(priceStart);
         if (yBottom < view.area.top || yTop > view.area.top + view.area.height) continue;
         const value = heatmapValueInUnit(heatmapCellUsd(cell), priceStart, step, unit);
-        if (threshold > 0 && value < threshold) continue;
+        if (!Number.isFinite(value) || (threshold > 0 && value < threshold)) continue;
         if (live) {
           liveCells++;
           if (value > 0) this.pushLiveScratchValue(value);
@@ -4765,22 +4777,18 @@ export class OrderbookHeatmapOverlay {
   private rasterImageData: ImageData | null = null;
   private rasterImageDataU32: Uint32Array | null = null;
   private subpixelColMaxVal: Float64Array | null = null;
-  private subpixelColEndY: Int32Array | null = null;
   private subpixelColActiveYs: Int32Array | null = null;
 
   private ensureSubpixelScratchBuffers(canvasH: number): {
     colMaxVal: Float64Array;
-    colEndY: Int32Array;
     colActiveYs: Int32Array;
   } {
     if (!this.subpixelColMaxVal || this.subpixelColMaxVal.length < canvasH) {
       this.subpixelColMaxVal = new Float64Array(canvasH);
-      this.subpixelColEndY = new Int32Array(canvasH);
       this.subpixelColActiveYs = new Int32Array(canvasH);
     }
     return {
       colMaxVal: this.subpixelColMaxVal,
-      colEndY: this.subpixelColEndY!,
       colActiveYs: this.subpixelColActiveYs!,
     };
   }
@@ -5157,7 +5165,13 @@ export class OrderbookHeatmapOverlay {
         if (tier) {
           this.deleteBarsInChunk(chunkStart, tier);
         }
+        // Scanned on every frame, so keep only the most recent evictions.
+        this.hardEvictedChunks.delete(chunkStart);
         this.hardEvictedChunks.add(chunkStart);
+        if (this.hardEvictedChunks.size > OrderbookHeatmapOverlay.MAX_HARD_EVICTED_CHUNKS) {
+          const oldest = this.hardEvictedChunks.values().next().value;
+          if (oldest !== undefined) this.hardEvictedChunks.delete(oldest);
+        }
         this.coverageDegraded = true;
         mutated = true;
       }
