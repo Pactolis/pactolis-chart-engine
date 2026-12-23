@@ -5,11 +5,13 @@
 // short window and widens it until the visible bars plus a margin are on the chart;
 // older bars come as the user scrolls. A 404 TRADE_BARS_DISABLED or 403 answer stops
 // loading for good ("unsupported"), a 429 waits for Retry-After and backs off.
+import type { TradeBarGap } from "../model/footprint.js";
 import type { FootprintBar } from "../types.js";
 import {
   TRADE_BARS_MAX_DAYS,
   classifyTradeBarsAnswer,
   tradeBarFromWire,
+  type TradeBarWire,
   type TradeBarsHttpResult,
   type TradeBarsPage,
   type TradeBarsQuery,
@@ -32,6 +34,11 @@ export const TRADE_BAR_EMPTY_LOOKBACK_MS = TRADE_BARS_MAX_DAYS * DAY_MS;
 /** Bars on screen plus this share, and at least `TRADE_BAR_MIN_MARGIN_BARS` more, make one load's target. */
 export const TRADE_BAR_MARGIN_RATIO = 0.5;
 export const TRADE_BAR_MIN_MARGIN_BARS = 50;
+
+/** Waits before each try to load trades the live stream lost; a gap still open after the last one stays reported. */
+export const TRADE_BAR_REPAIR_DELAYS_MS: readonly number[] = [1_000, 5_000, 15_000, 30_000, 60_000, 60_000];
+/** Pages one repair may load before the whole series is loaded again instead. */
+export const TRADE_BAR_REPAIR_MAX_PAGES = 3;
 
 export function tradeBarLoadTarget(visibleBars: number): number {
   const visible = Number.isFinite(visibleBars) && visibleBars > 0 ? Math.ceil(visibleBars) : 100;
@@ -107,6 +114,27 @@ export class TradeBarHistoryLoader {
     if (this.running || this.unsupported || this.exhausted) return this.running ?? Promise.resolve();
     const to = this.oldestTo !== null ? Math.min(this.oldestTo, oldestOpenTime) : oldestOpenTime;
     return this.track(this.walkBack(to, targetBars, "older"));
+  }
+
+  /**
+   * Every bar that opened at or after `from`, oldest first, in the wire shape. Null when the
+   * request failed for good, `"too-long"` when the range needs more than
+   * `TRADE_BAR_REPAIR_MAX_PAGES` pages. Bars go to the caller, not through `onPage`.
+   */
+  async loadSince(from: number): Promise<TradeBarWire[] | "too-long" | null> {
+    let to = this.deps.now();
+    let bars: TradeBarWire[] = [];
+    for (let pages = 0; pages < TRADE_BAR_REPAIR_MAX_PAGES; pages++) {
+      const windowFrom = Math.max(from, earliestTradeBarFrom(to));
+      if (windowFrom >= to) return bars;
+      const page = await this.fetchPage(windowFrom, to);
+      if (page === null || this.controller.signal.aborted) return null;
+      bars = page.bars.concat(bars);
+      if (page.truncated && page.nextTo !== null && page.nextTo < to) to = page.nextTo;
+      else if (windowFrom > from) to = windowFrom;
+      else return bars;
+    }
+    return "too-long";
   }
 
   cancel(): void {
@@ -234,5 +262,69 @@ export class TradeBarHistoryLoader {
     } catch {
       // An aborted wait ends the load; the caller checks the signal.
     }
+  }
+}
+
+export interface TradeBarGapRepairOptions {
+  market: string;
+  barType: string;
+  priceStep: number;
+  /** The gap still open, or null once a page covered it. Only `from` is read. */
+  gap(): Pick<TradeBarGap, "from"> | null;
+  /** Puts the bars on the series as a `repair` page. */
+  apply(bars: TradeBarWire[]): void;
+  /** Loads the newest bars from scratch: the gap is too long, or the series never had history. */
+  reload(): Promise<void>;
+  /** Called when every try left the gap open. */
+  onGaveUp?(): void;
+}
+
+/**
+ * Loads the bars a trade-bar chart got wrong because live trades never arrived (CE #731): a
+ * lost connection, a paused chart or a full queue. Gaps that open while it runs are part of
+ * the same run, so repeated disconnects do not multiply requests.
+ */
+export class TradeBarGapRepair {
+  private readonly controller = new AbortController();
+  private readonly loader: TradeBarHistoryLoader;
+  private running = false;
+  private unsupported = false;
+
+  constructor(private readonly deps: TradeBarHistoryDeps, private readonly options: TradeBarGapRepairOptions) {
+    this.loader = new TradeBarHistoryLoader(deps, {
+      market: options.market,
+      barType: options.barType,
+      priceStep: options.priceStep,
+      onPage: () => undefined,
+      onState: (state) => { if (state.state === "unsupported") this.unsupported = true; },
+    });
+  }
+
+  /** Starts closing the open gap; does nothing while a run is going. */
+  start(): void {
+    if (this.running || this.unsupported || this.controller.signal.aborted) return;
+    this.running = true;
+    void this.run().finally(() => { this.running = false; });
+  }
+
+  cancel(): void {
+    this.controller.abort();
+    this.loader.cancel();
+  }
+
+  private async run(): Promise<void> {
+    const signal = this.controller.signal;
+    for (const delay of TRADE_BAR_REPAIR_DELAYS_MS) {
+      await this.deps.sleep(delay, signal).catch(() => undefined);
+      const gap = signal.aborted ? null : this.options.gap();
+      if (gap === null) return;
+      const bars = gap.from === null ? "too-long" : await this.loader.loadSince(gap.from);
+      if (signal.aborted) return;
+      if (bars === "too-long") await this.options.reload();
+      else if (bars !== null && bars.length > 0) this.options.apply(bars);
+      if (this.unsupported) break;
+      if (signal.aborted || this.options.gap() === null) return;
+    }
+    if (!signal.aborted) this.options.onGaveUp?.();
   }
 }

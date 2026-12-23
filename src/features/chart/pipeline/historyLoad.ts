@@ -2046,6 +2046,8 @@ export class HistoryLoadCoordinator {
     }
     if (reconciledCandidates.length) {
       state.trades = state.trades.filter((trade) => !candidateSet.has(trade) || retained.has(trade));
+      // Taken out of the live queue for good: the snapshot and the replay hold them (CE #732).
+      this.series.rememberTrades(reconciledCandidates);
       for (const trade of reconciledCandidates) {
         this.host.recordLastAppliedTradeTime(trade.time);
       }

@@ -105,15 +105,19 @@ export class TradeBarBuilder {
     if (!Number.isFinite(trade.price) || !Number.isFinite(trade.qty) || trade.qty < 0 || !Number.isFinite(trade.time)) {
       return "invalid";
     }
+    let missing = 0;
     if (trade.aggId !== null && this.lastAggId !== null) {
       if (trade.aggId <= this.lastAggId) return "duplicate";
-      this.gapCount += trade.aggId - this.lastAggId - 1;
+      missing = trade.aggId - this.lastAggId - 1;
     }
     const day = utcDayStart(trade.time);
-    if (this.dayStart !== null) {
-      if (day < this.dayStart) return "earlier-day";
-      if (day > this.dayStart) this.closeCurrent("session", closed);
+    if (this.dayStart !== null && day < this.dayStart) return "earlier-day";
+    if (missing > 0) {
+      this.gapCount += missing;
+      // The missing trades belong to the open bar, to the bar this trade lands in, or to both.
+      if (this.current !== null) this.current.completeness = "partial";
     }
+    if (this.dayStart !== null && day > this.dayStart) this.closeCurrent("session", closed);
     this.dayStart = day;
     if (trade.aggId !== null) this.lastAggId = trade.aggId;
     this.tradeCount++;
@@ -121,6 +125,7 @@ export class TradeBarBuilder {
     if (bar === null) {
       bar = openTradeBar(trade);
       this.current = bar;
+      if (missing > 0) bar.completeness = "partial";
     }
     const created = addTrade(bar, trade, this.priceStep);
     this.lastCell = created.cell;
@@ -139,7 +144,7 @@ export class TradeBarBuilder {
     if (bar === null) return;
     this.current = null;
     bar.tradeBar!.close = reason;
-    bar.completeness = "complete";
+    if (bar.completeness !== "partial") bar.completeness = "complete";
     closed.push(bar);
   }
 }

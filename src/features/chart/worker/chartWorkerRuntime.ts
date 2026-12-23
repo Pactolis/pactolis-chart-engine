@@ -23,7 +23,7 @@ import type { GpuBackendKind, GpuSurface } from "../../../core/gpu/gpuBackend.js
 import { getGpuDiagnostics, type GpuDiagnosticsSnapshot } from "../../../core/gpu/gpuDiagnostics.js";
 import { normalizeHeatmapStorage, readGpuSettings, type GpuBackendPreference, type HeatmapStorageMode } from "../../../core/gpu/gpuSettings.js";
 import { createGpuSurfaceAsync } from "../../../core/gpu/selectBackend.js";
-import { FootprintSeries } from "../../../core/model/footprint.js";
+import { FootprintSeries, type TradeBarGap } from "../../../core/model/footprint.js";
 import { dedupeAndAggregateFootprintBars, shouldReplaceDedupedBar } from "../../../core/model/aggregateFootprintBars.js";
 import { bucketStart } from "../../../core/time.js";
 import { resolveTimeframeSpec, timeframeLabelForInterval } from "../../../core/timeframes.js";
@@ -112,10 +112,13 @@ import {
   HISTORY_PACKED_V1_BAR_STRIDE,
   HISTORY_PACKED_V2_BAR_STRIDE,
   HISTORY_PACKED_V2_CELL_STRIDE,
+  INGRESS_TICK_LIQUIDATION,
   INGRESS_TICKS_STRIDE,
+  INGRESS_TICKS_STRIDE_V2,
   type HeatmapProtocolBar,
   type HistoryPackedSchema2,
   type HistoryWorkerMessage,
+  type IngressTicksPayload,
   type WorkerChartInit,
   type WorkerChartStatePatch,
   type WorkerHistoryBar,
@@ -129,6 +132,7 @@ import {
   type WorkerEndpointStats,
 } from "./workerRuntimeAdapter.js";
 
+const NO_DEDUPE_ADD_OPTIONS = { dedupe: false } as const;
 const PACKED_BAR_STRIDE = HISTORY_PACKED_V1_BAR_STRIDE; // [time, open, high, low, close, volume]
 const DEFAULT_TIME_AXIS_HEIGHT = 24;
 
@@ -538,6 +542,8 @@ export class ChartWorkerPanelRuntime {
     qty: number;
     isBuy: boolean;
     id: string | undefined;
+    tradeCount: number | undefined;
+    liquidation: boolean;
     market: string;
     source: "live";
   } = {
@@ -546,9 +552,13 @@ export class ChartWorkerPanelRuntime {
     qty: 0,
     isBuy: true,
     id: undefined,
+    tradeCount: undefined,
+    liquidation: false,
     market: "",
     source: "live",
   };
+  private readonly singleTickTrade: AggTrade[] = [];
+  private reportedTradeBarGap: TradeBarGap | null = null;
 
   constructor(options: ChartWorkerPanelOptions) {
     this.panelId = options.panelId;
@@ -1734,6 +1744,8 @@ export class ChartWorkerPanelRuntime {
     timestamp: number,
     isBuy: boolean,
     tradeId?: string,
+    tradeCount?: number,
+    liquidation = false,
   ): void {
     const trade = this.scratchLiveTrade;
     trade.time = timestamp;
@@ -1741,9 +1753,25 @@ export class ChartWorkerPanelRuntime {
     trade.qty = size;
     trade.isBuy = isBuy;
     trade.id = tradeId;
+    trade.tradeCount = tradeCount;
+    trade.liquidation = liquidation;
     trade.market = this.marketId;
-    this.series.addTrade(trade as AggTrade);
+    // As on the main thread: only an identified trade can be told apart from a repeat.
+    if (tradeId && !liquidation) {
+      this.series.addTrade(trade as AggTrade);
+    } else {
+      this.singleTickTrade[0] = trade as AggTrade;
+      this.series.addTrades(this.singleTickTrade, NO_DEDUPE_ADD_OPTIONS);
+    }
     trade.id = undefined;
+  }
+
+  /** Tells the host when trade bars start or stop missing live trades (CE #731). */
+  private syncTradeBarGap(): void {
+    const gap = this.series.tradeBarGap;
+    if (gap === this.reportedTradeBarGap) return;
+    this.reportedTradeBarGap = gap;
+    this.endpoint.emitDiagnostic({ type: "trade-bar-gap", open: gap !== null, from: gap?.from ?? null });
   }
 
   private finishTickUpdate(): void {
@@ -1780,6 +1808,8 @@ export class ChartWorkerPanelRuntime {
     timestamp: number;
     side?: "buy" | "sell";
     tradeId?: string;
+    tradeCount?: number;
+    liquidation?: boolean;
   }): void {
     if (this.disposed) return;
     this.applyTickTrade(
@@ -1788,7 +1818,10 @@ export class ChartWorkerPanelRuntime {
       payload.timestamp,
       payload.side !== "sell",
       payload.tradeId,
+      payload.tradeCount,
+      payload.liquidation === true,
     );
+    this.syncTradeBarGap();
     this.finishTickUpdate();
   }
 
@@ -1799,18 +1832,15 @@ export class ChartWorkerPanelRuntime {
    * (`{ granted: appliedCount }`) on the ingress port so the producer can
    * maintain its in-flight tick budget.
    */
-  private handleTicks(payload: {
-    buffer: ArrayBuffer;
-    count: number;
-    firstSeq: number;
-    schema: 1;
-  }): void {
+  private handleTicks(payload: IngressTicksPayload): void {
     try {
-      if (this.disposed || payload.schema !== 1 || payload.count <= 0) {
+      const identified = payload.schema === 2;
+      if (this.disposed || (!identified && payload.schema !== 1) || payload.count <= 0) {
         return;
       }
+      const stride = identified ? INGRESS_TICKS_STRIDE_V2 : INGRESS_TICKS_STRIDE;
       const view = new Float64Array(payload.buffer);
-      const maxRecords = Math.floor(view.length / INGRESS_TICKS_STRIDE);
+      const maxRecords = Math.floor(view.length / stride);
       const appliedCount = Math.min(payload.count, maxRecords);
       if (appliedCount <= 0) {
         return;
@@ -1830,15 +1860,30 @@ export class ChartWorkerPanelRuntime {
           ? batchEndSeq
           : Math.max(this.expectedNextTickSeq, batchEndSeq);
 
+      const textIds = identified && payload.ids?.length ? new Map(payload.ids) : null;
       for (let i = 0; i < appliedCount; i++) {
-        const base = i * INGRESS_TICKS_STRIDE;
+        const base = i * stride;
         const timestamp = view[base]!;
         const price = view[base + 1]!;
         const size = view[base + 2]!;
         const sideFlag = view[base + 3]!;
-        this.applyTickTrade(price, size, timestamp, sideFlag !== -1);
+        if (!identified) {
+          this.applyTickTrade(price, size, timestamp, sideFlag !== -1);
+          continue;
+        }
+        const numericId = view[base + 4]!;
+        this.applyTickTrade(
+          price,
+          size,
+          timestamp,
+          sideFlag !== -1,
+          numericId >= 0 ? String(numericId) : textIds?.get(i),
+          view[base + 5]! || undefined,
+          (view[base + 6]! & INGRESS_TICK_LIQUIDATION) !== 0,
+        );
       }
 
+      this.syncTradeBarGap();
       this.finishTickUpdate();
       this.endpoint.grantIngressCredits(appliedCount);
     } finally {
@@ -1899,6 +1944,7 @@ export class ChartWorkerPanelRuntime {
       const step = payload.priceStep > 0 ? payload.priceStep : this.series.config.priceStep;
       this.series.loadTradeBars(payload.bars.map((wire) => modules.contract.tradeBarFromWire(wire, step)), payload.placement);
     }
+    this.syncTradeBarGap();
     if (this.series.length > 0) {
       if (!this.hasInitialFit) this.fitViewToSeries();
       else if (this.view.isPriceAutoScale()) this.autoFitVisiblePrices();

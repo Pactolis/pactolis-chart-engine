@@ -276,7 +276,26 @@ export function decodeHeatmapBarsFromBuffer(buffer: ArrayBuffer): Array<{ t: num
   return bars;
 }
 
-export const INGRESS_TICKS_STRIDE = 4; // [timestamp, price, size, sideFlag]
+/** `ingress:ticks` schema 1: `[timestamp, price, size, sideFlag]`, `sideFlag` -1 for a sell. */
+export const INGRESS_TICKS_STRIDE = 4;
+/**
+ * `ingress:ticks` schema 2 (CE #733): schema 1 plus `[tradeId, tradeCount, flags]`.
+ *   - `tradeId`: the numeric trade id, or -1 without one. An id that is not a plain decimal
+ *     number up to `Number.MAX_SAFE_INTEGER` goes in the payload's `ids`.
+ *   - `tradeCount`: raw fills in the trade, 0 when unknown.
+ *   - `flags`: bit 0 (`INGRESS_TICK_LIQUIDATION`) marks a liquidation.
+ */
+export const INGRESS_TICKS_STRIDE_V2 = 7;
+export const INGRESS_TICK_LIQUIDATION = 1;
+
+export type IngressTicksPayload = {
+  buffer: ArrayBuffer;
+  count: number;
+  firstSeq: number;
+  schema: 1 | 2;
+  /** Schema 2: the ids of ticks whose `tradeId` is -1, by position in the batch. */
+  ids?: ReadonlyArray<readonly [index: number, id: string]>;
+};
 
 export type IngressWorkerMessage =
   | WorkerEnvelopeBase<
@@ -288,18 +307,12 @@ export type IngressWorkerMessage =
         timestamp: number;
         side?: "buy" | "sell";
         tradeId?: string;
+        /** Raw fills in the trade; absent means one. */
+        tradeCount?: number;
+        liquidation?: boolean;
       }
     >
-  | WorkerEnvelopeBase<
-      "ingress",
-      "ingress:ticks",
-      {
-        buffer: ArrayBuffer;
-        count: number;
-        firstSeq: number;
-        schema: 1;
-      }
-    >
+  | WorkerEnvelopeBase<"ingress", "ingress:ticks", IngressTicksPayload>
   | WorkerEnvelopeBase<
       "ingress",
       "ingress:bar",
@@ -395,8 +408,11 @@ export type HistoryWorkerMessage =
       {
         /** The bar type the page was built for; a page for another type is dropped. */
         barType: string;
-        /** `latest` replaces the series, `older` goes in front, `none` builds from live trades only. */
-        placement: "latest" | "older" | "none";
+        /**
+         * `latest` replaces the series, `older` goes in front, `none` builds from live trades
+         * only, `repair` replaces the bars from a `trade-bar-gap` diagnostic's `from` on (CE #731).
+         */
+        placement: "latest" | "older" | "repair" | "none";
         /** Bars in the backend's `GET /history/trade-bars` shape, oldest first. */
         bars: ReadonlyArray<TradeBarWire>;
         priceStep: number;
@@ -513,6 +529,16 @@ export type MainWorkerMessage =
         consumers: FootprintCellConsumer[];
         /** True when the host should defer phase 2 now: deferral is on and nothing reads cells. */
         deferCells: boolean;
+      }
+      | {
+        /**
+         * Tick, volume or range bars miss live trades (CE #731). Sent when a gap opens and when
+         * a page closed it. The host answers an open one with a `repair` page of the bars that
+         * opened at or after `from`, or with a `latest` page when `from` is null.
+         */
+        type: "trade-bar-gap";
+        open: boolean;
+        from: number | null;
       }
     >
   | WorkerEnvelopeBase<

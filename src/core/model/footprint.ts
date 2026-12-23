@@ -119,6 +119,18 @@ function forEachBoundedTradeRing<T>(ring: BoundedTradeRing<T>, visit: (item: T) 
   for (let i = 0; i < ring.head; i++) visit(ring.items[i]!);
 }
 
+/** Aggregate trades a trade-bar series never received (CE #731). */
+export interface TradeBarGap {
+  /** Last aggregate id before the gap, and the first one after it. */
+  readonly afterId: number;
+  readonly beforeId: number;
+  /**
+   * Open time of the bar the gap starts in: bars from here on are wrong until they are
+   * loaded again. Null when the series was built without history, so all of it is.
+   */
+  readonly from: number | null;
+}
+
 /** Tick, volume or range bar state of a series (CE #533). */
 interface TradeBarMode {
   readonly barType: TradeBarType;
@@ -127,7 +139,11 @@ interface TradeBarMode {
   builder: TradeBarBuilder | null;
   /** True until the first history page arrives or the caller starts live-only. */
   awaitingHistory: boolean;
-  /** Live trades seen while awaiting history, replayed onto it. */
+  /** Bars were started from live trades alone, so their boundaries may differ from the backend's. */
+  liveOnly: boolean;
+  /** The oldest gap no loaded page has covered yet. */
+  gap: TradeBarGap | null;
+  /** Live trades seen while awaiting history or since `gap`, replayed onto the next page. */
   pending: BoundedTradeRing<TradeBarInput>;
   /** Live trades seen before the builder code was attached, copied as they came. */
   held: BoundedTradeRing<AggTrade>;
@@ -1220,6 +1236,31 @@ export class FootprintSeries {
     }
   }
 
+  /**
+   * Marks trades a repair took out of the live queue as delivered without applying them, so
+   * a later re-delivery is not counted again (CE #732). Like the live path, trades without an
+   * ID and liquidations are not remembered.
+   */
+  rememberTrades(trades: readonly AggTrade[]): void {
+    if (this.tradeBarMode !== null) return;
+    for (const trade of trades) {
+      if (!trade.id || trade.liquidation === true) continue;
+      const plainId = plainTradeId(trade.id);
+      const ids = plainId >= 0 ? this.recentTradeIds.idsFor(trade.market ?? "") : null;
+      if (ids !== null) {
+        if (ids.rows.has(plainId)) continue;
+        const floor = ids.monotonic ? this.prunedTradeIdFloor.get(ids.market) : undefined;
+        if (floor === undefined || plainId > floor) this.recentTradeIds.add(ids, plainId, trade);
+        continue;
+      }
+      const fingerprint = tradeFingerprint(trade);
+      if (this.recentTrades.has(fingerprint)) continue;
+      this.recentTrades.set(fingerprint, {
+        time: trade.time, price: trade.price, qty: trade.qty, tradeCount: trade.tradeCount ?? 1, flags: payloadFlags(trade),
+      });
+    }
+  }
+
   // ---- Tick, volume and range bars (CE #533) ----
 
   /** The trade-bar type the series holds, or null for time bars. */
@@ -1227,6 +1268,12 @@ export class FootprintSeries {
 
   /** True while a trade-bar series waits for its first history page (live trades are held meanwhile). */
   get tradeBarsAwaitingHistory(): boolean { return this.tradeBarMode?.awaitingHistory ?? false; }
+
+  /** Trades missing from the trade bars until a `latest` or `repair` page covers them (CE #731); null when none are. */
+  get tradeBarGap(): TradeBarGap | null { return this.tradeBarMode?.gap ?? null; }
+
+  /** Aggregate id of the newest trade on the trade bars. */
+  get tradeBarLastId(): number | null { return this.tradeBarMode?.builder?.lastId ?? null; }
 
   /** Gaps in aggregate trade ids the trade-bar builder has seen, and trades dropped while waiting for history. */
   tradeBarDiagnostics(): { gaps: number; trades: number; pending: number; droppedPending: number } | null {
@@ -1266,6 +1313,8 @@ export class FootprintSeries {
         kit,
         builder: kit?.createBuilder(barType, this.cfg.priceStep) ?? null,
         awaitingHistory: true,
+        liveOnly: false,
+        gap: null,
         pending: createBoundedTradeRing(),
         held: createBoundedTradeRing(),
         droppedPending: 0,
@@ -1301,9 +1350,11 @@ export class FootprintSeries {
    * Puts one page of backend trade bars on the series (oldest first). `latest`
    * replaces the series and resumes the live builder after its newest bar, replaying
    * the live trades held while waiting; `older` goes in front of the oldest bar.
+   * `repair` replaces the bars from `tradeBarGap.from` on and replays the live trades
+   * received since the gap; a page that does not reach past the gap changes nothing.
    * Returns the number of bars added.
    */
-  loadTradeBars(bars: readonly FootprintBar[], placement: "latest" | "older"): number {
+  loadTradeBars(bars: readonly FootprintBar[], placement: "latest" | "older" | "repair"): number {
     const mode = this.tradeBarMode;
     if (mode === null) return 0;
     this.requireTradeBarBuilder(mode);
@@ -1326,6 +1377,7 @@ export class FootprintSeries {
       this.nonTailRevisionValue++;
       return incoming.length;
     }
+    if (placement === "repair") return this.repairTradeBars(mode, incoming);
     const first = this.order.length > 0 ? this.bars.get(this.order[0]!)! : undefined;
     const firstInfo = first?.tradeBar;
     const older = firstInfo === undefined
@@ -1359,6 +1411,37 @@ export class FootprintSeries {
     if (mode === null || !mode.awaitingHistory) return;
     this.requireTradeBarBuilder(mode);
     mode.awaitingHistory = false;
+    mode.liveOnly = true;
+    this.replayPendingTradeBarInputs(mode);
+  }
+
+  /** Swaps the bars the gap made wrong for backend bars, then continues with the trades received since (CE #731). */
+  private repairTradeBars(mode: TradeBarMode, incoming: FootprintBar[]): number {
+    const gap = mode.gap;
+    const firstId = incoming[0]?.tradeBar!.firstId ?? null;
+    const lastId = incoming[incoming.length - 1]?.tradeBar!.lastId ?? null;
+    if (gap === null || firstId === null || lastId === null || lastId < gap.beforeId - 1) return 0;
+    const kept: FootprintBar[] = [];
+    for (const bar of this.listReadonly()) {
+      const info = bar.tradeBar!;
+      if (info.firstId === null || info.lastId === null) return 0;
+      if (info.lastId < firstId) kept.push(bar);
+      // A bar cut in two by the page would lose the trades in front of it.
+      else if (info.firstId < firstId) return 0;
+    }
+    this.rekeyTradeBars([...kept, ...incoming]);
+    mode.gap = null;
+    this.requireTradeBarBuilder(mode).resumeAfter(incoming[incoming.length - 1]);
+    this.replayPendingTradeBarInputs(mode);
+    this.pruneOldestBars();
+    this.revisionValue++;
+    this.structureRevisionValue++;
+    this.nonTailRevisionValue++;
+    this.historicalMutationRevisionValue++;
+    return incoming.length;
+  }
+
+  private replayPendingTradeBarInputs(mode: TradeBarMode): void {
     const pending = mode.pending;
     mode.pending = createBoundedTradeRing();
     forEachBoundedTradeRing(pending, (trade) => this.applyTradeBarInput(mode, trade));
@@ -1367,6 +1450,8 @@ export class FootprintSeries {
   private resetTradeBarState(mode: TradeBarMode): void {
     mode.builder = mode.kit?.createBuilder(mode.barType, this.cfg.priceStep) ?? null;
     mode.awaitingHistory = true;
+    mode.liveOnly = false;
+    mode.gap = null;
     mode.pending = createBoundedTradeRing();
     mode.held = createBoundedTradeRing();
     mode.droppedPending = 0;
@@ -1417,7 +1502,19 @@ export class FootprintSeries {
     const builder = this.requireTradeBarBuilder(mode);
     const closed = mode.closedScratch;
     closed.length = 0;
-    if (builder.push(input, closed) !== "applied") return;
+    const lastId = builder.lastId;
+    const gaps = builder.gaps;
+    const outcome = builder.push(input, closed);
+    if (mode.gap === null && builder.gaps !== gaps) {
+      const newest = this.bars.get(this.order[this.order.length - 1]!);
+      mode.gap = {
+        afterId: lastId!,
+        beforeId: input.aggId!,
+        from: mode.liveOnly || newest === undefined ? null : newest.tradeBar!.openTime,
+      };
+    }
+    if (mode.gap !== null && pushBoundedTradeRing(mode.pending, input, TRADE_BAR_PENDING_TRADE_CAP)) mode.droppedPending++;
+    if (outcome !== "applied") return;
     let structureChanged = false;
     for (const bar of closed) {
       if (this.placeTradeBar(bar)) structureChanged = true;

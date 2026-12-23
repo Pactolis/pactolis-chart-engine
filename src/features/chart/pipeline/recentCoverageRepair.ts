@@ -292,6 +292,8 @@ export class RecentCoverageRepairCoordinator {
       else this.host.series.upsertBar(bar);
     }
     if (replay.length) this.host.series.addTrades(replay, { dedupe: false });
+    // Every buffered trade is now in the series, through the snapshot or the replay (CE #732).
+    this.host.series.rememberTrades(state.trades);
     for (const trade of state.trades) this.host.recordLastAppliedTradeTime(trade.time);
     this.state = null;
     if (this.host.getPendingTradesCount() > 0) this.host.scheduleFlush();

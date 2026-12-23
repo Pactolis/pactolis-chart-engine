@@ -10,6 +10,7 @@ import { tradeBarToWire } from "../dist/core/tradeBars/tradeBarContract.js";
 import { mountRuntimeForTest } from "./support/mountedChartRuntime.mjs";
 import { configureOrderbookHeatmapSettingsSource, orderbookHeatmapSettingsSource } from "../dist/features/orderbook/heatmapSettingsSource.js";
 import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
+import { INGRESS_TICKS_STRIDE_V2 } from "../dist/features/chart/worker/workerProtocol.js";
 import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
 
 const MARKET = "BINANCE_FUTURES:btcusdt";
@@ -363,7 +364,8 @@ async function mountWorker(panelId) {
     createScratchCanvas: () => makeScratchCanvas(),
   });
   runtime.attachPorts({ mainPort: mainPorts.portB, historyPort: historyPorts.portB, ingressPort: ingressPorts.portB });
-  const bridge = new WorkerChartHostBridge({ panelId, marketId: MARKET });
+  const diagnostics = [];
+  const bridge = new WorkerChartHostBridge({ panelId, marketId: MARKET, onDiagnostic: (payload) => diagnostics.push(payload) });
   bridge.attachPorts({ mainPort: mainPorts.portA });
   bridge.sendInit(
     [
@@ -377,10 +379,23 @@ async function mountWorker(panelId) {
   await runtime.waitUntilReady();
   let historySeq = 0;
   let ingressSeq = 0;
+  let tickSeq = 1;
   const envelope = (channel, kind, payload, seq) => ({ channel, kind, panelId, marketId: MARKET, generation: 0, seq, revision: seq, payload });
   return {
     runtime,
     bridge,
+    diagnostics,
+    sendTradeBatch: (trades) => {
+      const values = new Float64Array(trades.length * INGRESS_TICKS_STRIDE_V2);
+      trades.forEach((trade, i) => values.set(
+        [trade.time, trade.price, trade.qty, trade.isBuy ? 1 : -1, Number(trade.id), trade.tradeCount, 0],
+        i * INGRESS_TICKS_STRIDE_V2,
+      ));
+      ingressPorts.portA.postMessage(envelope("ingress", "ingress:ticks", {
+        buffer: values.buffer, count: trades.length, firstSeq: tickSeq, schema: 2,
+      }, ++ingressSeq));
+      tickSeq += trades.length;
+    },
     sendTradeBars: (payload) => historyPorts.portA.postMessage(envelope("history", "history:trade-bars", payload, ++historySeq)),
     sendTrade: (trade) => ingressPorts.portA.postMessage(envelope("ingress", "ingress:tick", {
       price: trade.price,
@@ -450,4 +465,35 @@ test("CE#533 worker parity: the same trade-bar history and live trades give the 
   for (const trade of fresh) worker.sendTrade(trade);
   await tick();
   assert.deepEqual(worker.runtime.series.listReadonly().map(shape), referenceBars({ kind: "tick", count: 4 }, fresh).map(shape));
+});
+
+test("CE#733 + CE#731 worker trade bars: batches that overlap history count once, and a gap is announced and repaired", async (t) => {
+  withHeatmapOff(t);
+  const type = { kind: "tick", count: 4 };
+  const trades = makeTrades(60, Date.now() - 30 * 60_000);
+  const wire = (from, to) => referenceBars(type, trades.slice(0, to)).map((bar) => tradeBarToWire(bar, STEP)).filter((bar) => bar.ot >= from);
+  const page = (placement, from, to) => ({ barType: "tick:4", placement, priceStep: STEP, bars: wire(from, to) });
+  const worker = await mountWorker("wp-trade-bars-733");
+  t.after(() => worker.dispose());
+  worker.bridge.sendStateUpdate({ chartType: "footprint", barType: "tick:4", priceStep: STEP });
+  await tick();
+  worker.sendTradeBars(page("latest", 0, 25));
+  await tick();
+  worker.sendTradeBatch(trades.slice(10, 32));
+  await tick();
+  const bars = () => worker.runtime.series.listReadonly().map((bar) => ({ ...shape(bar), count: bar.count }));
+  const expected = (count) => referenceBars(type, trades.slice(0, count)).map((bar) => ({ ...shape(bar), count: bar.count }));
+  assert.deepEqual(bars(), expected(32));
+  const gaps = () => worker.diagnostics.filter((payload) => payload.type === "trade-bar-gap");
+  assert.deepEqual(gaps(), []);
+
+  worker.sendTradeBatch(trades.slice(40, 50));
+  await tick();
+  const [gap] = gaps();
+  assert.equal(gap.open, true);
+  assert.equal(gap.from, worker.runtime.series.listReadonly().find((bar) => bar.tradeBar.lastId >= 1032).tradeBar.openTime);
+  worker.sendTradeBars(page("repair", gap.from, 45));
+  await tick();
+  assert.deepEqual(bars(), expected(50));
+  assert.deepEqual(gaps().at(-1), { type: "trade-bar-gap", open: false, from: null });
 });
