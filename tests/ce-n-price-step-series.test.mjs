@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { assertPriceStep, isValidPriceStep, neighbourBin, quantizeToStep } from "../dist/core/priceStep.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { dedupeAndAggregateFootprintBars } from "../dist/core/model/aggregateFootprintBars.js";
+import { calculateTpoProfile } from "../dist/core/analysis/tpoProfile.js";
+import { calculateOrderFlowProfile } from "../dist/core/analysis/orderFlowProfile.js";
+import { clampValueAreaPercent } from "../dist/core/analysis/valueArea.js";
 import { DataContractError } from "../dist/core/dataContracts.js";
 import { TradeBarBuilder } from "../dist/core/tradeBars/tradeBarBuilder.js";
 
@@ -101,4 +104,31 @@ test("CE#687: quantizeToStep preserves neighbourBin distinctness at high safe ti
   assert.notEqual(neighbourBin(bin, step, -1), bin);
   assert.throws(() => quantizeToStep(1e18, step), RangeError);
   assert.throws(() => quantizeToStep(100, 0), RangeError);
+});
+
+test("CE#688: TPO and order-flow profiles share identical valueAreaPercent clamping", () => {
+  assert.equal(clampValueAreaPercent(0.3), 0.3);
+  assert.equal(clampValueAreaPercent(0), 0.01);
+  assert.equal(clampValueAreaPercent(1.5), 0.99);
+  assert.equal(clampValueAreaPercent(Number.NaN), 0.7);
+  assert.equal(clampValueAreaPercent(undefined), 0.7);
+
+  const start = 1_700_000_040_000;
+  // 5 equal bins at 100..104 so 30% VA stays strictly narrower than 50% VA.
+  const cells = new Map([
+    [100, { priceBin: 100, buyVol: 1, sellVol: 1 }],
+    [101, { priceBin: 101, buyVol: 1, sellVol: 1 }],
+    [102, { priceBin: 102, buyVol: 2, sellVol: 2 }],
+    [103, { priceBin: 103, buyVol: 1, sellVol: 1 }],
+    [104, { priceBin: 104, buyVol: 1, sellVol: 1 }],
+  ]);
+  const bar = { ...makeBar(start, cells), low: 100, high: 104, volume: 12 };
+  const tpo30 = calculateTpoProfile([bar], 1, 0.3);
+  const tpo50 = calculateTpoProfile([bar], 1, 0.5);
+  assert.ok(tpo30.vah !== null && tpo30.val !== null && tpo50.vah !== null && tpo50.val !== null);
+  assert.ok(tpo30.vah - tpo30.val < tpo50.vah - tpo50.val);
+
+  const of30 = calculateOrderFlowProfile([bar], { priceStep: 1, valueAreaPercent: 0.3 });
+  assert.equal(of30.vah, 102);
+  assert.equal(of30.val, 102);
 });

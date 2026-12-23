@@ -21,6 +21,7 @@ import {
   type TpoProfilePeriod,
 } from "../settings.js";
 import { isValidPriceStep, quantizeToStep } from "../priceStep.js";
+import { clampValueAreaPercent } from "./valueArea.js";
 import { chartLocale } from "../chartLocale.js";
 import { sessionWindowIndexAt, sessionWindowIndexAtOrBefore, type SessionWindow } from "./sessionWindows.js";
 import { trText } from "../chartLocaleFallbacks.js";
@@ -702,7 +703,7 @@ export function calculateTpoProfile(
     if (runsInternal[i].count > runsInternal[pocRunIdx].count) pocRunIdx = i;
   }
 
-  const target = totalCount * clamp(valueAreaPercent, 0.5, 0.99);
+  const target = totalCount * clampValueAreaPercent(valueAreaPercent);
   let lowRun = pocRunIdx;
   let lowOffset = 0;
   let highRun = pocRunIdx;
@@ -830,10 +831,6 @@ export function calculateTpoProfile(
     truncated: false,
     ...markers,
   };
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
 }
 
 /**
