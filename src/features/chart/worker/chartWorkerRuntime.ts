@@ -1928,7 +1928,9 @@ export class ChartWorkerPanelRuntime {
       this.series.dropTradeBarGap();
     } else {
       const step = payload.priceStep > 0 ? payload.priceStep : this.series.config.priceStep;
-      this.series.loadTradeBars(payload.bars.map((wire) => modules.contract.tradeBarFromWire(wire, step)), payload.placement);
+      const placement = payload.placement;
+      const bars = payload.bars.map((wire) => modules.contract.tradeBarFromWire(wire, step));
+      this.keepCenterBarInPlace(() => this.series.loadTradeBars(bars, placement));
     }
     this.syncTradeBarGap();
     if (this.series.length > 0) {
@@ -2046,7 +2048,7 @@ export class ChartWorkerPanelRuntime {
         if (this.series.length === 0) {
           this.series.loadBars(batch);
         } else {
-          this.series.upsertBars(batch);
+          this.keepCenterBarInPlace(() => this.series.upsertBars(batch));
         }
       }
 
@@ -2071,6 +2073,22 @@ export class ChartWorkerPanelRuntime {
         this.endpoint.recycleBuffer(payload.packed.cells);
       }
     }
+  }
+
+  /**
+   * Runs a history change with the bar in the middle of the plot staying where it is (CE #738).
+   * The view counts bars from the oldest one, so bars put in front would move it back in time.
+   */
+  private keepCenterBarInPlace(change: () => void): void {
+    const { series, view } = this;
+    const at = (index: number): number => Math.max(0, Math.min(series.length - 1, index));
+    const index = at(Math.round(view.indexOfX(view.area.left + view.area.width / 2)));
+    const bar = this.hasInitialFit ? series.at(index) : undefined;
+    const x = view.xOfIndex(index);
+    change();
+    if (!bar || series.length === 0) return;
+    // A bar that stayed in the series may have a new key now; one that was replaced is found by its old key.
+    view.offsetX += x - view.xOfIndex(at(Math.floor(series.indexOfTime(bar.startTime))));
   }
 
   private fitViewToSeries(): void {
