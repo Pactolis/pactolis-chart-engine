@@ -1730,12 +1730,11 @@ export class ChartWorkerPanelRuntime {
       const { from, to } = this.visibleAutoFitRange();
       const tailIndex = this.series.length - 1;
       const tail = tailIndex >= 0 ? this.series.at(tailIndex) : undefined;
-      const sameBar = Boolean(
-        tail
-        && this.series.length === this.lastAutoFitSeriesLength
-        && tail.startTime === this.lastAutoFitTailTime
-      );
-      if (!sameBar) {
+      if (
+        !tail
+        || this.series.length !== this.lastAutoFitSeriesLength
+        || tail.startTime !== this.lastAutoFitTailTime
+      ) {
         this.invalidateAutoFitCache();
         this.autoFitVisiblePrices();
       } else if (
