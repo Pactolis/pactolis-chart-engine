@@ -8,12 +8,13 @@
 // share their boundaries.
 import { formatBarType, sameBarType, type TradeBarType } from "../../core/tradeBars/barType.js";
 import {
+  TradeBarGapRepair,
   TradeBarHistoryLoader,
   tradeBarLoadTarget,
   type TradeBarHistoryDeps,
   type TradeBarHistoryState,
 } from "../../core/tradeBars/tradeBarHistory.js";
-import type { TradeBarsHttpResult, TradeBarsQuery } from "../../core/tradeBars/tradeBarContract.js";
+import { TRADE_BARS_MAX_BARS, tradeBarFromWire, type TradeBarsHttpResult, type TradeBarsQuery } from "../../core/tradeBars/tradeBarContract.js";
 import { tradeBarBuilderKit } from "../../core/tradeBars/tradeBarBuilder.js";
 import type { ChartDataPipeline } from "./ChartDataPipeline.js";
 
@@ -71,6 +72,8 @@ function defaultSleep(ms: number, signal: AbortSignal): Promise<void> {
 export class ChartTradeBarController {
   private loader: TradeBarHistoryLoader | null = null;
   private loaderGeneration = -1;
+  private gapRepair: TradeBarGapRepair | null = null;
+  private gapRepairGeneration = -1;
   private historyState: TradeBarHistoryState = { state: "idle" };
   private statusValue: TradeBarStatus = { mode: "time" };
 
@@ -111,30 +114,121 @@ export class ChartTradeBarController {
    * port, or when the backend answers unsupported, bars build from live trades alone.
    */
   reload(): Promise<void> {
+    this.cancelGapRepair();
+    return this.loadLatest().then(() => {
+      // Trades can still be missing when the load failed or its page ended before them.
+      if (this.host.pipeline.series.tradeBarGap !== null) this.repairGap();
+    });
+  }
+
+  /** Loads the bars again that live trades are missing from (CE #731). Safe to call while a repair runs. */
+  repairGap(): void {
+    const pipeline = this.host.pipeline;
+    const barType = pipeline.tradeBarMode;
+    const deps = this.historyDeps();
+    if (barType === null || this.host.isDisposed()) return;
+    const current = this.gapRepairGeneration === pipeline.currentGeneration ? this.gapRepair : null;
+    if (deps === null || this.historyState.state === "unsupported" || current?.isUnsupported) {
+      // Nothing can bring the trades back: their bars stay partial and the chart goes on.
+      pipeline.dropTradeBarGap();
+      return;
+    }
+    if (current === null) {
+      this.cancelGapRepair();
+      const generation = pipeline.currentGeneration;
+      const priceStep = pipeline.series.config.priceStep;
+      this.gapRepairGeneration = generation;
+      const repair = new TradeBarGapRepair(deps, {
+        market: pipeline.market,
+        barType: formatBarType(barType),
+        priceStep,
+        gap: () => (generation === pipeline.currentGeneration ? pipeline.series.tradeBarGap : null),
+        // Enough bars for what the user is looking at, so the view can stay there.
+        targetBars: () => Math.min(TRADE_BARS_MAX_BARS, tradeBarLoadTarget(
+          Math.max(this.host.visibleBarCount(), pipeline.series.length - this.host.firstVisibleIndex()),
+        )),
+        apply: (wire, placement) => {
+          const gap = pipeline.series.tradeBarGap;
+          pipeline.applyTradeBarPage(wire.map((bar) => tradeBarFromWire(bar, priceStep)), placement, generation);
+          if (pipeline.series.tradeBarGap === gap) return;
+          if (placement === "latest" || this.historyState.state === "error") this.restartOlderLoads(generation);
+        },
+        onGaveUp: () => {
+          if (generation !== pipeline.currentGeneration) return;
+          if (repair.isUnsupported) pipeline.dropTradeBarGap();
+          else pipeline.reportTradeBarGapUnrepaired();
+        },
+      });
+      this.gapRepair = repair;
+    }
+    this.gapRepair!.start();
+  }
+
+  /** Older bars load from the series' left edge on, whatever the loader before had reached. */
+  private restartOlderLoads(generation: number): void {
+    const deps = this.historyDeps();
+    const barType = this.host.pipeline.tradeBarMode;
+    if (deps === null || barType === null) return;
+    this.cancelLoader();
+    this.loader = this.createLoader(deps, barType, generation);
+    this.loaderGeneration = generation;
+    this.historyState = { state: "ready", exhausted: false, degraded: false };
+    this.publish();
+  }
+
+  private historyDeps(): TradeBarHistoryDeps | null {
+    const fetch = this.host.fetchTradeBars();
+    if (fetch === null) return null;
+    return {
+      fetch,
+      // A slow local clock must not end the request before the newest trades on the chart.
+      now: () => Math.max(this.host.now?.() ?? Date.now(), this.newestTradeTime() + 1),
+      sleep: (ms, signal) => (this.host.sleep ?? defaultSleep)(ms, signal),
+    };
+  }
+
+  private newestTradeTime(): number {
+    const series = this.host.pipeline.series;
+    return series.at(series.length - 1)?.tradeBar?.closeTime ?? 0;
+  }
+
+  private loadLatest(): Promise<void> {
     const pipeline = this.host.pipeline;
     const barType = pipeline.tradeBarMode;
     if (barType === null || this.host.isDisposed()) return Promise.resolve();
-    this.cancel();
+    this.cancelLoader();
     const generation = pipeline.currentGeneration;
-    const fetch = this.host.fetchTradeBars();
-    if (fetch === null) {
+    const deps = this.historyDeps();
+    if (deps === null) {
       pipeline.startTradeBarsWithoutHistory(generation);
       this.historyState = { state: "unsupported", ...UNSUPPORTED_NO_PORT };
       this.publish();
       return Promise.resolve();
     }
-    const deps: TradeBarHistoryDeps = {
-      fetch,
-      now: () => this.host.now?.() ?? Date.now(),
-      sleep: (ms, signal) => (this.host.sleep ?? defaultSleep)(ms, signal),
-    };
+    const loader = this.createLoader(deps, barType, generation);
+    this.loader = loader;
+    this.loaderGeneration = generation;
+    return loader.loadLatest(tradeBarLoadTarget(this.host.visibleBarCount())).then(() => {
+      if (this.loader !== loader || generation !== pipeline.currentGeneration) return;
+      // A load that gave up (rate limit or errors) leaves live trades held; build from them.
+      if (pipeline.series.tradeBarsAwaitingHistory) pipeline.startTradeBarsWithoutHistory(generation);
+      this.publish();
+    });
+  }
+
+  private createLoader(deps: TradeBarHistoryDeps, barType: TradeBarType, generation: number): TradeBarHistoryLoader {
+    const pipeline = this.host.pipeline;
     const loader = new TradeBarHistoryLoader(deps, {
       market: pipeline.market,
       barType: formatBarType(barType),
       priceStep: pipeline.series.config.priceStep,
       onPage: (bars, placement) => {
         if (this.loader !== loader) return;
+        const gap = pipeline.series.tradeBarGap;
         pipeline.applyTradeBarPage(bars, placement, generation);
+        // The page was refused because live trades it lacks went missing meanwhile; bars
+        // older than it would leave a hole.
+        if (placement === "latest" && gap !== null && pipeline.series.tradeBarGap === gap) this.restartOlderLoads(generation);
       },
       onState: (state) => {
         if (this.loader !== loader) return;
@@ -145,14 +239,7 @@ export class ChartTradeBarController {
         this.publish();
       },
     });
-    this.loader = loader;
-    this.loaderGeneration = generation;
-    return loader.loadLatest(tradeBarLoadTarget(this.host.visibleBarCount())).then(() => {
-      if (this.loader !== loader || generation !== pipeline.currentGeneration) return;
-      // A load that gave up (rate limit or errors) leaves live trades held; build from them.
-      if (pipeline.series.tradeBarsAwaitingHistory) pipeline.startTradeBarsWithoutHistory(generation);
-      this.publish();
-    });
+    return loader;
   }
 
   /** Loads older bars when the view nears the oldest bar. Cheap to call on every viewport change. */
@@ -170,9 +257,19 @@ export class ChartTradeBarController {
   }
 
   cancel(): void {
+    this.cancelLoader();
+    this.cancelGapRepair();
+  }
+
+  private cancelLoader(): void {
     this.loader?.cancel();
     this.loader = null;
     this.loaderGeneration = -1;
+  }
+
+  private cancelGapRepair(): void {
+    this.gapRepair?.cancel();
+    this.gapRepair = null;
   }
 
   dispose(): void {

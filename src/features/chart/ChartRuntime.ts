@@ -966,6 +966,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       baseBarCloseNotifier(closed);
       this.higherTimeframes.checkRollover();
     };
+    pipeline.onTradeBarGap = () => {
+      void this.ensureTradeBarController().then((controller) => controller?.repairGap());
+    };
     const basePipelineUpdate = pipeline.onUpdate;
     pipeline.onUpdate = (event) => {
       basePipelineUpdate?.(event);

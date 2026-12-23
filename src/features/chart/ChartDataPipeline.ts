@@ -1,5 +1,5 @@
 /** Per-panel historical/live chart data facade. */
-import { FootprintSeries } from "../../core/model/footprint.js";
+import { FootprintSeries, type TradeBarGap } from "../../core/model/footprint.js";
 import type { AggTrade, FootprintBar } from "../../core/types.js";
 import { bucketStart } from "../../core/time.js";
 import { timeframeLabelForInterval } from "../../core/timeframes.js";
@@ -70,6 +70,10 @@ function openBucketScopeKey(market: string, intervalMs: number, bucket: number, 
   return `${market}\u0000${intervalMs}\u0000${bucket}\u0000${generation}`;
 }
 
+function tradeBarGapDetail(gap: TradeBarGap): string {
+  return `TRADE_BAR_GAP: live trades are missing after aggregate id ${gap.afterId}`;
+}
+
 export class ChartDataPipeline {
   readonly series: FootprintSeries;
   readonly services: ChartDataPipelineServices;
@@ -94,11 +98,16 @@ export class ChartDataPipeline {
   private readonly recentRepairCoordinator: RecentCoverageRepairCoordinator;
   /** Tick, volume or range bars (CE #533); null for time bars. */
   private tradeBarType: TradeBarType | null = null;
+  /** The trade-bar gap already reported, and the newest live trade a full queue dropped (CE #731). */
+  private reportedTradeBarGap: TradeBarGap | null = null;
+  private droppedTradeBarId: number | null = null;
 
   onUpdate: ((event: ChartDataUpdateEvent) => void) | null = null;
   onBeforeUpdate: ((kind: ChartDataUpdateEvent["kind"]) => void) | null = null;
   onHistoryCandlesReady: (() => void) | null = null;
   onBarClose: ((closed: FootprintBar) => void) | null = null;
+  /** Trade bars miss live trades and need `repair` pages (CE #731); called again when the stream reconnects. */
+  onTradeBarGap: (() => void) | null = null;
 
   /** Last state this pipeline reported to its integrity gate. */
   private integrityState: { state: "pending" | "healthy" | "error"; detail: string } = { state: "healthy", detail: "" };
@@ -207,7 +216,7 @@ export class ChartDataPipeline {
       getMarket: () => this._market,
       getIntervalMs: () => this._intervalMs,
       getGeneration: () => this.generation,
-      isBlockingMaintenance: () => this.repair.isBlockingMaintenance(),
+      isBlockingMaintenance: () => this.repair.isBlockingMaintenance() || this.reportedTradeBarGap !== null,
       isTradeBarMode: () => this.tradeBarType !== null,
       recordRecentRepairTrade: (trade) => this.recentRepairCoordinator.recordIncomingTrade(trade),
       handleRepairTrade: (trade) => this.repair.handleTrade(trade),
@@ -215,8 +224,8 @@ export class ChartDataPipeline {
       shouldDeferExplicitHistoryTrade: (state, trade) => this.historyCoordinator.shouldDeferExplicitHistoryTrade(state, trade),
       abortExplicitHistoryOverflow: () => this.historyCoordinator.abortExplicitHistoryOverflow(),
       cancelRecentFootprintCoverageRepair: () => this.cancelRecentFootprintCoverageRepair(),
-      // Trade bars have no time-bucket repair; dropped trades are reported, not re-fetched.
-      recoverDataLoss: (dropped) => (this.tradeBarType === null ? this.repair.recoverDataLoss(dropped) : false),
+      // Trade bars have no time-bucket repair; the next trade's id shows the gap (CE #731).
+      recoverDataLoss: (dropped) => (this.tradeBarType === null ? this.repair.recoverDataLoss(dropped) : this.noteDroppedTradeBarTrades(dropped)),
       markTradeAppliedForRepairs: (trade) => {
         this.recentRepairCoordinator.markAppliedTrade(trade);
         this.historyCoordinator.markExplicitTradeApplied(trade);
@@ -259,7 +268,10 @@ export class ChartDataPipeline {
     this.sessionUnsubscribe = this.services.subscribeToTradeSessions?.((session) => {
       this.cancelRecentFootprintCoverageRepair();
       // Trade bars rebuild from their own history and live trades (CE #533), not from bucket repair.
-      if (this.tradeBarType !== null) return;
+      if (this.tradeBarType !== null) {
+        this.retryTradeBarGap();
+        return;
+      }
       this.repair.onSession(session, !readinessSupported && !this.priceStepCoordinator.pendingMarketMetadata);
     }) ?? null;
     this.readinessUnsubscribe = this.services.subscribeToTradeMarketReadiness?.((readiness) => {
@@ -273,7 +285,10 @@ export class ChartDataPipeline {
         return;
       }
       logLoadTrace(this.historyCoordinator.activeHistoryTraceId, "stream.market.acknowledged", { market: readiness.market, generation: readiness.generation });
-      if (this.tradeBarType !== null) return;
+      if (this.tradeBarType !== null) {
+        this.retryTradeBarGap();
+        return;
+      }
       this.repair.onMarketReady(readiness);
     }) ?? null;
   }
@@ -550,6 +565,7 @@ export class ChartDataPipeline {
 
   private resetForSwitch(): void {
     this.tradeQueueCoordinator.resetOnConfigOrStepChange();
+    this.forgetTradeBarGap();
     this.lastAppliedTradeTime = -Infinity;
     this.historyCoordinator.resetForConfigChange(false);
     this.integrityReporter?.report("healthy");
@@ -629,6 +645,7 @@ export class ChartDataPipeline {
     this.tradeQueueCoordinator.resetBarCloseTracking();
     this.integrityReporter?.report("healthy");
     this.onDataDegraded?.(false, "");
+    this.forgetTradeBarGap();
     const previous = snapshotFromSeries(this.series);
     this.series.setTradeBarType(barType, kit);
     this._emitUpdate("series-cleared", "config", previous);
@@ -644,16 +661,18 @@ export class ChartDataPipeline {
     this.series.attachTradeBarBuilder(kit);
   }
 
-  /** Applies one trade-bar history page (CE #533): the newest bars, or older bars in front. */
-  applyTradeBarPage(bars: readonly FootprintBar[], placement: "latest" | "older", generation = this.generation): boolean {
+  /** Applies one trade-bar history page (CE #533): the newest bars, older bars in front, or a gap's bars again. */
+  applyTradeBarPage(bars: readonly FootprintBar[], placement: "latest" | "older" | "repair", generation = this.generation): boolean {
     if (this.disposed || this.tradeBarType === null || generation !== this.generation) return false;
-    const kind = placement === "latest" ? "history-loaded" : "history-patched";
+    // Bars loaded again for a gap are a background repair: the view stays where the user has it.
+    const kind = placement === "latest" && this.series.tradeBarGap === null ? "history-loaded" : "history-patched";
     const previous = snapshotFromSeries(this.series);
     this.onBeforeUpdate?.(kind);
     this.series.loadTradeBars(bars, placement);
     const last = this.series.at(this.series.length - 1);
     if (last?.tradeBar) this.recordLastAppliedTradeTime(last.tradeBar.closeTime);
     this._emitUpdate(kind, "history", previous);
+    this.syncTradeBarGap();
     return true;
   }
 
@@ -664,8 +683,63 @@ export class ChartDataPipeline {
     const previous = snapshotFromSeries(this.series);
     this.series.startTradeBarsWithoutHistory();
     this._emitUpdate("history-loaded", "history", previous);
+    this.syncTradeBarGap();
     return true;
   }
+
+  /** The caller tried to load the missing trades and could not; the chart keeps saying so (CE #731). */
+  reportTradeBarGapUnrepaired(): void {
+    if (this.disposed || this.reportedTradeBarGap === null) return;
+    this.integrityReporter?.report("error", tradeBarGapDetail(this.reportedTradeBarGap));
+  }
+
+  /** The chart has no history to load the missing trades from: it goes on, with their bars partial (CE #731). */
+  dropTradeBarGap(): void {
+    if (this.disposed || this.tradeBarType === null) return;
+    this.series.dropTradeBarGap();
+    this.syncTradeBarGap();
+  }
+
+  /** Reports a new trade-bar gap and asks for its repair, or clears the report once a page covered it. */
+  private syncTradeBarGap(): void {
+    if (this.disposed || this.tradeBarType === null) return;
+    const gap = this.series.tradeBarGap;
+    if (gap !== null) {
+      if (gap === this.reportedTradeBarGap) return;
+      this.reportedTradeBarGap = gap;
+      const detail = tradeBarGapDetail(gap);
+      this.integrityReporter?.report("pending", detail);
+      this.onDataDegraded?.(true, detail);
+      this.onTradeBarGap?.();
+      return;
+    }
+    const covered = this.droppedTradeBarId === null || (this.series.tradeBarLastId ?? -1) >= this.droppedTradeBarId;
+    if (!covered || (this.reportedTradeBarGap === null && this.droppedTradeBarId === null)) return;
+    this.forgetTradeBarGap();
+    this.tradeQueueCoordinator.markReconciled();
+    this.integrityReporter?.report("healthy");
+    this.onDataDegraded?.(false, "");
+  }
+
+  /** A new connection is a new chance for a gap whose earlier repair gave up. */
+  private retryTradeBarGap(): void {
+    if (this.reportedTradeBarGap !== null) this.onTradeBarGap?.();
+  }
+
+  private noteDroppedTradeBarTrades(dropped: readonly AggTrade[]): void {
+    for (const trade of dropped) {
+      if (trade.liquidation === true) continue;
+      // Without an id nothing can show that a page brought the trade back.
+      const id = /^[0-9]{1,16}$/.test(trade.id ?? "") ? Number(trade.id) : Infinity;
+      if (this.droppedTradeBarId === null || id > this.droppedTradeBarId) this.droppedTradeBarId = id;
+    }
+  }
+
+  private forgetTradeBarGap(): void {
+    this.reportedTradeBarGap = null;
+    this.droppedTradeBarId = null;
+  }
+
   patchDay(dayTs: number): Promise<void> { return this.historyCoordinator.patchDay(dayTs); }
   fillMissingCells(from: number, to: number): void { this.historyCoordinator.fillMissingCells(from, to); }
 
@@ -676,6 +750,7 @@ export class ChartDataPipeline {
     this.generation++;
     this.historyCoordinator.resetForPriceStep();
     this.tradeQueueCoordinator.resetOnConfigOrStepChange();
+    this.forgetTradeBarGap();
     this.lastAppliedTradeTime = -Infinity;
     this.integrityReporter?.report("healthy");
     this.onDataDegraded?.(false, "");
@@ -702,6 +777,7 @@ export class ChartDataPipeline {
     this.onBeforeUpdate = null;
     this.onHistoryCandlesReady = null;
     this.onBarClose = null;
+    this.onTradeBarGap = null;
   }
 
   // Internal/test-hook delegates
@@ -728,7 +804,10 @@ export class ChartDataPipeline {
   _enqueuePendingTrades(trades: readonly AggTrade[]): boolean { return this.tradeQueueCoordinator._enqueuePendingTrades(trades); }
   private _scheduleFlush(): void { this.tradeQueueCoordinator._scheduleFlush(); }
   private _cancelFlush(): void { this.tradeQueueCoordinator._cancelFlush(); }
-  private _flushTrades(limit?: number, budgetMs?: number): void { this.tradeQueueCoordinator._flushTrades(limit, budgetMs); }
+  private _flushTrades(limit?: number, budgetMs?: number): void {
+    this.tradeQueueCoordinator._flushTrades(limit, budgetMs);
+    this.syncTradeBarGap();
+  }
 
   private recordLastAppliedTradeTime(time: number): void {
     if (Number.isFinite(time)) this.lastAppliedTradeTime = Math.max(this.lastAppliedTradeTime, time);

@@ -164,6 +164,14 @@ hiçbir istek değişmez.
   karşılar, `priceStep`'e bağlı değildir; kural `tests/fixtures/trade-bars-close-rule.json` ile backend'le
   aynı tutulur. Her UTC gün 00:00'da açık bar `session` olarak kapanır. İlk geçmiş sayfası gelene kadar canlı işlemler bekletilir (en çok 100 000), sonra geçmişte
   olanlar atlanarak sürdürülür.
+- Eksik canlı işlem (kopma, duraklatma, dolu kuyruk) agg trade id boşluğundan anlaşılır (CE #731). Panel
+  hemen `degraded` bildirir, boşluğu kapsayan bar `partial` olur. Boşluğun başladığı bardan itibaren barlar
+  aynı porttan yeniden istenir ve boşluktan beri gelen işlemler üzerine oynatılır. En çok 6 deneme yapılır
+  (1, 5, 15, 30, 60, 60 sn arayla), bitmezse bütünlük durumu `error` olur ve yeni bağlantı onarımı yeniden
+  başlatır. 3 sayfadan uzun boşlukta ya da geçmişsiz başlayan grafikte en yeni barlar baştan yüklenir,
+  görünüm yerinde kalır. Kendi içinde boşluğu olan ya da eksik işlemlerin tamamını kapsamayan sayfa
+  uygulanmaz. Geçmiş portu yoksa ya da backend `unsupported` yanıtı veriyorsa onarım mümkün değildir: bar
+  `partial` kalır, grafik canlı işlemlerle devam eder. Boşluk yoksa yeniden bağlanma istek üretmez.
 - Saatle hizalanan göstergeler bu modda çizilmez, başlıkta "Not supported on tick, volume or range bars"
   yazar ve analiz özetinde `status: "unsupported"` olur: `vwap`, `volume-profile`, open interest,
   funding, likidasyon, pozisyonlanma, `new-money`, `whale-vs-crowd`, `options-expected-move`,
@@ -178,9 +186,18 @@ hiçbir istek değişmez.
   toplam görünür barların süresidir ve aralığın gerçek süresine eşittir (bar kendi açılışından bir
   sonrakinin açılışına kadar sürer).
 - Worker: `sendStateUpdate({ barType })` aynı kuralla bar tipini değiştirir; host geçmişi history
-  portuna `history:trade-bars` (`{ barType, placement: "latest" | "older" | "none", bars, priceStep }`,
+  portuna `history:trade-bars` (`{ barType, placement: "latest" | "older" | "repair" | "none", bars, priceStep }`,
   `bars` backend tel biçiminde) olarak gönderir. Başka bar tipi için gelen sayfa atılır; `none`
   barları yalnız canlı işlemlerden kurar. Tanılamada `barType` alanı vardır.
+  Eksik işlemde worker `main:diagnostic` ile `{ type: "trade-bar-gap", open: true, from, to }` gönderir;
+  host `from` ve sonrasında açılan, `to` anını geçen barları `repair` sayfası olarak yollar (`from` null ise `latest`).
+  Yüklenecek geçmiş yoksa `none` boşluğu düşürür.
+  Boşluk kapanınca `open: false` gelir. Deneme döngüsü `core/tradeBars/tradeBarHistory` içindeki
+  `TradeBarGapRepair` sınıfındadır (CE #731).
+- Worker'a toplu işlem `ingress:ticks` ile gider. Şema 2 (`INGRESS_TICKS_STRIDE_V2`) işlem başına
+  `[zaman, fiyat, miktar, yön, tradeId, tradeCount, bayrak]` taşır; sayısal olmayan id `ids` alanındadır
+  (CE #733). Şema 1 id taşımaz: geçmişle çakışan ya da yeniden gelen işlem ayırt edilemez, bu yüzden
+  yalnız geçiş için kabul edilir.
 - Footprint hücre ertelemesi (CE #549) iki aşamalı zaman geçmişi yüklemesine aittir. Trade bar modunda bu
   yükleme çalışmaz: hiçbir hücre ertelenmez, 2. aşama hücre isteği yapılmaz ve footprint grafiği
   hücrelerini trade bar sayfalarından alır. Trade bar moduna geçiş, zaman yüklemesinin ertelediği hücreleri
