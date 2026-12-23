@@ -33,7 +33,10 @@ function prepareDmi(ctx: IndicatorDrawContext<DmiSettings>) {
   const period = numericSetting(ctx.settings, "period", 14, 1, 200);
   const adxPeriod = numericSetting(ctx.settings, "adxPeriod", 14, 1, 200);
   const state = resolveIncremental<DmiState>("dmi", ctx, `${period}|${adxPeriod}`, () => {
-    const b0 = bars[0]; const tr: number[] = [Math.max(b0.high - b0.low, Math.abs(b0.high - b0.close), Math.abs(b0.low - b0.close))]; const plusDm: number[] = [0]; const minusDm: number[] = [0];
+    // The chart prepares indicators before its first candles arrive, so the series can be empty (#745).
+    const b0 = bars.at(0);
+    const tr: number[] = b0 ? [Math.max(b0.high - b0.low, Math.abs(b0.high - b0.close), Math.abs(b0.low - b0.close))] : [];
+    const plusDm: number[] = b0 ? [0] : []; const minusDm: number[] = b0 ? [0] : [];
     for (let i = 1; i < bars.length; i++) { const x = dmiInputs(bars, i); tr.push(x.tr); plusDm.push(x.plus); minusDm.push(x.minus); }
     const values = dmi(seriesOhlcv(ctx.series), period, adxPeriod);
     const trS = wilderFull(tr, period); const pS = wilderFull(plusDm, period); const mS = wilderFull(minusDm, period);

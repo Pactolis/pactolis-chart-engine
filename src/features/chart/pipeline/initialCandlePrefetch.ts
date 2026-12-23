@@ -76,8 +76,9 @@ export function initialHistoryFrom(to: number, intervalMs: number): number {
  */
 export class InitialCandlePrefetch {
   private readonly controller = new AbortController();
-  private readonly metas: (EnvelopeMeta | undefined)[] = [];
-  private readonly bars: Promise<FootprintBar[]>;
+  private metas: (EnvelopeMeta | undefined)[] = [];
+  /** Null once the load took the response or the prefetch was released, so it cannot keep the bars alive. */
+  private bars: Promise<FootprintBar[]> | null;
   private taken = false;
 
   private constructor(
@@ -144,21 +145,28 @@ export class InitialCandlePrefetch {
    * as the load's own request would have. Aborting `signal` cancels the request.
    */
   async take(signal: AbortSignal, onMeta: (meta: EnvelopeMeta | undefined) => void): Promise<FootprintBar[]> {
+    const pending = this.bars;
+    if (pending === null) throw new Error("The initial candle prefetch was already taken or released");
     this.taken = true;
+    this.bars = null;
     const abort = (): void => this.abort();
     if (signal.aborted) abort();
     else signal.addEventListener("abort", abort, { once: true });
     try {
-      const bars = await this.bars;
-      for (const meta of this.metas) onMeta(meta);
+      const bars = await pending;
+      const metas = this.metas;
+      this.metas = [];
+      for (const meta of metas) onMeta(meta);
       return bars;
     } finally {
       signal.removeEventListener("abort", abort);
     }
   }
 
-  /** Cancel the request if it is still running. Harmless once the response arrived. */
+  /** Cancel the request if it is still running and drop the response if it arrived. */
   abort(): void {
+    this.bars = null;
+    this.metas = [];
     if (!this.controller.signal.aborted) this.controller.abort();
   }
 }

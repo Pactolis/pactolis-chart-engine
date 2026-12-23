@@ -2465,8 +2465,12 @@ async function buildChartRuntime(
     initialCandles: initialCandles.current ?? undefined,
   });
   void initialHistoryLoad.catch(() => undefined);
-  // A prefetch the first load did not take (another step, a newer open bar) is not needed.
-  const releaseInitialCandles = (): void => initialCandles.current?.abort();
+  // A prefetch the first load did not take (another step, a newer open bar) is not needed, and
+  // one it did take must not keep a second copy of the bars for the life of the chart (#744).
+  const releaseInitialCandles = (): void => {
+    initialCandles.current?.abort();
+    initialCandles.current = null;
+  };
   void initialHistoryLoad.then(releaseInitialCandles, releaseInitialCandles);
   runtime.trackInitialHistoryLoad(initialHistoryLoad);
 
