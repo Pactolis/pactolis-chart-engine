@@ -473,8 +473,8 @@ test("CPU raster cache skips cell fillRect loop when data and viewport stay unch
     assert.equal(drawImageCalls.length, 5);
     } finally {
       overlay.dispose();
-      assert.equal(overlay.rasterCacheCanvas, null);
-      assert.equal(overlay.lastRasterKey, "");
+      assert.equal(overlay.screenRaster.canvas, null);
+      assert.equal(overlay.screenRaster.key, "");
     }
   });
 });

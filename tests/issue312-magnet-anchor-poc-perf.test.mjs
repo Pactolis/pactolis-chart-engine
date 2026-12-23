@@ -1,143 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { View } from "../dist/core/engine/view.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { DrawingManager } from "../dist/features/drawings/drawingManager.js";
 import { settings } from "../dist/core/settings.js";
-import {
-  isDrawingMagnetEnabled,
-  snapPriceToOhlc,
-  WEAK_MAGNET_THRESHOLD_PX,
-} from "../dist/features/chart/ChartInputController.js";
-import { ChartChange } from "../dist/core/render/scene/chartScene.js";
-
-const source = await readFile(new URL("../dist/features/chart/ChartRuntime.js", import.meta.url), "utf8");
-
-function extractClassMethod(src, methodName) {
-  const classMatch = src.match(/\bclass\s+ChartRuntimeImpl\b[\s\S]*?\{/);
-  if (!classMatch) throw new Error("ChartRuntimeImpl class not found");
-  const classStart = classMatch.index + classMatch[0].length;
-
-  let classDepth = 1;
-  let classEnd = -1;
-  let inStr = null;
-  let inComm = false;
-  for (let i = classStart; i < src.length; i++) {
-    const c = src[i];
-    const prev = src[i - 1];
-    if (!inComm) {
-      if (inStr) {
-        if (c === inStr && prev !== "\\") inStr = null;
-        continue;
-      } else if (c === '"' || c === "'" || c === "`") {
-        inStr = c;
-        continue;
-      }
-    }
-    if (!inStr) {
-      if (!inComm && c === "/" && src[i + 1] === "/") {
-        const nextNl = src.indexOf("\n", i);
-        i = nextNl === -1 ? src.length : nextNl;
-        continue;
-      }
-      if (!inComm && c === "/" && src[i + 1] === "*") {
-        inComm = true;
-        i++;
-        continue;
-      }
-      if (inComm && c === "*" && src[i + 1] === "/") {
-        inComm = false;
-        i++;
-        continue;
-      }
-      if (inComm) continue;
-    }
-    if (c === "{") classDepth++;
-    else if (c === "}") {
-      classDepth--;
-      if (classDepth === 0) {
-        classEnd = i;
-        break;
-      }
-    }
-  }
-  const classBody = src.slice(classStart, classEnd);
-  const methodRegex = new RegExp(`(?:^|\\n)\\s*(?:async\\s+)?\\b${methodName}\\s*\\(`, "g");
-  const match = methodRegex.exec(classBody);
-  if (!match) throw new Error(`Method ${methodName} not found in ChartRuntimeImpl`);
-
-  const parenStart = classBody.indexOf("(", match.index);
-  let parenDepth = 0;
-  let parenEnd = -1;
-  for (let i = parenStart; i < classBody.length; i++) {
-    if (classBody[i] === "(") parenDepth++;
-    else if (classBody[i] === ")") {
-      parenDepth--;
-      if (parenDepth === 0) {
-        parenEnd = i;
-        break;
-      }
-    }
-  }
-  const braceStart = classBody.indexOf("{", parenEnd);
-  let depth = 0;
-  let braceEnd = -1;
-  inStr = null;
-  inComm = false;
-  for (let i = braceStart; i < classBody.length; i++) {
-    const ch = classBody[i];
-    const prev = classBody[i - 1];
-    if (!inComm) {
-      if (inStr) {
-        if (ch === inStr && prev !== "\\") inStr = null;
-        continue;
-      } else if (ch === '"' || ch === "'" || ch === "`") {
-        inStr = ch;
-        continue;
-      }
-    }
-    if (!inStr) {
-      if (!inComm && ch === "/" && classBody[i + 1] === "/") {
-        const nextNl = classBody.indexOf("\n", i);
-        i = nextNl === -1 ? classBody.length : nextNl;
-        continue;
-      }
-      if (!inComm && ch === "/" && classBody[i + 1] === "*") {
-        inComm = true;
-        i++;
-        continue;
-      }
-      if (inComm && ch === "*" && classBody[i + 1] === "/") {
-        inComm = false;
-        i++;
-        continue;
-      }
-      if (inComm) continue;
-    }
-    if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth === 0) {
-        braceEnd = i + 1;
-        break;
-      }
-    }
-  }
-  const params = classBody.slice(parenStart + 1, parenEnd).trim();
-  const body = classBody.slice(braceStart, braceEnd);
-  return `function(${params}) ${body}`;
-}
-
-const methods = {};
-for (const name of ["_indexToTime", "_screenToDrawingPoint", "_magnetSnapPrice", "_resolveMagnetSnap"]) {
-  const extracted = extractClassMethod(source, name);
-  const program = `const extractedMethod = ${extracted};\nreturn extractedMethod;`;
-  methods[name] = new Function(
-    "settings", "isDrawingMagnetEnabled", "snapPriceToOhlc", "ChartChange", "WEAK_MAGNET_THRESHOLD_PX",
-    program,
-  )(settings, isDrawingMagnetEnabled, snapPriceToOhlc, ChartChange, WEAK_MAGNET_THRESHOLD_PX);
-}
+import { ChartMagnetController } from "../dist/features/chart/ChartMagnetController.js";
 
 test("Issue #312: weak magnet binary search + POC WeakMap cache cuts indexOfTime & cell reads over 60 snaps, and invalidates on live cell updates", () => {
   const INTERVAL = 60_000;
@@ -221,8 +88,7 @@ test("Issue #312: weak magnet binary search + POC WeakMap cache cuts indexOfTime
   }
   manager.replace(drawings);
 
-  const host = {
-    ...methods,
+  const host = new ChartMagnetController({
     view,
     pipeline: { series },
     state: { market: "BTC" },
@@ -230,7 +96,8 @@ test("Issue #312: weak magnet binary search + POC WeakMap cache cuts indexOfTime
     setHookAttr: () => {},
     overlay: { getActiveVolumeProfileLevels: () => null },
     analysisContextForChart: () => ({ drawings: manager }),
-  };
+    replayAsOfTime: () => undefined,
+  });
 
   const prevMagnet = settings.magnet;
   const prevMode = settings.magnetMode;
@@ -244,7 +111,7 @@ test("Issue #312: weak magnet binary search + POC WeakMap cache cuts indexOfTime
     cellVolReads = 0;
 
     for (let i = 0; i < 60; i++) {
-      const snapped = host._screenToDrawingPoint(barX, pocY + 1);
+      const snapped = host.screenToDrawingPoint(barX, pocY + 1);
       assert.equal(snapped.price, 50500.5);
     }
 
@@ -260,7 +127,7 @@ test("Issue #312: weak magnet binary search + POC WeakMap cache cuts indexOfTime
     newPocCell.sellVol = 5000;
     liveBar.cellRevision = (liveBar.cellRevision ?? 0) + 1;
 
-    const updatedSnap = host._screenToDrawingPoint(barX, view.yOfPrice(50800.5) + 1);
+    const updatedSnap = host.screenToDrawingPoint(barX, view.yOfPrice(50800.5) + 1);
     assert.equal(updatedSnap.price, 50800.5, "POC must update after live cellRevision change");
     assert.equal(cellVolReads, 4000, "Cache should recompute once after cellRevision bump");
   } finally {
@@ -315,8 +182,7 @@ test("Issue #312: tie-break priority order and strong-mode global search are pre
   ]);
 
   let lastSnapLabel = "";
-  const host = {
-    ...methods,
+  const host = new ChartMagnetController({
     view,
     pipeline: { series },
     state: { market: "BTC" },
@@ -328,7 +194,8 @@ test("Issue #312: tie-break priority order and strong-mode global search are pre
       getActiveVolumeProfileLevels: () => ({ poc: 50100, vah: 50150, val: 50050 }),
     },
     analysisContextForChart: () => ({ drawings: manager }),
-  };
+    replayAsOfTime: () => undefined,
+  });
 
   const prevMagnet = settings.magnet;
   const prevMode = settings.magnetMode;
@@ -338,13 +205,13 @@ test("Issue #312: tie-break priority order and strong-mode global search are pre
   try {
     // At exact (T, 50100), ANCHOR, O, C, PPOC are all distance 0; ANCHOR must win
     const barX = view.xOfIndex(0);
-    host._screenToDrawingPoint(barX, view.yOfPrice(50100));
+    host.screenToDrawingPoint(barX, view.yOfPrice(50100));
     assert.equal(lastSnapLabel, "ANCHOR");
 
     // Strong mode finds far-anchor even when pointer is far beyond 14px
     settings.magnetMode = "strong";
     const farX = view.xOfIndex(100);
-    const farSnap = host._screenToDrawingPoint(farX + 40, view.yOfPrice(50250) - 40);
+    const farSnap = host.screenToDrawingPoint(farX + 40, view.yOfPrice(50250) - 40);
     assert.equal(farSnap.price, 50250);
     assert.equal(farSnap.time, T + 100 * INTERVAL);
   } finally {

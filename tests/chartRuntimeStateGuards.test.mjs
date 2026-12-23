@@ -169,7 +169,7 @@ test("#672 a new analysis run or another failed period builds a new snapshot at 
   };
   const { runtime } = await mount(t, {}, { getAnalysisRevisionSnapshot: () => structuredClone(revision) });
   const options = { now: Date.now() };
-  const read = () => { runtime.getAnalysisSnapshot(options); return runtime.lastAnalysisSnapshotCache; };
+  const read = () => { runtime.getAnalysisSnapshot(options); return runtime.analysisSnapshots.cache; };
   let cached = read();
   assert.equal(read(), cached, "an unchanged revision reuses the snapshot");
   for (const change of [

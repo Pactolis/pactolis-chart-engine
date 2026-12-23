@@ -373,7 +373,7 @@ test("production WebGL context never opts into preserveDrawingBuffer", async () 
 
 test("chart diagnostics stay off pure interaction invalidations and debug globals are disposable", async () => {
   const source = await import("node:fs/promises").then((fs) => fs.readFile(new URL("../src/features/chart/ChartRuntime.ts", import.meta.url), "utf8"));
-  assert.match(source, /changes !== ChartChange\.Interaction\) this\._queueHookUpdate\(\)/);
+  assert.match(source, /changes !== ChartChange\.Interaction\) this\.testHook\.queueUpdate\(\)/);
   assert.doesNotMatch(source, /this\.session\.invalidate = /, "the test hook follows invalidation through onInvalidate, not a patched method");
   assert.match(source, /if \(!chartHost\(\)\.exposeDebugGlobals\(\) && !isLoadTraceEnabled\(\)\) return;/);
   assert.match(source, /this\.disposeDebugGlobals\?\.\(\)/);

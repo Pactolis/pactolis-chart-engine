@@ -143,6 +143,8 @@ export interface GpuSurface {
   readonly kind: GpuBackendKind;
   readonly canvas: CanvasTarget;
   getGlContext?(): WebGL2RenderingContext | null;
+  /** Adopts the context of a restored WebGL2 canvas. */
+  updateGl?(gl: WebGL2RenderingContext): void;
   resize(bitmapWidth: number, bitmapHeight: number, dpr?: number): void;
   beginFrame(clear: RGBA): GpuFrame;
   supportsNativeScene?(): boolean;

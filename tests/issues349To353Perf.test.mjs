@@ -134,9 +134,9 @@ test("#349: OrderbookHeatmapOverlay negative-caches empty historical chunks and 
     assert.equal(fetchCount, 1);
 
     overlay.setPointerDragging(true);
-    assert.equal(overlay.pointerDragging, true);
+    assert.equal(overlay.hover.pointerDragging, true);
     overlay.setPointerDragging(false);
-    assert.equal(overlay.pointerDragging, false);
+    assert.equal(overlay.hover.pointerDragging, false);
   } finally {
     overlay.dispose();
     configureOrderbookHeatmapSettingsSource(prevSource);

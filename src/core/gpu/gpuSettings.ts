@@ -14,7 +14,7 @@ export function normalizeHeatmapStorage(value: unknown): HeatmapStorageMode {
 }
 
 export function isWebGpuSupported(): boolean {
-  return typeof navigator !== "undefined" && Boolean((navigator as any).gpu);
+  return typeof navigator !== "undefined" && Boolean(navigator.gpu);
 }
 
 export interface GpuSettings {

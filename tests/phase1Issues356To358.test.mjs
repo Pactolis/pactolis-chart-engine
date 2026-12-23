@@ -1,13 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { View } from "../dist/core/engine/view.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { settings } from "../dist/core/settings.js";
-import { footprintAutoscaleSource, footprintVisiblePriceRange } from "../dist/core/model/footprintAutoscale.js";
-import { configurePerformanceTelemetry, incrementPerformanceCounter, isPerformanceTelemetryEnabled, measurePerformance, snapshotPerformanceTelemetry } from "../dist/core/performanceTelemetry.js";
+import { configurePerformanceTelemetry, isPerformanceTelemetryEnabled, snapshotPerformanceTelemetry } from "../dist/core/performanceTelemetry.js";
 import { getGpuDiagnostics, resetGpuDiagnosticsForTest } from "../dist/core/gpu/gpuDiagnostics.js";
 import { configureOrderbookHeatmapSettingsSource, orderbookHeatmapSettingsSource } from "../dist/features/orderbook/heatmapSettingsSource.js";
+import { ChartAutoFit } from "../dist/features/chart/ChartAutoFit.js";
 import { ChartInputController } from "../dist/features/chart/ChartInputController.js";
 import { ChartHeatmapGpuCoordinator } from "../dist/features/chart/ChartHeatmapGpuCoordinator.js";
 import { HeatmapGpuRenderer } from "../dist/features/chart/heatmap/gpu/heatmapGpuRenderer.js";
@@ -434,26 +433,7 @@ test("#357: ChartInputController caches getBoundingClientRect when ResizeObserve
   }
 });
 
-test("#358A: _autoFit skips redundant _fitToData on sub-bar horizontal pan and re-runs on boundary crossing", async () => {
-  const source = await readFile(new URL("../dist/features/chart/ChartRuntime.js", import.meta.url), "utf8");
-  const extract = (name) => {
-    const start = source.indexOf(`${name}() {`);
-    assert.notEqual(start, -1, `found ${name}`);
-    let depth = 0;
-    let open = false;
-    for (let i = start; i < source.length; i++) {
-      if (source[i] === "{") { depth++; open = true; }
-      else if (source[i] === "}" && open) {
-        depth--;
-        if (depth === 0) return `function ${source.slice(start, i + 1)}`;
-      }
-    }
-    throw new Error(`unclosed ${name}`);
-  };
-  const bindings = { settings, footprintVisiblePriceRange, footprintAutoscaleSource, incrementPerformanceCounter, measurePerformance };
-  const _fitToData = new Function(...Object.keys(bindings), `return ${extract("_fitToData")};`)(...Object.values(bindings));
-  const _autoFit = new Function(...Object.keys(bindings), `return ${extract("_autoFit")};`)(...Object.values(bindings));
-
+test("#358A: ChartAutoFit.fit skips redundant fitToData on sub-bar horizontal pan and re-runs on boundary crossing", async () => {
   const series = new FootprintSeries({ intervalMs: MINUTE, priceStep: 1 });
   series.loadBars(Array.from({ length: 10 }, (_, i) => ({
     startTime: (1_000 + i) * MINUTE,
@@ -472,9 +452,7 @@ test("#358A: _autoFit skips redundant _fitToData on sub-bar horizontal pan and r
   const realSetScaleRange = view.setScaleRange.bind(view);
   view.setScaleRange = (r) => { scaleCalls++; realSetScaleRange(r); };
 
-  const host = {
-    _fitToData,
-    _autoFit,
+  const autoFit = new ChartAutoFit({
     view,
     pipeline: { series },
     renderer: {
@@ -483,24 +461,22 @@ test("#358A: _autoFit skips redundant _fitToData on sub-bar horizontal pan and r
         Math.min(total, Math.ceil(v.indexOfX(v.area.left + v.area.width))),
       ],
     },
-    lastAutoFitSnapshot: null,
-    lastAutoFitCache: null,
-  };
+  });
 
-  host._autoFit();
-  assert.ok(reads > 0, "initial _autoFit scans visible bars");
+  autoFit.fit();
+  assert.ok(reads > 0, "initial ChartAutoFit.fit scans visible bars");
   assert.equal(scaleCalls, 1);
 
   reads = 0;
   scaleCalls = 0;
   view.offsetX = 0.25; // sub-bar pan, [0, 5) unchanged
-  host._autoFit();
-  assert.equal(reads, 0, "sub-bar pan skips _fitToData bar scan");
+  autoFit.fit();
+  assert.equal(reads, 0, "sub-bar pan skips fitToData bar scan");
   assert.equal(scaleCalls, 0, "sub-bar pan skips setScaleRange");
 
   view.offsetX = -25; // crosses bar boundary -> [1, 7)
-  host._autoFit();
-  assert.ok(reads > 0, "boundary crossing re-runs _fitToData");
+  autoFit.fit();
+  assert.ok(reads > 0, "boundary crossing re-runs fitToData");
   assert.equal(scaleCalls, 1);
 });
 

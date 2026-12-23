@@ -865,18 +865,18 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 `;
 
 interface SharedSceneBaseBundle {
-  readonly computeBindGroupLayout: any;
-  readonly renderBindGroupLayout: any;
-  readonly computePipeline: any;
-  readonly candlePipeline: any;
-  readonly footprintPipeline: any;
+  readonly computeBindGroupLayout: GPUBindGroupLayout;
+  readonly renderBindGroupLayout: GPUBindGroupLayout;
+  readonly computePipeline: GPUComputePipeline;
+  readonly candlePipeline: GPURenderPipeline;
+  readonly footprintPipeline: GPURenderPipeline;
 }
 
 interface SharedSceneLodBundle {
-  readonly computeBindGroupLayout: any;
-  readonly renderBindGroupLayout: any;
-  readonly computePipeline: any;
-  readonly renderPipeline: any;
+  readonly computeBindGroupLayout: GPUBindGroupLayout;
+  readonly renderBindGroupLayout: GPUBindGroupLayout;
+  readonly computePipeline: GPUComputePipeline;
+  readonly renderPipeline: GPURenderPipeline;
 }
 
 export interface WebGpuNativeScenePipelineOptions {
@@ -901,22 +901,22 @@ export interface PreparedNativeFrame {
 
 interface TimestampSlot {
   state: "idle" | "mapping";
-  resolveBuffer: any;
-  readBuffer: any;
+  resolveBuffer: GPUBuffer;
+  readBuffer: GPUBuffer;
 }
 
 export class WebGpuNativeScenePipeline {
-  readonly computePipeline: any;
-  readonly candlePipeline: any;
-  readonly footprintPipeline: any;
-  readonly viewUniformBuffer: any;
-  readonly computeUniformBuffer: any;
-  private readonly computeBindGroupLayout: any;
-  private readonly renderBindGroupLayout: any;
-  private computeBindGroup: any = null;
-  private renderBindGroup: any = null;
-  private barBuffer: any;
-  private cellBuffer: any;
+  readonly computePipeline: GPUComputePipeline;
+  readonly candlePipeline: GPURenderPipeline;
+  readonly footprintPipeline: GPURenderPipeline;
+  readonly viewUniformBuffer: GPUBuffer;
+  readonly computeUniformBuffer: GPUBuffer;
+  private readonly computeBindGroupLayout: GPUBindGroupLayout;
+  private readonly renderBindGroupLayout: GPUBindGroupLayout;
+  private computeBindGroup: GPUBindGroup | null = null;
+  private renderBindGroup: GPUBindGroup | null = null;
+  private barBuffer: GPUBuffer | null = null;
+  private cellBuffer: GPUBuffer | null = null;
   private barCapacity = 0;
   private cellCapacity = 0;
 
@@ -943,27 +943,27 @@ export class WebGpuNativeScenePipeline {
   private readonly lodUniformU32 = new Uint32Array(this.lodUniformRaw);
   private readonly lodUniformI32 = new Int32Array(this.lodUniformRaw);
 
-  private lodUniformBuffer: any = null;
-  private pixelBucketBuffer: any = null;
+  private lodUniformBuffer: GPUBuffer | null = null;
+  private pixelBucketBuffer: GPUBuffer | null = null;
   private pixelBucketCapacity = 0;
-  private pixelBucketComputePipeline: any = null;
-  private pixelBucketComputeBindGroupLayout: any = null;
-  private pixelBucketComputeBindGroup: any = null;
-  private pixelBucketRenderPipeline: any = null;
-  private pixelBucketRenderBindGroupLayout: any = null;
-  private pixelBucketRenderBindGroup: any = null;
+  private pixelBucketComputePipeline: GPUComputePipeline | null = null;
+  private pixelBucketComputeBindGroupLayout: GPUBindGroupLayout | null = null;
+  private pixelBucketComputeBindGroup: GPUBindGroup | null = null;
+  private pixelBucketRenderPipeline: GPURenderPipeline | null = null;
+  private pixelBucketRenderBindGroupLayout: GPUBindGroupLayout | null = null;
+  private pixelBucketRenderBindGroup: GPUBindGroup | null = null;
 
-  private mergedRowBuffer: any = null;
+  private mergedRowBuffer: GPUBuffer | null = null;
   private mergedRowCapacityBytes = 0;
-  private mergedBarMaxBuffer: any = null;
+  private mergedBarMaxBuffer: GPUBuffer | null = null;
   private mergedBarMaxCapacity = 0;
   private mergedFrameGen = 0;
-  private mergedCellsComputePipeline: any = null;
-  private mergedCellsComputeBindGroupLayout: any = null;
-  private mergedCellsComputeBindGroup: any = null;
-  private mergedCellsRenderPipeline: any = null;
-  private mergedCellsRenderBindGroupLayout: any = null;
-  private mergedCellsRenderBindGroup: any = null;
+  private mergedCellsComputePipeline: GPUComputePipeline | null = null;
+  private mergedCellsComputeBindGroupLayout: GPUBindGroupLayout | null = null;
+  private mergedCellsComputeBindGroup: GPUBindGroup | null = null;
+  private mergedCellsRenderPipeline: GPURenderPipeline | null = null;
+  private mergedCellsRenderBindGroupLayout: GPUBindGroupLayout | null = null;
+  private mergedCellsRenderBindGroup: GPUBindGroup | null = null;
 
   private activeLodMode: GpuNativeSceneLodMode = "standard";
   private pendingPixelBucketCount = 0;
@@ -1029,11 +1029,11 @@ export class WebGpuNativeScenePipeline {
   private lodPrewarmScheduled = false;
 
   private readonly maxBufferSize: number;
-  private readonly querySet: any = null;
+  private readonly querySet: GPUQuerySet | null = null;
   private readonly timestampSlots: TimestampSlot[] = [];
   private disposed = false;
 
-  private static createAlphaBlendTarget(format: string): { format: string; blend: any } {
+  private static createAlphaBlendTarget(format: GPUTextureFormat): { format: GPUTextureFormat; blend: GPUBlendState } {
     return {
       format,
       blend: {
@@ -1043,12 +1043,12 @@ export class WebGpuNativeScenePipeline {
     };
   }
 
-  private static createBaseDescriptors(device: any, format: string): {
-    computeBindGroupLayout: any;
-    renderBindGroupLayout: any;
-    computeDesc: any;
-    candleDesc: any;
-    footprintDesc: any;
+  private static createBaseDescriptors(device: GPUDevice, format: GPUTextureFormat): {
+    computeBindGroupLayout: GPUBindGroupLayout;
+    renderBindGroupLayout: GPUBindGroupLayout;
+    computeDesc: GPUComputePipelineDescriptor;
+    candleDesc: GPURenderPipelineDescriptor;
+    footprintDesc: GPURenderPipelineDescriptor;
   } {
     const blendTarget = WebGpuNativeScenePipeline.createAlphaBlendTarget(format);
     const computeShader = device.createShaderModule({
@@ -1088,19 +1088,19 @@ export class WebGpuNativeScenePipeline {
       bindGroupLayouts: [renderBindGroupLayout],
     });
 
-    const computeDesc = {
+    const computeDesc: GPUComputePipelineDescriptor = {
       label: "NativeSceneComputeStatsPipeline",
       layout: computePipelineLayout,
       compute: { module: computeShader, entryPoint: "cs_main" },
     };
-    const candleDesc = {
+    const candleDesc: GPURenderPipelineDescriptor = {
       label: "NativeSceneCandlePipeline",
       layout: renderPipelineLayout,
       vertex: { module: candleShader, entryPoint: "vs_main" },
       fragment: { module: candleShader, entryPoint: "fs_main", targets: [blendTarget] },
       primitive: { topology: "triangle-list" },
     };
-    const footprintDesc = {
+    const footprintDesc: GPURenderPipelineDescriptor = {
       label: "NativeSceneFootprintPipeline",
       layout: renderPipelineLayout,
       vertex: { module: footprintShader, entryPoint: "vs_main" },
@@ -1118,8 +1118,8 @@ export class WebGpuNativeScenePipeline {
   }
 
   static async createAsync(
-    device: any,
-    format: string,
+    device: GPUDevice,
+    format: GPUTextureFormat,
     options?: Omit<WebGpuNativeScenePipelineOptions, "precompiled">,
   ): Promise<WebGpuNativeScenePipeline> {
     const sharedLease = await acquireSharedWebGpuResourceAsync<SharedSceneBaseBundle>(
@@ -1172,8 +1172,8 @@ export class WebGpuNativeScenePipeline {
   }
 
   constructor(
-    private readonly device: any,
-    public readonly format: string,
+    private readonly device: GPUDevice,
+    public readonly format: GPUTextureFormat,
     options?: WebGpuNativeScenePipelineOptions,
   ) {
     this.maxBufferSize = options?.maxBufferSize ?? device.limits?.maxBufferSize ?? 268435456;
@@ -1218,13 +1218,15 @@ export class WebGpuNativeScenePipeline {
       this.footprintPipeline = lease.value.footprintPipeline;
     }
 
+    let viewUniformBuffer: GPUBuffer | undefined;
+    let computeUniformBuffer: GPUBuffer | undefined;
     try {
-      this.viewUniformBuffer = device.createBuffer({
+      this.viewUniformBuffer = viewUniformBuffer = device.createBuffer({
         label: "NativeSceneViewUniform",
         size: VIEW_UNIFORM_BYTES,
         usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
       });
-      this.computeUniformBuffer = device.createBuffer({
+      this.computeUniformBuffer = computeUniformBuffer = device.createBuffer({
         label: "NativeSceneComputeUniform",
         size: COMPUTE_UNIFORM_BYTES,
         usage: 0x0040 | 0x0008, // UNIFORM | COPY_DST
@@ -1238,8 +1240,8 @@ export class WebGpuNativeScenePipeline {
       this.cellBuffer = this.allocateStorageBuffer("NativeSceneCellStorage", this.cellCapacity * CELL_RECORD_BYTES);
       this.rebuildBindGroups();
     } catch (error) {
-      try { this.viewUniformBuffer?.destroy?.(); } catch {}
-      try { this.computeUniformBuffer?.destroy?.(); } catch {}
+      try { viewUniformBuffer?.destroy?.(); } catch {}
+      try { computeUniformBuffer?.destroy?.(); } catch {}
       try { this.barBuffer?.destroy?.(); } catch {}
       try { this.cellBuffer?.destroy?.(); } catch {}
       this.sceneBaseLease?.release();
@@ -1291,7 +1293,7 @@ export class WebGpuNativeScenePipeline {
     return { bars: this.activeBarCount, cells: this.activeCellCount };
   }
 
-  private allocateStorageBuffer(label: string, size: number): any {
+  private allocateStorageBuffer(label: string, size: number): GPUBuffer {
     return this.device.createBuffer({
       label,
       size: Math.max(16, size),
@@ -1299,7 +1301,7 @@ export class WebGpuNativeScenePipeline {
     });
   }
 
-  private createStorageBindGroups(barBuffer: any, cellBuffer: any): { computeBindGroup: any; renderBindGroup: any } {
+  private createStorageBindGroups(barBuffer: GPUBuffer, cellBuffer: GPUBuffer): { computeBindGroup: GPUBindGroup; renderBindGroup: GPUBindGroup } {
     const computeBindGroup = this.device.createBindGroup({
       label: "NativeSceneComputeBindGroup",
       layout: this.computeBindGroupLayout,
@@ -1322,7 +1324,7 @@ export class WebGpuNativeScenePipeline {
   }
 
   private rebuildBindGroups(): void {
-    const groups = this.createStorageBindGroups(this.barBuffer, this.cellBuffer);
+    const groups = this.createStorageBindGroups(this.barBuffer!, this.cellBuffer!);
     this.computeBindGroup = groups.computeBindGroup;
     this.renderBindGroup = groups.renderBindGroup;
     this.pixelBucketComputeBindGroup = null;
@@ -1468,10 +1470,10 @@ export class WebGpuNativeScenePipeline {
     if (!growBars && !growCells) return true;
 
     let nextBarCap = this.barCapacity;
-    let nextBarBuffer: any = null;
+    let nextBarBuffer: GPUBuffer | null = null;
     let nextCellCap = this.cellCapacity;
-    let nextCellBuffer: any = null;
-    let nextGroups: { computeBindGroup: any; renderBindGroup: any } | null = null;
+    let nextCellBuffer: GPUBuffer | null = null;
+    let nextGroups: { computeBindGroup: GPUBindGroup; renderBindGroup: GPUBindGroup } | null = null;
 
     try {
       if (growBars) {
@@ -1489,8 +1491,8 @@ export class WebGpuNativeScenePipeline {
       }
 
       nextGroups = this.createStorageBindGroups(
-        nextBarBuffer ?? this.barBuffer,
-        nextCellBuffer ?? this.cellBuffer,
+        nextBarBuffer ?? this.barBuffer!,
+        nextCellBuffer ?? this.cellBuffer!,
       );
     } catch (error) {
       try { nextBarBuffer?.destroy?.(); } catch {}
@@ -1568,10 +1570,10 @@ export class WebGpuNativeScenePipeline {
     }
     if (targetGpu >= this.cellCapacity) return false;
 
-    let nextCellBuffer: any = null;
+    let nextCellBuffer: GPUBuffer | null = null;
     try {
       nextCellBuffer = this.allocateStorageBuffer("NativeSceneCellStorage", targetGpu * CELL_RECORD_BYTES);
-      const nextGroups = this.createStorageBindGroups(this.barBuffer, nextCellBuffer);
+      const nextGroups = this.createStorageBindGroups(this.barBuffer!, nextCellBuffer);
       const oldCellBuffer = this.cellBuffer;
       this.cellCapacity = targetGpu;
       this.cellBuffer = nextCellBuffer;
@@ -1592,7 +1594,7 @@ export class WebGpuNativeScenePipeline {
   }
 
   private writeStorageBuffer(
-    buffer: any,
+    buffer: GPUBuffer,
     dstByteOffset: number,
     src: ArrayBuffer,
     srcByteLength: number,
@@ -1724,7 +1726,7 @@ export class WebGpuNativeScenePipeline {
                 this.tailBarU32[7] = tailCellsSize;
                 if (tailOhlcChanged) {
                   this.writeStorageBuffer(
-                    this.barBuffer,
+                    this.barBuffer!,
                     tailGpuIdx * BAR_RECORD_BYTES,
                     this.tailBarBuffer,
                     BAR_RECORD_BYTES,
@@ -1774,7 +1776,7 @@ export class WebGpuNativeScenePipeline {
                   if (runStart < 0) return;
                   const byteLength = (runEnd - runStart) * CELL_RECORD_BYTES;
                   this.writeStorageBuffer(
-                    this.cellBuffer,
+                    this.cellBuffer!,
                     (this.tailCellOffset + runStart) * CELL_RECORD_BYTES,
                     this.cellStagingBuffer,
                     byteLength,
@@ -1818,7 +1820,7 @@ export class WebGpuNativeScenePipeline {
                 }
                 if (tailCellsSize > 0) {
                   this.writeStorageBuffer(
-                    this.cellBuffer,
+                    this.cellBuffer!,
                     this.tailCellOffset * CELL_RECORD_BYTES,
                     this.cellStagingBuffer,
                     tailCellsSize * CELL_RECORD_BYTES,
@@ -1838,7 +1840,7 @@ export class WebGpuNativeScenePipeline {
                 this.tailBarU32[6] = this.tailCellOffset;
                 this.tailBarU32[7] = tailCellsSize;
                 this.writeStorageBuffer(
-                  this.barBuffer,
+                  this.barBuffer!,
                   tailGpuIdx * BAR_RECORD_BYTES,
                   this.tailBarBuffer,
                   BAR_RECORD_BYTES,
@@ -1946,14 +1948,14 @@ export class WebGpuNativeScenePipeline {
           const barSliceBytes = appendBarCount * BAR_RECORD_BYTES;
           const cellSliceBytes = needCells ? appendCellCount * CELL_RECORD_BYTES : 0;
           this.writeStorageBuffer(
-            this.barBuffer,
+            this.barBuffer!,
             prevTailGpuIdx * BAR_RECORD_BYTES,
             this.barStagingBuffer,
             barSliceBytes,
           );
           if (cellSliceBytes > 0) {
             this.writeStorageBuffer(
-              this.cellBuffer,
+              this.cellBuffer!,
               this.tailCellOffset * CELL_RECORD_BYTES,
               this.cellStagingBuffer,
               cellSliceBytes,
@@ -2057,9 +2059,9 @@ export class WebGpuNativeScenePipeline {
 
     const barBytes = barCount * BAR_RECORD_BYTES;
     const cellBytes = needCells ? totalCells * CELL_RECORD_BYTES : 0;
-    this.writeStorageBuffer(this.barBuffer, 0, this.barStagingBuffer, barBytes);
+    this.writeStorageBuffer(this.barBuffer!, 0, this.barStagingBuffer, barBytes);
     if (cellBytes > 0) {
-      this.writeStorageBuffer(this.cellBuffer, 0, this.cellStagingBuffer, cellBytes);
+      this.writeStorageBuffer(this.cellBuffer!, 0, this.cellStagingBuffer, cellBytes);
     }
 
     const dataBytes = barBytes + cellBytes;
@@ -2117,7 +2119,7 @@ export class WebGpuNativeScenePipeline {
     return true;
   }
 
-  private ensureLodUniformBuffer(): any {
+  private ensureLodUniformBuffer(): GPUBuffer {
     if (!this.lodUniformBuffer) {
       this.lodUniformBuffer = this.device.createBuffer({
         label: "NativeSceneLodUniform",
@@ -2128,11 +2130,11 @@ export class WebGpuNativeScenePipeline {
     return this.lodUniformBuffer;
   }
 
-  private static preparePixelBucketDescriptors(device: any, format: string): {
-    computeBindGroupLayout: any;
-    renderBindGroupLayout: any;
-    computeDesc: any;
-    renderDesc: any;
+  private static preparePixelBucketDescriptors(device: GPUDevice, format: GPUTextureFormat): {
+    computeBindGroupLayout: GPUBindGroupLayout;
+    renderBindGroupLayout: GPUBindGroupLayout;
+    computeDesc: GPUComputePipelineDescriptor;
+    renderDesc: GPURenderPipelineDescriptor;
   } {
     const computeShader = device.createShaderModule({
       label: "NativeSceneComputePixelBucketShader",
@@ -2158,7 +2160,7 @@ export class WebGpuNativeScenePipeline {
         { binding: 1, visibility: 0x1, buffer: { type: "read-only-storage" } },
       ],
     });
-    const computeDesc = {
+    const computeDesc: GPUComputePipelineDescriptor = {
       label: "NativeScenePixelBucketComputePipeline",
       layout: device.createPipelineLayout({
         label: "NativeScenePixelBucketComputePipelineLayout",
@@ -2166,7 +2168,7 @@ export class WebGpuNativeScenePipeline {
       }),
       compute: { module: computeShader, entryPoint: "cs_main" },
     };
-    const renderDesc = {
+    const renderDesc: GPURenderPipelineDescriptor = {
       label: "NativeScenePixelBucketCandlePipeline",
       layout: device.createPipelineLayout({
         label: "NativeScenePixelBucketRenderPipelineLayout",
@@ -2183,11 +2185,11 @@ export class WebGpuNativeScenePipeline {
     return { computeBindGroupLayout, renderBindGroupLayout, computeDesc, renderDesc };
   }
 
-  private static prepareMergedCellsDescriptors(device: any, format: string): {
-    computeBindGroupLayout: any;
-    renderBindGroupLayout: any;
-    computeDesc: any;
-    renderDesc: any;
+  private static prepareMergedCellsDescriptors(device: GPUDevice, format: GPUTextureFormat): {
+    computeBindGroupLayout: GPUBindGroupLayout;
+    renderBindGroupLayout: GPUBindGroupLayout;
+    computeDesc: GPUComputePipelineDescriptor;
+    renderDesc: GPURenderPipelineDescriptor;
   } {
     const computeShader = device.createShaderModule({
       label: "NativeSceneComputeMergedCellsShader",
@@ -2218,7 +2220,7 @@ export class WebGpuNativeScenePipeline {
         { binding: 4, visibility: 0x1, buffer: { type: "read-only-storage" } },
       ],
     });
-    const computeDesc = {
+    const computeDesc: GPUComputePipelineDescriptor = {
       label: "NativeSceneMergedCellsComputePipeline",
       layout: device.createPipelineLayout({
         label: "NativeSceneMergedCellsComputePipelineLayout",
@@ -2226,7 +2228,7 @@ export class WebGpuNativeScenePipeline {
       }),
       compute: { module: computeShader, entryPoint: "cs_main" },
     };
-    const renderDesc = {
+    const renderDesc: GPURenderPipelineDescriptor = {
       label: "NativeSceneMergedCellsRenderPipeline",
       layout: device.createPipelineLayout({
         label: "NativeSceneMergedCellsRenderPipelineLayout",
@@ -2376,7 +2378,7 @@ export class WebGpuNativeScenePipeline {
     }
 
     let nextCap = this.pixelBucketCapacity;
-    let nextBuffer: any = null;
+    let nextBuffer: GPUBuffer | null = null;
     let nextComputeBg = this.pixelBucketComputeBindGroup;
     let nextRenderBg = this.pixelBucketRenderBindGroup;
 
@@ -2395,22 +2397,22 @@ export class WebGpuNativeScenePipeline {
       if (!nextComputeBg) {
         nextComputeBg = this.device.createBindGroup({
           label: "NativeScenePixelBucketComputeBindGroup",
-          layout: this.pixelBucketComputeBindGroupLayout,
+          layout: this.pixelBucketComputeBindGroupLayout!,
           entries: [
             { binding: 0, resource: { buffer: this.viewUniformBuffer } },
             { binding: 1, resource: { buffer: lodUniform } },
-            { binding: 2, resource: { buffer: this.barBuffer } },
-            { binding: 3, resource: { buffer: targetBuffer } },
+            { binding: 2, resource: { buffer: this.barBuffer! } },
+            { binding: 3, resource: { buffer: targetBuffer! } },
           ],
         });
       }
       if (!nextRenderBg) {
         nextRenderBg = this.device.createBindGroup({
           label: "NativeScenePixelBucketRenderBindGroup",
-          layout: this.pixelBucketRenderBindGroupLayout,
+          layout: this.pixelBucketRenderBindGroupLayout!,
           entries: [
             { binding: 0, resource: { buffer: this.viewUniformBuffer } },
-            { binding: 1, resource: { buffer: targetBuffer } },
+            { binding: 1, resource: { buffer: targetBuffer! } },
           ],
         });
       }
@@ -2475,9 +2477,9 @@ export class WebGpuNativeScenePipeline {
     const safeNeededBytes = Math.max(16, neededBytes);
     const safeBars = Math.max(4, visibleBars);
     let nextRowCapBytes = this.mergedRowCapacityBytes;
-    let nextRowBuffer: any = null;
+    let nextRowBuffer: GPUBuffer | null = null;
     let nextBarMaxCap = this.mergedBarMaxCapacity;
-    let nextBarMaxBuffer: any = null;
+    let nextBarMaxBuffer: GPUBuffer | null = null;
     let nextComputeBg = this.mergedCellsComputeBindGroup;
     let nextRenderBg = this.mergedCellsRenderBindGroup;
 
@@ -2507,27 +2509,27 @@ export class WebGpuNativeScenePipeline {
       if (!nextComputeBg) {
         nextComputeBg = this.device.createBindGroup({
           label: "NativeSceneMergedCellsComputeBindGroup",
-          layout: this.mergedCellsComputeBindGroupLayout,
+          layout: this.mergedCellsComputeBindGroupLayout!,
           entries: [
             { binding: 0, resource: { buffer: this.viewUniformBuffer } },
             { binding: 1, resource: { buffer: lodUniform } },
-            { binding: 2, resource: { buffer: this.barBuffer } },
-            { binding: 3, resource: { buffer: this.cellBuffer } },
-            { binding: 4, resource: { buffer: targetRowBuffer } },
-            { binding: 5, resource: { buffer: targetBarMaxBuffer } },
+            { binding: 2, resource: { buffer: this.barBuffer! } },
+            { binding: 3, resource: { buffer: this.cellBuffer! } },
+            { binding: 4, resource: { buffer: targetRowBuffer! } },
+            { binding: 5, resource: { buffer: targetBarMaxBuffer! } },
           ],
         });
       }
       if (!nextRenderBg) {
         nextRenderBg = this.device.createBindGroup({
           label: "NativeSceneMergedCellsRenderBindGroup",
-          layout: this.mergedCellsRenderBindGroupLayout,
+          layout: this.mergedCellsRenderBindGroupLayout!,
           entries: [
             { binding: 0, resource: { buffer: this.viewUniformBuffer } },
             { binding: 1, resource: { buffer: lodUniform } },
-            { binding: 2, resource: { buffer: this.barBuffer } },
-            { binding: 3, resource: { buffer: targetRowBuffer } },
-            { binding: 4, resource: { buffer: targetBarMaxBuffer } },
+            { binding: 2, resource: { buffer: this.barBuffer! } },
+            { binding: 3, resource: { buffer: targetRowBuffer! } },
+            { binding: 4, resource: { buffer: targetBarMaxBuffer! } },
           ],
         });
       }
@@ -2696,7 +2698,7 @@ export class WebGpuNativeScenePipeline {
         this.lodUniformU32[5] = 0;
         this.lodUniformU32[6] = 0;
         this.lodUniformU32[7] = 0;
-        this.writeStorageBuffer(this.lodUniformBuffer, 0, this.lodUniformRaw, LOD_UNIFORM_BYTES);
+        this.writeStorageBuffer(this.lodUniformBuffer!, 0, this.lodUniformRaw, LOD_UNIFORM_BYTES);
         incrementPerformanceCounter("gpu.upload.bytes", LOD_UNIFORM_BYTES);
         incrementPerformanceCounter("gpu.native.upload.uniformBytes", LOD_UNIFORM_BYTES);
         this.pendingPixelBucketCount = pixelBucketCount;
@@ -2722,7 +2724,7 @@ export class WebGpuNativeScenePipeline {
       this.lodUniformU32[5] = 0;
       this.lodUniformU32[6] = 0;
       this.lodUniformU32[7] = 0;
-      this.writeStorageBuffer(this.lodUniformBuffer, 0, this.lodUniformRaw, LOD_UNIFORM_BYTES);
+      this.writeStorageBuffer(this.lodUniformBuffer!, 0, this.lodUniformRaw, LOD_UNIFORM_BYTES);
       incrementPerformanceCounter("gpu.upload.bytes", LOD_UNIFORM_BYTES);
       incrementPerformanceCounter("gpu.native.upload.uniformBytes", LOD_UNIFORM_BYTES);
       this.pendingMergedVisibleBars = mergedVisibleBars;
@@ -2780,15 +2782,15 @@ export class WebGpuNativeScenePipeline {
     return this.dirtyCount > 0 || this.pendingPixelBucketCount > 0 || this.pendingMergedVisibleBars > 0;
   }
 
-  computeTimestampWritesFor(slot: number): { querySet: any; beginningOfPassWriteIndex: number; endOfPassWriteIndex: number } {
+  computeTimestampWritesFor(slot: number): { querySet: GPUQuerySet; beginningOfPassWriteIndex: number; endOfPassWriteIndex: number } {
     return {
-      querySet: this.querySet,
+      querySet: this.querySet!,
       beginningOfPassWriteIndex: slot * 4 + 2,
       endOfPassWriteIndex: slot * 4 + 3,
     };
   }
 
-  recordComputePass(commandEncoder: any, tsSlot: number | null = null): void {
+  recordComputePass(commandEncoder: GPUCommandEncoder, tsSlot: number | null = null): void {
     if (this.disposed || !this.needsComputeDispatch()) return;
     const pass = commandEncoder.beginComputePass({
       label: "NativeSceneComputeStatsPass",
@@ -2811,7 +2813,7 @@ export class WebGpuNativeScenePipeline {
     pass.end();
   }
 
-  recordRenderPasses(passEncoder: any, scene: GpuNativeSceneInput, prepared: PreparedNativeFrame): void {
+  recordRenderPasses(passEncoder: GPURenderPassEncoder, scene: GpuNativeSceneInput, prepared: PreparedNativeFrame): void {
     if (this.disposed || prepared.visibleTo <= prepared.visibleFrom) return;
     const visibleBarCount = prepared.visibleTo - prepared.visibleFrom;
 
@@ -2857,15 +2859,15 @@ export class WebGpuNativeScenePipeline {
     return null;
   }
 
-  timestampWritesFor(slot: number): { querySet: any; beginningOfPassWriteIndex: number; endOfPassWriteIndex: number } {
+  timestampWritesFor(slot: number): { querySet: GPUQuerySet; beginningOfPassWriteIndex: number; endOfPassWriteIndex: number } {
     return {
-      querySet: this.querySet,
+      querySet: this.querySet!,
       beginningOfPassWriteIndex: slot * 4,
       endOfPassWriteIndex: slot * 4 + 1,
     };
   }
 
-  resolveTimestampPass(commandEncoder: any, slotIndex: number, ranCompute = false): void {
+  resolveTimestampPass(commandEncoder: GPUCommandEncoder, slotIndex: number, ranCompute = false): void {
     const slot = this.timestampSlots[slotIndex];
     if (!slot || !this.querySet) return;
     if (typeof commandEncoder.resolveQuerySet !== "function" || typeof commandEncoder.copyBufferToBuffer !== "function") {
