@@ -168,3 +168,49 @@ test("CE#680: without rAF, frame scheduling adapts delay to remaining 16ms frame
     globalThis.clearTimeout = prevClearTimeout;
   }
 });
+
+test("CE#690: autoFit cache skips unchanged range scans and live same-bar ticks inside extrema", () => {
+  const bucket = 1_700_000_100_000;
+  const rt = new ChartWorkerPanelRuntime({ panelId: "p-fit", marketId: "BTCUSDT", timeframe: "5m", intervalMs: 300_000, priceStep: 1 });
+  try {
+    rt.handleResize(640, 360, 1);
+    rt.handleHistoryChunk({
+      timeframe: "5m",
+      bars: [
+        { time: bucket, open: 100, high: 110, low: 90, close: 105, volume: 10 },
+        { time: bucket + 300_000, open: 105, high: 115, low: 95, close: 108, volume: 12 },
+      ],
+      hasMore: false,
+      chunkIndex: 0,
+    });
+    let scans = 0;
+    const origAt = rt.series.at.bind(rt.series);
+    rt.series.at = (idx) => { scans++; return origAt(idx); };
+
+    // First auto-fit populates cache & snapshot.
+    rt.autoFitVisiblePrices();
+    assert.ok(scans > 0);
+    const afterFirst = scans;
+
+    // Repeated call with identical viewport & revision hits cache.
+    rt.view.offsetX += 0.1;
+    rt.autoFitVisiblePrices();
+    assert.equal(scans, afterFirst);
+
+    // Same-bar live tick inside [90, 115] skips full scan despite revision bump.
+    rt.handleTick({ price: 107, size: 1, timestamp: bucket + 310_000, side: "buy" });
+    assert.ok(scans <= afterFirst + 1); // only tail bar read in finishTickUpdate
+
+    // Same-bar live tick breaking above 115 triggers a full re-scan.
+    const beforeBreak = scans;
+    rt.handleTick({ price: 130, size: 1, timestamp: bucket + 320_000, side: "buy" });
+    assert.ok(scans > beforeBreak + 1);
+
+    // New-bar rollover tick invalidates same-bar cache and triggers a full re-scan.
+    const beforeNewBar = scans;
+    rt.handleTick({ price: 110, size: 1, timestamp: bucket + 600_000, side: "buy" });
+    assert.ok(scans > beforeNewBar + 1);
+  } finally {
+    rt.dispose();
+  }
+});

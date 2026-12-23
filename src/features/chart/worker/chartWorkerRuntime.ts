@@ -9,6 +9,7 @@
 import { formatBarType, panelTradeBarType, parseBarType, sameBarType } from "../../../core/tradeBars/barType.js";
 import type { TradeBarModules } from "../../../core/tradeBars/tradeBarModules.js";
 import { loadWorkerTradeBarModules } from "../tradeBarModuleLoader.js";
+import { decideLiveSameBarAutoFit, type LiveAutoFitSnapshot } from "../liveAutoFit.js";
 import {
   resolveHeatmapPaletteUpdate,
   type HeatmapPaletteDefinition,
@@ -503,6 +504,19 @@ export class ChartWorkerPanelRuntime {
   private initPromise: Promise<void> = Promise.resolve();
   private stateUpdateChain: Promise<void> = Promise.resolve();
   private lastRenderDurationMs = 0;
+  private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
+  private lastAutoFitTailTime: number | null = null;
+  private lastAutoFitSeriesLength = 0;
+  private lastAutoFitCache: {
+    from: number;
+    to: number;
+    seriesRevision: number;
+    areaHeight: number;
+    priceScaleMode: string;
+    priceTop: number;
+    pricePerPx: number;
+    offsetX: number;
+  } | null = null;
   private hasInitialFit = false;
   private expectedNextTickSeq: number | null = null;
   private dragging = false;
@@ -560,6 +574,7 @@ export class ChartWorkerPanelRuntime {
       onLayoutChange: () => {
         if (this.disposed) return;
         this.updateViewLayout();
+        this.invalidateAutoFitCache();
         this.invalidate(ChartChange.Layout | ChartChange.Viewport);
       },
       onInvalidate: (changes) => {
@@ -1111,6 +1126,7 @@ export class ChartWorkerPanelRuntime {
     this.height = safeH;
     this.dpr = safeDpr;
     this.updateViewLayout();
+    this.invalidateAutoFitCache();
 
     const makeCanvas = (role: WorkerSurfaceRole): CanvasTarget => {
       const provided = offscreenCanvases?.[role];
@@ -1262,6 +1278,7 @@ export class ChartWorkerPanelRuntime {
       if (nextIntervalMs !== undefined && nextIntervalMs > 0 && nextIntervalMs !== this.series.config.intervalMs) {
         this.series.setInterval(nextIntervalMs);
         this.aggregatedHistoryBuckets.clear();
+        this.invalidateAutoFitCache();
         this.hasInitialFit = false;
       }
     }
@@ -1318,6 +1335,7 @@ export class ChartWorkerPanelRuntime {
     if (patch.scaleMode !== undefined) {
       this.scaleMode = patch.scaleMode;
       this.view.setScaleMode(patch.scaleMode);
+      this.invalidateAutoFitCache();
     }
     if (patch.candles !== undefined) {
       this.candlesVisible = patch.candles;
@@ -1650,6 +1668,7 @@ export class ChartWorkerPanelRuntime {
     this.height = safeH;
     this.dpr = safeDpr;
     this.updateViewLayout();
+    this.invalidateAutoFitCache();
 
     this.gpuSurface?.resize(bitmapW, bitmapH, safeDpr);
     if (this.annotationCanvas) {
@@ -1708,7 +1727,22 @@ export class ChartWorkerPanelRuntime {
     if (!this.hasInitialFit) {
       this.fitViewToSeries();
     } else if (this.view.isPriceAutoScale()) {
-      this.autoFitVisiblePrices();
+      const { from, to } = this.visibleAutoFitRange();
+      const tailIndex = this.series.length - 1;
+      const tail = tailIndex >= 0 ? this.series.at(tailIndex) : undefined;
+      const sameBar = Boolean(
+        tail
+        && this.series.length === this.lastAutoFitSeriesLength
+        && tail.startTime === this.lastAutoFitTailTime
+      );
+      if (!sameBar) {
+        this.invalidateAutoFitCache();
+        this.autoFitVisiblePrices();
+      } else if (
+        decideLiveSameBarAutoFit(this.lastAutoFitSnapshot, { from, to }, tailIndex, tail.low, tail.high).shouldAutoFit
+      ) {
+        this.autoFitVisiblePrices();
+      }
     }
     this.invalidate(ChartChange.DataTail);
   }
@@ -1942,6 +1976,7 @@ export class ChartWorkerPanelRuntime {
       }
 
       if (batch.length > 0) {
+        this.invalidateAutoFitCache();
         if (this.series.length === 0) {
           this.series.loadBars(batch);
         } else {
@@ -2022,15 +2057,44 @@ export class ChartWorkerPanelRuntime {
     return views;
   }
 
+  private invalidateAutoFitCache(): void {
+    this.lastAutoFitSnapshot = null;
+    this.lastAutoFitTailTime = null;
+    this.lastAutoFitSeriesLength = 0;
+    this.lastAutoFitCache = null;
+  }
+
+  private visibleAutoFitRange(): { from: number; to: number } {
+    const rawFrom = Math.max(0, Math.floor(this.view.indexOfX(this.view.area.left)));
+    const rawTo = Math.min(this.series.length, Math.ceil(this.view.indexOfX(this.view.area.left + this.view.area.width)));
+    return rawFrom < rawTo
+      ? { from: rawFrom, to: rawTo }
+      : { from: Math.max(0, this.series.length - 50), to: this.series.length };
+  }
+
   private autoFitVisiblePrices(): void {
-    if (this.series.length === 0) return;
-    const from = Math.max(0, Math.floor(this.view.indexOfX(this.view.area.left)));
-    const to = Math.min(this.series.length, Math.ceil(this.view.indexOfX(this.view.area.left + this.view.area.width)));
+    if (this.series.length === 0) {
+      this.invalidateAutoFitCache();
+      return;
+    }
+    const { from, to } = this.visibleAutoFitRange();
+    const cache = this.lastAutoFitCache;
+    if (
+      cache
+      && cache.from === from
+      && cache.to === to
+      && cache.seriesRevision === this.series.revision
+      && cache.areaHeight === this.view.area.height
+      && cache.priceScaleMode === this.view.priceScaleMode
+      && cache.priceTop === this.view.priceTop
+      && cache.pricePerPx === this.view.pricePerPx
+    ) {
+      cache.offsetX = this.view.offsetX;
+      return;
+    }
     let min = Number.POSITIVE_INFINITY;
     let max = Number.NEGATIVE_INFINITY;
-    const start = from < to ? from : Math.max(0, this.series.length - 50);
-    const end = from < to ? to : this.series.length;
-    for (let i = start; i < end; i++) {
+    for (let i = from; i < to; i++) {
       const bar = this.series.at(i);
       if (!bar) continue;
       if (bar.low < min) min = bar.low;
@@ -2043,6 +2107,22 @@ export class ChartWorkerPanelRuntime {
       } else {
         this.view.fitPriceRange(min, max);
       }
+      this.lastAutoFitSnapshot = { from, to, min, max };
+      const tailBar = this.series.at(this.series.length - 1);
+      this.lastAutoFitTailTime = tailBar ? tailBar.startTime : null;
+      this.lastAutoFitSeriesLength = this.series.length;
+      this.lastAutoFitCache = {
+        from,
+        to,
+        seriesRevision: this.series.revision,
+        areaHeight: this.view.area.height,
+        priceScaleMode: this.view.priceScaleMode,
+        priceTop: this.view.priceTop,
+        pricePerPx: this.view.pricePerPx,
+        offsetX: this.view.offsetX,
+      };
+    } else {
+      this.invalidateAutoFitCache();
     }
   }
 
