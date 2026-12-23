@@ -83,6 +83,8 @@ export interface HeatmapGpuCellFrame {
   readonly anchorPricePerPx?: number;
   /** WebGL2 prepare already snapped overlapping subpixel buckets to the device grid. */
   readonly pixelAlignedRows?: boolean;
+  /** WebGL2 prepare already reduced bars narrower than 1 CSS px to device-pixel columns (CE #741). */
+  pixelAlignedColumns?: boolean;
   /**
    * Production prepare only: lease covering the prepared lists' known
    * logical payload, held by the caller while it retains the frame. When
