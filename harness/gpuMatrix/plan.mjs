@@ -1,4 +1,4 @@
-export const issues = [509, 532, 566, 604, 602, 635];
+export const issues = [509, 532, 566, 604, 602, 635, 649];
 
 export function matrix(full = false) {
   const rows = [];
@@ -33,8 +33,41 @@ export function matrix(full = false) {
       for (const strategy of ["span", "sparse", "merge"]) add(635, { pattern, strategy });
     }
   }
+  // One DPR: the experiments compare storage layouts, not resolutions.
+  const add = (params) => rows.push({ issue: 649, dpr: 1, ...params });
+  const widths = full ? [6, 0.3, 0.1] : [0.3];
+  for (const panels of full ? [1, 4, 8] : [1]) {
+    for (const heatmap of ["off", "runs", "texture"]) add({ study: "panels", panels, heatmap });
+  }
+  for (const cells of full ? [4, 200] : [60]) {
+    for (const width of widths) {
+      for (const layout of LAYOUTS) add({ study: "layouts", cells, width, layout });
+    }
+  }
+  // The smoke run keeps the per-cell WebGPU pipeline small enough for a software adapter.
+  for (const cells of full ? [4, 200] : [4]) {
+    for (const width of widths) {
+      for (const reduction of [false, true]) add({ study: "compute", cells, width, reduction });
+    }
+  }
+  for (const format of ["float", "half"]) {
+    for (const upload of ["spread", "burst"]) add({ study: "upload", cells: 4, format, upload });
+  }
   return rows;
 }
+
+/** Row sets for one sitting on a real GPU, about 15 to 20 minutes each. */
+export const presets = {
+  "heatmap-1": { seconds: 6, repeats: 2, keep: row => row.issue === 649 && row.study !== "compute" },
+  "heatmap-2": {
+    seconds: 5, repeats: 2,
+    keep: row => row.dpr === 1 && (row.study === "compute" || row.issue === 635
+      || (row.issue === 602 && [256, 512].includes(row.limit) && [256, 257, 384, 512].includes(row.visible))),
+  },
+};
+
+/** Storage candidates of #649; "chunk" is the control of the ones after it. */
+export const LAYOUTS = ["engine", "chunk", "half", "xlod", "tile64x64", "tile128x128", "sparse"];
 
 export function summarize(samples) {
   const values = samples.filter(Number.isFinite).sort((a, b) => a - b);

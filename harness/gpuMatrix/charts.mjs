@@ -47,8 +47,32 @@ async function capture(r, mode, dpr) {
   return { status: match ? "verified" : "mismatch", storage, effectiveBackend, pixel, expected: color, x, y, png: canvas.toDataURL() };
 }
 
+/** #649: every panel draws the heatmap through the requested WebGL2 path, or none does. */
+async function showHeatmap(charts, heatmap) {
+  if (heatmap !== "off") {
+    updateOrderbookHeatmapSettings({
+      unit: "btc", bucketStep: 25, single: { usd: 0, btc: 100 },
+      scaleMode: "fixed", fixedCeiling: { usd: 0, btc: 1000 }, opacity: 0.85,
+    });
+  }
+  setOrderbookHeatmapModeFor(market, heatmap === "off" ? "off" : "single");
+  for (const r of charts) {
+    r.setHeatmapStorage(heatmap === "texture" ? "auto" : "runs");
+    r.setResidentHeatmapEnabled(heatmap !== "off", heatmap !== "off");
+    if (heatmap === "off") continue;
+    await r.whenOrderbookHeatmapReady();
+    await r.whenHeatmapGpuRendererReady();
+    r.view.fitPriceRange(50000, 70000, 0);
+  }
+  if (heatmap === "off") return;
+  await waitFor(() => charts.every(r => {
+    r.invalidate();
+    return r.orderbookHeatmap?.bars.size >= 900 && r.getHeatmapGpuDiagnostics().webgl2Storage === heatmap;
+  }));
+}
+
 export async function run(row, options) {
-  const { panels = 1, enabled, mode } = row;
+  const { panels = 1, enabled = row.study === "panels", mode } = row;
   const cols = Math.ceil(Math.sqrt(panels)), rows = Math.ceil(panels / cols);
   const mounts = [];
   try {
@@ -61,7 +85,7 @@ export async function run(row, options) {
         type: "chart", market, timeframe: "15m", scaleMode: mode === "log" ? "log" : "linear",
         chartType: "candlestick", candles: true,
       }, createHarnessServices({ priceStep: 25, priceStepResolved: false }), "matrix-" + i, undefined, undefined, {
-        useGlobalScheduler: enabled, interactionQuality: enabled,
+        useGlobalScheduler: enabled, interactionQuality: enabled && !row.study,
         panelPriority: i === 0 ? "active" : "visible",
       }));
     }
@@ -75,7 +99,8 @@ export async function run(row, options) {
       return { adapter, device: classify(adapter) };
     };
     if (row.issue === 532) return { ...await capture(charts[0], mode, row.dpr), ...identity() };
-    if (charts.some(r => Boolean(r.getInteractionQualityController()) !== enabled)) {
+    if (row.study) await showHeatmap(charts, row.heatmap);
+    else if (charts.some(r => Boolean(r.getInteractionQualityController()) !== enabled)) {
       throw Error("Chart opt-ins did not reach every panel");
     }
     const offsets = charts.map(r => r.view.offsetX);
@@ -87,6 +112,8 @@ export async function run(row, options) {
       });
       return { invalidateMs: performance.now() - start };
     });
+    const drawn = charts.map(r => r.getHeatmapGpuDiagnostics().webgl2Storage);
+    if (row.study && row.heatmap !== "off" && drawn.some(path => path !== row.heatmap)) throw Error("Heatmap left the requested path: " + drawn);
     return { status: "measured", metrics: report(), ...identity(), workload: "shared-market-pan" };
   } finally { mounts.forEach(handle => handle.dispose()); }
 }
