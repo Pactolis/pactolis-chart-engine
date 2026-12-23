@@ -1556,8 +1556,8 @@ test("fillMissingCells merges the fetched bars into the series once the request 
   const dayStart = recentFillDayStart();
   useFakeChartDataSource(t, {
     history: () => [historyBar(dayStart, {
-      open: 1, high: 2, low: 1, close: 2, volume: 10, delta: 4, count: 3,
-      cells: [{ priceBin: 1, buyVol: 7, sellVol: 3, liquidationBuyVol: 0, liquidationSellVol: 0, count: 3, buyCount: 2, sellCount: 1 }],
+      open: 10, high: 20, low: 10, close: 20, volume: 10, delta: 4, count: 3,
+      cells: [{ priceBin: 10, buyVol: 7, sellVol: 3, liquidationBuyVol: 0, liquidationSellVol: 0, count: 3, buyCount: 2, sellCount: 1 }],
     })],
   });
 
@@ -1569,7 +1569,7 @@ test("fillMissingCells merges the fetched bars into the series once the request 
     services: svc,
   });
   pipeline.series.upsertBar({
-    startTime: dayStart, open: 1, high: 2, low: 1, close: 2,
+    startTime: dayStart, open: 10, high: 20, low: 10, close: 20,
     volume: 10, delta: 4, count: 3, cells: new Map(), hasRef: true,
   });
 
@@ -1581,7 +1581,7 @@ test("fillMissingCells merges the fetched bars into the series once the request 
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   assert.equal(updateFired, true, "should emit an onUpdate once cells land");
-  assert.equal(pipeline.series.at(0)?.cells.get(1)?.buyCount, 2, "cells land via the patchDay history refetch");
+  assert.equal(pipeline.series.at(0)?.cells.get(10)?.buyCount, 2, "cells land via the patchDay history refetch");
   pipeline.dispose();
 });
 

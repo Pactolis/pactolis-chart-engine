@@ -96,7 +96,7 @@ function createPipelineFixture({ throttled = false } = {}) {
 }
 
 function createCoordinatorFixture({ throttled = false } = {}) {
-  const series = new FootprintSeries(60_000, 1);
+  const series = new FootprintSeries({ intervalMs: 60_000, priceStep: 1 });
   const appliedTimes = [];
   const repairMarked = [];
   const degraded = [];

@@ -1,3 +1,16 @@
+/** Returns true when `step` is a finite positive price step. */
+export function isValidPriceStep(step: unknown): step is number {
+  return typeof step === "number" && Number.isFinite(step) && step > 0;
+}
+
+/** Validates that `step` is a finite positive number and throws `RangeError` otherwise. */
+export function assertPriceStep(step: number, context = "priceStep"): number {
+  if (!isValidPriceStep(step)) {
+    throw new RangeError(`${context} must be a finite positive number (got ${String(step)})`);
+  }
+  return step;
+}
+
 /**
  * Compute a "nice" footprint price-step for a given last price.
  * 0.04% of price, rounded to 1 / 2.5 / 5 / 10 × a power of ten.
@@ -94,6 +107,18 @@ function rememberDecimalStep(step: number): void {
  * the rounding lands exactly on it and the result is the correctly rounded quotient
  * `tick * mantissa / 10^k`. Everything else still takes the string round trip.
  */
+/** Validates that `value / step` stays within JavaScript's exact safe-integer tick range. */
+export function assertSafeQuantizeRange(value: number, step: number): void {
+  assertPriceStep(step, "quantizeToStep step");
+  if (!Number.isFinite(value)) {
+    throw new RangeError(`quantizeToStep value must be finite (got ${String(value)})`);
+  }
+  const tick = Math.abs(value / step);
+  if (!Number.isFinite(tick) || tick > Number.MAX_SAFE_INTEGER) {
+    throw new RangeError(`quantizeToStep tick exceeds MAX_SAFE_INTEGER (value=${value}, step=${step})`);
+  }
+}
+
 export function quantizeToStep(value: number, step: number): number {
   const scaled = value / step;
   const nearest = Math.round(scaled);
@@ -103,6 +128,9 @@ export function quantizeToStep(value: number, step: number): number {
     const units = tick * decimalMantissa;
     // `+ 0` turns -0 into 0, as formatting and parsing it does.
     if (Math.abs(units) < MAX_EXACT_UNITS) return units / decimalDivisor + 0;
+  }
+  if (Number.isFinite(tick) && Math.abs(tick) >= MAX_EXACT_UNITS && Math.abs(tick) <= Number.MAX_SAFE_INTEGER) {
+    return tick * step + 0;
   }
   return Number((tick * step).toPrecision(15));
 }
@@ -125,5 +153,18 @@ export function quantizeToStep(value: number, step: number): number {
  * -- footprint.ts, orderFlow.ts, footprintRenderer.ts -- can import from here safely.
  */
 export function neighbourBin(bin: number, step: number, direction: 1 | -1): number {
+  if (Number.isFinite(bin) && isValidPriceStep(step)) {
+    const absTick = Math.abs(bin / step);
+    if (!Number.isFinite(absTick) || absTick > Number.MAX_SAFE_INTEGER) {
+      throw new RangeError(`neighbourBin tick exceeds MAX_SAFE_INTEGER (bin=${bin}, step=${step})`);
+    }
+    if (absTick >= MAX_EXACT_UNITS) {
+      const next = quantizeToStep(bin + direction * step, step);
+      if (next === bin) {
+        throw new RangeError(`neighbourBin precision exhausted (bin=${bin}, step=${step})`);
+      }
+      return next;
+    }
+  }
   return quantizeToStep(bin + direction * step, step);
 }

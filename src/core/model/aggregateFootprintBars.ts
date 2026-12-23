@@ -208,10 +208,33 @@ export function aggregateFootprintBars(
   return result;
 }
 
+function completenessPriority(value: DataCompleteness | undefined): number {
+  return value === undefined ? 3 : COMPLETENESS_RANK[value];
+}
+
+function shouldReplaceDedupedBar(existing: FootprintBar, incoming: FootprintBar): boolean {
+  const existingUpdated = existing.updatedAt;
+  const incomingUpdated = incoming.updatedAt;
+  const hasExisting = typeof existingUpdated === "number" && Number.isFinite(existingUpdated);
+  const hasIncoming = typeof incomingUpdated === "number" && Number.isFinite(incomingUpdated);
+  if (hasExisting && hasIncoming && existingUpdated !== incomingUpdated) {
+    return incomingUpdated > existingUpdated;
+  }
+  if (hasIncoming && !hasExisting) return true;
+  if (hasExisting && !hasIncoming) return false;
+
+  const existingRank = completenessPriority(existing.completeness);
+  const incomingRank = completenessPriority(incoming.completeness);
+  if (existingRank !== incomingRank) {
+    return incomingRank < existingRank;
+  }
+  return true;
+}
+
 /**
- * Deduplicates base bars by `startTime` (latest occurrence wins) before
- * aggregating into `targetIntervalMs` buckets. Prevents double counting when
- * overlapping history batches supply the same base bar.
+ * Deduplicates base bars by `startTime` (preferring newer `updatedAt`, then better
+ * `completeness`, then latest occurrence) before aggregating into `targetIntervalMs`
+ * buckets. Prevents stale overlapping history batches from overwriting newer bars.
  */
 export function dedupeAndAggregateFootprintBars(
   baseBars: readonly FootprintBar[],
@@ -224,7 +247,10 @@ export function dedupeAndAggregateFootprintBars(
   }
   const byStart = new Map<number, FootprintBar>();
   for (const bar of baseBars) {
-    byStart.set(bar.startTime, bar);
+    const existing = byStart.get(bar.startTime);
+    if (!existing || shouldReplaceDedupedBar(existing, bar)) {
+      byStart.set(bar.startTime, bar);
+    }
   }
   return aggregateFootprintBars([...byStart.values()], targetIntervalMs, options);
 }
