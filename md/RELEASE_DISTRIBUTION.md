@@ -62,3 +62,12 @@ Eski davranış için: [INTEGRATION.md](INTEGRATION.md#çok-panelli-düzende-kar
 Worker host'ları için aynı sürümde (#731, #733): `ingress:ticks` şema 2 (`INGRESS_TICKS_STRIDE_V2`), `trade-bar-gap`
 tanısı, `history:trade-bars` için `repair` yerleşimi ve `core/tradeBars/tradeBarHistory` içinde `TradeBarGapRepair`.
 Ayrıntı: [INTEGRATION.md](INTEGRATION.md).
+
+### 0.17.0 için kaldırılan seçenek
+
+Kısmi çizim kaldırıldı (#735): fiyat değişince son fiyat çizgisini eski yerinde bırakıyordu ve ölçümde kazanç
+göstermedi. Varsayılan çizim değişmez.
+
+- `partialTailRedrawEnabled` mount seçeneği, worker init alanı ve worker durum alanı
+- `setPartialTailRedrawEnabled()` ve `isPartialTailRedrawEnabled()`
+- `chart.annotation.partial.hit` ve `chart.annotation.partial.fallback` sayaçları

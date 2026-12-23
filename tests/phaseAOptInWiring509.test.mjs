@@ -610,7 +610,6 @@ function makePortPair() {
 
 function makeWorkerRuntimeEnv({
   panelId = "worker-509",
-  partialTailRedrawEnabled,
   interactionQuality,
   bars = makeWorkerHistoryBars(10, 50_000),
   width = 900,
@@ -660,7 +659,6 @@ function makeWorkerRuntimeEnv({
   ];
   bridge.sendInit(surfaces, { width, height, dpr: 1 }, {
     backendPreference: "canvas2d",
-    ...(partialTailRedrawEnabled !== undefined ? { partialTailRedrawEnabled } : {}),
     ...(interactionQuality !== undefined ? { interactionQuality } : {}),
   });
 
@@ -720,24 +718,6 @@ function makeWorkerRuntimeEnv({
   };
 }
 
-function assertRegionPixelsEqual(actualPixels, expectedPixels, width, xStart, xEnd, yStart, yEnd, label) {
-  for (let y = yStart; y < yEnd; y++) {
-    for (let x = xStart; x < xEnd; x++) {
-      const idx = (y * width + x) * 4;
-      if (
-        actualPixels[idx] !== expectedPixels[idx]
-        || actualPixels[idx + 1] !== expectedPixels[idx + 1]
-        || actualPixels[idx + 2] !== expectedPixels[idx + 2]
-        || actualPixels[idx + 3] !== expectedPixels[idx + 3]
-      ) {
-        assert.fail(
-          `${label}: pixel mismatch at (${x},${y}) got [${actualPixels[idx]},${actualPixels[idx + 1]},${actualPixels[idx + 2]},${actualPixels[idx + 3]}] expected [${expectedPixels[idx]},${expectedPixels[idx + 1]},${expectedPixels[idx + 2]},${expectedPixels[idx + 3]}]`,
-        );
-      }
-    }
-  }
-}
-
 test("#509 exports: package exposes globalRenderScheduler and interactionQuality subpath entries; only the scheduler is on by default", async () => {
   const schedulerMod = await import("@pactolis/chart-engine/features/chart/globalRenderScheduler");
   assert.equal(typeof schedulerMod.configureGlobalRenderScheduler, "function");
@@ -792,7 +772,6 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   const runtime = harness.runtimes.get("panel-default-off");
   assert.ok(runtime);
   assert.equal(getGlobalRenderSchedulerConfig().enabled, true);
-  assert.equal(runtime.isPartialTailRedrawEnabled(), false);
   assert.equal(runtime.getInteractionQualityController(), null);
 
   await waitForMountedHistory(surface, panelRoot, runtime, harness.env.win);
@@ -809,7 +788,6 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   const fullClear = tailCalls.find((c) => c.op === "clearRect");
   assert.deepEqual(fullClear, { op: "clearRect", x: 0, y: 0, w: 640, h: 360 });
   const counters = snapshotPerformanceTelemetry().counters;
-  assert.equal(counters["chart.annotation.partial.hit"], undefined);
   assert.ok(counters["chart.scheduler.frames"] > 0, "a mounted chart draws through the shared scheduler");
 
   // Fast pointer drag must NOT reduce footprint text when interactionQuality is default OFF.
@@ -837,7 +815,6 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   const workerEnv = makeWorkerRuntimeEnv({ panelId: "worker-default-off" });
   t.after(() => workerEnv.runtime.dispose());
   await workerEnv.runtime.waitUntilReady();
-  assert.equal(workerEnv.runtime.isPartialTailRedrawEnabled(), false);
   assert.equal(workerEnv.runtime.getInteractionQualityController(), null);
 
   workerEnv.loadHistory();
@@ -869,171 +846,6 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   workerEnv.runtime.renderNow();
   const wDragTexts = wCtx.calls.slice(wDragStart).filter((c) => c.op === "fillText").length;
   assert.equal(wDragTexts, wBaselineTexts);
-});
-
-test("#509 partialTailRedrawEnabled: live tail tick keeps closed bars and price axis pixel-equivalent in main-thread and worker runtimes", async (t) => {
-  resetPerformanceTelemetry();
-  configurePerformanceTelemetry({ enabled: true });
-  t.after(() => {
-    resetPerformanceTelemetry();
-    configurePerformanceTelemetry({ enabled: false });
-  });
-
-  // Main-thread comparison: full render vs partialTailRedrawEnabled: true
-  const runMainScenario = async (partialEnabled) => {
-    const bars = makeFootprintBars(12, 50_000);
-    const harness = makeRuntimeHarness(t, bars);
-    try {
-      const panelRoot = harness.env.makeContainer();
-      const surface = {
-        status: "loading",
-        historyOverlay: false,
-        historyBackground: false,
-        indicatorHeaders: createIndicatorPaneHeadersModel(),
-      };
-      const handle = harness.track(mountChartRuntime(
-        panelRoot,
-        {
-          type: "chart",
-          market: MARKET,
-          timeframe: "1m",
-          scaleMode: "linear",
-          chartType: "footprint",
-          candles: true,
-        },
-        harness.makeServices(),
-        `panel-partial-${partialEnabled}`,
-        surface,
-        undefined,
-        { partialTailRedrawEnabled: partialEnabled },
-      ));
-      void handle;
-      await waitUntilReady(surface);
-
-      const runtime = harness.runtimes.get(`panel-partial-${partialEnabled}`);
-      assert.equal(runtime.isPartialTailRedrawEnabled(), partialEnabled);
-      await waitForMountedHistory(surface, panelRoot, runtime, harness.env.win);
-      const interactionCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "interaction");
-      interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 100, clientY: 100 });
-      harness.env.win.flushAllRafs();
-      runtime.invalidate(ChartChange.All);
-      harness.env.win.flushAllRafs();
-
-      const annotationCanvas = panelRoot.children.find((el) => el.dataset.chartSurface === "annotation");
-      const ctx = annotationCanvas.recordedCtx;
-      const beforeCalls = ctx.calls.length;
-      const beforeHit = snapshotPerformanceTelemetry().counters["chart.annotation.partial.hit"] ?? 0;
-
-      const lastBarTime = bars[bars.length - 1].startTime;
-      harness.emitTrade({ time: lastBarTime + 1000, price: 50_005, qty: 4, isBuyerMaker: false, id: "t-tail-1" });
-      harness.env.win.flushAllRafs();
-
-      const afterHit = snapshotPerformanceTelemetry().counters["chart.annotation.partial.hit"] ?? 0;
-      return {
-        view: runtime.view,
-        calls: ctx.calls.slice(beforeCalls),
-        pixels: new Uint8ClampedArray(ctx.pixels),
-        hitDelta: afterHit - beforeHit,
-      };
-    } finally {
-      harness.cleanup();
-    }
-  };
-
-  const mainFull = await runMainScenario(false);
-  const mainPartial = await runMainScenario(true);
-  assert.equal(mainFull.hitDelta, 0);
-  assert.equal(mainPartial.hitDelta, 1);
-  const mainPartialClear = mainPartial.calls.find((c) => c.op === "clearRect");
-  assert.ok(mainPartialClear && mainPartialClear.w < 640, "main-thread partial clearRect must be narrower than full canvas");
-
-  const mainClosedMaxX = Math.max(0, Math.floor(mainPartial.view.xOfIndex(11)) - 4);
-  assertRegionPixelsEqual(
-    mainPartial.pixels,
-    mainFull.pixels,
-    640,
-    0,
-    mainClosedMaxX,
-    0,
-    mainPartial.view.area.height,
-    "main-thread closed bars region",
-  );
-  const mainAxisStartX = Math.floor(mainPartial.view.area.left + mainPartial.view.area.width);
-  assertRegionPixelsEqual(
-    mainPartial.pixels,
-    mainFull.pixels,
-    640,
-    mainAxisStartX,
-    640,
-    0,
-    mainPartial.view.area.height,
-    "main-thread price axis region",
-  );
-
-  // Worker comparison: full render vs partialTailRedrawEnabled: true
-  const runWorkerScenario = async (partialEnabled) => {
-    const bars = makeWorkerHistoryBars(12, 50_000);
-    const workerEnv = makeWorkerRuntimeEnv({
-      panelId: `worker-partial-${partialEnabled}`,
-      partialTailRedrawEnabled: partialEnabled,
-      bars,
-    });
-    t.after(() => workerEnv.runtime.dispose());
-    await workerEnv.runtime.waitUntilReady();
-    assert.equal(workerEnv.runtime.isPartialTailRedrawEnabled(), partialEnabled);
-
-    workerEnv.loadHistory();
-    workerEnv.runtime.renderNow();
-    workerEnv.bridge.sendInput({ type: "pointermove", x: 100, y: 100, timestamp: 900 });
-    workerEnv.runtime.renderNow();
-    workerEnv.bridge.sendStateUpdate({ chartType: "footprint" });
-    workerEnv.runtime.renderNow();
-
-    const ctx = workerEnv.getAnnotationCtx();
-    const beforeCalls = ctx.calls.length;
-    const beforeHit = snapshotPerformanceTelemetry().counters["chart.annotation.partial.hit"] ?? 0;
-
-    workerEnv.sendTick(50_005, 4, bars[bars.length - 1].time + 1000, "buy");
-    workerEnv.runtime.renderNow();
-
-    const afterHit = snapshotPerformanceTelemetry().counters["chart.annotation.partial.hit"] ?? 0;
-    return {
-      view: workerEnv.runtime.view,
-      calls: ctx.calls.slice(beforeCalls),
-      pixels: new Uint8ClampedArray(ctx.pixels),
-      hitDelta: afterHit - beforeHit,
-    };
-  };
-
-  const workerFull = await runWorkerScenario(false);
-  const workerPartial = await runWorkerScenario(true);
-  assert.equal(workerFull.hitDelta, 0);
-  assert.equal(workerPartial.hitDelta, 1);
-  const workerPartialClear = workerPartial.calls.find((c) => c.op === "clearRect");
-  assert.ok(workerPartialClear && workerPartialClear.w < 900, "worker partial clearRect must be narrower than full canvas");
-
-  const workerClosedMaxX = Math.max(0, Math.floor(workerPartial.view.xOfIndex(11)) - 4);
-  assertRegionPixelsEqual(
-    workerPartial.pixels,
-    workerFull.pixels,
-    900,
-    0,
-    workerClosedMaxX,
-    0,
-    workerPartial.view.area.height,
-    "worker closed bars region",
-  );
-  const workerAxisStartX = Math.floor(workerPartial.view.area.left + workerPartial.view.area.width);
-  assertRegionPixelsEqual(
-    workerPartial.pixels,
-    workerFull.pixels,
-    900,
-    workerAxisStartX,
-    900,
-    0,
-    workerPartial.view.area.height,
-    "worker price axis region",
-  );
 });
 
 test("#509: 100 wheel events schedule no motion timers or notifications with interaction quality off", async (t) => {

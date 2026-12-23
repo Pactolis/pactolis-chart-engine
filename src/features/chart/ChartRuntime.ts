@@ -841,9 +841,6 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     });
     this.renderCoordinator.applyConfig(this.chartViewConfig());
     this.renderCoordinator.setPanelPriority(this.panelPriority);
-    if (mountOptions?.partialTailRedrawEnabled !== undefined) {
-      this.setPartialTailRedrawEnabled(mountOptions.partialTailRedrawEnabled);
-    }
     if (mountOptions?.interactionQuality !== undefined) {
       this.setInteractionQuality(mountOptions.interactionQuality);
     }
@@ -1327,15 +1324,6 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   getPanelPriority(): ChartRenderPriority {
     return this.panelPriority;
-  }
-
-  setPartialTailRedrawEnabled(enabled: boolean): void {
-    if (this.disposed) return;
-    this.overlay.setPartialTailRedrawEnabled(Boolean(enabled));
-  }
-
-  isPartialTailRedrawEnabled(): boolean {
-    return this.overlay.isPartialTailRedrawEnabled();
   }
 
   setInteractionQuality(option: ChartInteractionQualityOption): void {
@@ -2537,7 +2525,6 @@ export function mountChartRuntime(
   let disposed = false;
   let pendingState: ChartPanelState | null = null;
   let pendingPanelPriority: ChartRenderPriority | undefined;
-  let pendingPartialTailRedrawEnabled: boolean | undefined;
   let pendingInteractionQuality: ChartInteractionQualityOption | undefined;
   let pendingHeatmapPalette: HeatmapPaletteInput | null | undefined;
   surface.status = "loading";
@@ -2555,11 +2542,6 @@ export function mountChartRuntime(
       const p = pendingPanelPriority;
       pendingPanelPriority = undefined;
       runtime.setPanelPriority(p);
-    }
-    if (pendingPartialTailRedrawEnabled !== undefined) {
-      const enabled = pendingPartialTailRedrawEnabled;
-      pendingPartialTailRedrawEnabled = undefined;
-      runtime.setPartialTailRedrawEnabled(enabled);
     }
     if (pendingInteractionQuality !== undefined) {
       const quality = pendingInteractionQuality;
@@ -2590,7 +2572,6 @@ export function mountChartRuntime(
       mountAbort.abort();
       pendingState = null;
       pendingPanelPriority = undefined;
-      pendingPartialTailRedrawEnabled = undefined;
       pendingInteractionQuality = undefined;
       pendingHeatmapPalette = undefined;
       runtime?.dispose();
@@ -2603,10 +2584,6 @@ export function mountChartRuntime(
     setPanelPriority: (priority: ChartRenderPriority) => {
       if (runtime) runtime.setPanelPriority(priority);
       else pendingPanelPriority = priority;
-    },
-    setPartialTailRedrawEnabled: (enabled: boolean) => {
-      if (runtime) runtime.setPartialTailRedrawEnabled(enabled);
-      else pendingPartialTailRedrawEnabled = enabled;
     },
     setInteractionQuality: (option: ChartInteractionQualityOption) => {
       if (runtime) runtime.setInteractionQuality(option);

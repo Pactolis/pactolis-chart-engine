@@ -61,7 +61,7 @@ export async function run(row, options) {
         type: "chart", market, timeframe: "15m", scaleMode: mode === "log" ? "log" : "linear",
         chartType: "candlestick", candles: true,
       }, createHarnessServices({ priceStep: 25, priceStepResolved: false }), "matrix-" + i, undefined, undefined, {
-        useGlobalScheduler: enabled, partialTailRedrawEnabled: enabled, interactionQuality: enabled,
+        useGlobalScheduler: enabled, interactionQuality: enabled,
         panelPriority: i === 0 ? "active" : "visible",
       }));
     }
@@ -75,7 +75,7 @@ export async function run(row, options) {
       return { adapter, device: classify(adapter) };
     };
     if (row.issue === 532) return { ...await capture(charts[0], mode, row.dpr), ...identity() };
-    if (charts.some(r => r.isPartialTailRedrawEnabled() !== enabled || Boolean(r.getInteractionQualityController()) !== enabled)) {
+    if (charts.some(r => Boolean(r.getInteractionQualityController()) !== enabled)) {
       throw Error("Chart opt-ins did not reach every panel");
     }
     const offsets = charts.map(r => r.view.offsetX);

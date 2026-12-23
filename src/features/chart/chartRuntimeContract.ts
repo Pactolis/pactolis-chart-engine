@@ -87,8 +87,6 @@ export interface ChartRuntime {
   deactivate(): void;
   setPanelPriority(priority: ChartRenderPriority): void;
   getPanelPriority(): ChartRenderPriority;
-  setPartialTailRedrawEnabled(enabled: boolean): void;
-  isPartialTailRedrawEnabled(): boolean;
   setInteractionQuality(option: ChartInteractionQualityOption): void;
   getInteractionQualityController(): InteractionQualityController | null;
   refreshHostLifecycle(): void;
@@ -228,7 +226,6 @@ export interface MountChartRuntimeOptions {
   readonly panelPriority?: ChartRenderPriority;
   /** `false` gives this chart its own animation frame callback instead of the shared, budgeted one (CE #509). */
   readonly useGlobalScheduler?: boolean;
-  readonly partialTailRedrawEnabled?: boolean;
   readonly interactionQuality?: ChartInteractionQualityOption;
   /**
    * Defer footprint cells while nothing on the chart reads them (CE #549). Default `true`;
@@ -241,7 +238,6 @@ export interface ChartMountHandle {
   dispose(): void;
   updateState(next: ChartPanelState): void;
   setPanelPriority?(priority: ChartRenderPriority): void;
-  setPartialTailRedrawEnabled?(enabled: boolean): void;
   setInteractionQuality?(option: ChartInteractionQualityOption): void;
   /** Same contract as `ChartRuntime.setHeatmapPalette`; a palette set before the chart is ready applies when it mounts. */
   setHeatmapPalette?(input: HeatmapPaletteInput | null): boolean;

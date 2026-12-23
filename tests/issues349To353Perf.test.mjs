@@ -262,7 +262,6 @@ test("#351: AnnotationPassCache preserves static passes across ChartChange.Inter
   cache.begin(ChartChange.All, "k1");
   assert.equal(cache.render(ctx, pass, "k1", ChartChange.All, () => { paints++; return 1; }, () => {}), "miss");
   cache.begin(ChartChange.Interaction, "k1");
-  assert.equal(cache.canHit(pass, "k1", ChartChange.Interaction), true);
   assert.equal(cache.render(ctx, pass, "k1", ChartChange.Interaction, () => { paints++; return 1; }, () => {}), "hit");
   assert.equal(paints, 1);
   cache.clear();

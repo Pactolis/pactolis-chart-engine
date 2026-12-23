@@ -215,7 +215,7 @@ hemen çizilir, ona bağlı grafikler ise birkaç kare geriden gelebilir.
 - Bütçe `configureGlobalRenderScheduler({ frameBudgetMs, maxStalenessMs })` ile değişir.
 - Kapatmak için `configureGlobalRenderScheduler({ enabled: false })` ya da tek grafikte
   `useGlobalScheduler: false` kullanılır; her grafik kendi `requestAnimationFrame` geri çağrısına döner.
-- `partialTailRedrawEnabled` ve `interactionQuality` seçenekleri kapalı kalır; ölçüm kazanç göstermedi.
+- `interactionQuality` seçeneği kapalı kalır; ölçüm kazanç göstermedi.
 
 ## Hücre okuyan yokken footprint hücrelerini erteleme (CE #549)
 
