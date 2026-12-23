@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { assertPriceStep, isValidPriceStep } from "../dist/core/priceStep.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
+import { DataContractError } from "../dist/core/dataContracts.js";
 import { TradeBarBuilder } from "../dist/core/tradeBars/tradeBarBuilder.js";
 
 const INTERVAL = 60_000;
@@ -20,4 +21,42 @@ test("CE#685: priceStep validation rejects non-finite and non-positive values co
     assert.throws(() => series.setPriceStep(bad), RangeError);
     assert.equal(series.config.priceStep, 1);
   }
+});
+
+function makeBar(startTime, cells = new Map()) {
+  return {
+    startTime,
+    open: 100,
+    high: 102,
+    low: 99,
+    close: 101,
+    volume: 10,
+    delta: 2,
+    count: 5,
+    cells,
+    hasRef: false,
+  };
+}
+
+test("CE#684: loaded cells are normalized onto cfg.priceStep grid and reject non-finite priceBin", () => {
+  const start = 1_700_000_040_000;
+  const series = new FootprintSeries({ intervalMs: INTERVAL, priceStep: 1 });
+  const offGrid = new Map([
+    [100.3, { priceBin: 100.3, buyVol: 2, sellVol: 1, count: 3 }],
+    [100.7, { priceBin: 100.7, buyVol: 4, sellVol: 5, count: 2 }],
+  ]);
+  series.loadBars([makeBar(start, offGrid)]);
+  const loaded = series.at(0);
+  assert.ok(loaded);
+  assert.deepEqual([...loaded.cells.keys()], [100]);
+  const cell = loaded.cells.get(100);
+  assert.equal(cell.buyVol, 6);
+  assert.equal(cell.sellVol, 6);
+  assert.equal(cell.count, 5);
+
+  const invalid = new Map([[Number.NaN, { priceBin: Number.NaN, buyVol: 1, sellVol: 0 }]]);
+  assert.throws(
+    () => series.upsertBars([makeBar(start + INTERVAL, invalid)]),
+    (err) => err instanceof DataContractError && err.code === "INVALID_CELL_PRICE_BIN",
+  );
 });

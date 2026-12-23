@@ -2,7 +2,7 @@
 import type { AggTrade, FootprintBar, FootprintCell } from "../types.js";
 import { WEEK_MS, bucketEnd, bucketStart, monthSpan } from "../time.js";
 import { enforceFootprintPolicy, footprintEnabledAt } from "../footprintPolicy.js";
-import { tradeFingerprint, validateBar, validateTrade } from "../dataContracts.js";
+import { DataContractError, tradeFingerprint, validateBar, validateTrade } from "../dataContracts.js";
 import { addDeltaBySize } from "../analysis/calc/ta.js";
 import { assertPriceStep, quantizeToStep } from "../priceStep.js";
 import { getFootprintSupport } from "../syncAllowlist.js";
@@ -12,6 +12,58 @@ import { sameBarType, type TradeBarType } from "../tradeBars/barType.js";
 
 /** Live trades a trade-bar series keeps while it waits for its first history page (CE #533). */
 export const TRADE_BAR_PENDING_TRADE_CAP = 100_000;
+
+function normalizeBarCellsToPriceStep(bar: FootprintBar, priceStep: number): FootprintBar {
+  if (!bar.cells || bar.cells.size === 0) return bar;
+  let aligned = true;
+  for (const [key, cell] of bar.cells) {
+    if (!Number.isFinite(cell.priceBin) || !Number.isFinite(key)) {
+      throw new DataContractError("INVALID_CELL_PRICE_BIN", "Cell priceBin must be finite");
+    }
+    const quantized = quantizeToStep(cell.priceBin, priceStep);
+    if (key !== quantized || cell.priceBin !== quantized) {
+      aligned = false;
+    }
+  }
+  if (aligned) return bar;
+  const rebinned = new Map<number, FootprintCell>();
+  for (const cell of bar.cells.values()) {
+    const quantized = quantizeToStep(cell.priceBin, priceStep);
+    const existing = rebinned.get(quantized);
+    if (!existing) {
+      const copy: FootprintCell = {
+        priceBin: quantized,
+        buyVol: cell.buyVol,
+        sellVol: cell.sellVol,
+      };
+      if (cell.count !== undefined) copy.count = cell.count;
+      if (cell.buyCount !== undefined) copy.buyCount = cell.buyCount;
+      if (cell.sellCount !== undefined) copy.sellCount = cell.sellCount;
+      if (cell.liquidationBuyVol !== undefined) copy.liquidationBuyVol = cell.liquidationBuyVol;
+      if (cell.liquidationSellVol !== undefined) copy.liquidationSellVol = cell.liquidationSellVol;
+      rebinned.set(quantized, copy);
+    } else {
+      existing.buyVol += cell.buyVol;
+      existing.sellVol += cell.sellVol;
+      if (existing.count !== undefined || cell.count !== undefined) {
+        existing.count = (existing.count ?? 0) + (cell.count ?? 0);
+      }
+      if (existing.buyCount !== undefined || cell.buyCount !== undefined) {
+        existing.buyCount = (existing.buyCount ?? 0) + (cell.buyCount ?? 0);
+      }
+      if (existing.sellCount !== undefined || cell.sellCount !== undefined) {
+        existing.sellCount = (existing.sellCount ?? 0) + (cell.sellCount ?? 0);
+      }
+      if (existing.liquidationBuyVol !== undefined || cell.liquidationBuyVol !== undefined) {
+        existing.liquidationBuyVol = (existing.liquidationBuyVol ?? 0) + (cell.liquidationBuyVol ?? 0);
+      }
+      if (existing.liquidationSellVol !== undefined || cell.liquidationSellVol !== undefined) {
+        existing.liquidationSellVol = (existing.liquidationSellVol ?? 0) + (cell.liquidationSellVol ?? 0);
+      }
+    }
+  }
+  return { ...bar, cells: rebinned };
+}
 
 function indexRepairTailByBucket(
   buckets: readonly number[],
@@ -385,7 +437,7 @@ export class FootprintSeries {
     if (this.tradeBarMode !== null) return;
     this.clear();
     for (const b of bars) {
-      const safeBar = enforceFootprintPolicy(b);
+      const safeBar = normalizeBarCellsToPriceStep(enforceFootprintPolicy(b), this.cfg.priceStep);
       validateBar(safeBar, this.cfg.intervalMs);
       if (!this.bars.has(safeBar.startTime)) this.order.push(safeBar.startTime);
       this.bars.set(safeBar.startTime, safeBar);
@@ -417,7 +469,7 @@ export class FootprintSeries {
     const prevLast = this.order[this.order.length - 1];
 
     for (const b of bars) {
-      const safeBar = enforceFootprintPolicy(b);
+      const safeBar = normalizeBarCellsToPriceStep(enforceFootprintPolicy(b), this.cfg.priceStep);
       validateBar(safeBar, this.cfg.intervalMs);
       if (this.repairOwnership.has(safeBar.startTime) || this.repairFences.has(safeBar.startTime)) continue;
       if (prevLast === undefined || safeBar.startTime !== prevLast) tailOnlyUpdate = false;
@@ -701,7 +753,10 @@ export class FootprintSeries {
     const preparedBars: FootprintBar[] = [];
     for (const bar of bars) {
       if (protectedLiveBar && bar.startTime === liveStart) continue;
-      const safeBar = enforceFootprintPolicy(carried ? carryCells(bar, carried) : bar);
+      const safeBar = normalizeBarCellsToPriceStep(
+        enforceFootprintPolicy(carried ? carryCells(bar, carried) : bar),
+        this.cfg.priceStep,
+      );
       validateBar(safeBar, this.cfg.intervalMs);
       preparedBars.push(safeBar);
     }
