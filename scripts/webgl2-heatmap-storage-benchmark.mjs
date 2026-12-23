@@ -11,6 +11,7 @@ import {
   WEBGL2_HEATMAP_STORAGE_VARIANTS,
   WEBGL2_HEATMAP_STORAGE_WORKLOADS,
 } from "../harness/webgl2HeatmapStorageBenchmark.mjs";
+import { benchmarkExitCode } from "./benchmarkExit.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_OUTPUT_DIR = resolve(ROOT, "benchmark-results/webgl2-heatmap-storage");
@@ -168,9 +169,7 @@ async function main() {
   console.log(`decision=${report.assessment?.decision ?? "unknown"}`);
   console.log(`json=${jsonPath}`);
   console.log(`markdown=${mdPath}`);
-  if (child.status !== 0 && !rawReport) {
-    process.exitCode = child.status ?? 1;
-  }
+  process.exitCode = benchmarkExitCode({ childStatus: child.status, hardwareValid: Boolean(report.hardwareValid) });
 }
 
 if (process.argv[1] !== undefined && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

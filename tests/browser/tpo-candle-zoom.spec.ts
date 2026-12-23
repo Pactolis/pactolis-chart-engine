@@ -1,11 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { buildBars, FUNCTIONAL_WEBGL_ARGS, installHistory, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 test.use({
-  launchOptions: {
-    args: [...FUNCTIONAL_WEBGL_ARGS],
-    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
-  },
+  launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS),
 });
 
 test("TPO keeps its full candles when zoom crosses the footprint LOD boundary", async ({ page }) => {

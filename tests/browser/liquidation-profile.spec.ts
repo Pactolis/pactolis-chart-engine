@@ -1,11 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, INTERVAL_MS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 test.use({
-  launchOptions: {
-    args: [...FUNCTIONAL_WEBGL_ARGS],
-    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
-  },
+  launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS),
   viewport: { width: 1000, height: 600 },
 });
 

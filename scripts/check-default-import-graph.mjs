@@ -5,6 +5,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseAst } from "vite";
 
 const DEFAULT_DIST_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../dist");
 
@@ -24,20 +25,46 @@ const DEFAULT_OFF_MODULES =
 const FORBIDDEN_TRADE_BAR_MODULES =
   /(?:^|\/)core\/tradeBars\/(?:tradeBarBuilder|tradeBarContract|tradeBarHistory|tradeBarSupport|barDuration)(?:\.js)?$|(?:^|\/)features\/chart\/ChartTradeBarController(?:\.js)?$|(?:^|\/)features\/indicators\/(?:tradeBarIndicatorGate|builtins\/barDuration)(?:\.js)?$/;
 
-const STATIC_IMPORT_PATTERN =
-  /(?:^|[\r\n;])\s*(?:import\s+(?:[^"'`();]*?\s+from\s+)?|export\s+[^"'`();]*?\s+from\s+)["']([^"']+)["']/g;
+/** @typedef {{ staticSpecifiers: string[]; dynamicSpecifiers: string[] }} ModuleImports */
+
+/** @type {Map<string, ModuleImports>} */
+const parsedSources = new Map();
+
+/**
+ * The relative modules a source file imports, read from its syntax tree: minified syntax counts,
+ * and text inside comments or strings does not (CE #702).
+ * @param {string} source
+ * @returns {ModuleImports}
+ */
+export function relativeImports(source) {
+  const cached = parsedSources.get(source);
+  if (cached) return cached;
+  /** @type {ModuleImports} */
+  const imports = { staticSpecifiers: [], dynamicSpecifiers: [] };
+  /** @param {any} node */
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child);
+      return;
+    }
+    const specifier = node.source?.value;
+    if (typeof specifier === "string" && specifier.startsWith(".")) {
+      (node.type === "ImportExpression" ? imports.dynamicSpecifiers : imports.staticSpecifiers).push(specifier);
+    }
+    for (const key in node) visit(node[key]);
+  };
+  visit(parseAst(source).body);
+  parsedSources.set(source, imports);
+  return imports;
+}
 
 /**
  * @param {string} source
  * @returns {string[]}
  */
 function extractRelativeStaticSpecifiers(source) {
-  const specifiers = [];
-  for (const match of source.matchAll(STATIC_IMPORT_PATTERN)) {
-    const specifier = match[1];
-    if (specifier && specifier.startsWith(".")) specifiers.push(specifier);
-  }
-  return specifiers;
+  return relativeImports(source).staticSpecifiers;
 }
 
 /**
@@ -209,6 +236,24 @@ export async function checkDefaultImportGraph(options = {}) {
       if (FORBIDDEN_TRADE_BAR_MODULES.test(rel)) {
         forbiddenViolations.push({ entry: entryLabel, module: rel });
         errors.push(`Trade-bar module (CE #533) in ${entryLabel} static graph, load it with import(): ${rel}`);
+      }
+    }
+  }
+
+  // A module that default code loads with `import()` is optional by design, whatever its name:
+  // the lists above only add modules behind those loaders (CE #716).
+  for (const [entryLabel, graph] of [
+    ["features/chart/ChartRuntime.js", chartGraph],
+    ["features/chart/worker/chartWorkerRuntime.js", workerGraph],
+  ]) {
+    const statics = new Set(graph.modules);
+    for (const file of graph.modules) {
+      for (const specifier of relativeImports(readFileSync(file, "utf8")).dynamicSpecifiers) {
+        const target = resolve(dirname(file), specifier);
+        const rel = toDistRelative(target, distDir);
+        if (!statics.has(target) || forbiddenViolations.some((found) => found.entry === entryLabel && found.module === rel)) continue;
+        forbiddenViolations.push({ entry: entryLabel, module: rel });
+        errors.push(`${toDistRelative(file, distDir)} loads ${rel} with import(), but it is also in the ${entryLabel} static graph`);
       }
     }
   }

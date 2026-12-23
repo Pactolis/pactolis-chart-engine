@@ -4,13 +4,14 @@ import type { FootprintSeries } from "../../src/core/model/footprint.js";
 import type { ChartPanelState } from "../../src/core/chartPanelState.js";
 import type { HeatmapPaletteInput } from "../../src/core/orderbookHeatmap/heatmapPalette.js";
 import { buildBars, FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 // CE #540: a user palette set through setHeatmapPalette reaches the real
 // WebGL2 heatmap through the LUT texture. 2-stop and 16-stop palettes paint
 // the cells, an invalid palette leaves the current one in place, and null
 // goes back to the settings palette.
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 const BARS_COUNT = 80;
 const LEVELS_PER_BAR = 40;

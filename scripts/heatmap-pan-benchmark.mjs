@@ -10,6 +10,7 @@ import {
   HEATMAP_PAN_FIXTURE,
   makeHeatmapPanMarkdown,
 } from "../harness/heatmapPanBenchmark.mjs";
+import { benchmarkExitCode } from "./benchmarkExit.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DEFAULT_OUTPUT_DIR = resolve(ROOT, "benchmark-results/heatmap-pan-benchmark");
@@ -150,9 +151,7 @@ async function main() {
   console.log(`decision=${report.decision ?? "NOT_EVALUATED_HARDWARE_INVALID"}`);
   console.log(`json=${jsonPath}`);
   console.log(`markdown=${markdownPath}`);
-  if (child.status !== 0) {
-    process.exitCode = child.status ?? 1;
-  }
+  process.exitCode = benchmarkExitCode({ childStatus: child.status, hardwareValid: Boolean(report.hardwareValid) });
 }
 
 export { makeHeatmapPanMarkdown };

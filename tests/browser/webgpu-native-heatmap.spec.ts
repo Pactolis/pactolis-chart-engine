@@ -672,6 +672,8 @@ test("40k-cell resident vs immediate heatmap benchmark", async ({ baseURL }, tes
     expect(resident.zoom.dataBytes).toBe(0);
     expect(resident.pan.prepareCount + resident.zoom.prepareCount).toBe(0);
     expect(parity.matchRatio).toBeGreaterThanOrEqual(0.98);
+
+    test.skip(!hardwareValid, `Hardware mode without a valid GPU: nothing was evaluated (${adapterClassification.reason ?? "software adapter"})`);
   } finally {
     await browser.close().catch(() => {});
   }

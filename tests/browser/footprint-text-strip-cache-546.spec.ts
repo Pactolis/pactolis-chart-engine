@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { WireBar } from "../../harness/historySource.js";
 import { FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, installHistory, INTERVAL_MS, openHarness, PRICE_STEP } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 /**
  * #546: WebGL2 footprint text through the per-bar text strip cache.
@@ -11,7 +12,7 @@ import { FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, installHistory, INTERVAL_MS, openHar
  * count, blits one strip per visible bar and draws its text where the direct path does.
  */
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 const BAR_COUNT = 240;
 const CELLS_PER_BAR = 60;

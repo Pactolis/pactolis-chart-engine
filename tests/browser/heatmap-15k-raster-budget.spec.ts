@@ -5,8 +5,9 @@ import type { FootprintSeries } from "../../src/core/model/footprint.js";
 import type { ChartPanelState } from "../../src/core/chartPanelState.js";
 import type { HeatmapGpuCellFrame } from "../../src/features/chart/heatmap/gpu/heatmapGpuRenderer.js";
 import { buildBars, FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, INTERVAL_MS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 const BARS_COUNT = 250;
 const LEVELS_PER_BAR = 60;

@@ -1136,4 +1136,6 @@ test("four-chart WebGPU immediate vs GPU-native PoC comparison across pan, zoom,
   if (parity) {
     expect(parity.matchRatio).toBeGreaterThanOrEqual(0.98);
   }
+
+  test.skip(HARDWARE_MODE && !hardwareValid, `Hardware mode without a valid GPU: nothing was evaluated (${hardwareInvalidReasons.join(", ")})`);
 });

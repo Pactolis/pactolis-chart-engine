@@ -1,14 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, installHistory, openHarness } from "./support/history.js";
 import type { WireBar } from "../../harness/historySource.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 test.use({
   viewport: { width: 1200, height: 640 },
   deviceScaleFactor: 1,
-  launchOptions: {
-    args: [...FUNCTIONAL_WEBGL_ARGS],
-    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
-  },
+  launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS),
 });
 
 const INTERVAL_30M = 30 * 60_000;

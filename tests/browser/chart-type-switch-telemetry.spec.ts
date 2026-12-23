@@ -1,12 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 import { buildBars, FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 test.use({
   viewport: { width: 1280, height: 720 },
-  launchOptions: {
-    args: [...FUNCTIONAL_WEBGL_ARGS],
-    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
-  },
+  launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS),
 });
 
 const MARKET = "BINANCE_FUTURES:btcusdt";

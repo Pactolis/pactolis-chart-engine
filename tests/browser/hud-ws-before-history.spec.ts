@@ -1,7 +1,8 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { FUNCTIONAL_WEBGL_ARGS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 interface TextDraw {
   surface: string;

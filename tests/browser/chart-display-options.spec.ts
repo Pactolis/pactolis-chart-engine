@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { buildBars, FUNCTIONAL_WEBGL_ARGS, installHistory, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 /**
  * What a host can ask of a chart through ChartHost.displayOptions: the compact layout, the default
@@ -9,7 +10,7 @@ import { buildBars, FUNCTIONAL_WEBGL_ARGS, installHistory, openHarness } from ".
  * answer while the chart is mounted (setDisplayOptions in harness/chart.ts).
  */
 
-test.use({ deviceScaleFactor: 3, launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ deviceScaleFactor: 3, launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 interface Snapshot {
   layout: { priceAxisWidth: number; timeAxisHeight: number; density: string };

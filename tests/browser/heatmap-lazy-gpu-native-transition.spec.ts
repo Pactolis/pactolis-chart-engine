@@ -10,8 +10,9 @@ import {
   HEATMAP_GPU_TEXTURE_VERT_SRC,
   HEATMAP_GPU_VERT_SRC,
 } from "../../src/features/chart/heatmap/gpu/heatmapGpuShaders.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 type RuntimeProbe = {
   heatmapTexturePrototypeEnabled: boolean;

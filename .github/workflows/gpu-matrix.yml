@@ -28,7 +28,7 @@ jobs:
           node-version: 24
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npm run benchmark:gpu-matrix -- --output benchmark-results/smoke
+      - run: npm run benchmark:gpu-matrix -- --software --expect-rejected 604 --output benchmark-results/smoke
       - if: always()
         uses: actions/upload-artifact@v7
         with:

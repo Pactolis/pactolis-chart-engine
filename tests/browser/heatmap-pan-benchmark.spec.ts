@@ -10,6 +10,7 @@ import {
   summarizeHeatmapSamples,
 } from "../../harness/heatmapPanBenchmark.mjs";
 import { FUNCTIONAL_WEBGL_ARGS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 const HARDWARE_MODE = process.env.CHART_GPU_BENCHMARK_MODE === "hardware";
 const HARDWARE_LAUNCH_ARGS = [
@@ -22,11 +23,9 @@ const HARDWARE_LAUNCH_ARGS = [
 ];
 
 test.use({
-  launchOptions: {
-    args: HARDWARE_MODE
-      ? HARDWARE_LAUNCH_ARGS
-      : [...FUNCTIONAL_WEBGL_ARGS, "--enable-precise-memory-info"],
-  },
+  launchOptions: chromiumLaunchOptions(
+    HARDWARE_MODE ? HARDWARE_LAUNCH_ARGS : [...FUNCTIONAL_WEBGL_ARGS, "--enable-precise-memory-info"],
+  ),
 });
 
 const {
@@ -586,4 +585,6 @@ test("#260/#256 BTC Single / $25 / 10 BTC / Auto P96 preset benchmark, motion re
   expect(single65Zoom.counters.motionReuse).toBeGreaterThan(0);
   expect(single65Tail).toBeTruthy();
   expect(single65Live.counters.tailPatch).toBeGreaterThan(0);
+
+  test.skip(HARDWARE_MODE && !fullReport.hardwareValid, "Hardware mode without a valid GPU: nothing was evaluated");
 });

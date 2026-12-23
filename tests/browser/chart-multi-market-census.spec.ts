@@ -1,4 +1,5 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 /**
  * Issues #377 and #392 - four and eight visible charts: capacity and financial
@@ -77,7 +78,7 @@ const VIEWPORT = { width: 1280, height: 720 };
 // HEAP_CEILING_BYTES).
 const HEAP_ARGS = ["--enable-precise-memory-info", "--js-flags=--expose-gc"];
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS, ...HEAP_ARGS] }, viewport: VIEWPORT });
+test.use({ launchOptions: chromiumLaunchOptions([...FUNCTIONAL_WEBGL_ARGS, ...HEAP_ARGS]), viewport: VIEWPORT });
 
 /**
  * #308 memory decisions (2026-10-09, "Kalıcı bellek" and "Kapı"): the 1 GB
@@ -2307,7 +2308,11 @@ nativeTest("native lifecycle qualification: repeated mounted owner census", asyn
     }
     // `to` is inclusive: an older chunk ends 1 ms before the next bucket, whose bar it still owns.
     const newest = bucketStartOf(to + 1) - INTERVAL_MS;
-    const bars = Array.from({ length: 32 }, (_, i) => newest - (31 - i) * INTERVAL_MS)
+    // The live-bar seed asks only for the bucket that was open at mount. This market trades
+    // there only through the trades delivered below, so the seed has nothing to add. A fixture
+    // bar here would replace their prices once the wall clock passed the end of that minute.
+    const seedsLiveBar = to - from < 2 * INTERVAL_MS;
+    const bars = Array.from({ length: seedsLiveBar ? 0 : 32 }, (_, i) => newest - (31 - i) * INTERVAL_MS)
       .filter((t) => t >= from && t <= to).map((t) => fixtureBar(t, format === "stream"));
     const body = Buffer.from(JSON.stringify({ ok: true, data: { bars }, meta: envelopeMeta(market, from, to, format === "stream") }));
     const record = { market, format, bars: bars.length, bytes: body.length, completed: false };

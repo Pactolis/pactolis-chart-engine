@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { buildBars, FUNCTIONAL_WEBGL_ARGS, installHistory, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 type Bitmap = { dims: number[][]; hash: number; ink: number; spacing: number };
 type Observation = { kind: string; phase: string; target: number[]; bitmap: Bitmap; oldValues?: (string | null)[] };
 type NativeProbe = { arm(phase: string): void; result(): { records: Observation[]; failures: string[] }; stop(): void };

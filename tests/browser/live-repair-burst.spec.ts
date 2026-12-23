@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
-test.use({ launchOptions: { args: ["--enable-precise-memory-info"] } });
+test.use({ launchOptions: chromiumLaunchOptions(["--enable-precise-memory-info"]) });
 
 // Virtual exchange time compresses 90 seconds into 90 browser turns. This is
 // pipeline/journal qualification; timings are diagnostics, not a real GPU census.

@@ -805,7 +805,7 @@ test("four-chart WebGPU vs WebGL2 chart.gpu.flush.ms comparison across pan, live
       webgl2: null,
       webgpu: null,
     });
-    return;
+    test.skip(true, `Hardware mode without a valid GPU: nothing was evaluated (${hardwareInvalidReasons.join(", ")})`);
   }
 
   if (!webgpuProbe.ok) {
@@ -882,4 +882,6 @@ test("four-chart WebGPU vs WebGL2 chart.gpu.flush.ms comparison across pan, live
       expect(rep.metrics["chart.gpu.flush.ms"].count, `webgpu ${scenario} rep ${rep.repetition} count`).toBeGreaterThan(0);
     }
   }
+
+  test.skip(HARDWARE_MODE && !hardwareValid, `Hardware mode without a valid GPU: nothing was evaluated (${hardwareInvalidReasons.join(", ")})`);
 });

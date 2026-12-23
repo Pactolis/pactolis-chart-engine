@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { FUNCTIONAL_WEBGL_ARGS, installHistory, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
-test.use({ launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] } });
+test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 const JAN_12_2026_UTC = Date.UTC(2026, 0, 12, 0, 0, 0);

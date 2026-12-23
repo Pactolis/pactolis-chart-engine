@@ -5,20 +5,27 @@ import { chromium } from "@playwright/test";
 import { createServer } from "vite";
 import { matrix, issues } from "../harness/gpuMatrix/plan.mjs";
 import { buildHeatmapPanBars } from "../harness/heatmapPanBenchmark.mjs";
+import { applyPixelParity, rowFailure } from "../harness/gpuMatrix/verdict.mjs";
 import { variants } from "./gpu-matrix-variants.mjs";
 
 const { values } = parseArgs({ options: {
   quick: { type: "boolean" }, dpr: { type: "string" },
-  full: { type: "boolean" }, hardware: { type: "boolean" }, list: { type: "boolean" },
+  full: { type: "boolean" }, hardware: { type: "boolean" }, software: { type: "boolean" }, list: { type: "boolean" },
   issue: { type: "string" }, output: { type: "string" }, headed: { type: "boolean" },
+  "expect-rejected": { type: "string" },
 } });
+if (values.hardware && values.software) throw Error("Choose --hardware or --software");
+const measuring = Boolean(values.full && !values.quick);
+// The full profile exists to measure a GPU, so it needs one unless --software is explicit.
+const hardware = Boolean(values.hardware || (measuring && !values.software));
+const expectRejected = (values["expect-rejected"] ?? "").split(",").filter(Boolean).map(Number);
 if (values.issue && !issues.includes(Number(values.issue))) throw Error("Unknown issue");
 if (values.dpr && !["1", "2"].includes(values.dpr)) throw Error("DPR must be 1 or 2");
 const plan = matrix(values.full || values.quick).filter(row =>
   (!values.issue || row.issue === Number(values.issue)) && (!values.dpr || row.dpr === Number(values.dpr)));
 if (!plan.length) throw Error("No matching rows");
 if (values.list) { console.log(JSON.stringify(plan, null, 2)); process.exit(0); }
-const options = values.full && !values.quick ? { duration: 30000, warmup: 60, repeats: 3 } : { duration: 150, warmup: 4, repeats: 1 };
+const options = measuring ? { duration: 30000, warmup: 60, repeats: 3 } : { duration: 150, warmup: 4, repeats: 1 };
 const out = values.output ?? "benchmark-results/matrix-" + Date.now();
 await mkdir(out, { recursive: true });
 const server = await createServer({
@@ -29,8 +36,8 @@ const base = server.resolvedUrls.local[0];
 let browser;
 const results = [];
 const meta = { profile: values.quick ? "quick" : values.full ? "full" : "smoke", sha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
-  timestamp: new Date().toISOString(), platform: process.platform, options, hardwareRequested: !!values.hardware };
-const args = values.hardware ? ["--use-gl=angle", "--use-angle=default"] :
+  timestamp: new Date().toISOString(), platform: process.platform, options, hardwareRequested: hardware };
+const args = hardware ? ["--use-gl=angle", "--use-angle=default"] :
   ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--enable-unsafe-webgpu"];
 async function fixture(page, issue) {
   const { bars } = buildHeatmapPanBars({ barsCount: issue === 509 ? 500 : 40, levelsPerBar: 24, basePrice: 59600 });
@@ -70,17 +77,6 @@ async function execute(row, repeat) {
       await writeFile(out + "/" + result.image, Buffer.from(result.png.split(",")[1], "base64"));
       delete result.png;
     }
-    if (result.hashes && (row.grouped || (row.limit && row.limit !== 256) || (row.strategy && row.strategy !== "span"))) {
-      const ref = { ...row };
-      if (row.limit) ref.limit = 256;
-      if (row.strategy) ref.strategy = "span";
-      if (row.grouped) ref.grouped = false;
-      const baseline = results.find(r => r.repeat === repeat && JSON.stringify(r.row) === JSON.stringify(ref));
-      result.pixelMatch = baseline?.hashes ? JSON.stringify(result.hashes) === JSON.stringify(baseline.hashes) : null;
-    }
-    // A research candidate can be rejected. Never mark differing pixels as
-    // passing parity or use them for a performance recommendation.
-    if (row.grouped && result.pixelMatch === false) result.status = "rejected-pixel-difference";
     return result;
   } finally { await page.close(); }
 }
@@ -95,18 +91,24 @@ try {
       try { result = await execute(row, repeat); }
       catch (error) { result = { status: "error", reason: error.message }; }
       results.push({ row, repeat, ...result });
-      console.log(JSON.stringify(row), result.status, result.reason ?? result.device ?? "", result.pixelMatch ?? "");
-      const unexpectedFallback = result.status === "fallback" && !(result.reason === "cell-cap" &&
-        row.issue === 566 && row.bars * row.levels === 180000 && (row.storage === "runs" || (1 + 1 / row.dpr) / row.width > 63));
-      if (unexpectedFallback || result.status === "unavailable" || ["error", "mismatch"].includes(result.status) || (result.pixelMatch === false && !row.grouped) ||
-        (values.hardware && result.device !== "hardware")) process.exitCode = 1;
+      applyPixelParity(results);
+      const { status, reason, device, pixelMatch } = results.at(-1);
+      console.log(JSON.stringify(row), status, reason ?? device ?? "", pixelMatch ?? "");
       await writeFile(out + "/results.json", JSON.stringify({ ...meta, results }, null, 2));
     }
+  }
+  // After the last row, so that parity does not depend on the order rows ran in.
+  for (const result of results) {
+    const failure = rowFailure(result, { requireHardware: hardware, expectRejected });
+    if (!failure) continue;
+    console.error(`FAILED ${JSON.stringify(result.row)}: ${failure}`);
+    process.exitCode = 1;
   }
 } finally {
   await browser?.close();
   await server.close();
   const lines = ["# GPU matrix", "", "Profile " + meta.profile + " · " + meta.sha, "",
+    "Device requested: " + (hardware ? "hardware" : "software (no performance evidence)"), "",
     "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p95 submit ms | p95 GPU ms | p50 bytes |",
     "|---|---|---|---|---|---|---:|---:|---:|---:|"];
   for (const { row, repeat, device, status, reason, pixelMatch, metrics, image } of results) {

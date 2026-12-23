@@ -1,12 +1,10 @@
 import { expect, test } from "@playwright/test";
 import type { ChartPanelState } from "../../src/core/chartPanelState.js";
 import { FUNCTIONAL_WEBGL_ARGS, FROZEN_NOW, INTERVAL_MS, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 test.use({
-  launchOptions: {
-    args: [...FUNCTIONAL_WEBGL_ARGS],
-    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
-  },
+  launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS),
   viewport: { width: 1280, height: 720 },
 });
 

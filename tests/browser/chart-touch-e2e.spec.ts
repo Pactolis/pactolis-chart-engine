@@ -1,6 +1,7 @@
 import { expect, test, type CDPSession, type Page } from "@playwright/test";
 
 import { FUNCTIONAL_WEBGL_ARGS, installHistory, openHarness } from "./support/history.js";
+import { chromiumLaunchOptions } from "./support/launch.js";
 
 /**
  * Real touch input on a real chart: Chromium's touch emulation (CDP Input.dispatchTouchEvent)
@@ -13,7 +14,7 @@ test.use({
   isMobile: true,
   viewport: { width: 390, height: 844 },
   deviceScaleFactor: 2,
-  launchOptions: { args: [...FUNCTIONAL_WEBGL_ARGS] },
+  launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS),
 });
 
 type Point = { x: number; y: number };
