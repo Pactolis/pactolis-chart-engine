@@ -15,13 +15,14 @@ import {
   visibleHeatmapCellBounds,
   type HeatmapTier,
 } from "./heatmapModel.js";
-import type { HeatmapGpuCellFrame } from "../chart/heatmap/gpu/heatmapGpuRenderer.js";
+import type { HeatmapGpuCellFrame, HeatmapGpuRect } from "../chart/heatmap/gpu/heatmapGpuRenderer.js";
 import {
   seriesIdentityId,
   type HeatmapCellWalk,
   type HeatmapFramePreamble,
   type HeatmapShownRange,
 } from "./heatmapFrame.js";
+import { HeatmapRunColumns } from "./heatmapRunColumns.js";
 import type { HeatmapAutoScale } from "./heatmapAutoScale.js";
 import type { HeatmapGpuMotion, HeatmapGpuMotionWindow } from "./heatmapGpuMotion.js";
 
@@ -287,7 +288,7 @@ export class HeatmapGpuCells {
       this.lastRejectReason = "budget-exceeded";
       return null;
     }
-    const lease = reserve(logicalBytes);
+    let lease = reserve(logicalBytes);
     if (!lease) {
       this.historyCache = null;
       this.lastRejectReason = "budget-exceeded";
@@ -298,6 +299,7 @@ export class HeatmapGpuCells {
       const main: HeatmapGpuCellFrame["main"] = histHit ? histHit.histMain.slice() : [];
       let pixelRows: Map<number, number> | undefined;
       let columnX = 0;
+      let columnWidth = mainWidth;
       let visited = 0;
       let histMainEnd = -1;
       let histHadPixelRows = false;
@@ -309,7 +311,7 @@ export class HeatmapGpuCells {
         let peak = pixelRows.get(first)!;
         const emit = (): void => {
           main.push({
-            x: columnX, yTop: first / runPixelRatio, width: mainWidth,
+            x: columnX, yTop: first / runPixelRatio, width: columnWidth,
             height: (bottom - first + 1) / runPixelRatio, value: peak,
           });
         };
@@ -326,6 +328,33 @@ export class HeatmapGpuCells {
         emit();
         pixelRows.clear();
       };
+      const pushCell = (rect: HeatmapGpuRect, bucketHeight: number): void => {
+        if (runPixelRatio === undefined || bucketHeight >= 1) {
+          if (pixelRows) flushPixelRows();
+          main.push(rect);
+          return;
+        }
+        // The 1 CSS px minimum makes subpixel buckets overlap as separate
+        // quads, especially on a log axis. Reduce their original device-pixel
+        // coverage by column before it reaches the alpha-blended run renderer.
+        if (columnX !== rect.x) {
+          flushPixelRows();
+          columnX = rect.x;
+        }
+        columnWidth = rect.width;
+        pixelRows ??= new Map();
+        const first = Math.ceil(rect.yTop * runPixelRatio - 0.5);
+        const end = Math.ceil((rect.yTop + rect.height) * runPixelRatio - 0.5);
+        for (let row = first; row < end; row++) {
+          pixelRows.set(row, Math.max(pixelRows.get(row) ?? 0, rect.value > 0 ? rect.value : 0));
+        }
+      };
+      const columns = runPixelRatio !== undefined && view.colWidth < 1
+        ? new HeatmapRunColumns(runPixelRatio, (cells) => {
+            for (const cell of cells) pushCell(cell, cell.bucketHeight);
+            flushPixelRows();
+          })
+        : null;
       this.host.forEachVisibleCell(view, series, preamble, GPU_MAX_PREPARED_CELLS, (x, yTop, cellHeight, value, live, bucketHeight) => {
         if (!histHit && canUseHistReuse && live && histMainEnd < 0) {
           flushPixelRows();
@@ -333,36 +362,31 @@ export class HeatmapGpuCells {
           histMainEnd = main.length;
         }
         visited++;
-        if (runPixelRatio === undefined || bucketHeight >= 1) {
-          if (pixelRows) flushPixelRows();
-          main.push({ x, yTop, width: mainWidth, height: cellHeight, value });
-          return;
-        }
-        // The 1 CSS px minimum makes subpixel buckets overlap as separate
-        // quads, especially on a log axis. Reduce their original device-pixel
-        // coverage by column before it reaches the alpha-blended run renderer.
-        if (columnX !== x) {
-          flushPixelRows();
-          columnX = x;
-        }
-        pixelRows ??= new Map();
-        const first = Math.ceil(yTop * runPixelRatio - 0.5);
-        const end = Math.ceil((yTop + cellHeight) * runPixelRatio - 0.5);
-        for (let row = first; row < end; row++) {
-          pixelRows.set(row, Math.max(pixelRows.get(row) ?? 0, value > 0 ? value : 0));
-        }
+        if (columns) columns.add(x, yTop, cellHeight, value, bucketHeight);
+        else pushCell({ x, yTop, width: mainWidth, height: cellHeight, value }, bucketHeight);
       }, countStart, cellLast, top, height);
+      columns?.finish();
       flushPixelRows();
       if (!histHit && canUseHistReuse && histMainEnd < 0) {
         histHadPixelRows = pixelRows !== undefined;
         histMainEnd = main.length;
       }
       const expectedVisited = histHit ? (mainCount - histHit.histCellCount) : mainCount;
-      if (visited !== expectedVisited || main.length > mainCount) {
+      if (visited !== expectedVisited || (columns ? main.length >= GPU_MAX_PREPARED_CELLS : main.length > mainCount)) {
         lease.release();
         this.historyCache = null;
         this.lastRejectReason = "cell-cap";
         return null;
+      }
+      if (main.length > mainCount) {
+        // Above DPR 1 a bar covers several device pixels, so columns can outnumber the cells.
+        lease.release();
+        lease = reserve(logicalBytes / mainCount * main.length);
+        if (!lease) {
+          this.historyCache = null;
+          this.lastRejectReason = "budget-exceeded";
+          return null;
+        }
       }
       if (histHit) {
         this.stats.liveTailReuses++;
@@ -380,12 +404,13 @@ export class HeatmapGpuCells {
         };
       }
       const frame = this.wrapFrame(main, view);
+      if (columns) frame.pixelAlignedColumns = true;
       const anyPixelRows = (histHit ? histHit.pixelAlignedRows : false) || Boolean(pixelRows);
       if (anyPixelRows) return { ...frame, preparedLease: lease, pixelAlignedRows: true };
       frame.preparedLease = lease;
       return frame;
     } catch (error) {
-      lease.release();
+      lease?.release();
       throw error;
     }
   }
