@@ -534,11 +534,13 @@ export type MainWorkerMessage =
         /**
          * Tick, volume or range bars miss live trades (CE #731). Sent when a gap opens and when
          * a page closed it. The host answers an open one with a `repair` page of the bars that
-         * opened at or after `from`, or with a `latest` page when `from` is null.
+         * opened at or after `from`, or with a `latest` page when `from` is null. The page has
+         * to reach past `to`, the time of the newest trade, whatever the host's clock says.
          */
         type: "trade-bar-gap";
         open: boolean;
         from: number | null;
+        to: number | null;
       }
     >
   | WorkerEnvelopeBase<

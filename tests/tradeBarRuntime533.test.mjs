@@ -493,11 +493,12 @@ test("CE#733 + CE#731 worker trade bars: batches that overlap history count once
   await tick();
   const [gap] = gaps();
   assert.equal(gap.open, true);
+  assert.equal(gap.to, trades[49].time);
   assert.equal(gap.from, worker.runtime.series.listReadonly().find((bar) => bar.tradeBar.lastId >= 1032).tradeBar.openTime);
   worker.sendTradeBars(page("repair", gap.from, 45));
   await tick();
   assert.deepEqual(bars(), expected(50));
-  assert.deepEqual(gaps().at(-1), { type: "trade-bar-gap", open: false, from: null });
+  assert.deepEqual(gaps().at(-1), { type: "trade-bar-gap", open: false, from: null, to: null });
 
   // Without history to load from, the host answers `none` and the bars go on.
   worker.sendTradeBatch(trades.slice(55, 57));

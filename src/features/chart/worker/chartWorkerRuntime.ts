@@ -1771,7 +1771,13 @@ export class ChartWorkerPanelRuntime {
     const gap = this.series.tradeBarGap;
     if (gap === this.reportedTradeBarGap) return;
     this.reportedTradeBarGap = gap;
-    this.endpoint.emitDiagnostic({ type: "trade-bar-gap", open: gap !== null, from: gap?.from ?? null });
+    const newest = gap === null ? undefined : this.series.at(this.series.length - 1);
+    this.endpoint.emitDiagnostic({
+      type: "trade-bar-gap",
+      open: gap !== null,
+      from: gap?.from ?? null,
+      to: newest?.tradeBar?.closeTime ?? null,
+    });
   }
 
   private finishTickUpdate(): void {

@@ -189,8 +189,8 @@ hiçbir istek değişmez.
   portuna `history:trade-bars` (`{ barType, placement: "latest" | "older" | "repair" | "none", bars, priceStep }`,
   `bars` backend tel biçiminde) olarak gönderir. Başka bar tipi için gelen sayfa atılır; `none`
   barları yalnız canlı işlemlerden kurar. Tanılamada `barType` alanı vardır.
-  Eksik işlemde worker `main:diagnostic` ile `{ type: "trade-bar-gap", open: true, from }` gönderir; host
-  `from` ve sonrasında açılan barları `repair` sayfası olarak yollar (`from` null ise `latest`).
+  Eksik işlemde worker `main:diagnostic` ile `{ type: "trade-bar-gap", open: true, from, to }` gönderir;
+  host `from` ve sonrasında açılan, `to` anını geçen barları `repair` sayfası olarak yollar (`from` null ise `latest`).
   Yüklenecek geçmiş yoksa `none` boşluğu düşürür.
   Boşluk kapanınca `open: false` gelir. Deneme döngüsü `core/tradeBars/tradeBarHistory` içindeki
   `TradeBarGapRepair` sınıfındadır (CE #731).
