@@ -27,7 +27,9 @@ import type { View } from "../../engine/view.js";
 import { getFootprintBarKeysRevision, getSortedFootprintBarCells } from "../../model/footprint.js";
 import { createScratchCanvas, getCanvasOwnerDocument, type CanvasTarget } from "../../gpu/canvasTarget.js";
 import { incrementPerformanceCounter } from "../../performanceTelemetry.js";
+import { CHART_RASTER_BUDGET } from "../sharedRasterBudget.js";
 import {
+  barCellRevision,
   getOrFormatBarCellText,
   type BarCellTextCacheEntry,
   type FormattedCellText,
@@ -45,15 +47,6 @@ const SIDE_GAP_CSS = 4;
 const MAX_ROW_DRIFT_DEVICE_PX = 0.5;
 const MAX_WIDTH_CACHE_ENTRIES = 4096;
 /** Font size key resolution (1/8 CSS px). */
-/**
- * Bars loaded from history carry no `cellRevision`; the series bumps it from
- * `undefined` to 1 on the first trade that touches the bar, so `undefined`
- * reads as revision 0 (same convention as the POC and drawing caches).
- */
-function barCellRevision(bar: FootprintBar): number {
-  return bar.cellRevision ?? 0;
-}
-
 const FONT_KEY_QUANTUM = 8;
 
 export const FOOTPRINT_TEXT_FONT_FAMILY = "ui-monospace, Menlo, monospace";
@@ -233,6 +226,7 @@ export class FootprintTextStripCache {
     for (const entry of this.entries.values()) releaseSurface(entry.surface);
     this.entries.clear();
     this.bytes = 0;
+    CHART_RASTER_BUDGET.report(this, 0);
     this.pending = [];
     this.widthCache.clear();
     if (this.measureSurface) releaseSurface(this.measureSurface);
@@ -537,6 +531,7 @@ export class FootprintTextStripCache {
     };
     this.entries.set(bar, entry);
     this.bytes += bytes;
+    CHART_RASTER_BUDGET.report(this, this.bytes);
     if (this.bytes > this.peak) this.peak = this.bytes;
     this.counters.builds++;
     this.counters.stripFillText += fills;
@@ -551,9 +546,10 @@ export class FootprintTextStripCache {
    * budget. Strips used in the current frame are kept unless `force`.
    */
   private evictUntil(incoming: number, force: boolean): boolean {
-    if (incoming > this.budget) return false;
+    const budget = CHART_RASTER_BUDGET.allowance(this, this.budget);
+    if (incoming > budget) return false;
     for (const [bar, entry] of this.entries) {
-      if (this.bytes + incoming <= this.budget) break;
+      if (this.bytes + incoming <= budget) break;
       if (!force && entry.frame === this.frame) continue;
       this.entries.delete(bar);
       this.bytes -= entry.bytes;
@@ -561,7 +557,8 @@ export class FootprintTextStripCache {
       this.counters.evictions++;
       incrementPerformanceCounter("chart.annotation.footprint-text.strip.evict");
     }
-    return this.bytes + incoming <= this.budget;
+    CHART_RASTER_BUDGET.report(this, this.bytes);
+    return this.bytes + incoming <= budget;
   }
 
   private measure(target: CanvasRenderingContext2D, font: string, text: string): number {

@@ -168,6 +168,7 @@ function makeSession({ annotationInteractionCoupled = false, onInvalidate, onRen
   const resizeObserver = latestResizeObserver;
   return {
     session,
+    renderer,
     view,
     series,
     crosshair,
@@ -377,6 +378,55 @@ test("chart diagnostics stay off pure interaction invalidations and debug global
   assert.match(source, /if \(!chartHost\(\)\.exposeDebugGlobals\(\) && !isLoadTraceEnabled\(\)\) return;/);
   assert.match(source, /this\.disposeDebugGlobals\?\.\(\)/);
   assert.match(source, /if \(g\.__vp === vp\) delete g\.__vp/);
+});
+
+test("#673 a frame that throws keeps its surfaces owed, rejects the waiting capture and retries once", async () => {
+  const harness = makeSession();
+  harness.session.activate();
+  harness.win.runNextFrame();
+  const drawn = harness.counts.annotation;
+
+  let failing = true;
+  const render = harness.renderer.render.bind(harness.renderer);
+  harness.renderer.render = (...args) => {
+    if (failing) throw new Error("draw failed");
+    render(...args);
+  };
+  const capture = harness.session.captureCompositePng();
+  assert.throws(() => harness.win.runNextFrame(), /draw failed/);
+  await assert.rejects(capture, (error) => error.code === "CAPTURE_FAILED");
+  assert.equal(harness.win.queuedRafs(), 1, "one retry is queued");
+  assert.throws(() => harness.win.runNextFrame(), /draw failed/);
+  assert.equal(harness.win.queuedRafs(), 0, "a permanent fault does not throw on every frame");
+
+  const pointer = harness.counts.interaction;
+  harness.session.invalidate(ChartChange.Interaction);
+  harness.win.runNextFrame();
+  assert.equal(harness.counts.interaction, pointer + 1, "the crosshair keeps drawing while the scene is broken");
+
+  failing = false;
+  const scene = harness.counts.gpu;
+  harness.session.invalidateSurface(ChartSurfaceDirty.Annotation);
+  harness.win.runNextFrame();
+  assert.equal(harness.counts.gpu, scene + 1, "the next scene or annotation frame repays the failed one");
+  assert.equal(harness.counts.annotation, drawn + 1);
+  assert.equal(harness.win.queuedRafs(), 0);
+  harness.session.destroy();
+});
+
+test("#704 a destroyed session never schedules again and drops a surface that arrives late", () => {
+  const harness = makeSession();
+  harness.session.activate();
+  harness.win.runNextFrame();
+  harness.session.destroy();
+  let disposed = 0;
+  harness.session.activate();
+  harness.session.invalidate();
+  harness.session.invalidateSurface(ChartSurfaceDirty.All);
+  harness.session.replaceSurface({ kind: "canvas2d", canvas: {}, dispose() { disposed++; } });
+  harness.session.destroy();
+  assert.equal(harness.win.queuedRafs(), 0);
+  assert.equal(disposed, 1);
 });
 
 for (const [label, interrupt] of [

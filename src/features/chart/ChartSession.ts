@@ -265,6 +265,13 @@ export class ChartSession {
    * never strands the guard and future invalidations schedule normally again.
    */
   private inPreSnapshotFrame = false;
+  /** Set once by `destroy()` and never cleared. */
+  private destroyed = false;
+  /** Frames in a row that threw; a finished frame resets it. */
+  private failedFrames = 0;
+  /** What failed frames left undrawn. */
+  private owedSurfaces: ChartSurfaceDirty = ChartSurfaceDirty.None;
+  private owedChanges: ChartChange = ChartChange.None;
   private interactionQualityController: InteractionQualityController | null = null;
   private interactionQualityUnsubscribe: (() => void) | null = null;
 
@@ -326,6 +333,7 @@ export class ChartSession {
   }
 
   activate(): void {
+    if (this.destroyed) return;
     this.active = true;
     if (this.hasRenderedFrame) {
       // Reactivation of a painted session must not expose cleared bitmaps pre-frame.
@@ -406,6 +414,7 @@ export class ChartSession {
   }
 
   invalidate(changes: ChartChange = ChartChange.All): void {
+    if (this.destroyed) return;
     if (this.pendingLiveUpdate !== null && this.pendingLiveUpdate.invalidatedAt === null && isPerformanceTelemetryEnabled()) {
       this.pendingLiveUpdate.invalidatedAt = performance.now();
     }
@@ -441,6 +450,11 @@ export class ChartSession {
     nextSurface: GpuSurface,
     onCanvasReplaced?: (nextCanvas: HTMLCanvasElement, prevCanvas: HTMLCanvasElement) => void,
   ): void {
+    if (this.destroyed) {
+      // A surface that finished preparing after the chart closed has no owner left.
+      nextSurface.dispose();
+      return;
+    }
     const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
     this.cancelRaf();
     if (this.restoreTimeoutId) {
@@ -511,6 +525,7 @@ export class ChartSession {
   }
 
   invalidateSurface(surfaces: ChartSurfaceDirty): void {
+    if (this.destroyed) return;
     this.dirtySurfaces |= surfaces;
     this.startRaf();
   }
@@ -539,7 +554,10 @@ export class ChartSession {
     });
   }
 
+  /** Permanent: a destroyed session never activates, schedules or draws again. */
   destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.active = false;
     this.pendingLiveUpdate = null;
     this.interactionQualityUnsubscribe?.();
@@ -637,7 +655,29 @@ export class ChartSession {
       this.inPreSnapshotFrame = false;
     }
     incrementPerformanceCounter("chart.raf.frames");
-    this.renderDirtySurfaces();
+    if (this.dirtySurfaces & ~ChartSurfaceDirty.Interaction) {
+      this.dirtySurfaces |= this.owedSurfaces;
+      this.pendingChanges |= this.owedChanges;
+      this.owedSurfaces = ChartSurfaceDirty.None;
+      this.owedChanges = ChartChange.None;
+    }
+    const dirty = this.dirtySurfaces;
+    const changes = this.pendingChanges;
+    try {
+      this.renderDirtySurfaces();
+    } catch (error) {
+      // The frame did not finish: its surfaces are still owed, and a capture waiting for it must
+      // not wait forever. One retry covers a passing fault. After that the debt waits for the
+      // next frame that draws the scene or the annotations anyway, so a permanent fault neither
+      // throws on every frame nor stops the crosshair.
+      this.rejectPendingCapture("a chart frame failed during capture");
+      this.failedFrames++;
+      this.owedSurfaces |= dirty;
+      this.owedChanges |= changes;
+      if (this.failedFrames === 1) this.invalidateSurface(dirty);
+      throw error;
+    }
+    this.failedFrames = 0;
     if (this.dirtySurfaces !== ChartSurfaceDirty.None) this.startRaf();
   }
 

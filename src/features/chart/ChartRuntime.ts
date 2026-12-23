@@ -105,7 +105,7 @@ import { ChartIndicatorController } from "./ChartIndicatorController.js";
 import { ChartMagnetController, type MagnetSnapTarget } from "./ChartMagnetController.js";
 import { ChartHeatmapGpuCoordinator, type HeatmapGpuRenderFrame } from "./ChartHeatmapGpuCoordinator.js";
 import { ChartLevelContextController } from "./ChartLevelContextController.js";
-import { buildChartAnalysisSnapshot, cloneTpoProfileSnapshot, countClosedBars } from "./analysisSnapshot.js";
+import { buildChartAnalysisSnapshot, copyAnalysisSnapshot, countClosedBars } from "./analysisSnapshot.js";
 import { decideLiveSameBarAutoFit, type LiveAutoFitSnapshot } from "./liveAutoFit.js";
 import { buildTpoProfileGroups, effectiveTpoBracketMs, tpoRecentProfilesStartIndex } from "../../core/analysis/tpoProfile.js";
 import {
@@ -113,6 +113,7 @@ import {
   applyBarSpacingAt,
   chooseHorizontalAnchor,
   horizontalViewModeOf,
+  horizontalViewsKey,
   latestRightOffsetBars,
   recentRangeBarSpacing,
   tpoFirstEntryProfileCount,
@@ -151,6 +152,11 @@ import type { ChartSurfaceModel } from "./chartSurfaceModel.js";
 export type { MagnetSnapTarget, HeatmapGpuRenderFrame, OrderbookHeatmapRuntimeStatus };
 
 export interface ChartRuntime {
+  /**
+   * Applies a panel state. Indicators and `horizontalViews` are compared by content, not by
+   * reference: an equal copy changes nothing, and an edited object is applied even when it is the
+   * same object as last time.
+   */
   updateState(next: ChartPanelState): void;
   getState(): ChartPanelState;
   getAnalysisSnapshot(options?: AnalysisSnapshotOptions): ChartAnalysisSnapshot;
@@ -200,6 +206,11 @@ export interface ChartRuntime {
    */
   setDeferFootprintCells?(enabled: boolean): void;
   getDeferFootprintCells?(): boolean;
+  /**
+   * Bars the chart holds now, the open bar included. During replay this is the replayed part.
+   * Unlike `getAnalysisSnapshot()` it reads no footprint cells and works during replay.
+   */
+  getBarCount?(): number;
   activate(): void;
   deactivate(): void;
   setPanelPriority(priority: ChartRenderPriority): void;
@@ -366,6 +377,10 @@ export interface ChartMountHandle {
 /** Least deferred-cell buffer on each side of the visible range, in bars (CE #549). */
 const FOOTPRINT_DEMAND_MIN_BUFFER_BARS = 50;
 
+function indicatorsKey(instances: readonly IndicatorInstance[] | undefined): string {
+  return JSON.stringify(instances ?? []);
+}
+
 class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   state: ChartPanelState;
   readonly svc: ChartRuntimeServices;
@@ -447,6 +462,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private readonly tpoMergeLeftSessionStarts = new Set<number>();
   /** Candle-family and TPO bar spacing, kept apart (CE #531). */
   private readonly horizontalViews = new HorizontalViewMemory();
+  /** Content of the saved zoom and the indicators this chart last took over; see `ChartPanelState`. */
+  private appliedHorizontalViewsKey: string;
+  private appliedIndicatorsKey: string;
+  /** Bumped by every `setPriceStep` call, so an older pending lookup cannot apply its answer. */
+  private priceStepRequest = 0;
   private sessionWindows: readonly SessionWindow[] | null = null;
   private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
   private lastAutoFitCache: {
@@ -477,8 +497,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     readonly seriesResetEpoch: number;
     readonly closedCount: number;
     readonly selectionGeneration: number;
-    readonly canonicalRevision: number | null;
-    readonly canonicalStatus: string;
+    readonly analysisSignature: string;
     readonly drawingsSignature: string;
     readonly indicatorsSignature: string;
     readonly tpoSignature: string;
@@ -603,13 +622,18 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     const prev = this.state;
     // A host that hands in saved zoom (a layout being applied) replaces the memory; a state
     // without the field leaves it alone.
-    if (next.horizontalViews !== undefined && next.horizontalViews !== prev.horizontalViews) {
-      this.horizontalViews.load(next.horizontalViews);
+    if (next.horizontalViews !== undefined) {
+      const key = horizontalViewsKey(next.horizontalViews);
+      if (key !== this.appliedHorizontalViewsKey) {
+        this.horizontalViews.load(next.horizontalViews);
+        this.appliedHorizontalViewsKey = key;
+      }
     }
     const fromMode = horizontalViewModeOf(prev.chartType ?? settings.chartType);
     const toMode = horizontalViewModeOf(next.chartType ?? settings.chartType);
     const switched = fromMode !== toMode && this.switchHorizontalMode(fromMode, toMode, next);
     this.state = switched ? { ...next, horizontalViews: this.horizontalViews.snapshot() } : next;
+    if (switched) this.appliedHorizontalViewsKey = horizontalViewsKey(this.state.horizontalViews);
     if (switched) {
       // The price axis follows the new view with the state already in place.
       this._autoFit();
@@ -724,6 +748,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.view.setScaleMode(initialState.scaleMode);
     this.timeViewport = new TimeScaleViewportController(this.view);
     this.horizontalViews.load(initialState.horizontalViews);
+    this.appliedHorizontalViewsKey = horizontalViewsKey(initialState.horizontalViews);
+    this.appliedIndicatorsKey = indicatorsKey(this.state.indicators);
     this.renderer = new FootprintRenderer(gpuSurface);
 
     const series = this.pipeline.series;
@@ -733,6 +759,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       initial: this.state.indicators,
       onChange: (instances) => {
         if (this.disposed) return;
+        this.appliedIndicatorsKey = indicatorsKey(instances);
         this.setPanelState({ ...this.state, indicators: instances });
         this.emitStateChange();
         this.renderCoordinator?.applyConfig(this.chartViewConfig());
@@ -1078,7 +1105,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this.view.pixelRatio = dpr;
         this._lastKnownSize = { width: w, height: h };
         this._applyLayout(w, h);
-        this.timeViewport.applyResize(series.length, "resize-observer");
+        this.timeViewport.applyResize(series.length);
         this.syncController?.applyPendingVisibleTimeRange();
         if (series.length > 0) this._autoFit();
         this._maybeApplyNpoc();
@@ -1350,7 +1377,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.indicatorController.handleMarketChange(constrainedNext.market);
     }
 
-    if (constrainedNext.indicators !== prev.indicators) this.indicatorController.restore(constrainedNext.indicators);
+    const nextIndicatorsKey = indicatorsKey(constrainedNext.indicators);
+    if (nextIndicatorsKey !== this.appliedIndicatorsKey) {
+      this.appliedIndicatorsKey = nextIndicatorsKey;
+      this.indicatorController.restore(constrainedNext.indicators);
+    }
     this.renderCoordinator.applyConfig(this.chartViewConfig());
     this.session.invalidate();
 
@@ -1767,6 +1798,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       // Settings are part of the key: a changed metric or period must not reuse the old snapshot.
       : indicatorInstances.map((inst) => `${inst.id}:${inst.type}:${inst.visible ?? true}:${JSON.stringify(inst.settings ?? null)}`).join(";");
 
+    // The whole revision: a new run or another failed period can keep the revision and status.
+    const analysisSignature = JSON.stringify(analysisRevision);
+
     const cached = this.lastAnalysisSnapshotCache;
     if (
       cached
@@ -1777,8 +1811,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       && cached.seriesResetEpoch === series.resetEpoch
       && cached.closedCount === closedCount
       && cached.selectionGeneration === this.analysisSelectionGeneration
-      && cached.canonicalRevision === analysisRevision.canonical.revision
-      && cached.canonicalStatus === analysisRevision.canonical.status
+      && cached.analysisSignature === analysisSignature
       && cached.timeRangeFrom === runtimeTimeRange?.from
       && cached.timeRangeTo === runtimeTimeRange?.to
       && cached.priceRangeLow === runtimePriceRange?.low
@@ -1788,16 +1821,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       && cached.indicatorsSignature === indicatorsSignature
       && cached.tpoSignature === tpoSignature
     ) {
-      return {
-        ...cached.snapshot,
-        capturedAt: now,
-        candles: cached.snapshot.candles.slice(),
-        levels: cached.snapshot.levels.slice(),
-        drawings: cached.snapshot.drawings.slice(),
-        indicators: cached.snapshot.indicators.slice(),
-        ...(cached.snapshot.tpoProfiles ? { tpoProfiles: cached.snapshot.tpoProfiles.map(cloneTpoProfileSnapshot) } : {}),
-        warnings: cached.snapshot.warnings.slice(),
-      };
+      return copyAnalysisSnapshot(cached.snapshot, now);
     }
 
     let analysisRange: [number, number] = [Math.max(0, closedCount - 100), closedCount];
@@ -1887,8 +1911,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       seriesResetEpoch: series.resetEpoch,
       closedCount,
       selectionGeneration: this.analysisSelectionGeneration,
-      canonicalRevision: analysisRevision.canonical.revision,
-      canonicalStatus: analysisRevision.canonical.status,
+      analysisSignature,
       drawingsSignature,
       indicatorsSignature,
       tpoSignature,
@@ -1899,10 +1922,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       optionsSignature,
     };
 
-    return snapshot;
+    return copyAnalysisSnapshot(snapshot, now);
   }
 
   activate(): void {
+    if (this.disposed) return;
     this.hostActive = true;
     this.setPanelPriority("active");
     this.session.activate();
@@ -1911,6 +1935,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     }
   }
   deactivate(): void {
+    if (this.disposed) return;
     this.hostActive = false;
     this.setPanelPriority("visible");
     this.pipeline.setPaused(true);
@@ -2678,12 +2703,12 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   dispose(): void {
-    this.levelContextController.dispose();
-    this.disposeHeatmapGpuRenderer();
-    this.magnetController.clearMagnetSnap();
     if (this.disposed) return;
     this.disposed = true;
     this.oiRequestStates.clear();
+    this.levelContextController.dispose();
+    this.disposeHeatmapGpuRenderer();
+    this.magnetController.clearMagnetSnap();
     this.htfNextRolloverAt.daily = null;
     this.htfNextRolloverAt.weekly = null;
     this.visibilityDocument?.removeEventListener?.("visibilitychange", this.onVisibilityChange);
@@ -2826,9 +2851,6 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     };
     const g = globalThis as unknown as {
       __vp?: () => unknown;
-      __vpTrace?: boolean;
-      __vpTraceOn?: () => void;
-      __vpTraceOff?: () => void;
     };
     const vp = () => {
       const v = rt.view;
@@ -2850,19 +2872,15 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         areaW: Math.round(v.area.width),
       };
     };
-    const traceOn = () => { g.__vpTrace = true; console.log("[vp] trace ON"); };
-    const traceOff = () => { g.__vpTrace = false; console.log("[vp] trace OFF"); };
     g.__vp = vp;
-    g.__vpTraceOn = traceOn;
-    g.__vpTraceOff = traceOff;
     this.disposeDebugGlobals = () => {
       if (g.__vp === vp) delete g.__vp;
-      if (g.__vpTraceOn === traceOn) delete g.__vpTraceOn;
-      if (g.__vpTraceOff === traceOff) delete g.__vpTraceOff;
     };
   }
 
-  invalidate(changes: ChartChange = ChartChange.All): void { this.session.invalidate(changes); }
+  invalidate(changes: ChartChange = ChartChange.All): void {
+    if (!this.disposed) this.session.invalidate(changes);
+  }
   listIndicators(): IndicatorInstance[] { return this.indicatorController.listInstances(); }
   setIndicatorVisible(id: string, visible: boolean): void { this.indicatorController.setVisible(id, visible); }
   removeIndicator(id: string): void { this.indicatorController.remove(id); }
@@ -2876,6 +2894,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     requestChartPanelMaximize(this.interactionCanvas, panel.maximized ? "exit" : "enter");
   }
   getPriceStep(): number { return this.pipeline.series.config.priceStep; }
+  getBarCount(): number { return this.pipeline.series.length; }
 
   getCaptureReadiness(): ChartCaptureReadiness { return this.captureCoordinator.getReadiness(); }
   getDataState(now: number, transportOffline: boolean): ChartDataState {
@@ -2895,8 +2914,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   async setPriceStep(step: number | null): Promise<void> {
     if (this.disposed) return;
-    const next = step ?? await this.svc.fetchPriceStep(this.state.market);
-    if (this.disposed) return;
+    const request = ++this.priceStepRequest;
+    const market = this.state.market;
+    const next = step ?? await this.svc.fetchPriceStep(market);
+    // The step belongs to the market it was asked for, and the latest request wins.
+    if (this.disposed || request !== this.priceStepRequest || market !== this.state.market) return;
     if (!Number.isFinite(next) || next <= 0) return;
     // Idempotent: the step the pipeline already runs (server-corrected or explicit)
     // must not reset the series, reload history, or disturb the live viewport.
@@ -3220,7 +3242,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     const size = cached ?? this.panelRoot.getBoundingClientRect();
     if (size.width <= 0 || size.height <= 0) return;
     this._applyLayout(size.width, size.height);
-    this.timeViewport.applyResize(this.pipeline.series.length, "layout-change");
+    this.timeViewport.applyResize(this.pipeline.series.length);
     this.syncController?.applyPendingVisibleTimeRange();
     if (this.pipeline.series.length > 0) this._autoFit();
     this.session.invalidate(ChartChange.Layout | ChartChange.Viewport);

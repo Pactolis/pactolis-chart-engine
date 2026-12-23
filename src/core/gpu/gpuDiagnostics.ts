@@ -20,6 +20,10 @@ export interface GpuFrameMetrics {
   readonly intervalP95Ms?: number;
 }
 
+/**
+ * Page-wide GPU diagnostics. `requested`, `active` and the selection fields describe the chart that
+ * chose its backend last; `ChartRuntime.getDiagnostics().gpuBackend` answers for one chart.
+ */
 export interface GpuDiagnosticsSnapshot {
   readonly engine: string;
   readonly requested: string;
@@ -27,6 +31,7 @@ export interface GpuDiagnosticsSnapshot {
   readonly selectionReason?: string;
   readonly nativeWebGpuActive?: boolean;
   readonly nativeWebGpuDisabledReason?: string;
+  /** The most recent fallbacks, oldest first. */
   readonly fallbacks: readonly GpuFallbackRecord[];
   readonly adapter?: GpuAdapterInfo;
   readonly limits?: Record<string, number>;
@@ -43,6 +48,8 @@ export interface GpuSelectionDecision {
 
 const ENGINE_VERSION = "0.2.7";
 const MAX_SAMPLES = 120;
+/** Most fallback records kept; the counters still hold the total of every kind. */
+const MAX_FALLBACK_RECORDS = 32;
 
 const FRAME_COUNTER_KEYS: Record<string, string> = {
   webgpu: "gpu.backend.webgpu.frames",
@@ -93,6 +100,7 @@ export function recordGpuFrame(kind: string, renderMs?: number, intervalMs?: num
 
 export function recordGpuFallback(from: string, to: string, reason: string): void {
   activeBackend = to;
+  if (fallbacks.length >= MAX_FALLBACK_RECORDS) fallbacks.shift();
   fallbacks.push({
     from,
     to,

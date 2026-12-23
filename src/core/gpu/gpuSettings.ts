@@ -47,6 +47,8 @@ let configuredSource: GpuSettingsSource | null = null;
 let sourceUnsubscribe: (() => void) | null = null;
 const listeners = new Set<() => void>();
 let cachedBaseSettings: GpuSettings | null = null;
+/** Overrides of the last query string read; every WebGPU frame reads the settings. */
+let urlOverrides: { search: string | undefined; settings: Partial<GpuSettings> | null } | null = null;
 
 function notifyListeners(): void {
   for (const listener of [...listeners]) {
@@ -108,6 +110,25 @@ function parseUrlWebGpuRolloutParam(search?: string): WebGpuRolloutMode | null {
   return null;
 }
 
+/** The settings the URL overrides, or null when it names none. */
+function parseUrlOverrides(search: string | undefined): Partial<GpuSettings> | null {
+  const backend = parseUrlGpuParam(search);
+  const nativeWebGpu = parseUrlBoolParam(search, ["webgpuNative", "gpuNative"]);
+  const nativeWebGpuText = parseUrlBoolParam(search, ["webgpuText", "gpuText"]);
+  const residentHeatmap = parseUrlBoolParam(search, ["residentHeatmap", "heatmapGpu"]);
+  const webgpuRollout = parseUrlWebGpuRolloutParam(search);
+  const webgpuKillSwitch = parseUrlBoolParam(search, ["webgpuKillSwitch"]);
+  const settings: Partial<GpuSettings> = {
+    ...(backend ? { backend } : {}),
+    ...(nativeWebGpu !== null ? { nativeWebGpu } : {}),
+    ...(nativeWebGpuText !== null ? { nativeWebGpuText } : {}),
+    ...(residentHeatmap !== null ? { residentHeatmap, residentHeatmapExplicit: residentHeatmap } : {}),
+    ...(webgpuRollout !== null ? { webgpuRollout } : {}),
+    ...(webgpuKillSwitch !== null ? { webgpuKillSwitch } : {}),
+  };
+  return Object.keys(settings).length > 0 ? settings : null;
+}
+
 export function readGpuSettings(win?: { location?: { search?: string } } | null): GpuSettings {
   if (!cachedBaseSettings) {
     cachedBaseSettings = configuredSource ? configuredSource.read() : DEFAULT_GPU_SETTINGS;
@@ -121,34 +142,10 @@ export function readGpuSettings(win?: { location?: { search?: string } } | null)
     search = window.location.search;
   }
 
-  const override = parseUrlGpuParam(search);
-  const nativeOverride = parseUrlBoolParam(search, ["webgpuNative", "gpuNative"]);
-  const nativeTextOverride = parseUrlBoolParam(search, ["webgpuText", "gpuText"]);
-  const residentHeatmapOverride = parseUrlBoolParam(search, ["residentHeatmap", "heatmapGpu"]);
-  const rolloutOverride = parseUrlWebGpuRolloutParam(search);
-  const killSwitchOverride = parseUrlBoolParam(search, ["webgpuKillSwitch"]);
-  if (
-    override ||
-    nativeOverride !== null ||
-    nativeTextOverride !== null ||
-    residentHeatmapOverride !== null ||
-    rolloutOverride !== null ||
-    killSwitchOverride !== null
-  ) {
-    return {
-      ...base,
-      ...(override ? { backend: override } : {}),
-      ...(nativeOverride !== null ? { nativeWebGpu: nativeOverride } : {}),
-      ...(nativeTextOverride !== null ? { nativeWebGpuText: nativeTextOverride } : {}),
-      ...(residentHeatmapOverride !== null
-        ? { residentHeatmap: residentHeatmapOverride, residentHeatmapExplicit: residentHeatmapOverride }
-        : {}),
-      ...(rolloutOverride !== null ? { webgpuRollout: rolloutOverride } : {}),
-      ...(killSwitchOverride !== null ? { webgpuKillSwitch: killSwitchOverride } : {}),
-    };
+  if (!urlOverrides || urlOverrides.search !== search) {
+    urlOverrides = { search, settings: parseUrlOverrides(search) };
   }
-
-  return base;
+  return urlOverrides.settings ? { ...base, ...urlOverrides.settings } : base;
 }
 
 export function onGpuSettingsChange(listener: () => void): () => void {

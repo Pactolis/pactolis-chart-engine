@@ -805,8 +805,6 @@ export class HeatmapGpuRenderer {
     const staging = this.stagingValues!;
     const mainCount = frame.main.length;
     const activeTexels = this.gridWidth * this.gridHeight;
-    // Unused texels read as absent: the fragment stage discards them.
-    staging.fill(HEATMAP_GPU_ABSENT_TEXEL, 0, activeTexels);
     // MAIN scalars live in their own texels and are never overwritten; each
     // extension duplicates its source main scalar into its own EXT texel so
     // historical/live values stay correct wherever the live cells sit.
@@ -818,6 +816,8 @@ export class HeatmapGpuRenderer {
       const source = rect.sourceMainIndex!;
       staging[mainCount + j] = heatmapGpuPresentTexel(frame.main[source].value);
     }
+    // Unused texels read as absent: the fragment stage discards them.
+    staging.fill(HEATMAP_GPU_ABSENT_TEXEL, mainCount + frame.extension.length, activeTexels);
 
     // Re-upload only when the data epoch changed: key, layout size or any
     // texel (value or presence). When the grid dimensions and dataKey match,
@@ -830,16 +830,13 @@ export class HeatmapGpuRenderer {
 
     if (canPartial) {
       const width = this.gridWidth;
-      let firstVal = -1;
-      let lastVal = -1;
-      for (let i = 0; i < activeTexels; i++) {
-        // Object.is keeps a NaN texel equal to itself and tells -0 from 0 apart.
-        if (!Object.is(uploaded[i], staging[i])) {
-          if (firstVal === -1) firstVal = i;
-          lastVal = i;
-        }
-      }
-      if (firstVal === -1) return;
+      // Search from both ends: a live update changes the last columns, so the back search stops
+      // at once. Object.is keeps a NaN texel equal to itself and tells -0 from 0 apart.
+      let firstVal = 0;
+      while (firstVal < activeTexels && Object.is(uploaded[firstVal], staging[firstVal])) firstVal++;
+      if (firstVal === activeTexels) return;
+      let lastVal = activeTexels - 1;
+      while (Object.is(uploaded[lastVal], staging[lastVal])) lastVal--;
 
       const startRow = Math.floor(firstVal / width);
       const endRow = Math.floor(lastVal / width);
@@ -913,18 +910,15 @@ export class HeatmapGpuRenderer {
 
     const view = data.subarray(0, offset);
     const uploaded = this.uploadedInstances;
-    if (uploaded && this.uploadedInstancesFloats === view.length) {
-      let same = true;
-      for (let i = 0; i < view.length; i++) {
-        if (uploaded[i] !== view[i]) { same = false; break; }
+    const comparable = uploaded ? Math.min(this.uploadedInstancesFloats, view.length) : 0;
+    let firstDirty = 0;
+    while (firstDirty < comparable && uploaded![firstDirty] === view[firstDirty]) firstDirty++;
+    if (uploaded && this.uploadedInstancesFloats === view.length && firstDirty === view.length) {
+      // No re-upload, but the draw contract still must hold.
+      if (view.byteLength > this.gpuInstanceCapacityBytes) {
+        throw new Error("Heatmap GPU instance buffer smaller than the draw contract");
       }
-      if (same) {
-        // No re-upload, but the draw contract still must hold.
-        if (view.byteLength > this.gpuInstanceCapacityBytes) {
-          throw new Error("Heatmap GPU instance buffer smaller than the draw contract");
-        }
-        return;
-      }
+      return;
     }
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
     const currentGpuFloats = Math.floor(this.gpuInstanceCapacityBytes / 4);
@@ -944,16 +938,9 @@ export class HeatmapGpuRenderer {
       reallocatedVbo = true;
     }
     if (!reallocatedVbo && uploaded && this.uploadedInstancesFloats > 0) {
-      let firstDirty = -1;
-      let lastDirty = -1;
-      const prevLen = this.uploadedInstancesFloats;
-      for (let i = 0; i < view.length; i++) {
-        if (i >= prevLen || uploaded[i] !== view[i]) {
-          if (firstDirty === -1) firstDirty = i;
-          lastDirty = i;
-        }
-      }
-      if (firstDirty !== -1) {
+      let lastDirty = view.length - 1;
+      while (lastDirty >= firstDirty && lastDirty < this.uploadedInstancesFloats && uploaded[lastDirty] === view[lastDirty]) lastDirty--;
+      if (firstDirty <= lastDirty) {
         const sub = view.subarray(firstDirty, lastDirty + 1);
         gl.bufferSubData(gl.ARRAY_BUFFER, firstDirty * 4, sub);
         this.uploadCalls += 1;

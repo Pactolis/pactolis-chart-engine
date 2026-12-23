@@ -22,9 +22,16 @@ import {
 import type { GpuSurface } from "./gpuBackend.js";
 import { WebGl2Surface } from "./webgl2/webgl2Surface.js";
 import type { WebGpuDeviceHandle, WebGpuLimits } from "./webgpu/webgpuDevice.js";
+import type { WebGpuSurface } from "./webgpu/webgpuSurface.js";
 import type { ChartPowerPreference } from "../model/chartDisplayOptions.js";
 
 type PendingFallback = { from: string; to: string; reason: string };
+
+/**
+ * The WebGPU surface class once `createGpuSurfaceAsync` has loaded it. It stays out of the static
+ * graph; until then the synchronous path has no WebGPU surface and goes straight to WebGL2.
+ */
+let loadedWebGpuSurface: typeof WebGpuSurface | null = null;
 
 export const MIN_WEBGPU_MAX_BUFFER_SIZE = 64 * 1024 * 1024;
 export const MIN_WEBGPU_MAX_TEXTURE_DIMENSION_2D = 4096;
@@ -260,7 +267,9 @@ export function createGpuSurface(
 
   if (preference === "webgpu") {
     let webgpuAttemptedInit = false;
-    if (webgpuHandle && !webgpuHandle.isLost()) {
+    const WebGpuSurfaceClass = loadedWebGpuSurface;
+    // Without the class the canvas stays untouched: a webgpu context would lock it for WebGL2.
+    if (WebGpuSurfaceClass && webgpuHandle && !webgpuHandle.isLost()) {
       let webgpuCtx: any = null;
       try {
         webgpuCtx = canvas.getContext ? canvas.getContext("webgpu") : null;
@@ -270,27 +279,24 @@ export function createGpuSurface(
 
       if (webgpuCtx) {
         canvasLocked = true;
-        const WebGpuSurfaceClass = (globalThis as any).__PactolisWebGpuSurface;
-        if (WebGpuSurfaceClass) {
-          webgpuAttemptedInit = true;
-          try {
-            const surface = new WebGpuSurfaceClass(canvas, webgpuHandle);
-            const limits = webgpuHandle.limits
-              ? {
-                  maxBufferSize: webgpuHandle.limits.maxBufferSize,
-                  maxTextureDimension2D: webgpuHandle.limits.maxTextureDimension2D,
-                }
-              : undefined;
-            if (webgpuHandle.adapterInfo) {
-              setGpuAdapterInfo(webgpuHandle.adapterInfo);
-            }
-            commitSelectionDiagnostics(preference, "webgpu", pendingFallbacks, false, limits, "user_forced_webgpu");
-            return surface;
-          } catch {
-            cleanupCanvas(canvas, webgpuCtx, false);
-            pendingFallbacks.push({ from: "webgpu", to: "webgl2", reason: "surface_init_failed" });
-            resolvedSelectionReason = "surface_init_failed";
+        webgpuAttemptedInit = true;
+        try {
+          const surface = new WebGpuSurfaceClass(canvas, webgpuHandle);
+          const limits = webgpuHandle.limits
+            ? {
+                maxBufferSize: webgpuHandle.limits.maxBufferSize,
+                maxTextureDimension2D: webgpuHandle.limits.maxTextureDimension2D,
+              }
+            : undefined;
+          if (webgpuHandle.adapterInfo) {
+            setGpuAdapterInfo(webgpuHandle.adapterInfo);
           }
+          commitSelectionDiagnostics(preference, "webgpu", pendingFallbacks, false, limits, "user_forced_webgpu");
+          return surface;
+        } catch {
+          cleanupCanvas(canvas, webgpuCtx, false);
+          pendingFallbacks.push({ from: "webgpu", to: "webgl2", reason: "surface_init_failed" });
+          resolvedSelectionReason = "surface_init_failed";
         }
       }
     }
@@ -444,9 +450,7 @@ export async function createGpuSurfaceAsync(
           resolvedSelectionReason = fatalReason;
           qualificationRejected = true;
         } else {
-          if (typeof globalThis !== "undefined") {
-            (globalThis as any).__PactolisWebGpuSurface = WebGpuSurface;
-          }
+          loadedWebGpuSurface = WebGpuSurface;
           const handle = await deviceMod.requestWebGpuDevice({
             ...(options?.powerPreference ? { powerPreference: options.powerPreference } : {}),
             onFallback: (reason) => {

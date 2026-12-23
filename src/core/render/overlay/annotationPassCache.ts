@@ -5,6 +5,7 @@ import {
   type CanvasTarget,
 } from "../../gpu/canvasTarget.js";
 import { ChartChange } from "../scene/chartScene.js";
+import { CHART_RASTER_BUDGET } from "../sharedRasterBudget.js";
 
 /** A pass names its semantic dependencies independently of its physical canvas. */
 export interface ChartRenderPass {
@@ -25,6 +26,11 @@ export function annotationPass(id: string, live = false): ChartRenderPass {
     ? STATIC_ANNOTATION : ChartChange.All };
 }
 
+/**
+ * Two bitmaps of a 1080p chart. A surface that does not fit is drawn directly, on purpose: at
+ * twice the pixel ratio copying two full bitmaps took 19.6 ms of a live frame in software
+ * rendering, against 0.9 ms for drawing the passes (CE #676).
+ */
 const MAX_RETAINED_BYTES = 16 * 1024 * 1024;
 const MAX_STALE_FRAMES = 60;
 interface Entry<T> { canvas: CanvasTarget; effects: T; key: string; valid: boolean; staleFrames: number }
@@ -128,6 +134,7 @@ export class AnnotationPassCache<T> {
         entry.canvas.width = 0;
         entry.canvas.height = 0;
         this.bytes = Math.max(0, this.bytes - entryBytes);
+        CHART_RASTER_BUDGET.report(this, this.bytes);
         this.entries.delete(id);
       }
     }
@@ -140,6 +147,7 @@ export class AnnotationPassCache<T> {
     this.frameKey = "";
     this.sameGeometry = false;
     this.bytes = 0;
+    CHART_RASTER_BUDGET.report(this, 0);
   }
 
   render(ctx: CanvasRenderingContext2D, pass: ChartRenderPass, key: string,
@@ -169,7 +177,7 @@ export class AnnotationPassCache<T> {
     const canCreateScratch = Boolean(
       (ownerDoc && typeof ownerDoc.createElement === "function") || typeof OffscreenCanvas === "function",
     );
-    if (!canCreateScratch || !ctx.getTransform || required + reserve > MAX_RETAINED_BYTES - this.bytes + previousBytes) return false;
+    if (!canCreateScratch || !ctx.getTransform || required + reserve > CHART_RASTER_BUDGET.allowance(this, MAX_RETAINED_BYTES) - this.bytes + previousBytes) return false;
     // Reuse each pass's own backing store during full/history frames. Repeated
     // streaming-history invalidations must not allocate fresh full-size canvases.
     const bitmap = retained?.canvas ?? createScratchCanvas(canvas.width, canvas.height, ownerDoc);
@@ -194,6 +202,7 @@ export class AnnotationPassCache<T> {
     }
     this.entries.set(pass.id, { canvas: bitmap, effects, key, valid: true, staleFrames: 0 });
     this.bytes += required - previousBytes;
+    CHART_RASTER_BUDGET.report(this, this.bytes);
     return "miss";
   }
 
