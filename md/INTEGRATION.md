@@ -203,6 +203,20 @@ hiçbir istek değişmez.
   hücrelerini trade bar sayfalarından alır. Trade bar moduna geçiş, zaman yüklemesinin ertelediği hücreleri
   bırakır; zaman barlarına dönünce yeni yükleme CE #549 kuralını yeniden uygular.
 
+## Çok panelli düzende kare bütçesi (CE #509)
+
+Aynı penceredeki grafikler varsayılan olarak tek bir zamanlayıcıdan çizilir
+([globalRenderScheduler.ts](../src/features/chart/globalRenderScheduler.ts)). Bir karede 10 ms dolunca kalan
+paneller sonraki kareye geçer. Sıra: kullanıcının fareyle ya da tekerlekle son kullandığı grafik, bekleme
+sınırını (100 ms) aşanlar, acil işler, etkin panel, görünür paneller, gizli paneller. Bu yüzden sürüklenen grafik
+hemen çizilir, ona bağlı grafikler ise birkaç kare geriden gelebilir.
+
+- Öncelik `panelPriority` mount seçeneği ya da `setPanelPriority()` ile verilir.
+- Bütçe `configureGlobalRenderScheduler({ frameBudgetMs, maxStalenessMs })` ile değişir.
+- Kapatmak için `configureGlobalRenderScheduler({ enabled: false })` ya da tek grafikte
+  `useGlobalScheduler: false` kullanılır; her grafik kendi `requestAnimationFrame` geri çağrısına döner.
+- `partialTailRedrawEnabled` ve `interactionQuality` seçenekleri kapalı kalır; ölçüm kazanç göstermedi.
+
 ## Hücre okuyan yokken footprint hücrelerini erteleme (CE #549)
 
 Varsayılan olarak açıktır (`deferFootprintCells: true`). İki aşamalı geçmiş yüklemesinde 1. aşama

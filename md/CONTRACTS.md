@@ -7,6 +7,10 @@ Public API `package.json` `exports` alanıdır; her entry `dist/` altına build 
 doğrular. `exports` listesine entry eklemek/çıkarmak public API değişikliğidir. Engine'in runtime
 dependency'si yoktur.
 
+Bir modül yalnız bir host'un ona ihtiyacı varsa `exports` listesine girer; geri kalanı
+[scripts/internal-modules.json](../scripts/internal-modules.json) içindedir. `testing/*` girişleri iç runtime
+sınıflarıdır: yalnız host testleri kullanabilir, semver kapsamında değildir ve herhangi bir sürümde değişebilir.
+
 ## History / live / repair birim ve veri invariants
 
 Kaynak: [src/features/chart/historyContracts.ts](../src/features/chart/historyContracts.ts),

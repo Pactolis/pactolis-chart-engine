@@ -43,14 +43,31 @@ o ölçüm "çalıştı/GREEN" sayılmaz.
 
 [.github/workflows/ci.yml](../.github/workflows/ci.yml): PR + main push, Node 22/24/26 matrisinde
 `check` + `test` + `check:exports` + `check:default-import-graph` + `npm pack --dry-run` çalıştırır.
-Yalnız PR'larda (`pull_request`) çalışan üç ayrı tarayıcı işi bulunur: 3 shard'lı `browser` job (`--project=default`, `--shard=1/3`, `2/3`, `3/3`, önce `check:browser`), ayrı `lifecycle` job (`--project=lifecycle --workers=1`, önce `check:browser`) ve tek `census` job (`--project=census --workers=1`); üçü de yalnız `changes` sonrası, birbirine paralel başlar — main push'ta browser/lifecycle/census koşmaz.
-PR'da hangi spec/job'ların koşacağını, Node matrisini beklemeden başlayan kısa `changes` job'u [scripts/select-ci-tests.mjs](../scripts/select-ci-tests.mjs) ile değişen dosyalardan seçer (`browser`, `browser_specs`, `census`, `lifecycle` çıktıları); önce güvenlik: `src/**`, `harness/**`, `package*.json`, Playwright/Vite/tsconfig ayarları, `ci.yml`, seçici ve paylaşılan browser test desteği (`tests/browser/support/**` veya bir spec'in import ettiği her test modülü) değişince bütün browser testleri, `lifecycle` ve `census` koşar, çünkü spec'ler motora `page.goto("/harness/...")` ile çalışma anında da ulaşır ve statik import taraması bunu göremez. Yalnız bir spec değiştiyse yalnız ilgili spec/proje koşar; dokümantasyon, Node unit testleri ve diğer workflow'lar browser testi seçmez. Bilinmeyen yol, okunamayan diff veya şüpheli dosya adı her şeyi koşturur. Node matrisi her PR'da tam koşar.
-`CI result` job'u tüm işleri (`test`, `changes`, `browser`, `lifecycle`, `census`) toplar: koşup düşen veya iptal edilen job varsa kırmızı, atlanan job yeşil sayılır.
+Yalnız PR'larda (`pull_request`) çalışan dört ayrı tarayıcı işi bulunur: 3 shard'lı `browser` job (`--project=default`, `--shard=1/3`, `2/3`, `3/3`, önce `check:browser`), ayrı `lifecycle` job (`--project=lifecycle --workers=1`, önce `check:browser`), tek `census` job (`--project=census --workers=1`) ve kaydırma performansını ölçen `pan` job; dördü de yalnız `changes` sonrası, birbirine paralel başlar — main push'ta hiçbiri koşmaz.
+PR'da hangi spec/job'ların koşacağını, Node matrisini beklemeden başlayan kısa `changes` job'u [scripts/select-ci-tests.mjs](../scripts/select-ci-tests.mjs) ile değişen dosyalardan seçer (`browser`, `browser_specs`, `census`, `lifecycle`, `pan` çıktıları); önce güvenlik: `src/**`, `harness/**`, `package*.json`, Playwright/Vite/tsconfig ayarları, `ci.yml`, seçici ve paylaşılan browser test desteği (`tests/browser/support/**` veya bir spec'in import ettiği her test modülü) değişince bütün browser testleri, `lifecycle`, `census` ve `pan` koşar, çünkü spec'ler motora `page.goto("/harness/...")` ile çalışma anında da ulaşır ve statik import taraması bunu göremez. Yalnız bir spec değiştiyse yalnız ilgili spec/proje koşar; dokümantasyon, Node unit testleri ve diğer workflow'lar browser testi seçmez. Bilinmeyen yol, okunamayan diff veya şüpheli dosya adı her şeyi koşturur. Node matrisi her PR'da tam koşar.
+`CI result` job'u tüm işleri (`test`, `changes`, `browser`, `lifecycle`, `census`, `pan`) toplar: koşup düşen veya iptal edilen job varsa kırmızı, atlanan job yeşil sayılır.
 `#308 L2-L9` ve `#308 Tam` report-only profilleri `census-load` projesine aittir (Census Load: nightly).
 Artifact'lar:
 - `browser`: yalnız failure durumunda `test-results/` klasörünü `playwright-results-shard-<idx>` (`strategy.job-index`) olarak yükler.
 - `lifecycle`: yalnız failure durumunda `test-results/` klasörünü `lifecycle-results` olarak yükler.
 - `census`: failure durumunda `census-results` (`test-results/`) ve her koşuda (`if: always()`, `if-no-files-found: error`) `census-evidence` (`test-results/**/census-evidence.json`) artifact'ını yükler.
+- `pan`: her koşuda ölçüm raporlarını ve `comparison.json` dosyasını `pan-benchmark` olarak yükler.
+
+### Kaydırma performans karşılaştırması (CE #679)
+
+`pan` job'u [scripts/pan-regression-check.mjs](../scripts/pan-regression-check.mjs) ile
+`heatmap-pan-benchmark` projesini PR'ın tabanında ve PR'da aynı makinede dönüşümlü üçer kez koşar. Grafik sayısı
+ve aşama (durağan, kaydırma, yakınlaştırma, canlı güncelleme) başına ortanca kare süreleri karşılaştırılır.
+Bir aşama ancak şu üçü birlikte olursa işi düşürür: ortanca oranı en az 1,3; fark en az 0,5 ms; PR'ın en hızlı
+koşusu bile tabanın en yavaş koşusundan yavaş. Ölçümün kendisi (spec veya fixture) değiştiyse karşılaştırma
+yapılmaz, yalnız PR sürümü bir kez koşar. Tablo iş özetine yazılır.
+
+GitHub'ın barındırdığı makinelerde GPU yoktur, Chromium SwiftShader kullanır. Bu kapı ana iş parçacığındaki
+gerilemeleri yakalar, shader maliyetini ölçmez. Gerçek GPU ölçümü için GPU'lu bir makinede
+`npm run benchmark:heatmap-pan` koşulur.
+
+Yerelde aynı karşılaştırma: `git worktree add ../base origin/main`, orada `npm ci`, sonra
+`node scripts/pan-regression-check.mjs --base ../base`.
 
 [.github/workflows/chart-endurance.yml](../.github/workflows/chart-endurance.yml): weekly 60 dk 4L2
 koşusu; manuel koşu exact 40-hex `source_sha` ister, fork PR explicit SKIP sayılır (fork PR'de

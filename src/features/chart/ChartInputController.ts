@@ -416,6 +416,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
 
   const onWheel = (e: WheelEvent) => {
     e.preventDefault();
+    session.noteUserInput?.();
     const rect = getCanvasRect();
     const localX = e.clientX - rect.left;
     const localY = e.clientY - rect.top;
@@ -792,6 +793,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   };
 
   const onPointerDown = (e: PointerEvent) => {
+    session.noteUserInput?.();
     const touch = isTouchPointer(e);
     if (touch) {
       if (trackTouchDown(e)) return;
@@ -1298,6 +1300,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   };
 
   const onPointerMoveMain = (e: PointerEvent) => {
+    session.noteUserInput?.();
     const rect = getCanvasRect();
     const cx = e.clientX - rect.left;
     const cy = e.clientY - rect.top;

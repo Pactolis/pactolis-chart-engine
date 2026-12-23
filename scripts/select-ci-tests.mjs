@@ -10,7 +10,7 @@
 //   - shared browser test support (tests/browser/support/**, or any test module
 //     a spec imports) runs every browser test for the same reason;
 //   - a changed spec file runs only that spec and any spec importing it; the
-//     census spec runs the census job;
+//     census spec runs the census job, the pan benchmark spec runs the pan job;
 //   - files that cannot reach a browser test (docs, Node unit tests, other
 //     workflows, repository scripts no browser config loads) select nothing;
 //   - an unknown path, an unreadable diff or a suspicious file name runs all.
@@ -113,7 +113,7 @@ export function specClosures(root) {
 /**
  * @param {readonly string[]} changed repository-relative paths
  * @param {Map<string, Set<string>>} closures
- * @returns {{ browser: "none" | "all" | "list", specs: string[], census: boolean, lifecycle: boolean, reasons: string[] }}
+ * @returns {{ browser: "none" | "all" | "list", specs: string[], census: boolean, lifecycle: boolean, pan: boolean, reasons: string[] }}
  */
 export function selectTests(changed, closures) {
   const all = (/** @type {string} */ reason) => ({
@@ -121,6 +121,7 @@ export function selectTests(changed, closures) {
     specs: [],
     census: true,
     lifecycle: true,
+    pan: true,
     reasons: [reason],
   });
   if (changed.length === 0) return all("empty diff: running everything");
@@ -154,13 +155,13 @@ export function selectTests(changed, closures) {
   }
   const census = selected.delete(CENSUS_SPEC);
   const lifecycle = selected.delete(LIFECYCLE_SPEC);
-  selected.delete(HEATMAP_PAN_SPEC);
+  const pan = selected.delete(HEATMAP_PAN_SPEC);
   const specs = [...selected].sort();
   const allDefault = [...closures.keys()].filter(
     (spec) => spec !== CENSUS_SPEC && spec !== HEATMAP_PAN_SPEC && spec !== LIFECYCLE_SPEC,
   );
   const browser = specs.length === 0 ? "none" : specs.length === allDefault.length ? "all" : "list";
-  return { browser, specs: browser === "list" ? specs : [], census, lifecycle, reasons };
+  return { browser, specs: browser === "list" ? specs : [], census, lifecycle, pan, reasons };
 }
 
 function changedFiles() {
@@ -179,13 +180,14 @@ if (isMain()) {
   try {
     result = selectTests(changedFiles(), specClosures(root));
   } catch (error) {
-    result = { browser: "all", specs: [], census: true, lifecycle: true, reasons: [`selection failed (${String(error)}): running everything`] };
+    result = { browser: "all", specs: [], census: true, lifecycle: true, pan: true, reasons: [`selection failed (${String(error)}): running everything`] };
   }
   const lines = [
     `browser=${result.browser}`,
     `browser_specs=${result.specs.join(" ")}`,
     `census=${result.census}`,
     `lifecycle=${result.lifecycle}`,
+    `pan=${result.pan}`,
   ];
   console.log(lines.join("\n"));
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
@@ -197,6 +199,7 @@ if (isMain()) {
       ...result.specs.map((spec) => `  - \`${spec}\``),
       `- Lifecycle: **${result.lifecycle ? "run" : "skip"}**`,
       `- Census: **${result.census ? "run" : "skip"}**`,
+      `- Pan and zoom benchmark: **${result.pan ? "run" : "skip"}**`,
       "",
       "<details><summary>Reasons</summary>",
       "",

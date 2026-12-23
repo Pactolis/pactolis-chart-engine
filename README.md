@@ -42,11 +42,11 @@ configureChartLocale({
 
 ## Rendering Backends
 
-The engine unifies `HTMLCanvasElement` and `OffscreenCanvas` under `CanvasTarget` (`@pactolis/chart-engine/core/gpu/canvasTarget`) and supports four backend preferences: `auto | webgpu | webgl2 | canvas2d`.
+The engine unifies `HTMLCanvasElement` and `OffscreenCanvas` behind one canvas target type and supports four backend preferences: `auto | webgpu | webgl2 | canvas2d`.
 
-- **Deterministic fallback chain:** `WebGPU → WebGL2 → Canvas2D` via `createGpuSurfaceAsync` (`@pactolis/chart-engine/core/gpu/selectBackend`).
-- **First-class Canvas2D:** `Canvas2dSurface` (`@pactolis/chart-engine/core/gpu/canvas2d/canvas2dSurface`) is a first-class, fully supported backend (not a degraded stub), alongside `WebGl2Surface` (`@pactolis/chart-engine/core/gpu/webgl2/webgl2Surface`) and `WebGpuSurface` (`@pactolis/chart-engine/core/gpu/webgpu/webgpuSurface`).
-- **DOM-free scratch caches:** Axis, annotation, and heatmap raster caches operate on `CanvasTarget` without requiring `document` when running inside a DedicatedWorker.
+- **Deterministic fallback chain:** `WebGPU → WebGL2 → Canvas2D`. The host states a preference with `configureGpuSettingsSource`; the engine creates and owns the surface.
+- **First-class Canvas2D:** Canvas2D is a fully supported backend (not a degraded stub), alongside WebGL2 and WebGPU. The surface classes are internal.
+- **DOM-free scratch caches:** Axis, annotation, and heatmap raster caches work on either canvas type without requiring `document` when running inside a DedicatedWorker.
 
 ## Worker-First Integration
 

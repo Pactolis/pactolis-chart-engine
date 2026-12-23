@@ -52,6 +52,7 @@ jobs:
       browser_specs: ${{ steps.select.outputs.browser_specs }}
       census: ${{ steps.select.outputs.census }}
       lifecycle: ${{ steps.select.outputs.lifecycle }}
+      pan: ${{ steps.select.outputs.pan }}
     steps:
       # checkout runs `git init` on this fresh hosted runner; without a default branch name
       # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
@@ -164,11 +165,48 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  pan:
+    # Pan and zoom frame times of this PR against its base, in turns on one runner (CE #679).
+    # Hosted runners have no GPU: this catches main-thread regressions, not shader cost.
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.pan == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # checkout runs `git init` on this fresh hosted runner; without a default branch name
+      # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
+      - name: Set git's default branch name
+        run: sudo git config --system init.defaultBranch main
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      # pull_request checks out the merge commit: its first parent is the base tip.
+      - name: Check out the base version
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" HEAD^1
+          cd "$RUNNER_TEMP/base"
+          npm ci --no-audit --no-fund
+          npx --no-install playwright install chromium
+      - run: node scripts/pan-regression-check.mjs --base "$RUNNER_TEMP/base"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pan-benchmark
+          path: benchmark-results/pan-comparison/
+          retention-days: 3
+          if-no-files-found: ignore
+
   ci-result:
     # One status that is red when any job failed and green when every job either
     # passed or was skipped because the change could not reach it.
     name: CI result
-    needs: [test, changes, browser, lifecycle, census]
+    needs: [test, changes, browser, lifecycle, census, pan]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

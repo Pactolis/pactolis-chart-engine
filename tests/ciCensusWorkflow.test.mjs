@@ -52,7 +52,9 @@ test('PR CI runs one census job without the Tam/L2-L9 load profiles', () => {
   assert.match(jobBlock('lifecycle'), /--project=lifecycle --workers=1/);
   assert.match(jobBlock('changes'), /fetch-depth: 2/, 'selection diffs the merge commit against its base parent');
   assert.match(jobBlock('changes'), /node scripts\/select-ci-tests\.mjs/);
-  assert.match(jobBlock('ci-result'), /needs: \[test, changes, browser, lifecycle, census\]/);
+  assert.match(jobBlock('pan'), /if:\s*github\.event_name\s*==\s*'pull_request' && needs\.changes\.outputs\.pan == 'true'/);
+  assert.match(jobBlock('pan'), /pan-regression-check\.mjs --base/);
+  assert.match(jobBlock('ci-result'), /needs: \[test, changes, browser, lifecycle, census, pan\]/);
   assert.match(jobBlock('ci-result'), /if: always\(\)/);
 
   const all = listedTests('census');

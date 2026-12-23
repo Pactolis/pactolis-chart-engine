@@ -226,6 +226,7 @@ export type ChartInteractionQualityOption = boolean | Partial<InteractionQuality
 
 export interface MountChartRuntimeOptions {
   readonly panelPriority?: ChartRenderPriority;
+  /** `false` gives this chart its own animation frame callback instead of the shared, budgeted one (CE #509). */
   readonly useGlobalScheduler?: boolean;
   readonly partialTailRedrawEnabled?: boolean;
   readonly interactionQuality?: ChartInteractionQualityOption;

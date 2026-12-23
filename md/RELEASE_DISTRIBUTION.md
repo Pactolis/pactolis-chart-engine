@@ -42,3 +42,23 @@ local md dosyalarına link vermez (repo GitHub URL'si `repository` alanından do
   `preloadIndicatorDefinitions(types)` beklenir. Doğrudan örnek oluşturmak için
   `createIndicatorInstanceAsync(type, order)` kullanılabilir.
 - Grafik, kayıtlı gösterge tiplerini panel durumunda tutar ve eksik tanımlar yüklendiğinde yeniden çizer.
+
+### 0.16.0 için kapatılan girişler
+
+Aşağıdaki girişler artık `exports` listesinde değildir (#671). Bilinen tüketici bunları import etmiyordu;
+modüller pakette iç kod olarak duruyor.
+
+- `core/analysis/liquidationModel`, `core/analysis/swings`, `core/analysis/tpoOrderFlowProfile`, `core/analysis/tpoProfile`
+- `core/analysisSnapshotPolicy`, `core/footprintCellDemand`, `core/model/aggregateFootprintBars`
+- `core/gpu/canvasTarget`, `core/gpu/gpuBackend`, `core/gpu/selectBackend`, `core/gpu/canvas2d/canvas2dSurface`,
+  `core/gpu/webgl2/webgl2Surface`, `core/gpu/webgpu/webgpuDevice`, `core/gpu/webgpu/webgpuQuadPipeline`,
+  `core/gpu/webgpu/webgpuSurface`: arka uç tercihi `configureGpuSettingsSource` ile verilir
+- `core/tradeBars/barDuration`, `core/tradeBars/tradeBarBuilder`
+- `testing/core/dataUpdateEvent`
+
+0.16.0 ile aynı penceredeki grafikler varsayılan olarak ortak, kare bütçeli zamanlayıcıdan çizilir (#509).
+Eski davranış için: [INTEGRATION.md](INTEGRATION.md#çok-panelli-düzende-kare-bütçesi-ce-509).
+
+Worker host'ları için aynı sürümde (#731, #733): `ingress:ticks` şema 2 (`INGRESS_TICKS_STRIDE_V2`), `trade-bar-gap`
+tanısı, `history:trade-bars` için `repair` yerleşimi ve `core/tradeBars/tradeBarHistory` içinde `TradeBarGapRepair`.
+Ayrıntı: [INTEGRATION.md](INTEGRATION.md).

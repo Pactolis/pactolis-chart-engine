@@ -370,6 +370,28 @@ export abstract class DrawingState extends DrawingNotifications {
     this.changed();
   }
 
+  /**
+   * Appends several drawings as one undo step with one change notification, and returns their ids.
+   * All or nothing: an empty batch, a blank id or an id already in use (in the batch or on the chart,
+   * any market) adds nothing and returns `[]`. The drawings are cloned and normalized like `replace`.
+   */
+  addDrawingsBatch(drawings: readonly Drawing[], options: { select?: boolean } = {}): string[] {
+    const ids = drawings.map((drawing) => drawing.id);
+    if (!ids.length || ids.some((id) => typeof id !== "string" || !id.trim())) return [];
+    const usedIds = new Set(this.drawings.map((drawing) => drawing.id));
+    for (const id of ids) {
+      if (usedIds.has(id)) return [];
+      usedIds.add(id);
+    }
+    const added = structuredClone([...drawings]).map(normalizeDrawing);
+    const startIndex = this.drawings.length;
+    this.drawings.push(...added);
+    this.recordAppendedCopies(added, startIndex);
+    if (options.select) this.setSelection(ids, lastOf(ids) ?? null, false);
+    this.changed();
+    return ids;
+  }
+
   duplicateSelected(): void {
     const selected = this.selectedInDrawOrder().filter((drawing) => !drawing.locked);
     if (!selected.length) return;

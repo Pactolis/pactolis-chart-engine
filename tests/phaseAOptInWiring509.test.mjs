@@ -738,21 +738,21 @@ function assertRegionPixelsEqual(actualPixels, expectedPixels, width, xStart, xE
   }
 }
 
-test("#509 exports: package exposes globalRenderScheduler and interactionQuality subpath entries with default OFF", async () => {
+test("#509 exports: package exposes globalRenderScheduler and interactionQuality subpath entries; only the scheduler is on by default", async () => {
   const schedulerMod = await import("@pactolis/chart-engine/features/chart/globalRenderScheduler");
   assert.equal(typeof schedulerMod.configureGlobalRenderScheduler, "function");
   assert.equal(typeof schedulerMod.getGlobalRenderSchedulerConfig, "function");
   assert.equal(typeof schedulerMod.resetGlobalRenderSchedulerConfig, "function");
   assert.equal(typeof schedulerMod.getGlobalRenderScheduler, "function");
   assert.equal(typeof schedulerMod.GlobalRenderScheduler, "function");
-  assert.equal(schedulerMod.getGlobalRenderSchedulerConfig().enabled, false);
+  assert.equal(schedulerMod.getGlobalRenderSchedulerConfig().enabled, true);
 
   const qualityMod = await import("@pactolis/chart-engine/core/render/interactionQuality");
   assert.equal(typeof qualityMod.InteractionQualityController, "function");
   assert.equal(qualityMod.DEFAULT_INTERACTION_QUALITY_POLICY.enabled, false);
 });
 
-test("#509 default OFF regression: main-thread and worker runtimes preserve baseline draw calls when opt-ins are omitted", async (t) => {
+test("#509 default OFF regression: main-thread and worker runtimes preserve baseline draw calls when options are omitted", async (t) => {
   resetGlobalRenderSchedulerConfig();
   resetPerformanceTelemetry();
   configurePerformanceTelemetry({ enabled: true });
@@ -791,7 +791,7 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
 
   const runtime = harness.runtimes.get("panel-default-off");
   assert.ok(runtime);
-  assert.equal(getGlobalRenderSchedulerConfig().enabled, false);
+  assert.equal(getGlobalRenderSchedulerConfig().enabled, true);
   assert.equal(runtime.isPartialTailRedrawEnabled(), false);
   assert.equal(runtime.getInteractionQualityController(), null);
 
@@ -810,7 +810,7 @@ test("#509 default OFF regression: main-thread and worker runtimes preserve base
   assert.deepEqual(fullClear, { op: "clearRect", x: 0, y: 0, w: 640, h: 360 });
   const counters = snapshotPerformanceTelemetry().counters;
   assert.equal(counters["chart.annotation.partial.hit"], undefined);
-  assert.equal(counters["chart.scheduler.frames"], undefined);
+  assert.ok(counters["chart.scheduler.frames"] > 0, "a mounted chart draws through the shared scheduler");
 
   // Fast pointer drag must NOT reduce footprint text when interactionQuality is default OFF.
   interactionCanvas.dispatchEvent({ type: "pointermove", pointerId: 1, button: 0, clientX: 200, clientY: 150 });
