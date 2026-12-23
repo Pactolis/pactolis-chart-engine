@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { assertPriceStep, isValidPriceStep } from "../dist/core/priceStep.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
+import { dedupeAndAggregateFootprintBars } from "../dist/core/model/aggregateFootprintBars.js";
 import { DataContractError } from "../dist/core/dataContracts.js";
 import { TradeBarBuilder } from "../dist/core/tradeBars/tradeBarBuilder.js";
 
@@ -77,4 +78,17 @@ test("CE#695: loadBars and upsertBars are atomic when a later bar fails validati
   assert.equal(series.length, 1);
   assert.equal(series.at(0).startTime, start);
   assert.equal(series.revision, revBefore);
+});
+
+test("CE#696: dedupeAndAggregateFootprintBars prefers newer updatedAt then better completeness", () => {
+  const start = 1_700_000_040_000;
+  const newer = { ...makeBar(start), volume: 99, updatedAt: 2000 };
+  const older = { ...makeBar(start), volume: 11, updatedAt: 1000 };
+  assert.equal(dedupeAndAggregateFootprintBars([newer, older], INTERVAL)[0].volume, 99);
+  assert.equal(dedupeAndAggregateFootprintBars([older, newer], INTERVAL)[0].volume, 99);
+
+  const completeBar = { ...makeBar(start), volume: 50, completeness: "complete" };
+  const partialBar = { ...makeBar(start), volume: 5, completeness: "partial" };
+  assert.equal(dedupeAndAggregateFootprintBars([completeBar, partialBar], INTERVAL)[0].volume, 50);
+  assert.equal(dedupeAndAggregateFootprintBars([partialBar, completeBar], INTERVAL)[0].volume, 50);
 });
