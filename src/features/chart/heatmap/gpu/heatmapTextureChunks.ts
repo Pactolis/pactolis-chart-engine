@@ -66,30 +66,112 @@ export function heatmapTextureBucketOf(priceStart: number, priceOrigin: number, 
   return bucket;
 }
 
-/** One packed chunk ready for texImage2D (row-major, `columns` wide). */
-export interface PackedHeatmapTextureChunk {
+/** Rows and size of one chunk, known before any texel is allocated. */
+export interface HeatmapTextureChunkExtent {
   readonly startBar: number;
   /** Texture width; always HEATMAP_TEXTURE_CHUNK_BARS so new bars fit. */
   readonly columns: number;
-  /** Bars of this chunk present in the series when packed. */
+  /** Bars of this chunk present in the series when measured. */
   readonly filledColumns: number;
   /** Global bucket index of level-0 row 0 (rows grow with price). */
   readonly rowBase: number;
+  /** 0 for a chunk without cells: nothing to upload or draw. */
   readonly rowCount: number;
   readonly atlasRows: number;
-  /** null for a chunk without cells: nothing to upload or draw. */
-  readonly texels: Float32Array | null;
-  /** Cells written; the CPU prep work counted by telemetry. */
+  /** Cells the chunk holds; the CPU prep work counted by telemetry. */
   readonly cells: number;
+}
+
+/** One packed chunk ready for texImage2D (row-major, `columns` wide). */
+export interface PackedHeatmapTextureChunk extends HeatmapTextureChunkExtent {
+  /** null for a chunk without cells. */
+  readonly texels: Float32Array | null;
 }
 
 export type HeatmapTexturePackResult = PackedHeatmapTextureChunk | "off-grid" | "too-tall";
 
 /**
- * Packs bars [startBar, min(startBar + CHUNK_BARS, barCount)) into one chunk.
- * `rowPad` spare rows are kept on both sides (the live chunk uses them so a
- * moving price does not force a repack on every update).
+ * Reads bars [startBar, min(startBar + CHUNK_BARS, barCount)) and returns the
+ * rows they span, without allocating the chunk. `rowPad` spare rows are kept
+ * on both sides (the live chunk uses them so a moving price does not force a
+ * repack on every update).
  */
+export function measureHeatmapTextureChunk(
+  source: HeatmapTextureCellSource,
+  startBar: number,
+  barCount: number,
+  priceOrigin: number,
+  bucketStep: number,
+  maxAtlasRows: number,
+  rowPad = 0,
+): HeatmapTextureChunkExtent | "off-grid" | "too-tall" {
+  const columns = HEATMAP_TEXTURE_CHUNK_BARS;
+  const filledColumns = Math.max(0, Math.min(columns, barCount - startBar));
+  let minBucket = Number.POSITIVE_INFINITY;
+  let maxBucket = Number.NEGATIVE_INFINITY;
+  let offGrid = false;
+  let cells = 0;
+  const visit = (priceStart: number, value: number): void => {
+    if (offGrid) return;
+    const bucket = heatmapTextureBucketOf(priceStart, priceOrigin, bucketStep);
+    if (bucket === null || !(value >= 0) || !Number.isFinite(Math.fround(value))) {
+      offGrid = true;
+      return;
+    }
+    cells++;
+    if (bucket < minBucket) minBucket = bucket;
+    if (bucket > maxBucket) maxBucket = bucket;
+  };
+  for (let col = 0; col < filledColumns && !offGrid; col++) source.forEachBarCell(startBar + col, visit);
+  if (offGrid) return "off-grid";
+  if (cells === 0) return { startBar, columns, filledColumns, rowBase: 0, rowCount: 0, atlasRows: 0, cells };
+  const rowCount = maxBucket - minBucket + 1 + 2 * rowPad;
+  const atlasRows = heatmapTextureAtlasRows(rowCount);
+  if (atlasRows > maxAtlasRows) return "too-tall";
+  return { startBar, columns, filledColumns, rowBase: minBucket - rowPad, rowCount, atlasRows, cells };
+}
+
+/** Allocates and fills the texels of a measured chunk; the source must not have changed since. */
+export function fillHeatmapTextureChunk(
+  source: HeatmapTextureCellSource,
+  extent: HeatmapTextureChunkExtent,
+  priceOrigin: number,
+  bucketStep: number,
+): PackedHeatmapTextureChunk {
+  const { startBar, columns, filledColumns, rowBase, rowCount, atlasRows } = extent;
+  if (rowCount === 0) return { ...extent, texels: null };
+  const texels = new Float32Array(columns * atlasRows);
+  texels.fill(HEATMAP_TEXTURE_ABSENT);
+  let col = 0;
+  const visit = (priceStart: number, value: number): void => {
+    const at = (Math.round((priceStart - priceOrigin) / bucketStep) - rowBase) * columns + col;
+    const texel = Math.fround(value);
+    if (texel > texels[at]) texels[at] = texel;
+  };
+  for (; col < filledColumns; col++) source.forEachBarCell(startBar + col, visit);
+  // Pyramid levels row by row, in memory order (see writeHeatmapTextureColumn).
+  let src = 0;
+  let srcRows = rowCount;
+  while (srcRows > 1) {
+    const dst = src + srcRows;
+    const dstRows = (srcRows + 1) >> 1;
+    for (let j = 0; j < dstRows; j++) {
+      const a = (src + 2 * j) * columns;
+      const b = 2 * j + 1 < srcRows ? a + columns : a;
+      const out = (dst + j) * columns;
+      for (let c = 0; c < filledColumns; c++) {
+        const va = texels[a + c];
+        const vb = texels[b + c];
+        texels[out + c] = va > vb ? va : vb;
+      }
+    }
+    src = dst;
+    srcRows = dstRows;
+  }
+  return { ...extent, texels };
+}
+
+/** Measures and fills one chunk (see the two functions above). */
 export function packHeatmapTextureChunk(
   source: HeatmapTextureCellSource,
   startBar: number,
@@ -99,49 +181,8 @@ export function packHeatmapTextureChunk(
   maxAtlasRows: number,
   rowPad = 0,
 ): HeatmapTexturePackResult {
-  const columns = HEATMAP_TEXTURE_CHUNK_BARS;
-  const filled = Math.max(0, Math.min(columns, barCount - startBar));
-  let minBucket = Number.POSITIVE_INFINITY;
-  let maxBucket = Number.NEGATIVE_INFINITY;
-  let offGrid = false;
-  const barBuckets: number[][] = [];
-  const barValues: number[][] = [];
-  let cells = 0;
-  for (let col = 0; col < filled; col++) {
-    const buckets: number[] = [];
-    const values: number[] = [];
-    source.forEachBarCell(startBar + col, (priceStart, value) => {
-      if (offGrid) return;
-      const bucket = heatmapTextureBucketOf(priceStart, priceOrigin, bucketStep);
-      if (bucket === null || !(value >= 0) || !Number.isFinite(Math.fround(value))) {
-        offGrid = true;
-        return;
-      }
-      buckets.push(bucket);
-      values.push(value);
-      if (bucket < minBucket) minBucket = bucket;
-      if (bucket > maxBucket) maxBucket = bucket;
-    });
-    if (offGrid) return "off-grid";
-    cells += buckets.length;
-    barBuckets.push(buckets);
-    barValues.push(values);
-  }
-  if (cells === 0) {
-    return { startBar, columns, filledColumns: filled, rowBase: 0, rowCount: 0, atlasRows: 0, texels: null, cells: 0 };
-  }
-  const rowBase = minBucket - rowPad;
-  const rowCount = maxBucket - minBucket + 1 + 2 * rowPad;
-  const atlasRows = heatmapTextureAtlasRows(rowCount);
-  if (atlasRows > maxAtlasRows) return "too-tall";
-  const texels = new Float32Array(columns * atlasRows);
-  texels.fill(HEATMAP_TEXTURE_ABSENT);
-  const column = new Float32Array(atlasRows);
-  for (let col = 0; col < filled; col++) {
-    writeHeatmapTextureColumn(column, rowBase, rowCount, barBuckets[col], barValues[col]);
-    for (let row = 0; row < atlasRows; row++) texels[row * columns + col] = column[row];
-  }
-  return { startBar, columns, filledColumns: filled, rowBase, rowCount, atlasRows, texels, cells };
+  const extent = measureHeatmapTextureChunk(source, startBar, barCount, priceOrigin, bucketStep, maxAtlasRows, rowPad);
+  return typeof extent === "string" ? extent : fillHeatmapTextureChunk(source, extent, priceOrigin, bucketStep);
 }
 
 /**

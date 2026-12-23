@@ -1,7 +1,8 @@
 import { mountChart, getChartRuntime, updateOrderbookHeatmapSettings, setOrderbookHeatmapModeFor } from "../chart.ts";
 import { createHarnessServices } from "../services.ts";
-import { classify } from "./plan.mjs";
+import { classify, summarize } from "./plan.mjs";
 import { tick, measure } from "./measure.mjs";
+import { timer } from "./webgl.mjs";
 
 const market = "BINANCE_FUTURES:btcusdt";
 const wall = 65175;
@@ -47,8 +48,64 @@ async function capture(r, mode, dpr) {
   return { status: match ? "verified" : "mismatch", storage, effectiveBackend, pixel, expected: color, x, y, png: canvas.toDataURL() };
 }
 
+/** #649: every panel draws the heatmap through the requested WebGL2 path, or none does. */
+async function showHeatmap(charts, heatmap) {
+  if (heatmap !== "off") {
+    updateOrderbookHeatmapSettings({
+      unit: "btc", bucketStep: 25, single: { usd: 0, btc: 100 },
+      scaleMode: "fixed", fixedCeiling: { usd: 0, btc: 1000 }, opacity: 0.85,
+    });
+  }
+  setOrderbookHeatmapModeFor(market, heatmap === "off" ? "off" : "single");
+  for (const r of charts) {
+    r.setHeatmapStorage(heatmap === "texture" ? "auto" : "runs");
+    r.setResidentHeatmapEnabled(heatmap !== "off", heatmap !== "off");
+    if (heatmap === "off") continue;
+    await r.whenOrderbookHeatmapReady();
+    await r.whenHeatmapGpuRendererReady();
+    r.view.fitPriceRange(50000, 70000, 0);
+  }
+  if (heatmap === "off") return;
+  await waitFor(() => charts.every(r => {
+    r.invalidate();
+    return r.orderbookHeatmap?.bars.size >= 900 && r.getHeatmapGpuDiagnostics().webgl2Storage === heatmap;
+  }));
+}
+
+/**
+ * Times each panel's own draw, which the display rate hides from `frameMs`. The shared scheduler
+ * may leave panels for the next frame, so the number of panels drawn per frame is counted too.
+ */
+function watchDraws(charts) {
+  const chartMs = [], gpuMs = [], clocks = [];
+  let recording = false, drawn = 0;
+  for (const { session, currentGpuSurface } of charts) {
+    const clock = timer(currentGpuSurface.getGlContext(), gpuMs), draw = session.renderDirtySurfaces;
+    clocks.push(clock);
+    session.renderDirtySurfaces = function () {
+      if (!recording) return draw.call(this);
+      const timed = clock.start(), start = performance.now();
+      try { draw.call(this); } finally {
+        chartMs.push(performance.now() - start);
+        if (timed) clock.end();
+        drawn++;
+      }
+    };
+  }
+  return {
+    gpuMs,
+    record() { recording = true; },
+    take() { const count = drawn; drawn = 0; return count; },
+    async finish() {
+      recording = false;
+      const drained = await Promise.all(clocks.map(clock => clock.drain()));
+      return { chartMs: summarize(chartMs), timerAvailable: drained.every(d => d.timerAvailable), dropped: drained.reduce((sum, d) => sum + d.dropped, 0) };
+    },
+  };
+}
+
 export async function run(row, options) {
-  const { panels = 1, enabled, mode } = row;
+  const { panels = 1, enabled = row.study === "panels", mode } = row;
   const cols = Math.ceil(Math.sqrt(panels)), rows = Math.ceil(panels / cols);
   const mounts = [];
   try {
@@ -61,7 +118,7 @@ export async function run(row, options) {
         type: "chart", market, timeframe: "15m", scaleMode: mode === "log" ? "log" : "linear",
         chartType: "candlestick", candles: true,
       }, createHarnessServices({ priceStep: 25, priceStepResolved: false }), "matrix-" + i, undefined, undefined, {
-        useGlobalScheduler: enabled, interactionQuality: enabled,
+        useGlobalScheduler: enabled, interactionQuality: enabled && !row.study,
         panelPriority: i === 0 ? "active" : "visible",
       }));
     }
@@ -75,18 +132,26 @@ export async function run(row, options) {
       return { adapter, device: classify(adapter) };
     };
     if (row.issue === 532) return { ...await capture(charts[0], mode, row.dpr), ...identity() };
-    if (charts.some(r => Boolean(r.getInteractionQualityController()) !== enabled)) {
+    if (row.study) await showHeatmap(charts, row.heatmap);
+    else if (charts.some(r => Boolean(r.getInteractionQualityController()) !== enabled)) {
       throw Error("Chart opt-ins did not reach every panel");
     }
     const offsets = charts.map(r => r.view.offsetX);
-    const report = await measure(options, i => {
+    const watch = row.study ? watchDraws(charts) : null;
+    const report = await measure(options, (i, record) => {
+      if (record && i === 0) watch?.record();
+      const chartsDrawn = watch?.take();
       const start = performance.now();
       charts.forEach((r, j) => {
         r.view.offsetX = offsets[j] + Math.sin(i / 10) * 30;
         r.invalidate();
       });
-      return { invalidateMs: performance.now() - start };
-    });
-    return { status: "measured", metrics: report(), ...identity(), workload: "shared-market-pan" };
+      return { invalidateMs: performance.now() - start, ...(watch && i > 0 && record ? { chartsDrawn } : {}) };
+    }, watch?.gpuMs);
+    const timed = await watch?.finish();
+    const drawn = charts.map(r => r.getHeatmapGpuDiagnostics().webgl2Storage);
+    if (row.study && row.heatmap !== "off" && drawn.some(path => path !== row.heatmap)) throw Error("Heatmap left the requested path: " + drawn);
+    const { chartMs, ...clock } = timed ?? {};
+    return { status: "measured", metrics: { ...report(), ...(timed && { chartMs }) }, ...clock, ...identity(), workload: "shared-market-pan" };
   } finally { mounts.forEach(handle => handle.dispose()); }
 }

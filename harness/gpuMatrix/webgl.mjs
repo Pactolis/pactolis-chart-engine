@@ -5,7 +5,7 @@ import { HeatmapGpuRenderer } from "../../src/features/chart/heatmap/gpu/heatmap
 import { classify } from "./plan.mjs";
 import { measure, pixelHash, tick } from "./measure.mjs";
 
-function timer(gl, results) {
+export function timer(gl, results) {
   const ext = gl.getExtension("EXT_disjoint_timer_query_webgl2");
   const pending = [];
   let dropped = 0;

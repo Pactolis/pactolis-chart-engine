@@ -26,11 +26,13 @@ import {
   HEATMAP_TEXTURE_MAX_BARS_PER_PIXEL,
   heatmapTextureChunkBytes,
   heatmapTextureChunkGeometry,
-  packHeatmapTextureChunk,
+  fillHeatmapTextureChunk,
+  measureHeatmapTextureChunk,
   pickHeatmapTextureEvictions,
   readHeatmapTextureBar,
   writeHeatmapTextureColumn,
   type HeatmapTextureCellSource,
+  type HeatmapTextureChunkExtent,
   type PackedHeatmapTextureChunk,
 } from "./heatmapTextureChunks.js";
 
@@ -259,10 +261,8 @@ export class HeatmapGpuTextureScene {
       const lastChunk = Math.floor(lastBar / HEATMAP_TEXTURE_CHUNK_BARS);
       const needed = new Set<number>();
       for (let c = firstChunk; c <= lastChunk; c++) needed.add(c);
-      for (const index of needed) {
-        const ready = this.ensureChunk(gl, index, frame, source, needed);
-        if (ready !== true) return this.skip(ready);
-      }
+      const ready = this.ensureChunks(gl, needed, frame, source);
+      if (ready !== true) return this.skip(ready);
       if (prepStartedAt !== null && this.stats.prepCells !== prepCellsBefore) {
         recordPerformanceDuration("chart.gpu.heatmap.prepare.ms", performance.now() - prepStartedAt);
       }
@@ -448,47 +448,39 @@ export class HeatmapGpuTextureScene {
     this.chunks.delete(chunk.index);
   }
 
-  /** Makes chunk `index` resident; returns true or the skip reason. */
-  private ensureChunk(
+  /**
+   * Makes every needed chunk resident; returns true or the skip reason. The
+   * missing chunks are measured first, so a set that cannot fit is refused
+   * before any chunk is built, uploaded or evicted.
+   */
+  private ensureChunks(
     gl: WebGL2RenderingContext,
-    index: number,
+    needed: ReadonlySet<number>,
     frame: GpuNativeHeatmapResidentFrame,
     source: HeatmapTextureCellSource,
-    needed: ReadonlySet<number>,
   ): true | string {
-    const existing = this.chunks.get(index);
-    const startBar = index * HEATMAP_TEXTURE_CHUNK_BARS;
-    const holdsLiveTail = frame.barCount - 1 < startBar + HEATMAP_TEXTURE_CHUNK_BARS;
-    if (existing) {
-      existing.lastUsed = this.frameCounter;
-      return true;
+    let neededBytes = 0;
+    const missing: number[] = [];
+    for (const index of needed) {
+      const existing = this.chunks.get(index);
+      if (existing) {
+        existing.lastUsed = this.frameCounter;
+        neededBytes += existing.bytes;
+      } else {
+        missing.push(index);
+      }
     }
-    const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
-    let packed: ReturnType<typeof packHeatmapTextureChunk>;
-    try {
-      packed = packHeatmapTextureChunk(
-        source,
-        startBar,
-        frame.barCount,
-        frame.priceOrigin,
-        frame.bucketStep,
-        this.host.maxTextureSize(gl),
-        holdsLiveTail ? HEATMAP_TEXTURE_LIVE_ROW_PAD : 0,
-      );
-    } finally {
-      if (startedAt !== null) recordPerformanceDuration("chart.gpu.heatmap.texture.prep.ms", performance.now() - startedAt);
-    }
-    if (packed === "off-grid") return "offGrid";
-    if (packed === "too-tall") return "rows";
-    this.stats.prepCells += packed.cells;
-    incrementPerformanceCounter("chart.gpu.heatmap.texture.prepCells", packed.cells);
-    const bytes = packed.texels ? heatmapTextureChunkBytes(packed.columns, packed.atlasRows) : 0;
-    if (bytes > this.budgetBytes) return "budget";
+    if (missing.length === 0) return true;
+    const room = this.budgetBytes - neededBytes;
+    const extents = this.timePrep(() => this.measureChunks(missing, room, frame, source, this.host.maxTextureSize(gl)));
+    if (typeof extents === "string") return extents;
+    let missingBytes = 0;
+    for (const extent of extents) missingBytes += heatmapTextureChunkBytes(extent.columns, extent.atlasRows);
     const evict = pickHeatmapTextureEvictions(
       [...this.chunks.values()].map((c) => ({ key: c.index, bytes: c.bytes, lastUsed: c.lastUsed })),
       needed,
       this.residentBytes,
-      bytes,
+      missingBytes,
       this.budgetBytes,
     );
     if (evict === null) return "budget";
@@ -499,17 +491,55 @@ export class HeatmapGpuTextureScene {
       this.stats.evictions++;
       incrementPerformanceCounter("chart.gpu.heatmap.texture.evictions");
     }
-    const chunk = this.uploadChunk(gl, index, packed, bytes);
-    this.chunks.set(index, chunk);
+    for (let i = 0; i < missing.length; i++) {
+      const packed = this.timePrep(() => fillHeatmapTextureChunk(source, extents[i], frame.priceOrigin, frame.bucketStep));
+      this.stats.prepCells += packed.cells;
+      incrementPerformanceCounter("chart.gpu.heatmap.texture.prepCells", packed.cells);
+      this.chunks.set(missing[i], this.uploadChunk(gl, missing[i], packed));
+    }
     return true;
+  }
+
+  /** Sizes of the chunks to build, or the skip reason as soon as they exceed `room` bytes. */
+  private measureChunks(
+    missing: readonly number[],
+    room: number,
+    frame: GpuNativeHeatmapResidentFrame,
+    source: HeatmapTextureCellSource,
+    maxAtlasRows: number,
+  ): HeatmapTextureChunkExtent[] | string {
+    const extents: HeatmapTextureChunkExtent[] = [];
+    let bytes = 0;
+    for (const index of missing) {
+      const startBar = index * HEATMAP_TEXTURE_CHUNK_BARS;
+      const holdsLiveTail = frame.barCount - 1 < startBar + HEATMAP_TEXTURE_CHUNK_BARS;
+      const extent = measureHeatmapTextureChunk(source, startBar, frame.barCount, frame.priceOrigin, frame.bucketStep,
+        maxAtlasRows, holdsLiveTail ? HEATMAP_TEXTURE_LIVE_ROW_PAD : 0);
+      if (extent === "off-grid") return "offGrid";
+      if (extent === "too-tall") return "rows";
+      bytes += heatmapTextureChunkBytes(extent.columns, extent.atlasRows);
+      if (bytes > room) return "budget";
+      extents.push(extent);
+    }
+    return extents;
+  }
+
+  private timePrep<T>(work: () => T): T {
+    if (!isPerformanceTelemetryEnabled()) return work();
+    const startedAt = performance.now();
+    try {
+      return work();
+    } finally {
+      recordPerformanceDuration("chart.gpu.heatmap.texture.prep.ms", performance.now() - startedAt);
+    }
   }
 
   private uploadChunk(
     gl: WebGL2RenderingContext,
     index: number,
     packed: PackedHeatmapTextureChunk,
-    bytes: number,
   ): ChunkState {
+    const bytes = heatmapTextureChunkBytes(packed.columns, packed.atlasRows);
     let texture: WebGLTexture | null = null;
     if (packed.texels) {
       // Reserve before creating: a budget denial throws with nothing allocated.
@@ -546,7 +576,7 @@ export class HeatmapGpuTextureScene {
       rowBase: packed.rowBase,
       rowCount: packed.rowCount,
       atlasRows: packed.atlasRows,
-      bytes: packed.texels ? bytes : 0,
+      bytes,
       lastUsed: this.frameCounter,
     };
   }
