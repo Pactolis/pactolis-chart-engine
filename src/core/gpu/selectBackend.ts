@@ -164,7 +164,7 @@ export function resetWebGpuSessionDecisionForTest(): void {
   clearWebGpuFatalReasonFn?.();
 }
 
-function cleanupCanvas(canvas: CanvasTarget, webgpuCtx?: any, removeFromDom = false): void {
+function cleanupCanvas(canvas: CanvasTarget, webgpuCtx?: GPUCanvasContext | null, removeFromDom = false): void {
   try {
     webgpuCtx?.unconfigure?.();
   } catch {
@@ -270,9 +270,9 @@ export function createGpuSurface(
     const WebGpuSurfaceClass = loadedWebGpuSurface;
     // Without the class the canvas stays untouched: a webgpu context would lock it for WebGL2.
     if (WebGpuSurfaceClass && webgpuHandle && !webgpuHandle.isLost()) {
-      let webgpuCtx: any = null;
+      let webgpuCtx: GPUCanvasContext | null = null;
       try {
-        webgpuCtx = canvas.getContext ? canvas.getContext("webgpu") : null;
+        webgpuCtx = canvas.getContext ? canvas.getContext("webgpu") as GPUCanvasContext | null : null;
       } catch {
         webgpuCtx = null;
       }
@@ -427,7 +427,7 @@ export async function createGpuSurfaceAsync(
       let deviceFallbackReason: string | null = null;
       let webgpuSurfaceInitFailed = false;
       let qualificationRejected = false;
-      let webgpuCtx: any = null;
+      let webgpuCtx: GPUCanvasContext | null = null;
       let createdSurface: GpuSurface | null = null;
 
       try {
@@ -503,7 +503,7 @@ export async function createGpuSurfaceAsync(
 
             if (allowWebGpu) {
               try {
-                webgpuCtx = canvas.getContext ? canvas.getContext("webgpu") : null;
+                webgpuCtx = canvas.getContext ? canvas.getContext("webgpu") as GPUCanvasContext | null : null;
               } catch {
                 webgpuCtx = null;
               }

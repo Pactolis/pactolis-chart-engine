@@ -3078,7 +3078,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       analysis.referenceLevels,
     ]) {
       for (const level of group) {
-        const price = (level as any).price;
+        const price = level.price;
         if (price === undefined || !Number.isFinite(price)) continue;
         automaticPriceCount++;
         if (price < automaticPriceMin) automaticPriceMin = price;

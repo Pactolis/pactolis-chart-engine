@@ -8,20 +8,21 @@ interface RefCountedEntry<T> {
   refCount: number;
   readonly bytes: number;
   readonly destroyOnZeroRef: boolean;
-  readonly destroy?: (value: T) => void;
+  /** Called with this entry's own value only; method syntax lets one map hold entries of every type. */
+  destroy?(value: T): void;
   destroyed: boolean;
 }
 
 interface FormatSharedBucket {
-  readonly entries: Map<string, RefCountedEntry<any>>;
-  readonly inFlight: Map<string, Promise<RefCountedEntry<any>>>;
+  readonly entries: Map<string, RefCountedEntry<unknown>>;
+  readonly inFlight: Map<string, Promise<RefCountedEntry<unknown>>>;
 }
 
 interface DeviceSharedState {
   evicted: boolean;
   readonly formats: Map<string, FormatSharedBucket>;
-  readonly deviceEntries: Map<string, RefCountedEntry<any>>;
-  readonly deviceInFlight: Map<string, Promise<RefCountedEntry<any>>>;
+  readonly deviceEntries: Map<string, RefCountedEntry<unknown>>;
+  readonly deviceInFlight: Map<string, Promise<RefCountedEntry<unknown>>>;
   lostSubscribed: boolean;
 }
 
@@ -98,7 +99,7 @@ function getOrCreateDeviceState(device: object): DeviceSharedState {
   return state;
 }
 
-function getOrCreateFormatBucket(state: DeviceSharedState, format: string): FormatSharedBucket {
+function getOrCreateFormatBucket(state: DeviceSharedState, format: GPUTextureFormat): FormatSharedBucket {
   let bucket = state.formats.get(format);
   if (!bucket) {
     bucket = {
@@ -112,7 +113,7 @@ function getOrCreateFormatBucket(state: DeviceSharedState, format: string): Form
 
 function makeLease<T>(
   state: DeviceSharedState,
-  entriesMap: Map<string, RefCountedEntry<any>>,
+  entriesMap: Map<string, RefCountedEntry<unknown>>,
   key: string,
   entry: RefCountedEntry<T>,
 ): SharedWebGpuLease<T> {
@@ -170,7 +171,7 @@ export interface AcquireSharedResourceOptions<T> {
 
 export function acquireSharedWebGpuResourceSync<T>(
   device: object,
-  format: string,
+  format: GPUTextureFormat,
   key: string,
   create: () => T,
   options?: AcquireSharedResourceOptions<T>,
@@ -206,7 +207,7 @@ export function acquireSharedWebGpuResourceSync<T>(
 
 export async function acquireSharedWebGpuResourceAsync<T>(
   device: object,
-  format: string,
+  format: GPUTextureFormat,
   key: string,
   createAsync: () => Promise<T>,
   options?: AcquireSharedResourceOptions<T>,

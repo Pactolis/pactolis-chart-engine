@@ -496,9 +496,7 @@ export class ChartSession {
     }
     this.gpuValid = true;
 
-    if (typeof (this.renderer as any).setSurface === "function") {
-      (this.renderer as any).setSurface(nextSurface);
-    }
+    this.renderer.setSurface?.(nextSurface);
 
     const target = this.measureContainerSize();
     if (target) {
@@ -1296,9 +1294,7 @@ export class ChartSession {
       }
       incrementPerformanceCounter("chart.gpu.contextRestored");
       this.gl = freshGl;
-      if (typeof (this.gpuSurface as any).updateGl === "function") {
-        (this.gpuSurface as any).updateGl(freshGl);
-      }
+      this.gpuSurface.updateGl?.(freshGl);
       this.onRestoreContextCb(freshGl);
       this.gpuValid = true;
       this.applyContainerSize();

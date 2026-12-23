@@ -566,25 +566,25 @@ export class WebGpuGlyphSink implements NativeGlyphSink {
 }
 
 interface SharedGlyphPipelineBundle {
-  readonly shaderModule: any;
-  readonly bindGroupLayout: any;
-  readonly pipeline: any;
+  readonly shaderModule: GPUShaderModule;
+  readonly bindGroupLayout: GPUBindGroupLayout;
+  readonly pipeline: GPURenderPipeline;
 }
 
 interface SharedGlyphAtlasEntry {
-  readonly texture: any;
-  readonly view: any;
-  readonly sampler: any;
+  readonly texture: GPUTexture;
+  readonly view: GPUTextureView;
+  readonly sampler: GPUSampler;
 }
 
 export class WebGpuNativeGlyphPipeline {
   readonly atlas: GlyphAtlasData;
-  readonly pipeline: any;
-  readonly uniformBuffer: any;
-  readonly atlasTexture: any;
-  readonly sampler: any;
-  readonly bindGroup: any;
-  private instanceBuffer: any;
+  readonly pipeline: GPURenderPipeline;
+  readonly uniformBuffer: GPUBuffer;
+  readonly atlasTexture: GPUTexture;
+  readonly sampler: GPUSampler;
+  readonly bindGroup: GPUBindGroup;
+  private instanceBuffer: GPUBuffer | null;
   private instanceCapacityGlyphs: number;
   private atlasLease: SharedWebGpuLease<SharedGlyphAtlasEntry> | null = null;
   private pipelineLease: SharedWebGpuLease<SharedGlyphPipelineBundle> | null = null;
@@ -597,7 +597,7 @@ export class WebGpuNativeGlyphPipeline {
   private lastClipB = Number.NaN;
   private disposed = false;
 
-  private static createBindGroupLayout(device: any): any {
+  private static createBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
     return device.createBindGroupLayout({
       label: "NativeGlyphBindGroupLayout",
       entries: [
@@ -621,10 +621,10 @@ export class WebGpuNativeGlyphPipeline {
   }
 
   private static createRenderPipelineDescriptor(
-    format: string,
-    shaderModule: any,
-    pipelineLayout: any,
-  ): any {
+    format: GPUTextureFormat,
+    shaderModule: GPUShaderModule,
+    pipelineLayout: GPUPipelineLayout,
+  ): GPURenderPipelineDescriptor {
     return {
       label: "NativeGlyphSdfRenderPipeline",
       layout: pipelineLayout,
@@ -671,8 +671,8 @@ export class WebGpuNativeGlyphPipeline {
   }
 
   private static acquireSharedAtlas(
-    device: any,
-    format: string,
+    device: GPUDevice,
+    format: GPUTextureFormat,
     atlas: GlyphAtlasData,
   ): SharedWebGpuLease<SharedGlyphAtlasEntry> {
     return acquireSharedWebGpuResourceSync<SharedGlyphAtlasEntry>(
@@ -719,8 +719,8 @@ export class WebGpuNativeGlyphPipeline {
   }
 
   static async createAsync(
-    device: any,
-    format: string,
+    device: GPUDevice,
+    format: GPUTextureFormat,
     initialCapacityGlyphs = 4096,
   ): Promise<WebGpuNativeGlyphPipeline> {
     if (
@@ -775,14 +775,14 @@ export class WebGpuNativeGlyphPipeline {
   }
 
   constructor(
-    private readonly device: any,
-    public readonly format: string,
+    private readonly device: GPUDevice,
+    public readonly format: GPUTextureFormat,
     initialCapacityGlyphs = 4096,
     precompiled?: {
       atlas?: GlyphAtlasData;
-      shaderModule?: any;
-      bindGroupLayout?: any;
-      pipeline?: any;
+      shaderModule?: GPUShaderModule;
+      bindGroupLayout?: GPUBindGroupLayout;
+      pipeline?: GPURenderPipeline;
       pipelineLease?: SharedWebGpuLease<SharedGlyphPipelineBundle>;
     },
   ) {
@@ -799,10 +799,10 @@ export class WebGpuNativeGlyphPipeline {
     this.instanceCapacityGlyphs = Math.max(256, initialCapacityGlyphs);
     this.atlas = precompiled?.atlas ?? getOrCreateGlyphAtlas();
 
-    let uniformBuffer: any = null;
+    let uniformBuffer: GPUBuffer | null = null;
     let atlasLease: SharedWebGpuLease<SharedGlyphAtlasEntry> | null = null;
     let pipelineLease: SharedWebGpuLease<SharedGlyphPipelineBundle> | null = precompiled?.pipelineLease ?? null;
-    let instanceBuffer: any = null;
+    let instanceBuffer: GPUBuffer | null = null;
 
     try {
       uniformBuffer = device.createBuffer({
@@ -814,8 +814,8 @@ export class WebGpuNativeGlyphPipeline {
       atlasLease = WebGpuNativeGlyphPipeline.acquireSharedAtlas(device, format, this.atlas);
       const { texture: atlasTexture, view: atlasView, sampler } = atlasLease.value;
 
-      let bindGroupLayout: any;
-      let pipeline: any;
+      let bindGroupLayout: GPUBindGroupLayout;
+      let pipeline: GPURenderPipeline;
       if (precompiled?.bindGroupLayout && precompiled?.pipeline) {
         bindGroupLayout = precompiled.bindGroupLayout;
         pipeline = precompiled.pipeline;
@@ -865,7 +865,7 @@ export class WebGpuNativeGlyphPipeline {
       this.atlasLease = atlasLease;
       this.pipelineLease = pipelineLease;
     } catch (err) {
-      const destroyOnce = (resource: any): void => {
+      const destroyOnce = (resource: GPUBuffer | GPUTexture | null): void => {
         if (!resource || typeof resource.destroy !== "function") return;
         try {
           resource.destroy();
@@ -881,7 +881,7 @@ export class WebGpuNativeGlyphPipeline {
     }
   }
 
-  private allocateInstanceBuffer(glyphCount: number): any {
+  private allocateInstanceBuffer(glyphCount: number): GPUBuffer {
     return this.device.createBuffer({
       label: "NativeGlyphInstanceBuffer",
       size: glyphCount * GLYPH_INSTANCE_BYTES,
@@ -942,7 +942,7 @@ export class WebGpuNativeGlyphPipeline {
     }
     const byteLength = count * GLYPH_INSTANCE_BYTES;
     this.device.queue.writeBuffer(
-      this.instanceBuffer,
+      this.instanceBuffer!,
       0,
       sink.f32.buffer,
       0,
@@ -952,7 +952,7 @@ export class WebGpuNativeGlyphPipeline {
     incrementPerformanceCounter("gpu.native.upload.glyphBytes", byteLength);
   }
 
-  recordPass(passEncoder: any, instanceCount: number): void {
+  recordPass(passEncoder: GPURenderPassEncoder, instanceCount: number): void {
     if (this.disposed || instanceCount <= 0) return;
     passEncoder.setPipeline(this.pipeline);
     passEncoder.setBindGroup(0, this.bindGroup);

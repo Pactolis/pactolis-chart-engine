@@ -54,21 +54,21 @@ export const FLOATS_PER_INSTANCE = 5;
 export const BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
 
 interface SharedQuadBundle {
-  readonly bindGroupLayout: any;
-  readonly pipeline: any;
+  readonly bindGroupLayout: GPUBindGroupLayout;
+  readonly pipeline: GPURenderPipeline;
 }
 
 export interface WebGpuQuadPipelinePrecompiled {
-  readonly bindGroupLayout: any;
-  readonly pipeline: any;
+  readonly bindGroupLayout: GPUBindGroupLayout;
+  readonly pipeline: GPURenderPipeline;
   readonly sharedLease?: SharedWebGpuLease<SharedQuadBundle>;
 }
 
 export class WebGpuQuadPipeline {
-  readonly pipeline: any;
-  readonly uniformBuffer: any;
-  readonly bindGroup: any;
-  private instanceBuffer: any;
+  readonly pipeline: GPURenderPipeline;
+  readonly uniformBuffer: GPUBuffer;
+  readonly bindGroup: GPUBindGroup;
+  private instanceBuffer: GPUBuffer | null;
   private instanceCapacityQuads: number;
   private readonly resolutionScratch = new Float32Array(4);
   private lastResolutionWidth = Number.NaN;
@@ -77,9 +77,9 @@ export class WebGpuQuadPipeline {
   private disposed = false;
 
   private static createDescriptors(
-    device: any,
-    format: string,
-  ): { bindGroupLayout: any; descriptor: any } {
+    device: GPUDevice,
+    format: GPUTextureFormat,
+  ): { bindGroupLayout: GPUBindGroupLayout; descriptor: GPURenderPipelineDescriptor } {
     const shaderModule = device.createShaderModule({
       label: "QuadPipelineShader",
       code: QUAD_WGSL,
@@ -101,7 +101,7 @@ export class WebGpuQuadPipeline {
       bindGroupLayouts: [bindGroupLayout],
     });
 
-    const descriptor = {
+    const descriptor: GPURenderPipelineDescriptor = {
       label: "QuadRenderPipeline",
       layout: pipelineLayout,
       vertex: {
@@ -156,8 +156,8 @@ export class WebGpuQuadPipeline {
   }
 
   static async createAsync(
-    device: any,
-    format: string,
+    device: GPUDevice,
+    format: GPUTextureFormat,
     initialCapacityQuads = 10000,
   ): Promise<WebGpuQuadPipeline> {
     const sharedLease = await acquireSharedWebGpuResourceAsync<SharedQuadBundle>(
@@ -185,14 +185,14 @@ export class WebGpuQuadPipeline {
   }
 
   constructor(
-    private readonly device: any,
-    public readonly format: string,
+    private readonly device: GPUDevice,
+    public readonly format: GPUTextureFormat,
     initialCapacityQuads = 10000,
     precompiled?: WebGpuQuadPipelinePrecompiled,
   ) {
     this.instanceCapacityQuads = Math.max(1024, initialCapacityQuads);
 
-    let bindGroupLayout: any;
+    let bindGroupLayout: GPUBindGroupLayout;
     let lease: SharedWebGpuLease<SharedQuadBundle> | null = precompiled?.sharedLease ?? null;
     if (precompiled?.bindGroupLayout && precompiled?.pipeline) {
       bindGroupLayout = precompiled.bindGroupLayout;
@@ -213,8 +213,8 @@ export class WebGpuQuadPipeline {
     }
     this.sharedLease = lease;
 
-    let uniformBuffer: any = null;
-    let instanceBuffer: any = null;
+    let uniformBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
     try {
       uniformBuffer = device.createBuffer({
         label: "QuadResolutionUniform",
@@ -247,7 +247,7 @@ export class WebGpuQuadPipeline {
     }
   }
 
-  private allocateInstanceBuffer(quadCount: number): any {
+  private allocateInstanceBuffer(quadCount: number): GPUBuffer {
     return this.device.createBuffer({
       label: "QuadInstanceBuffer",
       size: quadCount * BYTES_PER_INSTANCE,
@@ -290,7 +290,7 @@ export class WebGpuQuadPipeline {
     }
     const byteLength = quadCount * BYTES_PER_INSTANCE;
     this.device.queue.writeBuffer(
-      this.instanceBuffer,
+      this.instanceBuffer!,
       0,
       data.buffer,
       data.byteOffset,
@@ -299,7 +299,7 @@ export class WebGpuQuadPipeline {
     incrementPerformanceCounter("gpu.upload.bytes", byteLength);
   }
 
-  recordPass(passEncoder: any, instanceCount: number, firstInstance = 0): void {
+  recordPass(passEncoder: GPURenderPassEncoder, instanceCount: number, firstInstance = 0): void {
     if (this.disposed || instanceCount <= 0) return;
     passEncoder.setPipeline(this.pipeline);
     passEncoder.setBindGroup(0, this.bindGroup);

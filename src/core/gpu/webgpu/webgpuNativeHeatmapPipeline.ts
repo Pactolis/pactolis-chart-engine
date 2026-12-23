@@ -23,8 +23,8 @@ import {
 } from "./webgpuSharedResources.js";
 
 interface SharedHeatmapPipelineBundle {
-  readonly bindGroupLayout: any;
-  readonly renderPipeline: any;
+  readonly bindGroupLayout: GPUBindGroupLayout;
+  readonly renderPipeline: GPURenderPipeline;
 }
 
 /** HeatmapCellRecord: 8 x 32-bit floats (32 bytes, 16-byte aligned). */
@@ -292,11 +292,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
  * log-scale intensity, palette LUT texel (CE #540), RGB rounding and 3-decimal alpha quantization run in WGSL.
  */
 export class WebGpuNativeHeatmapPipeline {
-  private renderPipeline: any = null;
-  private uniformBuffer: any = null;
-  private bindGroupLayout: any = null;
-  private bindGroup: any = null;
-  private cellBuffer: any = null;
+  private renderPipeline: GPURenderPipeline | null = null;
+  private uniformBuffer: GPUBuffer | null = null;
+  private bindGroupLayout: GPUBindGroupLayout | null = null;
+  private bindGroup: GPUBindGroup | null = null;
+  private cellBuffer: GPUBuffer | null = null;
   private cellCapacityBytes = 0;
 
   private stagingData: Float32Array | null = null;
@@ -334,14 +334,14 @@ export class WebGpuNativeHeatmapPipeline {
     return !this.disposed && Boolean(this.residentRenderPipeline && this.residentUniformBuffer && this.residentCellBuffer);
   }
 
-  private residentRenderPipeline: any = null;
+  private residentRenderPipeline: GPURenderPipeline | null = null;
   private immediateLease: SharedWebGpuLease<SharedHeatmapPipelineBundle> | null = null;
   private residentLease: SharedWebGpuLease<SharedHeatmapPipelineBundle> | null = null;
   private residentPrewarmPromise: Promise<boolean> | null = null;
-  private residentBindGroupLayout: any = null;
-  private residentUniformBuffer: any = null;
-  private residentBindGroup: any = null;
-  private residentCellBuffer: any = null;
+  private residentBindGroupLayout: GPUBindGroupLayout | null = null;
+  private residentUniformBuffer: GPUBuffer | null = null;
+  private residentBindGroup: GPUBindGroup | null = null;
+  private residentCellBuffer: GPUBuffer | null = null;
   private residentCellCapacityCells = 0;
   private residentCellReservedBytes = 0;
   private residentStagingRaw: ArrayBuffer | null = null;
@@ -367,8 +367,8 @@ export class WebGpuNativeHeatmapPipeline {
   private hasUploadedResidentUniform = false;
 
   /** Palette LUT (CE #540): one 1001x1 rgba32float texture shared by the immediate and resident bind groups. */
-  private paletteLutTexture: any = null;
-  private paletteLutView: any = null;
+  private paletteLutTexture: GPUTexture | null = null;
+  private paletteLutView: GPUTextureView | null = null;
   private paletteLutKey = "";
   private paletteUploads = 0;
 
@@ -377,10 +377,10 @@ export class WebGpuNativeHeatmapPipeline {
     return this.paletteUploads;
   }
 
-  private ensurePaletteLutView(): any {
+  private ensurePaletteLutView(): GPUTextureView {
     if (this.paletteLutView) return this.paletteLutView;
     this.reserve(HEATMAP_PALETTE_LUT_BYTES);
-    let texture: any = null;
+    let texture: GPUTexture | null = null;
     try {
       texture = this.device.createTexture({
         label: "NativeHeatmapPaletteLut",
@@ -412,7 +412,7 @@ export class WebGpuNativeHeatmapPipeline {
     if (key === this.paletteLutKey) return;
     const texels = buildHeatmapPaletteLutTexels(spec, opacity);
     this.device.queue.writeTexture(
-      { texture: this.paletteLutTexture },
+      { texture: this.paletteLutTexture! },
       texels,
       { offset: 0, bytesPerRow: HEATMAP_PALETTE_LUT_BYTES, rowsPerImage: 1 },
       { width: HEATMAP_PALETTE_LUT_SIZE, height: 1, depthOrArrayLayers: 1 },
@@ -425,9 +425,9 @@ export class WebGpuNativeHeatmapPipeline {
   }
 
   private static createImmediateDescriptors(
-    device: any,
-    format: string,
-  ): { bindGroupLayout: any; descriptor: any } {
+    device: GPUDevice,
+    format: GPUTextureFormat,
+  ): { bindGroupLayout: GPUBindGroupLayout; descriptor: GPURenderPipelineDescriptor } {
     const module = device.createShaderModule({
       label: "NativeHeatmapShader",
       code: NATIVE_HEATMAP_WGSL,
@@ -448,7 +448,7 @@ export class WebGpuNativeHeatmapPipeline {
       bindGroupLayouts: [bindGroupLayout],
     });
 
-    const descriptor = {
+    const descriptor: GPURenderPipelineDescriptor = {
       label: "NativeHeatmapRenderPipeline",
       layout: pipelineLayout,
       vertex: {
@@ -483,8 +483,8 @@ export class WebGpuNativeHeatmapPipeline {
   }
 
   static async createAsync(
-    device: any,
-    format: string,
+    device: GPUDevice,
+    format: GPUTextureFormat,
     maxBufferSize?: number,
   ): Promise<WebGpuNativeHeatmapPipeline> {
     const immediateLease = await acquireSharedWebGpuResourceAsync<SharedHeatmapPipelineBundle>(
@@ -514,12 +514,12 @@ export class WebGpuNativeHeatmapPipeline {
   }
 
   constructor(
-    private readonly device: any,
-    public readonly format: string,
+    private readonly device: GPUDevice,
+    public readonly format: GPUTextureFormat,
     maxBufferSize?: number,
     precompiled?: {
-      bindGroupLayout?: any;
-      renderPipeline?: any;
+      bindGroupLayout?: GPUBindGroupLayout;
+      renderPipeline?: GPURenderPipeline;
       immediateLease?: SharedWebGpuLease<SharedHeatmapPipelineBundle>;
     },
   ) {
@@ -531,7 +531,7 @@ export class WebGpuNativeHeatmapPipeline {
     }
   }
 
-  private createReservedBuffer(descriptor: { label: string; size: number; usage: number }): any {
+  private createReservedBuffer(descriptor: { label: string; size: number; usage: number }): GPUBuffer {
     this.reserve(descriptor.size);
     try {
       return this.device.createBuffer(descriptor);
@@ -620,10 +620,10 @@ export class WebGpuNativeHeatmapPipeline {
   private rebuildBindGroup(): void {
     this.bindGroup = this.device.createBindGroup({
       label: "NativeHeatmapBindGroup",
-      layout: this.bindGroupLayout,
+      layout: this.bindGroupLayout!,
       entries: [
-        { binding: 0, resource: { buffer: this.uniformBuffer } },
-        { binding: 1, resource: { buffer: this.cellBuffer } },
+        { binding: 0, resource: { buffer: this.uniformBuffer! } },
+        { binding: 1, resource: { buffer: this.cellBuffer! } },
         { binding: 2, resource: this.ensurePaletteLutView() },
       ],
     });
@@ -671,7 +671,7 @@ export class WebGpuNativeHeatmapPipeline {
   }
 
   renderFrame(
-    targetTexture: any,
+    targetTexture: GPUTexture | null,
     bitmapWidth: number,
     bitmapHeight: number,
     dpr: number,
@@ -690,7 +690,7 @@ export class WebGpuNativeHeatmapPipeline {
   }
 
   renderIntoPass(
-    passEncoder: any,
+    passEncoder: GPURenderPassEncoder,
     bitmapWidth: number,
     bitmapHeight: number,
     dpr: number,
@@ -709,13 +709,13 @@ export class WebGpuNativeHeatmapPipeline {
   }
 
   private submitFrame(
-    targetTexture: any,
+    targetTexture: GPUTexture | null,
     bitmapWidth: number,
     bitmapHeight: number,
     dpr: number,
     frame: GpuNativeHeatmapFrame,
     plot: GpuNativeHeatmapPlot,
-    sharedPassEncoder?: any,
+    sharedPassEncoder?: GPURenderPassEncoder,
   ): boolean {
     const cells = frame.main.length + frame.extension.length;
     if (cells === 0) return true;
@@ -857,14 +857,14 @@ export class WebGpuNativeHeatmapPipeline {
             const endWord = (lastCell + 1) * HEATMAP_CELL_RECORD_WORDS;
             const byteOffset = firstCell * HEATMAP_CELL_RECORD_BYTES;
             const dirtyBytes = (lastCell - firstCell + 1) * HEATMAP_CELL_RECORD_BYTES;
-            this.device.queue.writeBuffer(this.cellBuffer, byteOffset, data.buffer, byteOffset, dirtyBytes);
+            this.device.queue.writeBuffer(this.cellBuffer!, byteOffset, data.buffer, byteOffset, dirtyBytes);
             incrementPerformanceCounter("gpu.upload.bytes", dirtyBytes);
             incrementPerformanceCounter("gpu.native.heatmap.upload.bytes", dirtyBytes);
             uploaded.set(activeView.subarray(firstWord, endWord), firstWord);
           }
         } else {
           const uploadBytes = cells * HEATMAP_CELL_RECORD_BYTES;
-          this.device.queue.writeBuffer(this.cellBuffer, 0, data.buffer, 0, uploadBytes);
+          this.device.queue.writeBuffer(this.cellBuffer!, 0, data.buffer, 0, uploadBytes);
           incrementPerformanceCounter("gpu.upload.bytes", uploadBytes);
           incrementPerformanceCounter("gpu.native.heatmap.upload.bytes", uploadBytes);
 
@@ -909,7 +909,7 @@ export class WebGpuNativeHeatmapPipeline {
         }
       }
       if (needsUniformUpload) {
-        this.device.queue.writeBuffer(this.uniformBuffer, 0, this.uniformRaw, 0, HEATMAP_UNIFORM_BYTES);
+        this.device.queue.writeBuffer(this.uniformBuffer!, 0, this.uniformRaw, 0, HEATMAP_UNIFORM_BYTES);
         incrementPerformanceCounter("gpu.upload.bytes", HEATMAP_UNIFORM_BYTES);
         incrementPerformanceCounter("gpu.native.heatmap.upload.bytes", HEATMAP_UNIFORM_BYTES);
         this.uploadedUniformU32.set(this.uniformU32);
@@ -918,7 +918,7 @@ export class WebGpuNativeHeatmapPipeline {
 
       if (sharedPassEncoder) {
         sharedPassEncoder.setScissorRect?.(scissorX, scissorY, scissorW, scissorH);
-        sharedPassEncoder.setPipeline(this.renderPipeline);
+        sharedPassEncoder.setPipeline(this.renderPipeline!);
         sharedPassEncoder.setBindGroup(0, this.bindGroup);
         sharedPassEncoder.draw(6, cells, 0, 0);
       } else {
@@ -929,14 +929,14 @@ export class WebGpuNativeHeatmapPipeline {
           label: "WebGpuNativeHeatmapRenderPass",
           colorAttachments: [
             {
-              view: targetTexture.createView ? targetTexture.createView() : targetTexture,
+              view: targetTexture!.createView(),
               loadOp: "load",
               storeOp: "store",
             },
           ],
         });
         passEncoder.setScissorRect?.(scissorX, scissorY, scissorW, scissorH);
-        passEncoder.setPipeline(this.renderPipeline);
+        passEncoder.setPipeline(this.renderPipeline!);
         passEncoder.setBindGroup(0, this.bindGroup);
         passEncoder.draw(6, cells, 0, 0);
         passEncoder.end();
@@ -979,7 +979,7 @@ export class WebGpuNativeHeatmapPipeline {
    * skips cell data uploads on pan/zoom (`0 B` data upload), and projects screen quads in WGSL.
    */
   renderResidentFrame(
-    targetTexture: any,
+    targetTexture: GPUTexture | null,
     bitmapWidth: number,
     bitmapHeight: number,
     dpr: number,
@@ -998,7 +998,7 @@ export class WebGpuNativeHeatmapPipeline {
   }
 
   renderResidentIntoPass(
-    passEncoder: any,
+    passEncoder: GPURenderPassEncoder,
     bitmapWidth: number,
     bitmapHeight: number,
     dpr: number,
@@ -1016,7 +1016,7 @@ export class WebGpuNativeHeatmapPipeline {
     }
   }
 
-  private createResidentDescriptors(): { bindGroupLayout: any; descriptor: any } {
+  private createResidentDescriptors(): { bindGroupLayout: GPUBindGroupLayout; descriptor: GPURenderPipelineDescriptor } {
     const module = this.device.createShaderModule({
       label: "NativeResidentHeatmapShader",
       code: NATIVE_RESIDENT_HEATMAP_WGSL,
@@ -1037,7 +1037,7 @@ export class WebGpuNativeHeatmapPipeline {
       bindGroupLayouts: [bindGroupLayout],
     });
 
-    const descriptor = {
+    const descriptor: GPURenderPipelineDescriptor = {
       label: "NativeResidentHeatmapRenderPipeline",
       layout: pipelineLayout,
       vertex: {
@@ -1337,8 +1337,8 @@ export class WebGpuNativeHeatmapPipeline {
     if (deltaBytes > 0) {
       this.reserve(deltaBytes);
     }
-    let nextBuffer: any = null;
-    let nextBindGroup: any = null;
+    let nextBuffer: GPUBuffer | null = null;
+    let nextBindGroup: GPUBindGroup | null = null;
     try {
       nextBuffer = this.device.createBuffer({
         label: "NativeResidentHeatmapCellStorage",
@@ -1347,9 +1347,9 @@ export class WebGpuNativeHeatmapPipeline {
       });
       nextBindGroup = this.device.createBindGroup({
         label: "NativeResidentHeatmapBindGroup",
-        layout: this.residentBindGroupLayout,
+        layout: this.residentBindGroupLayout!,
         entries: [
-          { binding: 0, resource: { buffer: this.residentUniformBuffer } },
+          { binding: 0, resource: { buffer: this.residentUniformBuffer! } },
           { binding: 1, resource: { buffer: nextBuffer } },
           { binding: 2, resource: this.ensurePaletteLutView() },
         ],
@@ -1403,7 +1403,7 @@ export class WebGpuNativeHeatmapPipeline {
     if (stagingCellCount <= 0) return;
     const uploadBytes = stagingCellCount * RESIDENT_HEATMAP_CELL_BYTES;
     const dstByteOffset = dstCellOffset * RESIDENT_HEATMAP_CELL_BYTES;
-    this.device.queue.writeBuffer(this.residentCellBuffer, dstByteOffset, this.residentStagingRaw!, 0, uploadBytes);
+    this.device.queue.writeBuffer(this.residentCellBuffer!, dstByteOffset, this.residentStagingRaw!, 0, uploadBytes);
     incrementPerformanceCounter("gpu.upload.bytes", uploadBytes);
     incrementPerformanceCounter("gpu.native.heatmap.dataBytes", uploadBytes);
   }
@@ -1446,13 +1446,13 @@ export class WebGpuNativeHeatmapPipeline {
   }
 
   private submitResidentFrame(
-    targetTexture: any,
+    targetTexture: GPUTexture | null,
     bitmapWidth: number,
     bitmapHeight: number,
     dpr: number,
     frame: GpuNativeHeatmapResidentFrame,
     plot: GpuNativeHeatmapPlot,
-    sharedPassEncoder?: any,
+    sharedPassEncoder?: GPURenderPassEncoder,
   ): boolean {
     const f32Check = (n: number): boolean => Number.isFinite(n) && Number.isFinite(Math.fround(n));
     const posCheck = (n: number): boolean => f32Check(n) && n > 0 && Math.fround(n) > 0;
@@ -1656,7 +1656,7 @@ export class WebGpuNativeHeatmapPipeline {
         }
       }
       if (needsUniformUpload) {
-        this.device.queue.writeBuffer(this.residentUniformBuffer, 0, this.residentUniformRaw, 0, RESIDENT_HEATMAP_UNIFORM_BYTES);
+        this.device.queue.writeBuffer(this.residentUniformBuffer!, 0, this.residentUniformRaw, 0, RESIDENT_HEATMAP_UNIFORM_BYTES);
         incrementPerformanceCounter("gpu.upload.bytes", RESIDENT_HEATMAP_UNIFORM_BYTES);
         incrementPerformanceCounter("gpu.native.heatmap.uniformBytes", RESIDENT_HEATMAP_UNIFORM_BYTES);
         this.residentUploadedUniformU32.set(this.residentUniformU32);
@@ -1725,7 +1725,7 @@ export class WebGpuNativeHeatmapPipeline {
 
       if (sharedPassEncoder) {
         sharedPassEncoder.setScissorRect?.(scissorX, scissorY, scissorW, scissorH);
-        sharedPassEncoder.setPipeline(this.residentRenderPipeline);
+        sharedPassEncoder.setPipeline(this.residentRenderPipeline!);
         sharedPassEncoder.setBindGroup(0, this.residentBindGroup);
         if (useVerticalSegments && culledTotalCells > 0) {
           for (let s = 0; s < segCount; s++) {
@@ -1742,14 +1742,14 @@ export class WebGpuNativeHeatmapPipeline {
           label: "WebGpuNativeResidentHeatmapRenderPass",
           colorAttachments: [
             {
-              view: targetTexture.createView ? targetTexture.createView() : targetTexture,
+              view: targetTexture!.createView(),
               loadOp: "load",
               storeOp: "store",
             },
           ],
         });
         passEncoder.setScissorRect?.(scissorX, scissorY, scissorW, scissorH);
-        passEncoder.setPipeline(this.residentRenderPipeline);
+        passEncoder.setPipeline(this.residentRenderPipeline!);
         passEncoder.setBindGroup(0, this.residentBindGroup);
         if (useVerticalSegments && culledTotalCells > 0) {
           for (let s = 0; s < segCount; s++) {
@@ -1803,8 +1803,8 @@ export class WebGpuNativeHeatmapPipeline {
       if (deltaBytes > 0) {
         this.reserve(deltaBytes);
       }
-      let nextBuffer: any = null;
-      let nextBindGroup: any = null;
+      let nextBuffer: GPUBuffer | null = null;
+      let nextBindGroup: GPUBindGroup | null = null;
       try {
         nextBuffer = this.device.createBuffer({
           label: "NativeHeatmapCellStorage",
@@ -1813,9 +1813,9 @@ export class WebGpuNativeHeatmapPipeline {
         });
         nextBindGroup = this.device.createBindGroup({
           label: "NativeHeatmapBindGroup",
-          layout: this.bindGroupLayout,
+          layout: this.bindGroupLayout!,
           entries: [
-            { binding: 0, resource: { buffer: this.uniformBuffer } },
+            { binding: 0, resource: { buffer: this.uniformBuffer! } },
             { binding: 1, resource: { buffer: nextBuffer } },
             { binding: 2, resource: this.ensurePaletteLutView() },
           ],

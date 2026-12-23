@@ -19,9 +19,9 @@ export interface WebGpuLimits {
 }
 
 export interface WebGpuDeviceHandle {
-  readonly adapter: any;
-  readonly device: any;
-  readonly format: string;
+  readonly adapter: GPUAdapter;
+  readonly device: GPUDevice;
+  readonly format: GPUTextureFormat;
   readonly limits: WebGpuLimits;
   readonly adapterInfo?: GpuAdapterInfo;
   readonly supportsTimestampQuery?: boolean;
@@ -99,8 +99,14 @@ function classifyWebGpuError(error: unknown): GpuErrorKind {
   return "unknown";
 }
 
-async function readAdapterInfoSafely(adapter: any): Promise<GpuAdapterInfo | undefined> {
-  let info: any = undefined;
+/** Adapter members browsers shipped before the current specification. */
+type LegacyGpuAdapter = GPUAdapter & {
+  requestAdapterInfo?: () => Promise<GPUAdapterInfo>;
+  readonly isFallbackAdapter?: boolean;
+};
+
+async function readAdapterInfoSafely(adapter: LegacyGpuAdapter): Promise<GpuAdapterInfo | undefined> {
+  let info: GPUAdapterInfo | undefined = undefined;
   try {
     info = adapter?.info;
   } catch {
@@ -192,7 +198,7 @@ export async function requestWebGpuDevice(options?: {
 
   const acquirePromise = (async (): Promise<WebGpuDeviceHandle | null> => {
     try {
-      const gpu = (navigator as any).gpu;
+      const gpu = navigator.gpu;
       const adapter = await (requestedPref === "low-power" || requestedPref === "high-performance"
         ? gpu.requestAdapter({ powerPreference: requestedPref })
         : gpu.requestAdapter());
@@ -204,7 +210,7 @@ export async function requestWebGpuDevice(options?: {
       }
 
       const wantsTimestampQuery = Boolean(adapter.features?.has?.("timestamp-query"));
-      let device: any = null;
+      let device: GPUDevice | null = null;
       if (wantsTimestampQuery) {
         try {
           device = await adapter.requestDevice({ requiredFeatures: ["timestamp-query"] });
@@ -252,7 +258,7 @@ export async function requestWebGpuDevice(options?: {
         }
       };
 
-      const onUncapturedError = (event: any): void => {
+      const onUncapturedError = (event: GPUUncapturedErrorEvent): void => {
         if (terminalState !== "alive") return;
         const kind = classifyWebGpuError(event?.error);
         recordGpuError("webgpu", kind);

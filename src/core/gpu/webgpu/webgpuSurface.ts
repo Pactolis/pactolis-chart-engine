@@ -55,10 +55,15 @@ export class WebGpuQuadSink implements QuadSink {
   }
 }
 
+/** The canvas's WebGPU context; the DOM types of `getContext` do not name "webgpu" yet. */
+function webgpuContextOf(canvas: CanvasTarget): GPUCanvasContext | null {
+  return canvas.getContext ? canvas.getContext("webgpu") as GPUCanvasContext | null : null;
+}
+
 export class WebGpuSurface implements GpuSurface {
   readonly kind = "webgpu" as const;
 
-  private readonly ctx: any;
+  private readonly ctx: GPUCanvasContext | null;
   private readonly pipeline: WebGpuQuadPipeline;
   private nativePipeline: WebGpuNativeScenePipeline | null = null;
   private nativeSceneDisabled = false;
@@ -69,9 +74,9 @@ export class WebGpuSurface implements GpuSurface {
   private lastHeatmapFailureRecoverable = false;
   private composingNativeFrame = false;
   private deferredNativeComposite: {
-    commandEncoder: any;
-    passEncoder: any;
-    targetTexture: any;
+    commandEncoder: GPUCommandEncoder;
+    passEncoder: GPURenderPassEncoder;
+    targetTexture: GPUTexture;
     tsSlot: number | null;
     ranCompute: boolean;
   } | null = null;
@@ -80,7 +85,7 @@ export class WebGpuSurface implements GpuSurface {
   private lastNativeSceneRenderedText = false;
   private dpr = 1;
   private disposed = false;
-  private lastRenderedTexture: any = null;
+  private lastRenderedTexture: GPUTexture | null = null;
   private readonly lostListeners = new Set<(reason: GpuLossReason) => void>();
   private readonly heatmapReadyListeners = new Set<() => void>();
   private readonly captureAbortListeners = new Set<() => void>();
@@ -94,7 +99,7 @@ export class WebGpuSurface implements GpuSurface {
     canvas: CanvasTarget,
     handle: WebGpuDeviceHandle,
   ): Promise<WebGpuSurface> {
-    const ctx: any = canvas.getContext ? canvas.getContext("webgpu") : null;
+    const ctx = webgpuContextOf(canvas);
     const device = handle.device;
     const hasErrorScope =
       typeof device?.pushErrorScope === "function"
@@ -131,9 +136,9 @@ export class WebGpuSurface implements GpuSurface {
       initError = error;
     }
 
-    let scopeError: any = null;
+    let scopeError: GPUError | null = null;
     if (pushedScopes > 0) {
-      const pops: Array<Promise<any>> = [];
+      const pops: Array<Promise<GPUError | null>> = [];
       while (pushedScopes > 0) {
         pushedScopes--;
         try {
@@ -163,7 +168,7 @@ export class WebGpuSurface implements GpuSurface {
     private readonly handle: WebGpuDeviceHandle,
     pipeline?: WebGpuQuadPipeline,
   ) {
-    this.ctx = canvas.getContext ? canvas.getContext("webgpu") : null;
+    this.ctx = webgpuContextOf(canvas);
     const device = handle.device;
     const hasErrorScope =
       !pipeline
@@ -198,7 +203,7 @@ export class WebGpuSurface implements GpuSurface {
       this.pipeline = pipeline ?? new WebGpuQuadPipeline(device, handle.format);
     } finally {
       if (pushedScopes > 0) {
-        const pops: Array<Promise<any>> = [];
+        const pops: Array<Promise<GPUError | null>> = [];
         while (pushedScopes > 0) {
           pushedScopes--;
           try {
@@ -497,9 +502,9 @@ export class WebGpuSurface implements GpuSurface {
       }
     }
 
-    let currentTexture: any = null;
+    let currentTexture: GPUTexture | null = null;
     try {
-      currentTexture = this.ctx?.getCurrentTexture?.();
+      currentTexture = this.ctx?.getCurrentTexture?.() ?? null;
       this.lastRenderedTexture = currentTexture;
     } catch {
       currentTexture = null;
@@ -647,10 +652,10 @@ export class WebGpuSurface implements GpuSurface {
     return pipeline.reservePreparedPayload(logicalBytes);
   }
 
-  private resolveHeatmapTargetTexture(): any {
+  private resolveHeatmapTargetTexture(): GPUTexture | null {
     if (this.lastRenderedTexture) return this.lastRenderedTexture;
     try {
-      const target = this.ctx?.getCurrentTexture?.();
+      const target = this.ctx?.getCurrentTexture?.() ?? null;
       this.lastRenderedTexture = target;
       return target;
     } catch {
@@ -784,9 +789,9 @@ export class WebGpuSurface implements GpuSurface {
     }
 
     this.quadSink.reset();
-    let currentTexture: any = null;
+    let currentTexture: GPUTexture | null = null;
     try {
-      currentTexture = this.ctx?.getCurrentTexture?.();
+      currentTexture = this.ctx?.getCurrentTexture?.() ?? null;
       this.lastRenderedTexture = currentTexture;
     } catch {
       // Mock / headless safety
@@ -846,7 +851,7 @@ export class WebGpuSurface implements GpuSurface {
     }
 
     const device = this.handle.device;
-    const texture = this.lastRenderedTexture ?? this.ctx?.getCurrentTexture?.();
+    const texture = this.lastRenderedTexture ?? this.ctx?.getCurrentTexture?.() ?? null;
     if (!device || !texture) {
       throw new Error("WebGpuSurface: texture unavailable for capture");
     }
@@ -861,7 +866,7 @@ export class WebGpuSurface implements GpuSurface {
       typeof device.pushErrorScope === "function"
       && typeof device.popErrorScope === "function";
 
-    let stagingBuffer: any = null;
+    let stagingBuffer: GPUBuffer | null = null;
     let mapped = false;
     let unbindLost: (() => void) | null = null;
     let unbindAbort: (() => void) | null = null;
@@ -882,7 +887,7 @@ export class WebGpuSurface implements GpuSurface {
         }
       }
 
-      const scopePops: Array<Promise<any>> = [];
+      const scopePops: Array<Promise<GPUError | null>> = [];
       try {
         stagingBuffer = device.createBuffer({
           label: "WebGpuCaptureStagingBuffer",
