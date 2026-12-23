@@ -6,17 +6,6 @@ export interface TimeScaleViewportState {
   readonly lastDataLength: number;
 }
 
-/**
- * DIAG-0424 (TEMPORARY): Trace helper for horizontal viewport placement.
- * Enabled via globalThis.__vpTrace = true, logged to console.
- * Zero cost when disabled (early return).
- */
-export function traceViewport(msg: string): void {
-  if (!(globalThis as unknown as { __vpTrace?: boolean }).__vpTrace) return;
-  const ts = new Date().toISOString().slice(11, 23);
-  console.log(`[${ts}] [vp] ${msg}`);
-}
-
 interface PlotPanGesture {
   readonly startOffsetX: number;
 }
@@ -56,17 +45,6 @@ export class TimeScaleViewportController {
 
   constructor(view: View) {
     this.view = view;
-  }
-
-  /**
-   * DIAG-0424 (TEMPORARY): Set followLatest and log state changes.
-   * Logs only when value actually changes to avoid spam.
-   */
-  private _setFollowLatest(next: boolean, reason: string): void {
-    if (this._followLatest === next) return;
-    const prev = this._followLatest;
-    this._followLatest = next;
-    traceViewport(`follow ${prev}→${next} reason=${reason}`);
   }
 
   state(): TimeScaleViewportState {
@@ -128,7 +106,7 @@ export class TimeScaleViewportController {
     this._latestPlacementPending = false;
     this._pendingPlacement = null;
     this.view.clampOffsetX(nextTotal);
-    if (this._followLatest) this._setFollowLatest(this._isLatestVisible(nextTotal), "view-mode-switch");
+    if (this._followLatest) this._followLatest = this._isLatestVisible(nextTotal);
     this._followRightOffsetBars = this._followLatest ? this._latestRightOffsetBars(nextTotal) : null;
     return true;
   }
@@ -189,16 +167,12 @@ export class TimeScaleViewportController {
   /** Explicit time-scale reset: fit min(total, defaultFitColumns) columns (250 unless the host lowered it) with reset padding. */
   resetToDefault(total: number): boolean {
     const nextTotal = Math.max(0, total);
-    this._setFollowLatest(true, "reset-default");
+    this._followLatest = true;
     this._followRightOffsetBars = null;
     this._lastDataLength = nextTotal;
     if (nextTotal > 0 && this.view.area.width > 1) {
       this._initialFitPending = false;
-      const beforeOffsetX = this.view.offsetX;
       this.view.resetTimeScale(nextTotal, this.view.timeScaleOptions.resetRightPaddingBars);
-      const afterOffsetX = this.view.offsetX;
-      const delta = Math.round(afterOffsetX - beforeOffsetX);
-      traceViewport(`RESET_TIMESCALE offsetX ${Math.round(beforeOffsetX)}→${Math.round(afterOffsetX)} Δ=${delta}px`);
       this._latestPlacementPending = false;
       this._pendingPlacement = null;
     } else if (nextTotal > 0) {
@@ -218,14 +192,14 @@ export class TimeScaleViewportController {
   /** Explicit history/load reset: place at latest, fitting 250 columns once ready. */
   placeLatestAfterDataReset(total: number): boolean {
     const nextTotal = Math.max(0, total);
-    this._setFollowLatest(true, "history-loaded");
+    this._followLatest = true;
     this._followRightOffsetBars = null;
     this._lastDataLength = nextTotal;
     if (this._initialFitPending && nextTotal >= this.view.timeScaleOptions.defaultFitColumns) {
-      return this._applyInitialFit(nextTotal, "history-loaded");
+      return this._applyInitialFit(nextTotal);
     }
     this._latestPlacementPending = nextTotal > 0;
-    return this._placeLatest(nextTotal, "data-reset");
+    return this._placeLatest(nextTotal);
   }
 
   /**
@@ -238,7 +212,7 @@ export class TimeScaleViewportController {
     const nextTotal = Math.max(0, total);
     this._lastDataLength = nextTotal;
     if (nextTotal <= 0 || !this._followLatest) return false;
-    return this._placeLatest(nextTotal, "history-kept");
+    return this._placeLatest(nextTotal);
   }
 
   /**
@@ -250,10 +224,10 @@ export class TimeScaleViewportController {
   completeInitialHistoryFit(total: number): boolean {
     const nextTotal = Math.max(0, total);
     if (!this._initialFitPending || nextTotal <= 0) return false;
-    return this._applyInitialFit(nextTotal, "history-settled");
+    return this._applyInitialFit(nextTotal);
   }
 
-  private _applyInitialFit(total: number, reason: string): boolean {
+  private _applyInitialFit(total: number): boolean {
     if (this.view.area.width <= 1) {
       this._latestPlacementPending = true;
       // A deferred fit is not consumed: keep initial-fit armed until valid
@@ -262,20 +236,18 @@ export class TimeScaleViewportController {
       if (this._pendingPlacement === null || this._pendingPlacement === "latest") {
         this._pendingPlacement = "initial-fit";
       }
-      traceViewport(`INITIAL_FIT reason=${reason} total=${total} deferred (areaW=${Math.round(this.view.area.width)})`);
       return false;
     }
     this._initialFitPending = false;
     this.view.resetTimeScale(total, this.view.timeScaleOptions.latestBarRightPaddingBars);
     this._latestPlacementPending = false;
     this._pendingPlacement = null;
-    traceViewport(`INITIAL_FIT reason=${reason} total=${total} spacing=${this.view.colWidth.toFixed(3)}`);
     return true;
   }
 
   /** Explicit latest navigation: preserve current spacing and re-enter live-follow. */
   goLatest(total: number): boolean {
-    this._setFollowLatest(true, "go-latest");
+    this._followLatest = true;
     this._followRightOffsetBars = null;
     this._initialFitPending = false;
     this._lastDataLength = Math.max(0, total);
@@ -283,24 +255,24 @@ export class TimeScaleViewportController {
     // Explicit latest navigation wins over any stale deferred placement flavor
     // (initial-fit/reset armed while hidden); a deferred rerun must scroll, not re-fit.
     this._pendingPlacement = null;
-    return this._placeLatest(total, "go-latest");
+    return this._placeLatest(total);
   }
 
   /** Explicit focus operation that shows the end of the focused range without entering live-follow. */
   placeFocusedRangeEnd(total: number): boolean {
-    this._setFollowLatest(false, "focused-range-end");
+    this._followLatest = false;
     this._followRightOffsetBars = null;
     this._initialFitPending = false;
     this._lastDataLength = Math.max(0, total);
     this._latestPlacementPending = false;
     this._pendingPlacement = null;
-    return this._placeLatest(total, "focused-range-end");
+    return this._placeLatest(total);
   }
 
   /** Replace a replay prefix without resetting the user's horizontal zoom. */
   placeReplayPrefixEnd(total: number): boolean {
     const nextTotal = Math.max(0, total);
-    this._setFollowLatest(true, "replay-prefix");
+    this._followLatest = true;
     this._followRightOffsetBars = null;
     this._initialFitPending = false;
     this._lastDataLength = nextTotal;
@@ -308,12 +280,12 @@ export class TimeScaleViewportController {
     this._pendingPlacement = null;
     this._plotPanGesture = null;
     this._timeAxisScaleGesture = null;
-    return this._placeLatest(nextTotal, "replay-prefix");
+    return this._placeLatest(nextTotal);
   }
 
   /** Replay is an explicit synthetic stream; by default, replay follows appended bars. */
   resetForReplay(): void {
-    this._setFollowLatest(true, "replay-reset");
+    this._followLatest = true;
     this._followRightOffsetBars = null;
     this._initialFitPending = false;
     this._lastDataLength = 0;
@@ -335,7 +307,6 @@ export class TimeScaleViewportController {
     const nextTotal = Math.max(0, event.next.length);
     const previousTotal = Math.max(0, event.previous.length);
     this._lastDataLength = nextTotal;
-    traceViewport(`update kind=${event.kind} prev=${previousTotal} next=${nextTotal} follow=${this._followLatest}`);
 
     switch (event.kind) {
       case "history-loaded":
@@ -343,7 +314,7 @@ export class TimeScaleViewportController {
           ? this.keepViewportAfterHistoryLoad(nextTotal)
           : this.placeLatestAfterDataReset(nextTotal);
       case "price-step-reset":
-        this._setFollowLatest(true, "price-step-reset");
+        this._followLatest = true;
         return false;
       case "replay-reset":
         this.resetForReplay();
@@ -354,16 +325,16 @@ export class TimeScaleViewportController {
         return false;
       case "history-patched":
         if (this._initialFitPending && this._followLatest && nextTotal >= this.view.timeScaleOptions.defaultFitColumns) {
-          return this._applyInitialFit(nextTotal, "history-patched");
+          return this._applyInitialFit(nextTotal);
         }
-        return this._followLatest && nextTotal > 0 ? this._placeLatest(nextTotal, "history-patched") : false;
+        return this._followLatest && nextTotal > 0 ? this._placeLatest(nextTotal) : false;
       case "new-bar-appended":
       case "replay-step":
         if (nextTotal <= 0 || !this._followLatest) return false;
-        if (previousTotal <= 0) return this._placeLatest(nextTotal, event.kind);
+        if (previousTotal <= 0) return this._placeLatest(nextTotal);
         if (!this.view.timeScaleOptions.shiftVisibleRangeOnNewBar) return false;
         if (!this._isLatestVisible(previousTotal)) return false;
-        return this._placeLatest(nextTotal, event.kind);
+        return this._placeLatest(nextTotal);
       default: {
         const exhaustive: never = event.kind;
         return exhaustive;
@@ -372,12 +343,9 @@ export class TimeScaleViewportController {
   }
 
   /** Resize should only restore latest placement when the viewport is still latest-owned. */
-  applyResize(total: number, reason: string): boolean {
+  applyResize(total: number): boolean {
     const nextTotal = Math.max(0, total);
     this._lastDataLength = nextTotal;
-    traceViewport(
-      `resize reason=${reason} total=${nextTotal} follow=${this._followLatest} areaW=${Math.round(this.view.area.width)}`,
-    );
     const spacingChanged = this.view.enforceMinimumBarSpacing();
     if (nextTotal <= 0) return spacingChanged;
     if (!this._followLatest) {
@@ -390,7 +358,7 @@ export class TimeScaleViewportController {
       // own padding mode instead of a plain latest scroll on resize.
       return spacingChanged;
     }
-    return this._placeLatest(nextTotal, "resize");
+    return this._placeLatest(nextTotal);
   }
 
   /** Complete a deferred placement once chart geometry exists, keeping its padding mode. */
@@ -408,21 +376,19 @@ export class TimeScaleViewportController {
       // an ordinary resize that preserved the fitted spacing.
       this._initialFitPending = false;
       this.view.resetTimeScale(nextTotal, this.view.timeScaleOptions.latestBarRightPaddingBars);
-      traceViewport(`PENDING_PLACEMENT mode=initial-fit total=${nextTotal}`);
       return true;
     }
     if (mode === "reset") {
       this.view.resetTimeScale(nextTotal, this.view.timeScaleOptions.resetRightPaddingBars);
-      traceViewport(`PENDING_PLACEMENT mode=reset total=${nextTotal}`);
       return true;
     }
-    return this._placeLatest(nextTotal, "pending-placement");
+    return this._placeLatest(nextTotal);
   }
 
   private _commitUserViewportChange(total: number): boolean {
     const nextTotal = Math.max(0, total);
     this._userViewportRevision++;
-    this._setFollowLatest(false, "user-viewport-change");
+    this._followLatest = false;
     this._followRightOffsetBars = null;
     this._initialFitPending = false;
     this._latestPlacementPending = false;
@@ -442,8 +408,7 @@ export class TimeScaleViewportController {
    * Zoom may therefore keep or drop live-follow, but must never re-acquire it: a
    * user-owned historical viewport that happens to bring the latest bar back into view
    * is still user-owned. Re-acquiring it re-armed the 20s OHLC re-assert timer into a
-   * right-edge snap after every zoom on a viewport the user had panned away from
-   * (TASK-425, measured via __vpTrace).
+   * right-edge snap after every zoom on a viewport the user had panned away from (TASK-425).
    */
   private _commitZoomViewportChange(total: number): boolean {
     const nextTotal = Math.max(0, total);
@@ -453,7 +418,7 @@ export class TimeScaleViewportController {
     this._pendingPlacement = null;
     this._lastDataLength = nextTotal;
     this.view.clampOffsetX(nextTotal);
-    if (this._followLatest) this._setFollowLatest(this._isLatestVisible(nextTotal), "zoom-latest-visibility");
+    if (this._followLatest) this._followLatest = this._isLatestVisible(nextTotal);
     // Remember where the zoom left the latest bar so the next live placement
     // does not pull it back to the right edge (zoom-out "snap to right").
     this._followRightOffsetBars = this._followLatest && nextTotal > 0 ? this._latestRightOffsetBars(nextTotal) : null;
@@ -471,7 +436,7 @@ export class TimeScaleViewportController {
     return x >= this.view.area.left && x <= this.view.area.left + this.view.area.width;
   }
 
-  private _placeLatest(total: number, reason: string): boolean {
+  private _placeLatest(total: number): boolean {
     if (total <= 0) {
       this._latestPlacementPending = false;
       return false;
@@ -481,20 +446,11 @@ export class TimeScaleViewportController {
       // Preserve an already-pending fit flavor (initial-fit/reset) across
       // wrapper repeats while hidden; only a bare latest scroll defaults.
       if (this._pendingPlacement === null) this._pendingPlacement = "latest";
-      traceViewport(`PLACE_LATEST reason=${reason} deferred (areaW=${Math.round(this.view.area.width)})`);
       return false;
     }
-    const beforeOffsetX = this.view.offsetX;
     this.view.scrollToIndex(
       total - 1,
       this._followRightOffsetBars ?? this.view.timeScaleOptions.latestBarRightPaddingBars,
-    );
-    const afterOffsetX = this.view.offsetX;
-    const delta = afterOffsetX - beforeOffsetX;
-    const deltaText = Math.abs(delta) < 0.5 ? "Δ=0 (no-op)" : `Δ=${Math.round(delta)}px`;
-    traceViewport(
-      `PLACE_LATEST reason=${reason} offsetX ${Math.round(beforeOffsetX)}→${Math.round(afterOffsetX)} ${deltaText}`
-      + ` colWidth=${this.view.colWidth.toFixed(2)} total=${total} areaW=${Math.round(this.view.area.width)}`,
     );
     this._latestPlacementPending = false;
     this._pendingPlacement = null;

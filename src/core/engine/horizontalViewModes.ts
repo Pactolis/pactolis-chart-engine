@@ -111,6 +111,11 @@ export function recentRangeBarSpacing(view: View, firstIndex: number, total: num
   return Number.isFinite(spacing) && spacing > 0 ? spacing : null;
 }
 
+/** Same content gives the same key, whatever object carries it. */
+export function horizontalViewsKey(views: ChartHorizontalViews | undefined): string {
+  return JSON.stringify(resolveChartHorizontalViews(views) ?? {});
+}
+
 /** Per-view horizontal zoom memory of one panel; main thread and worker each own one. */
 export class HorizontalViewMemory {
   private views: ChartHorizontalViews = {};

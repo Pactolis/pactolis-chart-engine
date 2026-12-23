@@ -493,6 +493,24 @@ export function countClosedBars(bars: readonly FootprintBar[], intervalMs: numbe
   return low;
 }
 
+/**
+ * The snapshot a caller may edit: its lists and their entries are copies, so trimming a list or
+ * changing a field does not reach the cached one. Data nested deeper (footprint cells, indicator
+ * samples, profile bins) is shared and read-only.
+ */
+export function copyAnalysisSnapshot(snapshot: ChartAnalysisSnapshot, capturedAt: number): ChartAnalysisSnapshot {
+  return {
+    ...snapshot,
+    capturedAt,
+    candles: snapshot.candles.map((candle) => ({ ...candle })),
+    levels: snapshot.levels.map((level) => ({ ...level })),
+    drawings: snapshot.drawings.map((drawing) => ({ ...drawing })),
+    indicators: snapshot.indicators.map((indicator) => ({ ...indicator })),
+    ...(snapshot.tpoProfiles ? { tpoProfiles: snapshot.tpoProfiles.map(cloneTpoProfileSnapshot) } : {}),
+    warnings: snapshot.warnings.slice(),
+  };
+}
+
 /** Copies a TPO profile entry so a cached snapshot never shares arrays or objects with a caller. */
 export function cloneTpoProfileSnapshot(profile: AnalysisTpoProfileSnapshot): AnalysisTpoProfileSnapshot {
   return {

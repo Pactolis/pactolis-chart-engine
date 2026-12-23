@@ -11,7 +11,7 @@ import { finishLoadTrace, isLoadTraceEnabled, logLoadTrace } from "../../core/lo
 import type { ChartDataPipeline } from "./ChartDataPipeline.js";
 import type { ChartSession } from "./ChartSession.js";
 import type { View } from "../../core/engine/view.js";
-import { traceViewport, type TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
+import type { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
 import { chartDataSource } from "./chartDataSource.js";
 import {
   incrementPerformanceCounter,
@@ -1069,7 +1069,6 @@ export class ChartHistoryController {
       if (this.host.isDisposed() || this.host.replay.isActive()) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (this.loadInFlight > 0 || this.host.svc.isFootprintSyncBusy?.() || this.liveOhlcRefreshInFlight) return;
-      traceViewport(`tick live-ohlc-refresh tf=${this.host.getState().timeframe}`);
       this.liveOhlcRefreshInFlight = true;
       void this.host.pipeline.refreshLiveBarOHLC().finally(() => { this.liveOhlcRefreshInFlight = false; });
     }, LIVE_OHLC_REFRESH_MS);
