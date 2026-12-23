@@ -23,7 +23,7 @@ import { getGpuDiagnostics, type GpuDiagnosticsSnapshot } from "../../../core/gp
 import { normalizeHeatmapStorage, readGpuSettings, type GpuBackendPreference, type HeatmapStorageMode } from "../../../core/gpu/gpuSettings.js";
 import { createGpuSurfaceAsync } from "../../../core/gpu/selectBackend.js";
 import { FootprintSeries } from "../../../core/model/footprint.js";
-import { dedupeAndAggregateFootprintBars } from "../../../core/model/aggregateFootprintBars.js";
+import { dedupeAndAggregateFootprintBars, shouldReplaceDedupedBar } from "../../../core/model/aggregateFootprintBars.js";
 import { bucketStart } from "../../../core/time.js";
 import { resolveTimeframeSpec, timeframeLabelForInterval } from "../../../core/timeframes.js";
 import {
@@ -510,6 +510,7 @@ export class ChartWorkerPanelRuntime {
   private lastAutoFitSnapshot: LiveAutoFitSnapshot | null = null;
   private lastAutoFitTailTime: number | null = null;
   private lastAutoFitSeriesLength = 0;
+  private lastAutoFitNonTailRevision = -1;
   private lastAutoFitCache: {
     from: number;
     to: number;
@@ -1758,6 +1759,8 @@ export class ChartWorkerPanelRuntime {
         || this.lastAutoFitCache.pricePerPx !== this.view.pricePerPx
         || this.series.length !== this.lastAutoFitSeriesLength
         || tail.startTime !== this.lastAutoFitTailTime
+        // A late trade can move the extrema of an earlier bar.
+        || this.series.nonTailRevision !== this.lastAutoFitNonTailRevision
       ) {
         this.invalidateAutoFitCache();
         this.autoFitVisiblePrices();
@@ -1980,19 +1983,15 @@ export class ChartWorkerPanelRuntime {
         }
         const touchedBuckets = new Set<number>();
         for (const subBar of batch) {
-          const targetStart = Math.floor(subBar.startTime / intervalMs) * intervalMs;
+          const targetStart = bucketStart(subBar.startTime, intervalMs);
           let bucketMap = this.aggregatedHistoryBuckets.get(targetStart);
           if (!bucketMap) {
             bucketMap = new Map<number, FootprintBar>();
             this.aggregatedHistoryBuckets.set(targetStart, bucketMap);
           }
-          bucketMap.set(subBar.startTime, subBar);
+          const cached = bucketMap.get(subBar.startTime);
+          if (!cached || shouldReplaceDedupedBar(cached, subBar)) bucketMap.set(subBar.startTime, subBar);
           touchedBuckets.add(targetStart);
-        }
-        while (this.aggregatedHistoryBuckets.size > 4096) {
-          const oldestKey = this.aggregatedHistoryBuckets.keys().next().value;
-          if (oldestKey === undefined) break;
-          this.aggregatedHistoryBuckets.delete(oldestKey);
         }
         const combinedSourceBars: FootprintBar[] = [];
         for (const targetStart of touchedBuckets) {
@@ -2001,6 +2000,12 @@ export class ChartWorkerPanelRuntime {
           for (const subBar of bucketMap.values()) combinedSourceBars.push(subBar);
         }
         batch = dedupeAndAggregateFootprintBars(combinedSourceBars, intervalMs);
+        // Only after the touched buckets are read: one chunk can span more than the limit.
+        while (this.aggregatedHistoryBuckets.size > 4096) {
+          const oldestKey = this.aggregatedHistoryBuckets.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.aggregatedHistoryBuckets.delete(oldestKey);
+        }
       }
 
       if (batch.length > 0) {
@@ -2089,6 +2094,7 @@ export class ChartWorkerPanelRuntime {
     this.lastAutoFitSnapshot = null;
     this.lastAutoFitTailTime = null;
     this.lastAutoFitSeriesLength = 0;
+    this.lastAutoFitNonTailRevision = -1;
     this.lastAutoFitCache = null;
   }
 
@@ -2138,6 +2144,7 @@ export class ChartWorkerPanelRuntime {
       const tailBar = this.series.at(this.series.length - 1);
       this.lastAutoFitTailTime = tailBar ? tailBar.startTime : null;
       this.lastAutoFitSeriesLength = this.series.length;
+      this.lastAutoFitNonTailRevision = this.series.nonTailRevision;
       this.lastAutoFitCache = {
         from,
         to,

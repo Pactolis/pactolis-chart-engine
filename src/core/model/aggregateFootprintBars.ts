@@ -212,7 +212,7 @@ function completenessPriority(value: DataCompleteness | undefined): number {
   return value === undefined ? 3 : COMPLETENESS_RANK[value];
 }
 
-function shouldReplaceDedupedBar(existing: FootprintBar, incoming: FootprintBar): boolean {
+export function shouldReplaceDedupedBar(existing: FootprintBar, incoming: FootprintBar): boolean {
   const existingUpdated = existing.updatedAt;
   const incomingUpdated = incoming.updatedAt;
   const hasExisting = typeof existingUpdated === "number" && Number.isFinite(existingUpdated);

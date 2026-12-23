@@ -129,6 +129,42 @@ test("CE#668: a second source timeframe does not count a bucket twice", () => {
   }
 });
 
+test("CE#668: split weekly chunks land in the Monday bucket", () => {
+  const week = 7 * 86_400_000;
+  const monday = Date.UTC(2026, 10, 2);
+  const rt = new ChartWorkerPanelRuntime({ panelId: "p-week", marketId: "BTCUSDT", timeframe: "1w", intervalMs: week, priceStep: 1 });
+  const days = Array.from({ length: 7 }, (_, i) => ({ time: monday + i * 86_400_000, open: 100, high: 101, low: 99, close: 100, volume: 1 }));
+  try {
+    rt.handleHistoryChunk({ timeframe: "1d", bars: days.slice(4), hasMore: true, chunkIndex: 0 });
+    rt.handleHistoryChunk({ timeframe: "1d", bars: days.slice(0, 4), hasMore: false, chunkIndex: 1 });
+    assert.equal(rt.series.length, 1);
+    assert.equal(rt.series.at(0).startTime, monday);
+    assert.equal(rt.series.at(0).volume, 7);
+  } finally {
+    rt.dispose();
+  }
+});
+
+test("CE#668: a chunk wider than the bucket cache keeps every bar", () => {
+  const start = Math.floor(1_700_000_100_000 / 300_000) * 300_000;
+  const rt = new ChartWorkerPanelRuntime({ panelId: "p-wide", marketId: "BTCUSDT", timeframe: "5m", intervalMs: 300_000, priceStep: 1 });
+  let written = 0;
+  const loadBars = rt.series.loadBars.bind(rt.series);
+  rt.series.loadBars = (bars) => { written += bars.length; return loadBars(bars); };
+  try {
+    rt.handleHistoryChunk({
+      timeframe: "1m",
+      bars: Array.from({ length: 4_200 }, (_, i) => ({ time: start + i * 300_000, open: 100, high: 101, low: 99, close: 100, volume: 1 })),
+      hasMore: false,
+      chunkIndex: 0,
+    });
+    assert.equal(written, 4_200);
+    assert.ok(rt.aggregatedHistoryBuckets.size <= 4_096);
+  } finally {
+    rt.dispose();
+  }
+});
+
 test("CE#669: handleCapture composites annotation and interaction overlays only when includeOverlays is true", async () => {
   const drawn = [];
   const gpuCanvas = { id: "gpu", width: 100, height: 50 };
@@ -245,6 +281,10 @@ test("CE#690: autoFit cache skips unchanged range scans and live same-bar ticks 
     const beforeNewBar = scans;
     rt.handleTick({ price: 100.2, size: 1, timestamp: bucket + 600_000, side: "buy" });
     assert.ok(scans > beforeNewBar + 1);
+
+    // A late trade that widens the previous bar is fitted although the tail did not move.
+    rt.handleTick({ price: 100.5, size: 1, timestamp: bucket + 599_000, side: "buy" });
+    assert.equal(rt.lastAutoFitSnapshot.max, 100.5);
 
     // A price range the user moved is fitted again on the next tick once auto-scale is on.
     const fitted = rt.view.priceTop;
