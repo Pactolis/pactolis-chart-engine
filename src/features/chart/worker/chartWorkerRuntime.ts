@@ -421,6 +421,7 @@ export class ChartWorkerPanelRuntime {
   private orderbookHeatmapPromise: Promise<OrderbookHeatmapOverlay | null> | null = null;
   /** Validated custom heatmap palette (CE #540), mirrored from the main thread. */
   private heatmapCustomPalette: HeatmapPaletteDefinition | null = null;
+  private readonly aggregatedHistoryBuckets = new Map<number, Map<number, FootprintBar>>();
   private readonly pendingHeatmapChunks: Array<{
     resolution?: "1m" | "5m" | "15m" | "1h";
     bucketStep?: number;
@@ -973,6 +974,7 @@ export class ChartWorkerPanelRuntime {
     this.heatmapGpuCoordinator = null;
     this.pendingHeatmapChunks.length = 0;
     this.pendingHeatmapTails.length = 0;
+    this.aggregatedHistoryBuckets.clear();
     this.orderbookHeatmap?.dispose();
     this.orderbookHeatmap = null;
     this.bookProfile?.dispose();
@@ -1249,6 +1251,7 @@ export class ChartWorkerPanelRuntime {
       }
       if (nextIntervalMs !== undefined && nextIntervalMs > 0 && nextIntervalMs !== this.series.config.intervalMs) {
         this.series.setInterval(nextIntervalMs);
+        this.aggregatedHistoryBuckets.clear();
         this.hasInitialFit = false;
       }
     }
@@ -1903,7 +1906,29 @@ export class ChartWorkerPanelRuntime {
         batch = [];
       }
       if (needsAggregation && batch.length > 0) {
-        batch = dedupeAndAggregateFootprintBars(batch, intervalMs);
+        const touchedBuckets = new Set<number>();
+        for (const subBar of batch) {
+          const targetStart = Math.floor(subBar.startTime / intervalMs) * intervalMs;
+          let bucketMap = this.aggregatedHistoryBuckets.get(targetStart);
+          if (!bucketMap) {
+            bucketMap = new Map<number, FootprintBar>();
+            this.aggregatedHistoryBuckets.set(targetStart, bucketMap);
+          }
+          bucketMap.set(subBar.startTime, subBar);
+          touchedBuckets.add(targetStart);
+        }
+        while (this.aggregatedHistoryBuckets.size > 4096) {
+          const oldestKey = this.aggregatedHistoryBuckets.keys().next().value;
+          if (oldestKey === undefined) break;
+          this.aggregatedHistoryBuckets.delete(oldestKey);
+        }
+        const combinedSourceBars: FootprintBar[] = [];
+        for (const targetStart of touchedBuckets) {
+          const bucketMap = this.aggregatedHistoryBuckets.get(targetStart);
+          if (!bucketMap) continue;
+          for (const subBar of bucketMap.values()) combinedSourceBars.push(subBar);
+        }
+        batch = dedupeAndAggregateFootprintBars(combinedSourceBars, intervalMs);
       }
 
       if (batch.length > 0) {

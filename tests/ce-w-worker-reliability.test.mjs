@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { BoundedWorkerPortQueue } from "../dist/features/chart/worker/workerProtocol.js";
+import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
 
 function env(seq, kind, payload) {
   return {
@@ -35,4 +36,36 @@ test("CE#674: coalescing across another coalescible input keeps queue seq order 
   assert.deepEqual(drained.map((m) => m.seq), [6, 7]);
   assert.equal(drained[0].payload.type, "wheel");
   assert.equal(drained[1].payload.x, 9);
+});
+
+test("CE#668: split and duplicate 1m history chunks targeting one 5m bucket merge identically in any order", () => {
+  const bucket = 1_700_000_100_000; // divisible by 300_000
+  const bar1 = { time: bucket + 0, open: 100, high: 105, low: 99, close: 104, volume: 10, delta: 2, count: 4, cells: [[100, 6, 4]] };
+  const bar2 = { time: bucket + 60_000, open: 104, high: 108, low: 101, close: 106, volume: 20, delta: -4, count: 6, cells: [[104, 8, 12]] };
+  const bar3 = { time: bucket + 180_000, open: 106, high: 112, low: 105, close: 110, volume: 15, delta: 5, count: 5, cells: [[100, 10, 5]] };
+
+  const runChunks = (chunks) => {
+    const rt = new ChartWorkerPanelRuntime({ panelId: "p-agg", marketId: "BTCUSDT", timeframe: "5m", intervalMs: 300_000, priceStep: 1 });
+    try {
+      chunks.forEach((bars, chunkIndex) => {
+        rt.handleHistoryChunk({ timeframe: "1m", bars, hasMore: chunkIndex < chunks.length - 1, chunkIndex });
+      });
+      assert.equal(rt.series.length, 1);
+      const b = rt.series.at(0);
+      const cells = [...b.cells.entries()].sort((a, z) => a[0] - z[0]).map(([p, c]) => [p, c.buyVol, c.sellVol]);
+      return { startTime: b.startTime, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume, delta: b.delta, cells };
+    } finally {
+      rt.dispose();
+    }
+  };
+
+  const single = runChunks([[bar1, bar2, bar3]]);
+  const forward = runChunks([[bar1, bar2], [bar3]]);
+  const reversed = runChunks([[bar3], [bar1, bar2]]);
+  const duplicated = runChunks([[bar1, bar2], [bar1, bar2], [bar3]]);
+
+  assert.deepEqual(forward, single);
+  assert.deepEqual(reversed, single);
+  assert.deepEqual(duplicated, single);
+  assert.equal(single.volume, 45);
 });
