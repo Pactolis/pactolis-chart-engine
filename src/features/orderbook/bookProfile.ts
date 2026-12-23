@@ -155,7 +155,7 @@ export function formatBookProfileValue(value: number, unit: BookProfileUnit): st
     : abs >= 1e3 ? `${(value / 1e3).toFixed(1)}K`
     : abs >= 10 ? value.toFixed(0)
     : value.toFixed(2);
-  return `${prefix}${compact.replace(/\.?0+(?=[KMB]?$)/, "")}`;
+  return `${prefix}${compact.replace(/(\.\d*?)0+(?=[KMB]?$)/, "$1").replace(/\.(?=[KMB]?$)/, "")}`;
 }
 
 /** Strip rectangle for the position setting: right edge next to the price axis, or left edge. */

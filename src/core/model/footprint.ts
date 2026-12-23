@@ -1,6 +1,6 @@
 // Aggregates raw trades into footprint bars (time bucket x price bin).
 import type { AggTrade, FootprintBar, FootprintCell } from "../types.js";
-import { WEEK_MS, bucketEnd, bucketStart, monthSpan } from "../time.js";
+import { WEEK_MS, bucketEnd, bucketStart, monthSpan, projectBarOffset, projectBarTime } from "../time.js";
 import { enforceFootprintPolicy, footprintEnabledAt } from "../footprintPolicy.js";
 import { DataContractError, tradeFingerprint, validateBar, validateTrade } from "../dataContracts.js";
 import { addDeltaBySize } from "../analysis/calc/ta.js";
@@ -629,7 +629,7 @@ export class FootprintSeries {
     const n = order.length;
     if (n === 0) return 0;
     const first = order[0];
-    if (time <= first) return (time - first) / this.cfg.intervalMs;
+    if (time <= first) return projectBarOffset(first, time, this.cfg.intervalMs);
     const last = order[n - 1];
     if (time >= last) {
       const end = bucketEnd(last, this.cfg.intervalMs);
@@ -637,7 +637,7 @@ export class FootprintSeries {
         return n - 1 + (time - last) / (end - last);
       }
       return end > last
-        ? n + (time - end) / this.cfg.intervalMs
+        ? n + projectBarOffset(end, time, this.cfg.intervalMs)
         : n - 1 + (time - last) / this.cfg.intervalMs;
     }
     let lo = 0;
@@ -655,14 +655,14 @@ export class FootprintSeries {
     const order = this.visibleOrder();
     const n = order.length;
     if (n === 0) return Date.now();
-    if (index <= 0) return order[0] + index * this.cfg.intervalMs;
+    if (index <= 0) return projectBarTime(order[0], index, this.cfg.intervalMs);
     if (index >= n - 1) {
       const last = order[n - 1];
       if (index === n - 1) return last;
       const end = bucketEnd(last, this.cfg.intervalMs);
       if (!(end > last)) return last + (index - (n - 1)) * this.cfg.intervalMs;
       if (index < n) return last + (index - (n - 1)) * (end - last);
-      return end + (index - n) * this.cfg.intervalMs;
+      return projectBarTime(end, index - n, this.cfg.intervalMs);
     }
     const lo = Math.floor(index);
     const spanned = order[lo + 1] - order[lo];

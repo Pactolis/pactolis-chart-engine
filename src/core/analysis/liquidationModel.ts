@@ -32,13 +32,16 @@ export interface LiquidationModelStatePayload {
   symbol: string;
   params: LiquidationModelParams;
   asOf: number;
+  /** Open interest in the base asset. */
   lastOi: number;
+  /** Bucket values in USD, valued at the last seam close. */
   longb: string | number[];
   shortb: string | number[];
   v1: LiquidationModelV1Summary;
   seam: LiquidationModelBar[];
 }
 
+/** All amounts are in the base asset. */
 export interface LiquidationModelStepResult {
   liqL: number;
   liqS: number;
@@ -147,12 +150,14 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
   const lfac = lev.map((l) => 1 - 1 / l + mmr);
   const sfac = lev.map((l) => 1 + 1 / l - mmr);
 
-  let prevLastClose = 1;
+  // Buckets are held in the base asset, like open interest; only `book` returns USD. Without
+  // a seam close the snapshot stays in USD until the first bar gives a price.
+  let seamClose: number | null = null;
   if (Array.isArray(state.seam)) {
     for (let i = state.seam.length - 1; i >= 0; i -= 1) {
       const c = state.seam[i]?.c;
       if (Number.isFinite(c) && c > 0) {
-        prevLastClose = c;
+        seamClose = c;
         break;
       }
     }
@@ -204,26 +209,31 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
       rawTotS = 0;
     }
   };
-  for (let i = 0; i < rawLongUsd.length; i += 1) {
-    const val = rawLongUsd[i] / prevLastClose;
-    longb[i] = val;
-    if (val !== 0) {
-      if (i < longMin) longMin = i;
-      longMax = i;
-      rawTotL += val;
+  const loadSnapshot = (price: number): void => {
+    rawTotL = 0;
+    rawTotS = 0;
+    for (let i = 0; i < rawLongUsd.length; i += 1) {
+      const val = rawLongUsd[i] / price;
+      longb[i] = val;
+      if (val !== 0) {
+        if (i < longMin) longMin = i;
+        longMax = i;
+        rawTotL += val;
+      }
     }
-  }
-  for (let i = 0; i < rawShortUsd.length; i += 1) {
-    const val = rawShortUsd[i] / prevLastClose;
-    shortb[i] = val;
-    if (val !== 0) {
-      if (i < shortMin) shortMin = i;
-      shortMax = i;
-      rawTotS += val;
+    for (let i = 0; i < rawShortUsd.length; i += 1) {
+      const val = rawShortUsd[i] / price;
+      shortb[i] = val;
+      if (val !== 0) {
+        if (i < shortMin) shortMin = i;
+        shortMax = i;
+        rawTotS += val;
+      }
     }
-  }
+  };
+  loadSnapshot(seamClose ?? 1);
 
-  let lastClose = prevLastClose;
+  let lastClose = seamClose ?? 1;
   let lastOi = Number.isFinite(state.lastOi) && state.lastOi > 0 ? state.lastOi : 0;
   if (lastOi <= 0 && Array.isArray(state.seam)) {
     for (let i = state.seam.length - 1; i >= 0; i -= 1) {
@@ -278,8 +288,15 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
     if (!isValidBar(bar)) {
       return { liqL: 0, liqS: 0, dOi: 0 };
     }
+    if (seamClose === null) {
+      seamClose = bar.c;
+      loadSnapshot(seamClose);
+    }
     lastClose = bar.c;
 
+    // Emptying a side resets its scale, so keep the one its buckets were stored with.
+    const liqScaleL = longScale;
+    const liqScaleS = shortScale;
     let rawLiqL = 0;
     const jl = bucketIndex(bar.l);
     if (longMin <= longMax && jl <= longMax) {
@@ -320,7 +337,7 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
         }
       }
     }
-    const liqL = rawLiqL * longScale;
+    const liqL = rawLiqL * liqScaleL;
 
     let rawLiqS = 0;
     const js = bucketIndex(bar.h) + 1;
@@ -362,7 +379,7 @@ export function createLiquidationModel(state: LiquidationModelStatePayload): Liq
         }
       }
     }
-    const liqS = rawLiqS * shortScale;
+    const liqS = rawLiqS * liqScaleS;
 
     const rawB = bar.tb / bar.v;
     const b = Number.isFinite(rawB) ? Math.min(1, Math.max(0, rawB)) : 0.5;
