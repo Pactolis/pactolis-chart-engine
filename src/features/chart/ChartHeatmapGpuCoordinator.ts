@@ -651,7 +651,13 @@ export class ChartHeatmapGpuCoordinator {
       // Snapped rows need a fresh reduction after vertical pan or zoom.
       const canReuseRows = !anchor?.pixelAlignedRows
         || (anchor.anchorPriceTop === v.priceTop && anchor.anchorPricePerPx === v.pricePerPx);
-      if (cacheKey !== null && cacheKey === this.cachedPrepareKey && anchor && canReuseRows) {
+      // Snapped columns stay exact when shifted by whole device pixels. While the
+      // motion window is up any shift may reuse them; the still frame is prepared again.
+      const columnShift = anchor?.pixelAlignedColumns && !cacheKey?.startsWith("motion|")
+        ? (v.offsetX - (anchor.anchorOffsetX ?? v.offsetX)) * (runPixelRatio ?? 1)
+        : 0;
+      const canReuseColumns = Math.abs(columnShift - Math.round(columnShift)) < 1e-6;
+      if (cacheKey !== null && cacheKey === this.cachedPrepareKey && anchor && canReuseRows && canReuseColumns) {
         incrementPerformanceCounter("chart.gpu.heatmap.prepare.hit");
         const cached = anchor;
         this.lastPreparedCells = (cached as { cellCount?: number }).cellCount ?? cached.main?.length ?? 0;

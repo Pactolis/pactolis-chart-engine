@@ -406,22 +406,6 @@ async function expectedComposite(page: Page, oracle: Oracle, baseline: NativeFra
     return Array.from(ctx.getImageData(0, 0, 1, 1).data);
   }), { oracle, base: baseline.gpu });
 }
-async function expectedGpuPixelCenterComposite(page: Page, oracle: Oracle, baseline: NativeFrame) {
-  return page.evaluate(({ oracle, base }) => oracle.points.map(([px, py], index) => {
-    const cx = (px + 0.5) / oracle.dpr;
-    const cy = (py + 0.5) / oracle.dpr;
-    const c = document.createElement("canvas"); c.width = 1; c.height = 1;
-    const ctx = c.getContext("2d")!;
-    ctx.fillStyle = "rgba(" + base[index].slice(0, 3).join(",") + ",1)"; ctx.fillRect(0, 0, 1, 1);
-    for (const rect of oracle.rects) {
-      if (cx >= rect.x && cx < rect.x + rect.w && cy >= rect.y && cy < rect.y + rect.h) {
-        ctx.fillStyle = rect.css;
-        ctx.fillRect(0, 0, 1, 1);
-      }
-    }
-    return Array.from(ctx.getImageData(0, 0, 1, 1).data);
-  }), { oracle, base: baseline.gpu });
-}
 // CE #532 max rule: the largest literal cell value covering the pixel center,
 // painted once over the baseline.
 async function expectedGpuPixelCenterMaxComposite(page: Page, oracle: Oracle, baseline: NativeFrame) {
@@ -555,7 +539,6 @@ for (const scenario of scenarios) {
         await setCanvasDeviceRaster(page, id, true);
         const off = await read("narrow-default-off", narrow);
         const expected = await expectedComposite(page, narrow, off);
-        const narrowGpuExpected = await expectedGpuPixelCenterComposite(page, narrow, off);
         const narrowMaxExpected = await expectedGpuPixelCenterMaxComposite(page, narrow, off);
         pixelsNear(off.annotation, narrow.annotation, 2, "HARNESS_NOTRUN: literal narrow Canvas coverage control");
         pixelsNear(off.composite, expected, 3, "HARNESS_NOTRUN: literal narrow final control");
@@ -566,12 +549,12 @@ for (const scenario of scenarios) {
         pixelsNear(offCell.annotation, narrowMaxAnnotation, 2, "HARNESS_NOTRUN: narrow Canvas2D cell raster max control");
         pixelsNear(offCell.composite, narrowMaxExpected, 3, "HARNESS_NOTRUN: narrow Canvas2D cell raster final control");
         console.log("native-matrix-oracle " + JSON.stringify({ title: scenario.title, oracle: narrow, expected,
-          gpuExpected: narrowGpuExpected, gpuMaxExpected: narrowMaxExpected }));
-        // Run path: every covering cell is painted.
+          gpuMaxExpected: narrowMaxExpected }));
+        // Run path (CE #741): the largest covering cell, painted once, as on the data texture.
         await setRunPath(page, id, true);
         const onRuns = await read("narrow-private-on-run-path", narrow, true);
         expect(await webgl2Storage(page, id), "NATIVE_ASSERT: run path held").toBe("runs");
-        qualify(onRuns, off, narrow, expected, true, narrowGpuExpected);
+        qualify(onRuns, off, narrow, expected, true, narrowMaxExpected);
         // Data texture path (CE #542): the largest covering cell, painted once.
         await setRunPath(page, id, false);
         const on = await read("narrow-private-on", narrow);
@@ -584,7 +567,7 @@ for (const scenario of scenarios) {
         expect(runsSet.textureScene, "NATIVE_ASSERT: host storage runs frees the data texture").toBeNull();
         const onHostRuns = await read("narrow-private-on-host-runs", narrow);
         expect(await webgl2Storage(page, id), "NATIVE_ASSERT: host storage runs keeps the run path").toBe("runs");
-        qualify(onHostRuns, off, narrow, expected, true, narrowGpuExpected);
+        qualify(onHostRuns, off, narrow, expected, true, narrowMaxExpected);
         const autoSet = await setHostStorage(page, id, "auto");
         expect(autoSet.heatmapStorage, "NATIVE_ASSERT: host storage back to auto").toBe("auto");
         const onHostAuto = await read("narrow-private-on-host-auto", narrow);

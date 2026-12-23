@@ -9,8 +9,8 @@ import { chromiumLaunchOptions } from "./support/launch.js";
 // CE #542 / #532: on a linear axis the WebGL2 heatmap samples per-chunk data
 // textures and takes the max of the cells a pixel covers. Three bars share one
 // pixel with sizes 1M, 50M and 2M in all six orders: every such pixel shows the
-// 50M color. The run path (kept for log axes and fallbacks) is sampled too, to
-// show the old order-dependent result.
+// 50M color. The run path (kept for log axes and fallbacks) follows the same rule
+// (CE #741) and is sampled on a linear and on a log axis.
 
 test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
@@ -145,7 +145,7 @@ async function installFixture(page: Page): Promise<string> {
   return id;
 }
 
-test("CE-542/#532: 1M, 50M and 2M on one pixel draw the 50M color in every order", async ({ page }) => {
+test("CE-542/#532/#741: 1M, 50M and 2M on one pixel draw the 50M color in every order", async ({ page }) => {
   test.setTimeout(60_000);
   const id = await installFixture(page);
 
@@ -200,7 +200,7 @@ test("CE-542/#532: 1M, 50M and 2M on one pixel draw the 50M color in every order
     if (!frame || frame.main.length === 0) throw new Error("no heatmap cells");
     const row = frame.main.find((c) => Math.abs(r.view.priceOfY(c.yTop + c.height * 0.5) - (heatmapPrice + bucketStep / 2)) < bucketStep);
     if (!row) throw new Error("no heatmap row");
-    const rowY = row.yTop + row.height * 0.5;
+    let rowY = row.yTop + row.height * 0.5;
     const largest = Math.max(...frame.main.map((c) => c.value));
     const definition = validateHeatmapPaletteInput(ramp);
     if (!definition.ok) throw new Error("ramp rejected");
@@ -233,11 +233,19 @@ test("CE-542/#532: 1M, 50M and 2M on one pixel draw the 50M color in every order
     const textureDiag = r.getHeatmapGpuDiagnostics();
     const counters = telemetry.snapshotPerformanceTelemetry().counters;
 
-    // The run path on the same view: the last drawn bar of each pixel wins.
     r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(true);
     const runPixels = await sampleRow();
     const runDiag = r.getHeatmapGpuDiagnostics();
     r.heatmapGpuCoordinator.setWebGl2TextureSceneDisabledForTest(false);
+
+    // A log axis always uses the run path, whatever the storage setting is.
+    r.updateState({ ...r.getState(), scaleMode: "log" });
+    r.view.fitPriceRange(basePrice - 150, basePrice + 1100, 0.05);
+    r.view.colWidth = 1 / 3;
+    r.view.offsetX = x0 - 0.3 - area.left;
+    rowY = (r.view.yOfPrice(heatmapPrice) + r.view.yOfPrice(heatmapPrice + bucketStep)) / 2;
+    const logPixels = await sampleRow();
+    const logDiag = r.getHeatmapGpuDiagnostics();
 
     return {
       textureDiag,
@@ -245,6 +253,8 @@ test("CE-542/#532: 1M, 50M and 2M on one pixel draw the 50M color in every order
       expected: [expected.r, expected.g, expected.b, Math.round(expected.a * 255)],
       texturePixels,
       runPixels,
+      logPixels,
+      logDiag,
       textureFrames: counters["chart.gpu.heatmap.texture.frames"] ?? 0,
       textureChunkUploads: counters["chart.gpu.heatmap.texture.chunkUploads"] ?? 0,
     };
@@ -259,14 +269,38 @@ test("CE-542/#532: 1M, 50M and 2M on one pixel draw the 50M color in every order
   expect(result.expected[3]).toBe(255);
   // Every pixel holds one order of 1M/50M/2M and shows the 50M color.
   // The GPU computes k in float32, which can land on the neighboring LUT entry: allow one step of the ramp.
-  for (const [k, pixel] of result.texturePixels.entries()) {
-    for (let channel = 0; channel < 3; channel++) {
-      expect(Math.abs(pixel[channel] - result.expected[channel]), `pixel ${k} channel ${channel}`).toBeLessThanOrEqual(2);
+  for (const path of ["texturePixels", "runPixels", "logPixels"] as const) {
+    for (const [k, pixel] of result[path].entries()) {
+      for (let channel = 0; channel < 3; channel++) {
+        expect(Math.abs(pixel[channel] - result.expected[channel]), `${path} pixel ${k} channel ${channel}`).toBeLessThanOrEqual(2);
+      }
+      expect(pixel[3]).toBe(255);
     }
-    expect(pixel[3]).toBe(255);
   }
-  // The run path on the same data: the color follows the draw order (#532).
   expect(result.runDiag.webgl2Storage).toBe("runs");
-  const runColors = new Set(result.runPixels.map((p) => p.join(",")));
-  expect(runColors.size).toBeGreaterThan(1);
+  expect(result.logDiag.webgl2Storage).toBe("runs");
 });
+
+for (const dpr of [1, 2]) {
+  test(`CE-741: runs and data texture draw the same pixels below 1 px bars at DPR ${dpr}`, async ({ page }) => {
+    await openHarness(page);
+    const results = await page.evaluate(async (dpr) => {
+      const { run } = await import("/harness/gpuMatrix/webgl.mjs");
+      const out = [];
+      // Widths that never put a bar edge exactly on a pixel center, where float rounding would decide.
+      for (const width of [1, 0.947, 0.4973, 0.1013, 0.0321]) {
+        const row = { issue: 566, dpr, bars: 250, levels: 60, width, tail: 0 };
+        const options = { duration: 0, warmup: 0 };
+        const runs = await run({ ...row, storage: "runs" }, options);
+        const texture = await run({ ...row, storage: "auto" }, options);
+        out.push({ width, runs: { paths: runs.paths, hashes: runs.hashes }, texture: { paths: texture.paths, hashes: texture.hashes } });
+      }
+      return out;
+    }, dpr);
+    for (const { width, runs, texture } of results) {
+      expect(runs.paths, `width ${width}`).toEqual(["runs"]);
+      expect(texture.paths, `width ${width}`).toEqual(["texture"]);
+      expect(runs.hashes, `width ${width}`).toEqual(texture.hashes);
+    }
+  });
+}
