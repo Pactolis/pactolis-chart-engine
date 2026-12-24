@@ -36,11 +36,27 @@ export function decimalTradeId(value: unknown): bigint | null {
   return parsed <= MAX_U64 ? parsed : null;
 }
 
+/**
+ * True when `degraded` says nothing more than "some bars' candle and footprint volumes differ"
+ * (CE #766). Those bars carry their own `partial` mark, so the rest of the response is sound.
+ * Any source fault, dropped bars or a `degraded` without that cause makes this false.
+ */
+export function degradedByMismatchOnly(meta: EnvelopeMeta | undefined): boolean {
+  if (meta?.degraded !== true || !((meta.footprint?.mismatchedBars ?? 0) > 0)) return false;
+  const coverageStatus = meta.footprintCoverage?.status;
+  return meta.footprint?.available !== false
+    && (meta.footprint?.droppedBars ?? 0) <= 0
+    && meta.candleCoverage?.status !== "error"
+    && coverageStatus !== "degraded"
+    && coverageStatus !== "error"
+    && !meta.provenance?.some((entry) => Boolean(entry.error));
+}
+
 export function recentCoverageHardFailure(meta: EnvelopeMeta | undefined): boolean {
   if (meta?.footprint?.available === false) return true;
   const provenanceError = meta?.provenance?.some((entry) => Boolean(entry.error)) ?? false;
   const droppedBars = meta?.footprint?.droppedBars ?? 0;
-  if (meta?.degraded === true && (provenanceError || droppedBars <= 0)) return true;
+  if (meta?.degraded === true && !degradedByMismatchOnly(meta) && (provenanceError || droppedBars <= 0)) return true;
   const status = meta?.footprintCoverage?.status;
   return status === "gap" || status === "degraded" || status === "error";
 }
@@ -303,7 +319,8 @@ export class RecentCoverageRepairCoordinator {
     if (complete) {
       this.host.markRecentCoverageCompleted(from);
       this.host.integrityReporter?.report("healthy");
-      this.host.notifyDataDegraded(false, "");
+      // A mismatched bar is still partial after the repair, so a badge a load raised for it stays.
+      if (!degradedByMismatchOnly(latestMeta)) this.host.notifyDataDegraded(false, "");
     }
     return complete ? "complete" : "retry";
   }

@@ -33,7 +33,7 @@ import {
 import { chartDataSource } from "../chartDataSource.js";
 import { abortableDelay } from "../abortableDelay.js";
 import { anySignal, cleanupAbortSignal, timeoutSignal } from "../../../core/abortSignal.js";
-import { decimalTradeId } from "./recentCoverageRepair.js";
+import { decimalTradeId, degradedByMismatchOnly } from "./recentCoverageRepair.js";
 import { historyLoadBounds, planFastCandleWindows, type InitialCandlePrefetch } from "./initialCandlePrefetch.js";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -189,12 +189,20 @@ function candleSnapshotOwnsRange(
 
 export interface AggregatedBucketClassification {
   readonly candleVerified: boolean;
+  /** The response as a whole cannot be trusted: a source fault, dropped bars or an unexplained `degraded`. */
   readonly metaDegraded: boolean;
   readonly missingBase: boolean;
   readonly protectExistingOhlcv: boolean;
   readonly cellsIncomplete: boolean;
 }
 
+/**
+ * Decides whether one aggregated bucket of a response may replace the bar on the chart and
+ * whether its cells are complete. Only a fault of the whole response protects every bucket. The
+ * open candle or one mismatched minute also sets a response-wide flag (`provenance` "partial",
+ * `degraded` + `mismatchedBars`), but the bars concerned carry their own `completeness`, which the
+ * aggregation folds in; for the other buckets such a flag only matters when a base bar is missing.
+ */
 export function classifyAggregatedBucket(
   meta: EnvelopeMeta | undefined,
   market: string,
@@ -212,25 +220,27 @@ export function classifyAggregatedBucket(
   const footprintStatusDegraded = includeFootprint
     && fc !== undefined
     && (fc.status === "degraded" || fc.status === "error");
-  const hasProvenanceIssue = meta?.provenance?.some(
-    (entry) => Boolean(entry.error) || entry.completeness === "partial",
-  ) ?? false;
-  const metaDegraded = Boolean(meta?.degraded)
+  const mismatchOnly = degradedByMismatchOnly(meta);
+  const metaDegraded = (Boolean(meta?.degraded) && !mismatchOnly)
     || meta?.candleCoverage?.status === "error"
     || (includeFootprint && meta?.footprint?.available === false)
     || (includeFootprint && (meta?.footprint?.droppedBars ?? 0) > 0)
     || footprintStatusDegraded
-    || hasProvenanceIssue;
+    || (meta?.provenance?.some((entry) => Boolean(entry.error)) ?? false);
+  const flaggedPartial = mismatchOnly
+    || (meta?.provenance?.some((entry) => entry.completeness === "partial") ?? false);
   const missingBase = !isOpenBucket && expectedBaseCount > 1 && baseCount < expectedBaseCount;
   const requiredCoveredThrough = isOpenBucket ? requestTo : bucketEndMs - 1;
+  // `pending` means the proof stops before the end of the request (the open candle), not that the
+  // covered part is in doubt: a bucket inside coveredFrom..coveredThrough is covered.
   const footprintUncovered = includeFootprint && fc !== undefined && !(
-    (fc.status === "complete" || fc.status === "verified")
+    (fc.status === "complete" || fc.status === "verified" || fc.status === "pending")
     && fc.coveredFrom !== null
     && fc.coveredThrough !== null
     && fc.coveredFrom <= bucket
     && fc.coveredThrough >= requiredCoveredThrough
   );
-  const protectExistingOhlcv = metaDegraded || (!candleVerified && missingBase);
+  const protectExistingOhlcv = metaDegraded || (missingBase && (!candleVerified || flaggedPartial));
   const cellsIncomplete = protectExistingOhlcv || footprintUncovered;
   return {
     candleVerified,
@@ -1766,9 +1776,13 @@ export class HistoryLoadCoordinator {
             if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars, protectedBuckets)) return applied;
             applied = true;
           }
-          const chunkIncomplete = Boolean(protectedBuckets?.size)
-            || Boolean(incompleteBuckets?.size)
-            || (state.isAggregated && (Boolean(windowMeta?.degraded) || windowMeta?.candleCoverage?.status === "error"));
+          // The load's open bucket and later ones belong to the live stream: this chunk never applies
+          // them, so they cannot keep it pending. Protected buckets are always incomplete ones too.
+          const closedBucketIncomplete = incompleteBuckets !== undefined
+            && [...incompleteBuckets].some((bucket) => bucket < state.bootstrapFrom);
+          const chunkIncomplete = closedBucketIncomplete
+            || (state.isAggregated && ((Boolean(windowMeta?.degraded) && !degradedByMismatchOnly(windowMeta))
+              || windowMeta?.candleCoverage?.status === "error"));
           const chunkKey = `${chunk.from}:${chunk.to}`;
           if (!chunkIncomplete) {
             state.incompleteChunkAttempts.delete(chunkKey);
