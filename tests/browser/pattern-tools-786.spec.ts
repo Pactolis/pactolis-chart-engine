@@ -12,12 +12,6 @@ const IMPULSE: Pivots = [[6, 60_000], [15, 60_400], [22, 60_150], [35, 61_000], 
 /** A narrowing triangle: 0, then A to E. */
 const TRIANGLE: Pivots = [[6, 61_200], [16, 60_000], [26, 60_900], [35, 60_250], [44, 60_700], [51, 60_400]];
 
-const shot = async (page: Page, name: string): Promise<void> => {
-  await manager(page, "hasDraft");
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: `test-results/shots-786/${name}.png` });
-};
-
 type Count = { type: string; points: number; broken: number[] };
 
 async function counts(page: Page): Promise<Count[]> {
@@ -49,11 +43,6 @@ test.describe("mouse", () => {
     expect(await manager(page, "hasDraft")).toBe(false);
     expect(await counts(page)).toEqual([{ type: "elliott-impulse", points: 6, broken: [] }]);
 
-    await page.mouse.move(20, 20);
-    await shot(page, "impulse");
-    await manager(page, "updateWithHistory", id, { waveDegree: "primary" });
-    await shot(page, "impulse-primary");
-    await manager(page, "updateWithHistory", id, { waveDegree: "minor" });
     // Wave 4 down into wave 1: past its end at 60 400, still above its start.
     await manager(page, "select", id);
     const fourth = pivots[4]!;
@@ -63,8 +52,6 @@ test.describe("mouse", () => {
     await page.mouse.move(fourth.x, fourth.y + 300 * pricePx, { steps: 5 });
     await page.mouse.up();
     expect(await counts(page)).toEqual([{ type: "elliott-impulse", points: 6, broken: [4] }]);
-    await page.mouse.move(20, 20);
-    await shot(page, "impulse-broken");
     await manager(page, "updateWithHistory", id, { waveDiagonal: true });
     expect(await counts(page)).toEqual([{ type: "elliott-impulse", points: 6, broken: [] }]);
   });
@@ -85,7 +72,6 @@ test.describe("touch", () => {
       }
       expect(await manager(page, "hasDraft")).toBe(false);
       expect(await counts(page)).toEqual([{ type, points: labels.length + 1, broken: [] }]);
-      await shot(page, `phone-${type}`);
     }
   });
 });

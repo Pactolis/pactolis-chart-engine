@@ -96,8 +96,6 @@ jobs:
       - env:
           SPECS: ${{ needs.changes.outputs.browser_specs }}
         run: npm run test:browser -- --project=default --shard=${{ matrix.shard }} --pass-with-no-tests $SPECS
-      - if: always()
-        run: for f in test-results/shots-786/*.png; do [ -f "$f" ] && echo "SHOT $(basename "$f") $(base64 -w0 "$f")"; done; true
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
