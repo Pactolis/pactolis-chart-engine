@@ -70,7 +70,8 @@ export function classifyVenue(exchangeId: string, symbol: string): Venue {
 function splitBaseQuote(symbol: string): { base?: string; quote?: string } {
   // Tireli/altçizgili türev sembollerinde (ör. BTC-PERP, ETH_USDT-SWAP) güvenilir
   // base/quote çıkarmak zor; sade alfasayısal spot/perp sembolleri hedeflenir.
-  const clean = symbol.replace(/[^A-Z0-9]/g, "");
+  // Harf ve rakam ASCII ile sınırlı değildir: "龙虾USDT" → "龙虾" / "USDT".
+  const clean = symbol.replace(/[^\p{Alphabetic}\p{N}]/gu, "");
   for (const q of QUOTE_ASSETS) {
     if (clean.length > q.length && clean.endsWith(q)) {
       return { base: clean.slice(0, clean.length - q.length), quote: q };
