@@ -1,6 +1,6 @@
 /**
  * On-demand loader for extendedDrawingTools. The drawing manager asks for the module the
- * first time one of the #539 tools is picked, placed or found in a loaded workspace; until it
+ * first time one of the #539 or chart-pattern tools is picked, placed or found in a loaded workspace; until it
  * arrives those drawings show only their anchors and are picked by their anchors.
  * Listeners run once the module is ready so the chart can redraw.
  */

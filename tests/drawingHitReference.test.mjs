@@ -189,7 +189,7 @@ const CLASSIFICATION = {
     "ellipse", "triangle", "text", "callout-note", "arrow-marker", "arrow-line",
     "date-marker", "event-marker", "measure", "price-range", "date-range",
     "long-position", "short-position", "gann-grid", "anchored-vwap",
-    "fixed-range-volume-profile", "bars-pattern",
+    "fixed-range-volume-profile", "bars-pattern", "harmonic-xabcd", "harmonic-abcd",
   ],
 };
 // Duplicates detected BEFORE Object.fromEntries (fail loudly, never overwritten).

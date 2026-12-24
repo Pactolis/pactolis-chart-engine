@@ -15,6 +15,8 @@ export {
   type ExtendedDrawingToolsModule,
 } from "./extendedDrawingToolsLoader.js";
 
+export type { DrawingPlacementStatus } from "./drawingGestures.js";
+
 export type {
   BarsPatternScale,
   Drawing,
@@ -28,6 +30,7 @@ export type {
   FibonacciLabelFormat,
   FibonacciLabelSide,
   FibonacciLevel,
+  HarmonicPatternId,
   PositionEntryLadder,
   PositionEntryLadderPreset,
   PositionLadderSizeBasis,
@@ -37,7 +40,7 @@ export type {
   PositionRiskSettings,
 } from "../../core/drawingTypes.js";
 
-export { BARS_PATTERN_SCALES, PITCHFORK_VARIANTS } from "../../core/drawingTypes.js";
+export { BARS_PATTERN_SCALES, HARMONIC_PATTERN_IDS, PATTERN_RATIO_TOLERANCE, PITCHFORK_VARIANTS } from "../../core/drawingTypes.js";
 
 export type {
   FormatLadderOrdersOptions,
@@ -64,6 +67,8 @@ export {
   DEFAULT_POSITION_RISK_SETTINGS,
   LEGACY_DRAWING_MARKET,
   POLYLINE_MAX_VERTICES,
+  isPatternTool,
+  isResumableDrawing,
   normalizePositionRiskSettings,
   positionRiskMetrics,
 } from "./drawingPrimitives.js";

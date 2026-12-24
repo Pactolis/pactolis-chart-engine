@@ -38,6 +38,8 @@ export abstract class DrawingState extends DrawingNotifications {
   protected redoStack: DrawingHistoryEntry[] = [];
   protected tool: DrawingType | null = null;
   protected draft: Drawing | null = null;
+  /** The finished drawing the draft continues (`resumeDraft`). It stays the saved state until the draft is committed. */
+  protected resumedFrom: Drawing | null = null;
   protected draftStage: 1 | 2 | null = null;
   protected placementPointerDown = false;
   protected placementMoved = false;
@@ -68,6 +70,16 @@ export abstract class DrawingState extends DrawingNotifications {
   protected readonly summaryCache = new Map<string, { revision: number; summary: DrawingMarketSummary }>();
   protected readonly readonlyListCache = new Map<string, { revision: number; draftId: string | null; list: readonly Drawing[] }>();
   protected displayNameCache: Map<string, string> | null = null;
+
+  protected committedDrawings(): Drawing[] {
+    const { draft, resumedFrom } = this;
+    if (!draft) return this.drawings;
+    if (resumedFrom) return this.drawings.map((drawing) => drawing === draft ? resumedFrom : drawing);
+    return this.drawings.filter((drawing) => drawing.id !== draft.id);
+  }
+
+  /** Puts a resumed drawing back before something else reads or changes it. */
+  protected cancelResume(): void {}
 
   protected getDisplayNames(): Map<string, string> {
     if (this.displayNameCache) return this.displayNameCache;
@@ -147,6 +159,7 @@ export abstract class DrawingState extends DrawingNotifications {
 
   setMarket(market: string): void {
     if (market === this.currentMarket) return;
+    this.cancelResume();
     this.currentMarket = market;
     this.clearMarketCaches();
     this.changed();
@@ -272,6 +285,7 @@ export abstract class DrawingState extends DrawingNotifications {
   }
 
   replace(drawings: Drawing[]): void {
+    this.cancelResume();
     this.displayNameCache = null;
     this.clearMarketCaches();
     this.drawings = structuredClone(drawings).map(normalizeDrawing);
@@ -293,7 +307,7 @@ export abstract class DrawingState extends DrawingNotifications {
   }
 
   list(): Drawing[] {
-    return structuredClone(this.drawings);
+    return structuredClone(this.resumedFrom ? this.committedDrawings() : this.drawings);
   }
 
   listCurrent(): Drawing[] {
@@ -305,7 +319,7 @@ export abstract class DrawingState extends DrawingNotifications {
   }
 
   listForMarket(market: string): Drawing[] {
-    return structuredClone(this.drawings.filter((drawing) => drawing.id !== this.draft?.id && drawing.market === market));
+    return structuredClone(this.committedDrawings().filter((drawing) => drawing.market === market));
   }
 
   listForMarketReadonly(market: string): readonly Drawing[] {
@@ -316,7 +330,7 @@ export abstract class DrawingState extends DrawingNotifications {
       this.readonlyListCache.set(market, cached);
       return cached.list;
     }
-    const list = this.drawings.filter((drawing) => drawing.id !== draftId && drawing.market === market);
+    const list = this.committedDrawings().filter((drawing) => drawing.market === market);
     this.setBoundedMarketCache(this.readonlyListCache, market, { revision: this.summaryRevision, draftId, list });
     return list;
   }
@@ -329,7 +343,7 @@ export abstract class DrawingState extends DrawingNotifications {
       this.summaryCache.set(market, cached);
       return cached.summary;
     }
-    const summary = summarizeMarketDrawings(this.drawings, market, this.selectedId, this.selectedIds, this.draft?.id ?? null);
+    const summary = summarizeMarketDrawings(this.drawings, market, this.selectedId, this.selectedIds, this.resumedFrom ? null : this.draft?.id ?? null);
     this.setBoundedMarketCache(this.summaryCache, market, { revision: this.summaryRevision, summary });
     return summary;
   }
@@ -355,6 +369,7 @@ export abstract class DrawingState extends DrawingNotifications {
   }
 
   update(id: string, patch: Partial<Drawing>, notify = true): void {
+    if (id === this.resumedFrom?.id) this.cancelResume();
     const drawing = this.drawings.find((item) => item.id === id);
     if (!drawing) return;
     Object.assign(drawing, structuredClone(patch));
@@ -366,6 +381,7 @@ export abstract class DrawingState extends DrawingNotifications {
   /** Transient single-drawing preview (redraws, not persisted); pair with `commitUpdateFromSnapshot`. */
   preview(id: string, patch: Partial<Drawing>): void { this.update(id, patch, false); this.changed(true); }
   updateWithHistory(id: string, patch: Partial<Drawing>): void {
+    if (id === this.resumedFrom?.id) this.cancelResume();
     const drawing = this.drawings.find((item) => item.id === id);
     if (!drawing) return;
     if (this.recordSingleUpdate(drawing, () => this.update(id, patch, false))) {
@@ -450,6 +466,7 @@ export abstract class DrawingState extends DrawingNotifications {
   }
 
   duplicateToMarket(id: string, market: string): void {
+    if (id === this.resumedFrom?.id) this.cancelResume();
     const drawing = this.drawings.find((item) => item.id === id);
     if (!drawing) return;
     const copy = duplicateDrawing(drawing, this.drawings, market);
@@ -553,6 +570,7 @@ export abstract class DrawingState extends DrawingNotifications {
   setAllVisibleForMarket(market: string, visible: boolean): void { this.setVisibleWhere((drawing) => drawing.market === market, visible); }
 
   protected setVisibleWhere(match: (drawing: Drawing) => boolean, visible: boolean): void {
+    this.cancelResume();
     const targets = this.drawings.filter((drawing) => match(drawing) && drawing.visible !== visible);
     if (!targets.length) return;
     if (this.recordBatchMutation(targets, (drawing) => { drawing.visible = visible; })) {
@@ -590,7 +608,9 @@ export abstract class DrawingState extends DrawingNotifications {
 
   protected cancelActiveGesture(): void {}
 
+  /** While a drawing is being resumed, undo only drops that and takes no step of the history. */
   undo(): void {
+    if (this.resumedFrom) return this.cancelResume();
     this.cancelActiveGesture();
     const entry = this.undoStack.pop();
     if (!entry) return;
@@ -601,6 +621,7 @@ export abstract class DrawingState extends DrawingNotifications {
   }
 
   redo(): void {
+    this.cancelResume();
     this.cancelActiveGesture();
     const entry = this.redoStack.pop();
     if (!entry) return;

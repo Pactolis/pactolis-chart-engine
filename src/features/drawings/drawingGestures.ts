@@ -1,8 +1,8 @@
 /** Owns draft placement and pointer editing, including one-history-step gesture commits. Depends on selection/hit testing and the shared state/notification base; no dependency points back to DrawingManager. The facade delegates through inheritance to preserve method and field identity without a second mutable graph. */
 import { getDrawingTool } from "./toolRegistry.js";
 import type { Drawing, DrawingContext, DrawingPoint, DrawingType } from "../../core/drawingTypes.js";
-import { POLYLINE_MAX_VERTICES, applyStylePreset, constrainDraftPoint, constrainPointEdit, defaultBarsPatternPoint, defaultFibonacciExtensionPoint, defaultParallelChannelPoint, defaultPitchforkPoint, distance, isExtendedDrawingTool, isMultiVertexTool, isPositionTool, isSinglePointTool, isTextEditableTool, isThreePointTool, isZoneTool, lastOf, normalizeDrawingPointsInPlace, normalizeDrawingStyleInPlace, pointDistance, screenPoint, simplifyBrushPoints } from "./drawingPrimitives.js";
-import { requestExtendedDrawingTools } from "./extendedDrawingToolsLoader.js";
+import { applyStylePreset, constrainDraftPoint, constrainPointEdit, defaultBarsPatternPoint, defaultFibonacciExtensionPoint, defaultParallelChannelPoint, defaultPitchforkPoint, distance, isExtendedDrawingTool, isMultiVertexTool, isPatternTool, isPositionTool, isResumableDrawing, isSinglePointTool, isTextEditableTool, isThreePointTool, isZoneTool, lastOf, normalizeDrawingPointsInPlace, normalizeDrawingStyleInPlace, pointDistance, screenPoint, simplifyBrushPoints, vertexLimits } from "./drawingPrimitives.js";
+import { extendedDrawingTools, loadExtendedDrawingTools } from "./extendedDrawingToolsLoader.js";
 import { boxPointsAfterEdit, type DrawingHandleTarget } from "./drawingHandles.js";
 import { positionLevelHitIndex } from "./drawingHitTest.js";
 import { DrawingSelection } from "./drawingSelection.js";
@@ -29,6 +29,20 @@ function shiftTimeByBars(time: number, bars: number, context: DrawingContext): n
   return Math.round(start + (position - index) * (context.timeForIndex(index + bars + 1) - start));
 }
 
+/** What the placement hint of the active draft shows. */
+export interface DrawingPlacementStatus {
+  state: "placing";
+  /** Anchors still needed before the drawing can be finished; at least 1, the one that follows the pointer. */
+  remainingAnchors: number;
+  requiredAnchors: number;
+  /** Pattern tools only: how many points are placed. */
+  placedAnchors?: number;
+  /** Pattern tools only: letter of the point that follows the pointer, null until the pattern module has loaded. */
+  nextLabel?: string | null;
+  /** Pattern tools only: the draft continues a finished drawing, so cancelling brings that drawing back. */
+  resumed?: boolean;
+}
+
 /** Third anchor a three-anchor tool shows while its second anchor is being placed. */
 function seedThirdPoint(draft: Drawing): void {
   const [a, b] = draft.points;
@@ -44,19 +58,33 @@ export class DrawingGestures extends DrawingSelection {
   setTool(tool: DrawingType | null): void {
     if (this.draft && tool !== this.tool) this.cancelDraft();
     if (tool === null) this.cancelDraft();
-    if (tool !== null && isExtendedDrawingTool(tool)) requestExtendedDrawingTools();
+    if (tool !== null && isExtendedDrawingTool(tool)) this.loadToolModule();
     this.tool = tool;
     this.onToolChange?.(this.tool);
   }
 
+  private loadToolModule(): void {
+    if (extendedDrawingTools()) return;
+    // A pattern draft gets its next label from the module, so the host asks for the status again.
+    void loadExtendedDrawingTools().then(() => { if (this.draft && isPatternTool(this.draft.type)) this.onToolChange?.(this.tool); }, () => undefined);
+  }
+
   hasDraft(): boolean { return this.draft !== null; }
 
-  getPlacementStatus(): { state: "placing"; remainingAnchors: number; requiredAnchors: number } | null {
+  getPlacementStatus(): DrawingPlacementStatus | null {
     if (!this.draft || this.draft.type === "brush") return null;
-    if (isMultiVertexTool(this.draft.type)) {
+    const limits = vertexLimits(this.draft.type);
+    if (limits) {
       // The last point of a multi-vertex draft follows the pointer; the others are placed.
       const placed = this.draft.points.length - 1;
-      return { state: "placing", remainingAnchors: Math.max(1, 2 - placed), requiredAnchors: 2 };
+      const status: DrawingPlacementStatus = { state: "placing", remainingAnchors: Math.max(1, limits.min - placed), requiredAnchors: limits.min };
+      if (!isPatternTool(this.draft.type)) return status;
+      return {
+        ...status,
+        placedAnchors: placed,
+        nextLabel: extendedDrawingTools()?.patternPointLabel(this.draft, placed) ?? null,
+        resumed: this.resumedFrom !== null,
+      };
     }
     const requiredAnchors = getDrawingTool(this.draft.type).pointsRequired;
     if (requiredAnchors <= 1) return null;
@@ -84,7 +112,12 @@ export class DrawingGestures extends DrawingSelection {
   cancelDraft(): void {
     if (!this.draft) return;
     const draftId = this.draft.id;
-    this.drawings = this.drawings.filter((drawing) => drawing.id !== draftId);
+    this.drawings = this.committedDrawings();
+    if (this.resumedFrom) {
+      this.resumedFrom = null;
+      this.tool = null;
+      this.summaryRevision++;
+    }
     this.displayNameCache = null;
     this.draft = null;
     this.draftStage = null;
@@ -108,13 +141,46 @@ export class DrawingGestures extends DrawingSelection {
   }
 
   /**
-   * Ends a multi-vertex draft (polyline) with the vertices placed so far, dropping the point that
-   * follows the pointer. Fewer than two placed vertices cancel it. Returns true when a drawing was added.
+   * Turns a pattern that still misses points back into a draft whose next point follows the pointer.
+   * Finishing it is one undo step back to the drawing as it was; cancelling (also by picking another tool)
+   * leaves that drawing untouched. Returns false for a drawing that is locked, hidden, complete, on another
+   * market or not a pattern.
+   */
+  resumeDraft(id: string): boolean {
+    const original = this.drawings.find((drawing) => drawing.id === id);
+    if (!original || original === this.draft || original.market !== this.currentMarket || !isResumableDrawing(original)) return false;
+    this.cancelDraft();
+    this.cancelActiveGesture();
+    // The draft is not the saved drawing, so nothing may edit it through the selection meanwhile.
+    this.setSelection([]);
+    const draft = structuredClone(original);
+    draft.dataState = "placing";
+    draft.points.push({ ...lastOf(draft.points)! });
+    this.drawings = this.drawings.map((drawing) => drawing === original ? draft : drawing);
+    this.resumedFrom = original;
+    this.draft = draft;
+    this.draftStage = 1;
+    this.tool = draft.type;
+    this.loadToolModule();
+    this.selectionChanged();
+    this.onToolChange?.(this.tool);
+    return true;
+  }
+
+  protected override cancelResume(): void {
+    if (this.resumedFrom) this.cancelDraft();
+  }
+
+  /**
+   * Ends a multi-vertex draft with the vertices placed so far, dropping the point that follows the pointer.
+   * Fewer than the tool's minimum, or no new point on a resumed drawing, cancels it. Returns true when a
+   * drawing was added or changed.
    */
   finishDraft(): boolean {
-    if (!this.draft || !isMultiVertexTool(this.draft.type)) return false;
+    const limits = this.draft && vertexLimits(this.draft.type);
+    if (!this.draft || !limits) return false;
     this.draft.points = this.draft.points.slice(0, -1);
-    if (this.draft.points.length < 2) {
+    if (this.draft.points.length < limits.min || this.draft.points.length === this.resumedFrom?.points.length) {
       this.cancelDraft();
       return false;
     }
@@ -138,7 +204,7 @@ export class DrawingGestures extends DrawingSelection {
       return;
     }
     draft.points[draft.points.length - 1] = point;
-    if (draft.points.length >= POLYLINE_MAX_VERTICES) {
+    if (draft.points.length >= vertexLimits(draft.type)!.max) {
       this.multiVertexFinished = true;
       this.commitDraft();
       return;
@@ -438,11 +504,14 @@ export class DrawingGestures extends DrawingSelection {
     const completedType = this.draft.type;
     const completedDraft = this.draft;
     completedDraft.dataState = "ready";
-    this.drawings = this.drawings.filter((drawing) => drawing.id !== completedId);
-    const insertIndex = this.drawings.length;
-    this.drawings.push(completedDraft);
+    const resumedFrom = this.resumedFrom;
+    this.resumedFrom = null;
+    if (!resumedFrom) {
+      this.drawings = this.drawings.filter((drawing) => drawing.id !== completedId);
+      this.drawings.push(completedDraft);
+    }
     normalizeDrawingPointsInPlace(completedDraft, isThreePointTool(completedType) ? 2 : 1);
-    this.pushDeltaHistory([{ id: completedDraft.id, index: insertIndex, before: null, after: structuredClone(completedDraft) }]);
+    this.pushDeltaHistory([{ id: completedId, index: this.drawings.indexOf(completedDraft), before: resumedFrom, after: structuredClone(completedDraft) }]);
     this.setSelection([completedId], completedId, false);
     this.draft = null;
     this.draftStage = null;
