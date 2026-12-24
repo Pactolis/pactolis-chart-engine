@@ -108,7 +108,7 @@ export async function installTouchRig(page: Page): Promise<void> {
           scalePriceAxisTo: (y: number) => log.push(`price scale ${round(y)}`),
           endPriceAxisScale: () => log.push("price end"),
         },
-        session: { invalidate: () => undefined },
+        session: { invalidate: () => undefined, invalidateSurface: () => undefined },
         pipeline: { series: { length: 10 } },
         overlay: {
           getIndicatorAxisPaneAt: () => null,
