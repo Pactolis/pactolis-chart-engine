@@ -74,6 +74,7 @@
   "core/render/overlay/tpoPaintHelpers",
   "core/render/overlay/tpoProfileCache",
   "core/render/polylinePen",
+  "core/render/polylinePenGl",
   "core/render/priceAxisRenderer",
   "core/render/rgbaPixels",
   "core/render/scene/chartLayerPreset",

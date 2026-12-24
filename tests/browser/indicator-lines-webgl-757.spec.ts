@@ -58,10 +58,10 @@ test("the WebGL pen draws the lines the canvas would, in the same order and clip
       pen.flush();
       return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     };
-    const compare = (scene: (ctx: CanvasRenderingContext2D, pen: Pen) => void, dpr: number) => {
-      configurePolylinePen({ native: true });
+    const compare = async (scene: (ctx: CanvasRenderingContext2D, pen: Pen) => void, dpr: number) => {
+      await configurePolylinePen({ native: true });
       const expected = paint(scene, dpr), native = polylinePenBackend();
-      configurePolylinePen({ allowSoftware: true });
+      await configurePolylinePen({ allowSoftware: true });
       const actual = paint(scene, dpr), webgl = polylinePenBackend();
       let sum = 0, painted = 0, far = 0;
       for (let i = 0; i < expected.length; i += 4) {
@@ -70,13 +70,19 @@ test("the WebGL pen draws the lines the canvas would, in the same order and clip
       }
       return { native, webgl, painted, mean: sum / painted, far: far / painted };
     };
-    const out: Record<string, ReturnType<typeof compare>> = {};
-    for (const [name, scene] of Object.entries(scenes)) for (const dpr of [1, 1.25, 2]) out[`${name}@${dpr}`] = compare(scene, dpr);
+    // The WebGL part is fetched for the first line, not with the chart.
+    const fetched = () => performance.getEntriesByType("resource").some(({ name }) => name.includes("polylinePenGl"));
+    const fetchedEarly = fetched();
+    paint(scenes.crossing, 1);
+    while (!fetched()) await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const out: Record<string, Awaited<ReturnType<typeof compare>>> = {};
+    for (const [name, scene] of Object.entries(scenes)) for (const dpr of [1, 1.25, 2]) out[`${name}@${dpr}`] = await compare(scene, dpr);
 
     // A lost context: the lines of that frame still arrive, and later ones come from a new context.
-    configurePolylinePen({ native: true });
+    await configurePolylinePen({ native: true });
     const expected = paint(scenes.crossing, 1);
-    configurePolylinePen({ allowSoftware: true });
+    await configurePolylinePen({ allowSoftware: true });
     let lose = () => {};
     const getContext = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, ...args: unknown[]) {
@@ -89,9 +95,9 @@ test("the WebGL pen draws the lines the canvas would, in the same order and clip
     paint(scenes.crossing, 1);
     const lossSafe = lost.every((value, i) => Math.abs(value - expected[i]) <= 2);
     const recovered = polylinePenBackend();
-    configurePolylinePen({});
+    await configurePolylinePen({});
     paint(scenes.crossing, 1);
-    return { out, lossSafe, recovered, softwareByDefault: polylinePenBackend() };
+    return { out, fetchedEarly, lossSafe, recovered, softwareByDefault: polylinePenBackend() };
   });
 
   for (const [name, result] of Object.entries(results.out)) {
@@ -101,6 +107,7 @@ test("the WebGL pen draws the lines the canvas would, in the same order and clip
     expect(result.mean, name).toBeLessThan(14);
     expect(result.far, name).toBeLessThan(name.startsWith("flat") ? 1e-9 : 0.005);
   }
+  expect(results.fetchedEarly).toBe(false);
   expect(results.lossSafe).toBe(true);
   expect(results.recovered).toBe("webgl2");
   // An emulated WebGL is slower than the strokes it would replace.
