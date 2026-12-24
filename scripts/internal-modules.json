@@ -29,6 +29,7 @@
   "core/gpu/selectBackend",
   "core/gpu/webgl2/webgl2Surface",
   "core/gpu/webgpu/webgpuDevice",
+  "core/gpu/webgpu/webgpuHeatmapPeakPass",
   "core/gpu/webgpu/webgpuNativeGlyphPipeline",
   "core/gpu/webgpu/webgpuNativeHeatmapPipeline",
   "core/gpu/webgpu/webgpuNativeScenePipeline",

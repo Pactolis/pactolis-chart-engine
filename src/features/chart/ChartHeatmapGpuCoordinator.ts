@@ -651,7 +651,9 @@ export class ChartHeatmapGpuCoordinator {
     // WebGL2 shifts/scales a cached frame in the shader, so it may reuse a
     // wider motion-window prepare across pan frames; WebGPU keys on offsetX.
     const motionReuse = !isWebGpu;
-    const runPixelRatio = !isWebGpu
+    // Below 1 px the cells are reduced to the largest value per pixel column on
+    // the CPU, on WebGPU's log axis too (CE #750).
+    const runPixelRatio = !isWebGpu || v.colWidth < 1
       ? (v.pixelRatio && v.pixelRatio > 0 ? v.pixelRatio : globalThis.devicePixelRatio || 1)
       : undefined;
     const rawCacheKey = hasCacheKeyFn ? overlay.getPrepareCacheKey(v, s, range, false, motionReuse) : null;
@@ -661,7 +663,7 @@ export class ChartHeatmapGpuCoordinator {
     }
     const cacheKey = rawCacheKey === null
       ? null
-      : (isWebGpu ? `${rawCacheKey}|offsetX:${v.offsetX}` : `${rawCacheKey}|dpr:${runPixelRatio}`);
+      : (isWebGpu ? `${rawCacheKey}|offsetX:${v.offsetX}|dpr:${runPixelRatio}` : `${rawCacheKey}|dpr:${runPixelRatio}`);
 
     const prepareStartedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {

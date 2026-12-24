@@ -737,6 +737,17 @@ export class WebGpuSurface implements GpuSurface {
       incrementPerformanceCounter("gpu.native.heatmap.prewarmSkippedFrames");
       return false;
     }
+    if (this.supportsAsyncPipelineCompile() && frame.view.colWidth < 1 && !pipeline.isPeakPipelineReady()) {
+      // The CPU raster draws the same picture until the first narrow frame's pipelines are compiled.
+      pipeline.prewarmPeakPipelineAsync().catch(() => {
+        if (this.nativeHeatmapPipeline !== pipeline) return;
+        this.disposeNativeHeatmap();
+        this.nativeHeatmapDisabled = true;
+      });
+      this.lastHeatmapFailureRecoverable = true;
+      incrementPerformanceCounter("gpu.native.heatmap.prewarmSkippedFrames");
+      return false;
+    }
 
     const targetTexture = this.resolveHeatmapTargetTexture();
     if (!targetTexture) {

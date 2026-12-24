@@ -9,10 +9,10 @@ export function variants() {
       if (!path.endsWith("/webgpuNativeHeatmapPipeline.ts")) return;
       const variant = new URLSearchParams(query).get("experiment");
       if (!variant) return;
-      if (["128", "384", "512"].includes(variant)) {
-        const condition = "visEndBar - visStartBar + 1 <= 256";
+      if (["128", "256", "384"].includes(variant)) {
+        const condition = "RESIDENT_CULL_MAX_BARS = 512;";
         if (code.split(condition).length !== 2) throw Error("Unexpected resident culling condition");
-        return code.replace(condition, condition.replace("256", variant));
+        return code.replace(condition, condition.replace("512", variant));
       }
       if (!["sparse", "merge"].includes(variant)) throw Error("Unknown experiment");
       const start = code.indexOf("let firstDirtyWord = -1;");

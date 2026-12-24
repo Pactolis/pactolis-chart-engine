@@ -1,5 +1,6 @@
 // #649: the production WebGPU heatmap against a compute pass that keeps the
-// largest value per pixel and a full-screen pass that colours it.
+// largest value per pixel and a full-screen pass that colours it. Since #750 the
+// engine takes the same two steps below 1 px, so there both rows should agree.
 import { WebGpuNativeHeatmapPipeline } from "../../src/core/gpu/webgpu/webgpuNativeHeatmapPipeline.ts";
 import { HeatmapGpuRenderer } from "../../src/features/chart/heatmap/gpu/heatmapGpuRenderer.ts";
 import { buildHeatmapPaletteLutTexels } from "../../src/core/orderbookHeatmap/heatmapPalette.ts";
@@ -93,10 +94,16 @@ function reducer(device, columns, width, height, dpr, format) {
 function production(device, columns, width, height, dpr, format, plot) {
   const pipeline = new WebGpuNativeHeatmapPipeline(device, format), frame = residentFrame(columns, null);
   return {
-    before() {},
+    // Below 1 px the engine submits its own compute pass, so the clock starts in a pass submitted before it.
+    before(_encoder, _view, timestampWrites) {
+      if (!timestampWrites) return;
+      const encoder = device.createCommandEncoder();
+      encoder.beginComputePass({ timestampWrites }).end();
+      device.queue.submit([encoder.finish()]);
+    },
     draw(pass, view) {
       const [a, b] = [-view.offsetX / view.colWidth, (plot.width - view.offsetX) / view.colWidth];
-      const visibleRange = [Math.max(0, Math.floor(a) - 1), Math.min(BARS - 1, Math.ceil(b))];
+      const visibleRange = [Math.max(0, Math.floor(a - 1 / view.colWidth) - 1), Math.min(BARS - 1, Math.ceil(b))];
       if (!pipeline.renderResidentIntoPass(pass, width, height, dpr, { ...frame, view, visibleRange }, plot)) throw Error("Pipeline rejected fixture");
     },
     dispose: () => pipeline.dispose(),
@@ -141,7 +148,7 @@ export async function run(row, options) {
     scene.before(encoder, view, slot && { querySet, beginningOfPassWriteIndex: 0 });
     const pass = encoder.beginRenderPass({
       colorAttachments: [{ view: surface, loadOp: "clear", storeOp: "store", clearValue: [0, 0, 0, 0] }],
-      timestampWrites: slot && { querySet, endOfPassWriteIndex: 1, ...(row.reduction ? {} : { beginningOfPassWriteIndex: 0 }) },
+      timestampWrites: slot && { querySet, endOfPassWriteIndex: 1 },
     });
     scene.draw(pass, view);
     pass.end();
