@@ -107,6 +107,12 @@ const DEFERRED_CELL_RETRY_MS = 5_000;
 /** Max consecutive incomplete/degraded attempts for one deferred chunk before abandoning it. */
 const MAX_DEFERRED_INCOMPLETE_CHUNK_ATTEMPTS = 3;
 
+/** True when the closed bar of `trade` still waits for its cells. */
+function awaitsCells(state: DeferredCellState, trade: AggTrade): boolean {
+  const bucket = bucketStart(trade.time, state.intervalMs);
+  return bucket < state.bootstrapFrom && state.pending.some((range) => bucket >= range.from && bucket <= range.to);
+}
+
 /** Subtract an inclusive range from sorted inclusive ranges. */
 function subtractRange(
   ranges: ReadonlyArray<{ from: number; to: number }>,
@@ -1661,10 +1667,8 @@ export class HistoryLoadCoordinator {
   holdDeferredTrade(trade: AggTrade): void {
     const state = this.deferredCells;
     if (state === null || state.generation !== this.host.getGeneration()) return;
-    const bucket = bucketStart(trade.time, state.intervalMs);
-    if (bucket >= state.bootstrapFrom || !state.pending.some((range) => bucket >= range.from && bucket <= range.to)) return;
     // Without an ID nothing tells whether an answer holds the trade.
-    if (trade.liquidation === true || decimalTradeId(trade.id) === null) return;
+    if (!awaitsCells(state, trade) || trade.liquidation === true || decimalTradeId(trade.id) === null) return;
     if (state.trades.length >= DEFERRED_CELL_TRADE_CAP) {
       state.trades.shift();
       incrementPerformanceCounter("history.cells.deferred.trade_dropped");
@@ -1901,10 +1905,7 @@ export class HistoryLoadCoordinator {
             }
           }
           // A bar no longer pending has its cells; the live stream alone feeds it from here on.
-          state.trades = state.trades.filter((trade) => {
-            const bucket = bucketStart(trade.time, intervalMs);
-            return state.pending.some((range) => bucket >= range.from && bucket <= range.to);
-          });
+          state.trades = state.trades.filter((trade) => awaitsCells(state, trade));
           logLoadTrace(state.traceId, "pipeline.footprint.deferred_applied", {
             bars: bars.length, cells: receivedCells, pendingRanges: state.pending.length, seriesBars: this.series.length,
           });
