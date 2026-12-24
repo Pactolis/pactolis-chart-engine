@@ -111,6 +111,17 @@ export interface GpuNativeHeatmapResidentCell {
   readonly liveEligible: boolean;
 }
 
+/** Which bars changed, for a consumer that keeps the others (see HeatmapResidentScene). */
+export interface GpuNativeHeatmapChanges {
+  /** Revisions compare only between frames of the same owner. */
+  readonly owner: object;
+  readonly revision: number;
+  /** Bars added in front so far; the difference is how far the bar indices moved. */
+  readonly prependedBars: number;
+  /** Index ranges [first, last] changed after `revision`; null = read every bar again. */
+  since(revision: number): ReadonlyArray<readonly [number, number]> | null;
+}
+
 export interface GpuNativeHeatmapResidentFrame {
   readonly syncGeneration: number;
   readonly tailSyncRevision: number;
@@ -131,6 +142,7 @@ export interface GpuNativeHeatmapResidentFrame {
   readonly opacity: number;
   readonly palette?: HeatmapPaletteSpec;
   readonly dirtyFromBarIndex?: number;
+  readonly changes?: GpuNativeHeatmapChanges;
   readonly visibleRange: readonly [number, number];
   readBarCells(barIndex: number): readonly GpuNativeHeatmapResidentCell[];
   forEachBarCell?(

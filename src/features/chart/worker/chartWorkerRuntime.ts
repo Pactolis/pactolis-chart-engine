@@ -508,6 +508,8 @@ export class ChartWorkerPanelRuntime {
   private readonly retainedHigherTimeframeTimeframes = new Set<HigherTimeframe>();
   private scheduledFrame: { cancel: () => void } | null = null;
   private flushingInputs = false;
+  /** The frame being drawn is read back by `handleCapture`. */
+  private renderingCapture = false;
   private initPromise: Promise<void> = Promise.resolve();
   /** Async tails of state updates (overlay load, surface swap), run one at a time in arrival order. */
   private stateUpdateTail: Promise<void> = Promise.resolve();
@@ -637,6 +639,7 @@ export class ChartWorkerPanelRuntime {
       invalidateSession: () => {
         if (!this.disposed) this.invalidate(ChartChange.All);
       },
+      isCapturePending: () => this.renderingCapture,
     });
     this.heatmapGpuCoordinator.setHeatmapStorage(this.heatmapStorage);
     this.heatmapGpuCoordinator.setResidentHeatmapEnabled(this.residentHeatmapEnabled, this.residentHeatmapExplicit);
@@ -2430,7 +2433,12 @@ export class ChartWorkerPanelRuntime {
     }
 
     if (!this.paused) {
-      this.renderNow();
+      this.renderingCapture = true;
+      try {
+        this.renderNow();
+      } finally {
+        this.renderingCapture = false;
+      }
     }
 
     if (payload.includeOverlays && (this.annotationCanvas || this.interactionCanvas)) {

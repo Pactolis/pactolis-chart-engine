@@ -264,11 +264,14 @@ export class HeatmapGpuRenderer {
    * Draws the heatmap from per-chunk data textures (CE #542, linear price
    * axis only). "skipped" leaves the renderer intact (the CPU path draws the
    * frame); "failed" disposes it. Budget denials throw like renderFrame.
+   * `maxChunkBuilds` spreads the chunk builds over frames: draw again while
+   * `getTextureSceneStats().pendingChunks` is above 0.
    */
   renderTextureScene(
     gl: WebGL2RenderingContext,
     frame: GpuNativeHeatmapResidentFrame,
     plot: HeatmapGpuPlot,
+    maxChunkBuilds = Number.POSITIVE_INFINITY,
   ): HeatmapTextureSceneResult {
     if (this.disposed) return "failed";
     if (this.gl !== null && this.gl !== gl) {
@@ -290,7 +293,7 @@ export class HeatmapGpuRenderer {
         width: plot.width,
         height: plot.height,
         pixelRatio,
-      });
+      }, maxChunkBuilds);
     } finally {
       if (startedAt !== null) recordPerformanceDuration("chart.gpu.heatmap.render.ms", performance.now() - startedAt);
     }

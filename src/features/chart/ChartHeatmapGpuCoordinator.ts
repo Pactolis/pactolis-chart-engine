@@ -7,7 +7,7 @@ import { normalizeHeatmapStorage, type HeatmapStorageMode } from "../../core/gpu
 import { recordGpuFeatureFallback, setGpuFeaturePath } from "../../core/gpu/gpuDiagnostics.js";
 import { isSoftwareRendererName } from "../../core/gpu/selectBackend.js";
 import { incrementPerformanceCounter } from "../../core/performanceTelemetry.js";
-import { HEATMAP_TEXTURE_CHUNK_BARS } from "./heatmap/gpu/heatmapTextureChunks.js";
+import { HEATMAP_TEXTURE_CHUNK_BARS, HEATMAP_TEXTURE_CHUNKS_PER_FRAME } from "./heatmap/gpu/heatmapTextureChunks.js";
 
 const HEATMAP_GPU_FEATURE = "orderbook-heatmap";
 
@@ -143,6 +143,8 @@ export interface ChartHeatmapGpuCoordinatorHost {
   readonly renderCoordinator?: { getAnnotationLayerOrder(): readonly string[] };
   readonly renderer: { visibleRange(view: View, seriesLength: number): [number, number] };
   invalidateSession(): void;
+  /** This frame is read back for an export, so it must be complete. */
+  isCapturePending?(): boolean;
 }
 
 /**
@@ -164,6 +166,8 @@ export class ChartHeatmapGpuCoordinator {
   private heatmapGpuUnsupportedEpisode = false;
   private heatmapGpuSoftwareEpisode = false;
   private renderedGpuHeatmapThisFrame = false;
+  /** More chunks follow in the next frames; such a frame says nothing about the steady cost. */
+  private buildingTextureChunks = false;
   private consecutiveSlowGpuFrames = 0;
   private cooldownFramesRemaining = 0;
   private pendingCooldownRecovery = false;
@@ -346,7 +350,7 @@ export class ChartHeatmapGpuCoordinator {
     const blocked = this.textureSceneBlocked;
     if (!blocked || blocked.key !== textureSceneKey(frame)) return false;
     if (!blocked.chunks) return true;
-    const [first, last] = visibleTextureChunks(frame);
+    const [first, last] = this.visibleTextureChunks(frame);
     return first <= blocked.chunks[0] && last >= blocked.chunks[1];
   }
 
@@ -565,6 +569,7 @@ export class ChartHeatmapGpuCoordinator {
 
   beginFrameAttempt(): void {
     this.renderedGpuHeatmapThisFrame = false;
+    this.buildingTextureChunks = false;
     this.currentFrameLayerSubmitMs = 0;
     this.heatmapGpuFrame = null;
     this.pendingResidentFrame = null;
@@ -1014,7 +1019,8 @@ export class ChartHeatmapGpuCoordinator {
     if (!renderer) return;
     let result: "drawn" | "skipped" | "failed";
     try {
-      result = renderer.renderTextureScene(gl, textureFrame, plot);
+      result = renderer.renderTextureScene(gl, textureFrame, plot,
+        this.host.isCapturePending?.() ? Number.POSITIVE_INFINITY : HEATMAP_TEXTURE_CHUNKS_PER_FRAME);
     } catch (error) {
       if (error instanceof Error && error.message === "Heatmap GPU prototype budget exceeded") {
         this.lastFallbackReason = "budget-exceeded";
@@ -1042,7 +1048,7 @@ export class ChartHeatmapGpuCoordinator {
       if (reason === "offGrid" || reason === "rows" || reason === "budget") {
         this.textureSceneBlocked = {
           key: textureSceneKey(textureFrame),
-          chunks: reason === "budget" ? visibleTextureChunks(textureFrame) : null,
+          chunks: reason === "budget" ? this.visibleTextureChunks(textureFrame) : null,
         };
       }
       this.lastFallbackReason = `texture-${reason}`;
@@ -1051,6 +1057,10 @@ export class ChartHeatmapGpuCoordinator {
       setGpuFeaturePath("heatmap", "cpu");
       incrementPerformanceCounter("chart.gpu.heatmap.fallback.recoverable");
       return;
+    }
+    if ((renderer.getTextureSceneStats()?.pendingChunks ?? 0) > 0) {
+      this.buildingTextureChunks = true;
+      this.host.invalidateSession();
     }
     this.recordHeatmapGpuClaim(v, s, {
       dataKey: textureFrame.dataKey,
@@ -1093,6 +1103,7 @@ export class ChartHeatmapGpuCoordinator {
     }
     if (
       !this.renderedGpuHeatmapThisFrame
+      || this.buildingTextureChunks
       || this.explicitOverride
       || this.heatmapGpuFailureLatched
       || !this._heatmapTexturePrototypeEnabled
@@ -1235,6 +1246,16 @@ export class ChartHeatmapGpuCoordinator {
     }
   }
 
+  /** First and last data-texture chunk the visible bars fall in. */
+  private visibleTextureChunks(frame: GpuNativeHeatmapResidentFrame): [number, number] {
+    const [first, last] = frame.visibleRange;
+    const offset = this.heatmapGpuRenderer?.getTextureSceneStats()?.gridOffset ?? 0;
+    return [
+      Math.floor((first + offset) / HEATMAP_TEXTURE_CHUNK_BARS),
+      Math.floor((last + offset) / HEATMAP_TEXTURE_CHUNK_BARS),
+    ];
+  }
+
   onLostContext(): void {
     this.disposeHeatmapGpuRenderer();
     this.heatmapGpuFailureLatched = false;
@@ -1246,10 +1267,4 @@ export class ChartHeatmapGpuCoordinator {
 
 function textureSceneKey(frame: GpuNativeHeatmapResidentFrame): string {
   return `${frame.syncGeneration}|${frame.dataKey}`;
-}
-
-/** First and last data-texture chunk the visible bars fall in. */
-function visibleTextureChunks(frame: GpuNativeHeatmapResidentFrame): [number, number] {
-  const [first, last] = frame.visibleRange;
-  return [Math.floor(first / HEATMAP_TEXTURE_CHUNK_BARS), Math.floor(last / HEATMAP_TEXTURE_CHUNK_BARS)];
 }
