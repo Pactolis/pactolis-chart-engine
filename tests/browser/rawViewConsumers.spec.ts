@@ -301,7 +301,7 @@ test('owned runtime cursor composition, actual pointer consumers and replay exit
       const restore = () => { if (!active) return; if (descriptor) Object.defineProperty(runtime, 'applyingExternal', descriptor); else delete runtime.applyingExternal; active = false; };
       cleanup.push(restore); Object.defineProperty(runtime, 'applyingExternal', { configurable: true, get: () => true });
       const before = events.length; move(0.5); check(events.length === before, 'external guard'); restore();
-      const drawing = runtime.screenToDrawingPoint(view.xOfIndex(1), view.yOfPrice(12.5)); check(drawing.time === base + intervalMs && Math.abs(drawing.price - 12.5) < 1e-6, 'drawing canvas-local mapping'); untouched();
+      const drawing = runtime.screenToDrawingPoint(view.xOfIndex(1) + view.colWidth / 2, view.yOfPrice(12.5)); check(drawing.time === base + intervalMs && Math.abs(drawing.price - 12.5) < 1e-6, 'drawing canvas-local mapping'); untouched();
       runtime.exitReplay(); check(runtime.getReplaySnapshot() === null && runtime.getDiagnostics().replayActive === false, 'actual public replay exit');
       // Default exit starts genuine asynchronous history reload; no fixture-restoration assertion.
     } catch (error) { primary = error; failed = true; }

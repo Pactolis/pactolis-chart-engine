@@ -10,9 +10,9 @@ sabitleri ve saf yardımcılar), [src/features/chart/interactionPolicy.ts](../sr
 
 Testler: `tests/chartAxisInteraction.test.mjs`, `tests/chartInteractionPolicy.test.mjs`,
 `tests/chartWheelPolicy.test.mjs`, `tests/chartDrawingMagnet.test.mjs`, `tests/touchGestures.test.mjs`,
-`tests/touchControls.test.mjs`, `tests/drawingTouchTargets.test.mjs`, `tests/drawingHandles768.test.mjs`, `tests/drawingDraftPreview771.test.mjs`, `tests/hudLayout.test.mjs`,
+`tests/touchControls.test.mjs`, `tests/drawingTouchTargets.test.mjs`, `tests/drawingHandles768.test.mjs`, `tests/drawingDraftPreview771.test.mjs`, `tests/pointOnClickedBar791.test.mjs`, `tests/hudLayout.test.mjs`,
 `tests/compactChartRender.test.mjs`,
-`tests/browser/chart-pointer-ownership.spec.ts`, `tests/browser/drawing-handles-768.spec.ts`, `tests/browser/drawing-draft-preview-771.spec.ts`, `tests/browser/chart-keyboard-ownership.spec.ts`,
+`tests/browser/chart-pointer-ownership.spec.ts`, `tests/browser/drawing-handles-768.spec.ts`, `tests/browser/drawing-draft-preview-771.spec.ts`, `tests/browser/point-on-clicked-bar-791.spec.ts`, `tests/browser/chart-keyboard-ownership.spec.ts`,
 `tests/browser/chart-touch-input.spec.ts` (sentetik pointer event'leri, kayıt tutan host),
 `tests/browser/chart-touch-e2e.spec.ts` (Chromium dokunma emülasyonu, gerçek `touch-action`).
 
@@ -33,6 +33,7 @@ Testler: `tests/chartAxisInteraction.test.mjs`, `tests/chartInteractionPolicy.te
 | Plot | Sağ tık | Context menu (`chartcontextmenu` event) |
 | Price axis | Sol-drag | Y scale genişletme/daraltma (`dragScaleFactor`) |
 | Price axis | Wheel / Alt + wheel | Y/price zoom |
+| Çizim yerleştirme | Tıklama veya dokunma | Nokta, sütunu imlecin altında olan bara yazılır; HUD ve zaman ekseni aynı barı gösterir. Son mumun sağındaki boş sütunlar gelecekteki barlardır. Mıknatıs yalnız bu barın OHLC ve POC seviyelerine, hacim profili seviyelerine ve başka çizimlerin noktalarına oturur; yandaki mumun fitiline atlamaz. Mıknatıs kapalıyken fırça, bar içindeki yerini korur |
 | Çizim yerleştirme | Sol tık, sonra mouse move | Konan her nokta hemen tutamaç noktasıyla görünür. Sonraki nokta seçilene kadar çizimin önizlemesi imleci izler, üç noktalı araçların üçüncü noktası ve polyline dahil. `Escape` taslağı siler |
 | Formasyon yerleştirme (`harmonic-xabcd`, `harmonic-abcd`) | Sol tık veya dokunma | Her tık sıradaki harfi koyar (`getPlacementStatus().nextLabel`), son harfte çizim kendiliğinden biter. Son noktaya çift tık veya `finishDraft()` erken bitirir; en az noktanın altında (XABCD 4, ABCD 3) taslak iptal olur. C konunca uygun formasyonların D bölgeleri görünür, D konunca kaybolur ([patternTools.ts](../src/features/drawings/patternTools.ts)) |
 | Eksik formasyonu sürdürme | `DrawingManager.resumeDraft(id)` | Sıradaki nokta imleci izler; bitince tek geri alma adımıdır. `Escape`, `cancelDraft()`, geri alma veya başka araç eski çizimi aynen geri getirir. Bu sırada kaydetme eski çizimi görür. Kilitli, gizli, tamamlanmış, başka marketteki veya formasyon olmayan çizimde `false` döner |

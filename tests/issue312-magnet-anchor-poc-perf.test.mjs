@@ -204,13 +204,13 @@ test("Issue #312: tie-break priority order and strong-mode global search are pre
 
   try {
     // At exact (T, 50100), ANCHOR, O, C, PPOC are all distance 0; ANCHOR must win
-    const barX = view.xOfIndex(0);
+    const barX = view.xOfIndex(0) + view.colWidth / 2;
     host.screenToDrawingPoint(barX, view.yOfPrice(50100));
     assert.equal(lastSnapLabel, "ANCHOR");
 
     // Strong mode finds far-anchor even when pointer is far beyond 14px
     settings.magnetMode = "strong";
-    const farX = view.xOfIndex(100);
+    const farX = view.xOfIndex(100) + view.colWidth / 2;
     const farSnap = host.screenToDrawingPoint(farX + 40, view.yOfPrice(50250) - 40);
     assert.equal(farSnap.price, 50250);
     assert.equal(farSnap.time, T + 100 * INTERVAL);

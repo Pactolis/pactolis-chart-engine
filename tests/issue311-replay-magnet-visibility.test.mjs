@@ -96,7 +96,7 @@ test("Issue #311: magnet snap respects drawingIsAvailableAsOf, panel market, rep
   settings.magnetMode = "weak";
 
   try {
-    const xT0 = view.xOfIndex(series.indexOfTime(T0));
+    const xT0 = view.xOfIndex(series.indexOfTime(T0)) + view.colWidth / 2;
 
     // 1. Live chart: both BTC drawings available, ETH drawing ignored
     replayActive = false;

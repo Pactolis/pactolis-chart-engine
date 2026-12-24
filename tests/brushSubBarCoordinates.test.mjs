@@ -109,13 +109,13 @@ test("real series gap uses fixture piecewise time, not fixed interval", () =>
     prove(f, 2.25, T + 195_000);
   }));
 
-test("non-brush and null active tool retain legacy candle time", () =>
+test("non-brush and null active tool take the candle under the pointer", () =>
   withMagnet(false, () => {
     for (const tool of ["trend", null]) {
       const f = fixture({ tool });
       for (const rawLogical of [1.51, 1.65, 1.85]) {
         const point = f.host.screenToDrawingPoint(f.view.xOfIndex(rawLogical), f.view.yOfPrice(102.25));
-        assert.equal(point.time, T + 120_000);
+        assert.equal(point.time, T + 60_000);
         assert.equal(point.price, 102.25);
       }
     }
@@ -132,7 +132,7 @@ test("persistent and temporary Ctrl/Meta magnet preserve quantized time/OHLC", (
     const f = fixture();
     const cy = f.view.yOfPrice(mode.price);
     const point = f.host.screenToDrawingPoint(f.view.xOfIndex(1.65), cy, mode.temporary);
-    assert.equal(point.time, T + 120_000);
+    assert.equal(point.time, T + 60_000);
     const expected = snapPriceToOhlc(mode.price, cy, [100, 110, 90, 104],
       (price) => f.view.yOfPrice(price), mode.temporary);
     assert.equal(point.price, expected);

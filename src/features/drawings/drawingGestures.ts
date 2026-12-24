@@ -106,7 +106,7 @@ export class DrawingGestures extends DrawingSelection {
   /** A whole drawing and a box side that edits only time have no price to snap, so the host maps them without the magnet. */
   dragIgnoresMagnet(): boolean { return this.draggingSelection !== null || this.editingPoint?.price === null; }
 
-  /** What the host subtracts from the pointer position before mapping it to a drag's data point. */
+  /** What the host subtracts from the pointer position before mapping it to a drag's data point. The x that is left is the left edge of the column the point goes to. */
   dragGrabOffset(): { x: number; y: number } | null { return this.grab; }
 
   cancelDraft(): void {
@@ -358,9 +358,9 @@ export class DrawingGestures extends DrawingSelection {
     if (!screen || !this.lastView || !this.lastTime) return;
     const handle = at ?? screenPoint(drawing.points[target.price ?? 0]!, this.lastView, this.lastTime);
     this.grab = {
+      // Half a column takes the handle from its column's centre to that column's left edge.
       // A horizontal line has no start and a position level keeps its time, so the magnet reads the bar under the pointer.
-      // Otherwise half a column takes the handle from its column's centre to the edge that maps to that column.
-      x: drawing.type === "horizontal" || isPositionTool(drawing.type) ? 0 : screen.x - handle.x + this.lastView.colWidth / 2,
+      x: (drawing.type === "horizontal" || isPositionTool(drawing.type) ? 0 : screen.x - handle.x) + this.lastView.colWidth / 2,
       y: screen.y - handle.y,
     };
   }

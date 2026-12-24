@@ -505,6 +505,9 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     applyHorizontalViewportChange();
   };
 
+  /** Open time of the bar under the pointer. Replay starts there, whatever the magnet or the active tool would pick. */
+  const barTimeAt = (cx: number): number | null => host.indexToTime(Math.floor(view.indexOfX(cx)));
+
   /** Where the current drawing press started, until the pointer has moved far enough to drag a whole drawing. */
   let drawingPress: { x: number; y: number } | null = null;
 
@@ -520,7 +523,8 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     const grab = drawings.dragGrabOffset?.();
     const withoutMagnet = drawings.dragIgnoresMagnet?.() === true;
     drawings.pointerMove(host.screenToDrawingPoint(
-      cx - (grab?.x ?? 0),
+      // Without the grab offset x is a column's left edge; its middle picks the same bar and is where the anchor is painted.
+      grab ? cx - grab.x + view.colWidth / 2 : cx,
       cy - (grab?.y ?? 0),
       !withoutMagnet && shouldUseTemporaryDrawingMagnet(drawings.activeTool, e, drawings.isPointerDragActive?.() === true),
       withoutMagnet,
@@ -873,7 +877,8 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     }
     const target = hitTestChartAxis(view, cx, cy, touch ? TOUCH_AXIS_HIT : undefined);
     if (target === "plot" && host.isReplaySelecting()) {
-      host.selectReplayStart(host.screenToDrawingPoint(cx, cy).time);
+      const start = barTimeAt(cx);
+      if (start !== null) host.selectReplayStart(start);
       setCanvasCursor("default");
       return;
     }
@@ -1356,7 +1361,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     onPointerMove(e, cx, cy);
     if (host.isReplaySelecting()) {
       const target = hitTestChartAxis(view, cx, cy);
-      host.previewReplayStart(target === "plot" ? host.screenToDrawingPoint(cx, cy).time : null);
+      host.previewReplayStart(target === "plot" ? barTimeAt(cx) : null);
       setCanvasCursor(target === "plot" ? "crosshair" : cursorForTarget(target));
       return;
     }
