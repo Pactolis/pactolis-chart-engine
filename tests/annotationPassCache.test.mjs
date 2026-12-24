@@ -30,9 +30,7 @@ test("pass interests retain closed output through tail frames and invalidate on 
   const draw = () => { paints++; return 7; };
   const paint = (changes, key = "fixed") => {
     cache.begin(changes, key);
-    const result = cache.render(ctx, annotationPass("axis"), "", changes, draw, (value) => { effects += value; });
-    if (result === false) draw(); // as the overlay does
-    return result;
+    return cache.render(ctx, annotationPass("axis"), "", changes, draw, (value) => { effects += value; });
   };
   assert.equal(paint(ChartChange.All), "miss");
   assert.equal(paint(ChartChange.DataTail), "hit");
@@ -127,7 +125,7 @@ test("full-frame invalidation redraws into the same pass backing store", () => {
   assert.equal(images[0][0].width, 0);
 });
 
-test("CE#746: moving frames copy nothing, the first still frame copies once and the tail reuses it", () => {
+test("CE#746: a moving view copies nothing from its third frame on, the first still frame copies once and the tail reuses it", () => {
   for (const change of [ChartChange.Viewport, ChartChange.Layout, ChartChange.DataTail | ChartChange.Viewport]) {
     for (const id of ["axis", "drawings", "closed-footprint-text", "naked-poc"]) {
       const cache = new AnnotationPassCache();
@@ -138,13 +136,16 @@ test("CE#746: moving frames copy nothing, the first still frame copies once and 
         return cache.render(ctx, annotationPass(id), "", changes, () => { paints++; }, () => {});
       };
       assert.equal(frame(ChartChange.All, "start"), "miss");
+      assert.equal(frame(change, "single-move"), "miss");
+      assert.equal(frame(ChartChange.DataTail, "single-move"), "hit", "a single move is kept for the live frames after it");
+      for (let i = 0; i < 2; i++) assert.equal(frame(change, `moved-${i}`), "miss");
       images.length = 0;
-      for (let i = 0; i < 5; i++) assert.equal(frame(change, `moved-${i}`), false);
+      for (let i = 2; i < 5; i++) assert.equal(frame(change, `moved-${i}`), false);
       assert.equal(images.length, 0, "no bitmap is copied while the view moves");
       assert.equal(frame(ChartChange.DataTail, "moved-4"), "miss");
       assert.equal(frame(ChartChange.DataTail, "moved-4"), "hit");
       assert.equal(frame(ChartChange.DataTail, "moved-4"), "hit");
-      assert.equal(paints, 2, "the start frame and the first still frame");
+      assert.equal(paints, 5, "the start, the single move, two first moves and the first still frame");
       cache.clear();
     }
   }

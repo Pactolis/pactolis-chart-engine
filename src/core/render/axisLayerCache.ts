@@ -22,7 +22,8 @@ import { drawTimeAxis, type TimeMarker } from "./timeAxisRenderer.js";
 
 /** Extra CSS px kept on the left of the price-axis offscreen strip so long labels never clip. */
 const PRICE_LABEL_OVERFLOW_PX = 48;
-const AXIS_MOVE_STREAK_DIRECT_THRESHOLD = 3;
+/** After this many moving frames in a row, layers are drawn directly instead of through a bitmap. */
+export const MOVE_STREAK_DIRECT_THRESHOLD = 3;
 const AXIS_MOVE_WINDOW_MS = 180;
 
 interface AxisTransform {
@@ -107,7 +108,7 @@ export class AxisLayerCache {
     const nextMoveStreak = priceMoved
       ? (now - this.lastPriceMoveAt <= AXIS_MOVE_WINDOW_MS ? this.priceMoveStreak + 1 : 1)
       : 0;
-    if (nextMoveStreak >= AXIS_MOVE_STREAK_DIRECT_THRESHOLD) {
+    if (nextMoveStreak >= MOVE_STREAK_DIRECT_THRESHOLD) {
       this.priceEntry = null;
       this.lastPriceTop = priceTop;
       this.lastPricePerPx = pricePerPx;
@@ -241,7 +242,7 @@ export class AxisLayerCache {
     // Active pan/zoom shifts offsetX/colWidth across consecutive frames (>= 3 moves):
     // bypass the offscreen bitmap and draw straight onto ctx to avoid clearRect + blit
     // overhead, while leaving one-shot setup/programmatic jumps on the cached path.
-    if (nextMoveStreak >= 3) {
+    if (nextMoveStreak >= MOVE_STREAK_DIRECT_THRESHOLD) {
       this.timeEntry = null;
       this.lastTimeOffsetX = offsetX;
       this.lastTimeColWidth = colWidth;

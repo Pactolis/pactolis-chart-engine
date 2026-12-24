@@ -4,6 +4,7 @@ import {
   getScratch2dContext,
   type CanvasTarget,
 } from "../../gpu/canvasTarget.js";
+import { MOVE_STREAK_DIRECT_THRESHOLD } from "../axisLayerCache.js";
 import { ChartChange } from "../scene/chartScene.js";
 import { CHART_RASTER_BUDGET } from "../sharedRasterBudget.js";
 
@@ -40,14 +41,15 @@ export class AnnotationPassCache<T> {
   private entries = new Map<string, Entry<T>>();
   private frameKey = "";
   private sameGeometry = false;
-  /** The viewport or layout moved since the previous frame, so the next one likely moves too. */
-  private moving = false;
+  /** Frames in a row in which the viewport or layout moved. */
+  private moveStreak = 0;
   private bytes = 0;
 
   begin(changes: ChartChange, key: string): void {
     this.sameGeometry = key === this.frameKey;
-    this.moving = !this.sameGeometry && this.frameKey !== ""
+    const moved = !this.sameGeometry && this.frameKey !== ""
       && (changes & (ChartChange.Viewport | ChartChange.Layout)) !== 0;
+    this.moveStreak = moved ? this.moveStreak + 1 : 0;
     if (!isCachePreservingChange(changes) || !this.sameGeometry) {
       for (const entry of this.entries.values()) entry.valid = false;
     }
@@ -80,7 +82,7 @@ export class AnnotationPassCache<T> {
     this.entries.clear();
     this.frameKey = "";
     this.sameGeometry = false;
-    this.moving = false;
+    this.moveStreak = 0;
     this.bytes = 0;
     CHART_RASTER_BUDGET.report(this, 0);
   }
@@ -99,8 +101,9 @@ export class AnnotationPassCache<T> {
       return "hit";
     }
     // A moving viewport cannot reuse a capture on the following frame, so the
-    // first frame that stands still pays for it instead (CE #746).
-    if (this.moving || (pass.captureMain && !this.sameGeometry)) return false;
+    // first frame that stands still pays for it instead (CE #746). One-shot moves
+    // are captured: live frames reuse them.
+    if (this.moveStreak >= MOVE_STREAK_DIRECT_THRESHOLD || (pass.captureMain && !this.sameGeometry)) return false;
     const { canvas } = ctx;
     const required = canvas.width * canvas.height * 4;
     const previousBytes = retained ? retained.canvas.width * retained.canvas.height * 4 : 0;
