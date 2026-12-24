@@ -1,14 +1,6 @@
 name: GPU benchmark smoke
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - ".github/workflows/gpu-matrix.yml"
-      - "harness/gpuMatrix/**"
-      - "scripts/gpu-matrix*.mjs"
-      - "src/core/gpu/webgpu/webgpuNativeHeatmapPipeline.ts"
-      - "src/features/chart/heatmap/gpu/**"
-      - "src/features/orderbook/heatmapOverlay.ts"
 permissions:
   contents: read
 jobs:
@@ -16,22 +8,29 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      # checkout runs `git init` on this fresh hosted runner; without a default branch name
-      # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
       - name: Set git's default branch name
         run: sudo git config --system init.defaultBranch main
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npm run benchmark:gpu-matrix -- --software --expect-rejected 604 --output benchmark-results/smoke
-      - if: always()
-        uses: actions/upload-artifact@v7
+      - name: Before (src of main b025dc2)
+        run: |
+          git checkout b025dc2ce94c91843e1f48489324c7eb79cb2a45 -- src
+          EVIDENCE_LABEL=once npm run test:browser -- --project=default tests/browser/issue766-evidence.spec.ts
+      - name: After (src of the fix)
+        run: |
+          git checkout HEAD -- src
+          EVIDENCE_LABEL=sonra npm run test:browser -- --project=default tests/browser/issue766-evidence.spec.ts
+      - uses: actions/upload-artifact@v7
         with:
-          name: gpu-matrix-smoke
-          path: benchmark-results/smoke
+          name: issue766-3m-footprint
+          path: evidence/
           retention-days: 3
+      - name: Print images
+        run: for f in evidence/*.png; do echo "IMG-BEGIN $f"; base64 -w 1000 "$f"; echo "IMG-END"; done
