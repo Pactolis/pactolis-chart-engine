@@ -157,7 +157,7 @@ export async function run(row, options) {
     if (classify(webgpuName, info.isFallbackAdapter) === "software") presentOffscreen();
     history.replaceState(null, "", "?gpu=webgpu");
   }
-  configurePolylinePen({ native: variant === "lines-canvas", allowSoftware: !options.hardware });
+  await configurePolylinePen({ native: variant === "lines-canvas", allowSoftware: !options.hardware });
   serveData(buildData());
   if (spec.heatmap) {
     updateOrderbookHeatmapSettings({ unit: "btc", bucketStep: STEP, single: { usd: 1e6, btc: 10 }, scaleMode: "auto", opacity: 0.85 });
