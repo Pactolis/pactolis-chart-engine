@@ -1,4 +1,4 @@
-export const issues = [509, 532, 566, 604, 602, 635, 649, 643];
+export const issues = [509, 532, 566, 604, 602, 635, 649, 643, 757];
 
 export function matrix(full = false) {
   const rows = [];
@@ -65,6 +65,17 @@ export function matrix(full = false) {
   for (const chart of full ? ["indicators8", "indicators16"] : ["indicators8"]) {
     for (const variant of ["today", "indicators-copied"]) redraw(chart, "tail", variant);
   }
+  // Ways to paint the long lines of indicators. `wait: false` rows do not wait for the GPU, so
+  // their frame interval shows whether frames are dropped.
+  const lines = (action, variant, params) => rows.push({ issue: 757, dpr: 1, study: "lines", chart: "indicators16", ...params, action, variant });
+  for (const variant of ["today", "lines-off", ...LINES]) lines("tail", variant);
+  if (full) {
+    for (const variant of ["today", "lines-off", "lines-webgl", "lines-webgl-8"]) lines("pan", variant);
+    lines("pan", "today", { chart: "indicators8" });
+    for (const chart of ["indicators8", "indicators16"]) {
+      for (const action of ["tail", "pan"]) lines(action, "today", { chart, wait: false });
+    }
+  }
   return rows;
 }
 
@@ -73,6 +84,7 @@ export const presets = {
   "heatmap-1": { seconds: 6, repeats: 2, keep: row => row.issue === 649 && row.study !== "compute" },
   "heatmap-panels": { seconds: 8, repeats: 4, keep: row => row.study === "panels" },
   redraw: { seconds: 6, repeats: 4, keep: row => row.study === "redraw" },
+  lines: { seconds: 5, repeats: 3, keep: row => row.study === "lines" },
   "heatmap-2": {
     seconds: 5, repeats: 2,
     keep: row => row.dpr === 1 && (row.study === "compute" || row.issue === 635
@@ -82,6 +94,9 @@ export const presets = {
 
 /** Storage candidates of #649; "chunk" is the control of the ones after it. */
 export const LAYOUTS = ["engine", "chunk", "half", "xlod", "tile64x64", "tile128x128", "sparse"];
+
+/** Candidates of #757 for the long lines of indicators. */
+export const LINES = ["lines-1px", "lines-1px-twice", "lines-rects", "lines-path2d", "lines-cached", "lines-webgl", "lines-webgl-8"];
 
 export function summarize(samples) {
   const values = samples.filter(Number.isFinite).sort((a, b) => a - b);
