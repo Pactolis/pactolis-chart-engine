@@ -1,4 +1,5 @@
 // CE#783: a trade the answer lacks is not lost when a bar's cells are read after the load.
+// CE#784: a trade that was alone on a bar before a load or a repair does not hide the answer's cells.
 // Shares its answers and chart with tests/issue778-trades-during-load-and-repair.test.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -121,6 +122,15 @@ function makeChart(t, kind, { intervalMs = M3, cells = 24, watermark = WATERMARK
     flush: () => { const cb = run; run = null; cb?.(); },
     /** Loads the candles and leaves the cells for `readCells`. */
     loadCandles: () => pipeline.loadHistory({ from: T0, to: NOW, twoPhase: true, deferFootprintCells: () => true }),
+    load: async (path) => {
+      if (path === "deferred") {
+        await chart.loadCandles();
+        await chart.readCells();
+        return;
+      }
+      await pipeline.loadHistory({ from: T0, to: NOW, twoPhase: path === "two-phase" });
+      chart.flush();
+    },
     readCells: async (from = T0, to = NOW) => {
       await pipeline.loadDeferredCells(from, to);
       chart.flush();
@@ -291,4 +301,104 @@ test("CE#783 past the cap the oldest held trades give way: they are missing from
   await chart.readCells();
   assert.deepEqual(chart.bar(), { volume: 30, cells: 30 + DEFERRED_CELL_TRADE_CAP });
   assert.equal(snapshotPerformanceTelemetry().counters["history.cells.deferred.trade_dropped"], 5);
+});
+
+// ── #784: a lone trade from before a load or a repair ────────────────────────
+
+const WAYS = /** @type {const} */ (["two-phase", "single-phase", "deferred", "repair"]);
+const SHORT = /** @type {const} */ (["uncovered", "mismatch"]);
+const run = (chart, way) => (way === "repair" ? chart.repair() : chart.load(way));
+
+for (const way of WAYS) {
+  for (const kind of SHORT) {
+    for (const start of /** @type {const} */ (["without cells", "absent"])) {
+      test(`CE#784 ${way}, ${kind}, bar ${start}: a trade applied before leaves the answer's cells on the bar`, async (t) => {
+        const chart = makeChart(t, kind);
+        if (start !== "absent") chart.seed(BAR, 30, { cells: 0 });
+        chart.emit("90");
+        chart.flush();
+        assert.equal(chart.bar().cells, 2);
+        const outcome = await run(chart, way);
+        assert.deepEqual(chart.bar(), { volume: 30, cells: 24 });
+        if (way === "repair") assert.equal(outcome, kind === "mismatch" ? "complete" : "retry");
+        chart.emit("90");
+        chart.emit("103");
+        chart.flush();
+        assert.deepEqual(chart.bar(), { volume: 32, cells: 26 }, "afterwards: the repeat no, the new trade yes");
+      });
+    }
+
+    test(`CE#784 ${way}, ${kind}: a trade delivered again meanwhile is not added to an answer that holds it`, async (t) => {
+      const chart = makeChart(t, kind, { during: ({ emit }) => emit("90") });
+      chart.seed(BAR, 30, { cells: 0 });
+      chart.emit("90");
+      chart.flush();
+      await run(chart, way);
+      assert.deepEqual(chart.bar(), { volume: 30, cells: 24 });
+    });
+
+    test(`CE#784 ${way}, ${kind}: a liquidation from before stays, one from meanwhile is added once`, async (t) => {
+      for (const flushed of [false, true]) {
+        const chart = makeChart(t, kind, {
+          during: ({ emit, flush }) => { emit("", { liquidation: true, qty: 7 }); if (flushed) flush(); },
+        });
+        chart.seed(BAR, 30, { cells: 0 });
+        chart.emit("90");
+        chart.emit("", { liquidation: true, qty: 5 });
+        chart.flush();
+        await run(chart, way);
+        assert.deepEqual(chart.bar(), { volume: 30, cells: 24 });
+        assert.equal(chart.liquidations(), 12, flushed ? "applied meanwhile" : "queued meanwhile");
+      }
+    });
+
+    test(`CE#784 ${way}, ${kind}: a bar keeps its cells when they hold more than the answer's`, async (t) => {
+      const chart = makeChart(t, kind);
+      chart.seed(BAR, 30, { cells: 26 });
+      await run(chart, way);
+      assert.deepEqual(chart.bar(), { volume: 30, cells: 26 });
+    });
+
+    test(`CE#784 ${way}, ${kind}: a bar keeps cells that add up to its candle`, async (t) => {
+      // The answer's cells hold more than its own candle: they are the ones that are off.
+      const chart = makeChart(t, kind, { cells: 34 });
+      chart.seed(BAR, 30);
+      await run(chart, way);
+      assert.deepEqual(chart.bar(), { volume: 30, cells: 30 });
+      assert.equal(chart.pipeline.series.get(BAR).completeness, "complete");
+    });
+
+    test(`CE#784 ${way}, ${kind}: a bar live since its middle takes the answer's cells when they hold more`, async (t) => {
+      const chart = makeChart(t, kind);
+      for (let id = 91; id <= 95; id++) chart.emit(String(id));
+      chart.flush();
+      assert.deepEqual(chart.bar(), { volume: 10, cells: 10 });
+      await run(chart, way);
+      assert.deepEqual(chart.bar(), { volume: 30, cells: 24 });
+    });
+  }
+}
+
+for (const kind of SHORT) {
+  for (const flushed of [false, true]) {
+    test(`CE#784 repair, ${kind}, bar absent when it begins: a trade ${flushed ? "applied" : "queued"} meanwhile leaves the answer's candle and cells`, async (t) => {
+      for (const [id, expected] of /** @type {const} */ ([["90", { volume: 30, cells: 24 }], ["101", { volume: 32, cells: 26 }]])) {
+        const chart = makeChart(t, kind, { during: ({ emit, flush }) => { emit(id); emit(id); if (flushed) flush(); } });
+        await chart.repair();
+        assert.deepEqual(chart.bar(), expected, `trade ${id}`);
+      }
+    });
+  }
+}
+
+test("CE#784 a trade the answer lacks and nobody delivers again is missing until an answer holds it", async (t) => {
+  const chart = makeChart(t, "uncovered");
+  chart.seed(BAR, 30, { cells: 0 });
+  chart.emit("101");
+  chart.flush();
+  assert.equal(await chart.repair(), "retry");
+  assert.deepEqual(chart.bar(), { volume: 30, cells: 24 });
+  Object.assign(chart.next, { kind: "whole", watermark: "101" });
+  assert.equal(await chart.repair(), "complete");
+  assert.deepEqual(chart.bar(), { volume: 30, cells: 30 });
 });

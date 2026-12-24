@@ -33,7 +33,7 @@ import {
 import { chartDataSource } from "../chartDataSource.js";
 import { abortableDelay } from "../abortableDelay.js";
 import { anySignal, cleanupAbortSignal, timeoutSignal } from "../../../core/abortSignal.js";
-import { carryLiquidations, decimalTradeId, degradedByMismatchOnly, emptyCellMaps, keepsCellsOverPartial, withKeptCells } from "./recentCoverageRepair.js";
+import { carryLiquidations, decimalTradeId, degradedByMismatchOnly, emptyCellMaps, keepsCells, withKeptCells } from "./recentCoverageRepair.js";
 import { historyLoadBounds, planFastCandleWindows, type InitialCandlePrefetch } from "./initialCandlePrefetch.js";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -256,20 +256,6 @@ export function classifyAggregatedBucket(
   };
 }
 
-/**
- * True when an aggregated cell read must leave the cells of the bar on the chart alone (CE #766):
- * the read does not prove the bucket whole, or its bar is `partial` and the chart's is better.
- * `incompleteBuckets` is undefined for reads that are not aggregated; those apply as they come.
- */
-function keepsAggregatedCells(
-  existing: FootprintBar | undefined,
-  incoming: FootprintBar,
-  incompleteBuckets: ReadonlySet<number> | undefined,
-): existing is FootprintBar {
-  if (incompleteBuckets === undefined || !existing || existing.cells.size === 0) return false;
-  return incompleteBuckets.has(incoming.startTime) || keepsCellsOverPartial(existing, incoming);
-}
-
 /** True when `incoming` brings cells and `existing`'s are only the trades of a load that began without any (CE #778). */
 function givesWayToCells(
   existing: FootprintBar,
@@ -280,18 +266,22 @@ function givesWayToCells(
 }
 
 /**
- * The bar a deferred cell read puts in place of `existing`: `incoming`, or its candle around the cells
- * that stay. Cells that only live trades have filled since the load give way, except for their liquidations.
+ * The bar a cell read puts in place of `existing`: `incoming`, or its candle around the cells that stay.
+ * Only an aggregated read whose bar is `partial` can leave them (CE #766); `prepareAggregatedBars` marks
+ * every bucket it cannot prove whole. Cells that give way to such a bar leave it their liquidations, and
+ * its start is added to `carried`. `aggregated` is false for reads that apply as they come.
  */
 function mergeCellBar(
   existing: FootprintBar | undefined,
   incoming: FootprintBar,
-  incompleteBuckets: ReadonlySet<number> | undefined,
+  aggregated: boolean,
   startedEmpty: WeakSet<FootprintBar["cells"]>,
+  carried?: Set<number>,
 ): FootprintBar {
-  if (!keepsAggregatedCells(existing, incoming, incompleteBuckets)) return incoming;
-  if (!givesWayToCells(existing, incoming, startedEmpty)) return withKeptCells(existing, incoming);
+  if (!aggregated || incoming.completeness !== "partial" || !existing || existing.cells.size === 0) return incoming;
+  if (keepsCells(existing, incoming) && !givesWayToCells(existing, incoming, startedEmpty)) return withKeptCells(existing, incoming);
   carryLiquidations(existing, incoming);
+  carried?.add(incoming.startTime);
   return incoming;
 }
 
@@ -987,7 +977,6 @@ export class HistoryLoadCoordinator {
           continue;
         }
         let phase2ProtectedBuckets: Set<number> | undefined;
-        let phase2IncompleteBuckets: Set<number> | undefined;
         let aggregatedBars: FootprintBar[];
         if (isAggregated) {
           const prepared = this.prepareAggregatedBars(
@@ -1002,7 +991,6 @@ export class HistoryLoadCoordinator {
           );
           aggregatedBars = prepared.bars;
           if (prepared.protectedBuckets.size > 0) phase2ProtectedBuckets = prepared.protectedBuckets;
-          phase2IncompleteBuckets = prepared.incompleteBuckets;
         } else {
           aggregatedBars = receivedBars;
         }
@@ -1030,7 +1018,7 @@ export class HistoryLoadCoordinator {
               false,
               true,
               phase2ProtectedBuckets,
-              phase2IncompleteBuckets,
+              isAggregated,
             )) return;
             logLoadTrace(traceId, "pipeline.footprint.applied", {
               bars: replaceableBars.length, cells: receivedCells, newestChunk: chunkIndex === 0, seriesBars: this.series.length,
@@ -1095,7 +1083,6 @@ export class HistoryLoadCoordinator {
           continue;
         }
         let singlePhaseProtectedBuckets: Set<number> | undefined;
-        let singlePhaseIncompleteBuckets: Set<number> | undefined;
         let aggregatedBars: FootprintBar[];
         if (isAggregated) {
           const prepared = this.prepareAggregatedBars(
@@ -1110,7 +1097,6 @@ export class HistoryLoadCoordinator {
           );
           aggregatedBars = prepared.bars;
           if (prepared.protectedBuckets.size > 0) singlePhaseProtectedBuckets = prepared.protectedBuckets;
-          singlePhaseIncompleteBuckets = prepared.incompleteBuckets;
         } else {
           aggregatedBars = receivedBars;
         }
@@ -1133,7 +1119,7 @@ export class HistoryLoadCoordinator {
           false,
           emitted,
           singlePhaseProtectedBuckets,
-          singlePhaseIncompleteBuckets,
+          isAggregated,
         )) return;
         const hasAppliedFootprintCells = isAggregated
           ? replaceableBars.some((bar) => !singlePhaseProtectedBuckets?.has(bar.startTime) && bar.cells.size > 0)
@@ -1875,7 +1861,7 @@ export class HistoryLoadCoordinator {
             const incoming = this.deferredCellWindowBars(state, chunk.from, chunk.to, bars)
               .filter((bar) => !protectedBuckets?.has(bar.startTime))
               .map((bar) => {
-                const merged = mergeCellBar(replay.charted.get(bar.startTime), bar, incompleteBuckets, this.startedEmpty);
+                const merged = mergeCellBar(replay.charted.get(bar.startTime), bar, state.isAggregated, this.startedEmpty);
                 kept.set(bar.startTime, merged !== bar);
                 return merged;
               });
@@ -1884,7 +1870,7 @@ export class HistoryLoadCoordinator {
               applied = true;
             }
           } else {
-            if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars, windowMeta, protectedBuckets, incompleteBuckets)) return applied;
+            if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars, windowMeta, protectedBuckets)) return applied;
             applied = true;
           }
           // The load's open bucket and later ones belong to the live stream: this chunk never applies
@@ -1993,7 +1979,6 @@ export class HistoryLoadCoordinator {
     bars: readonly FootprintBar[],
     meta: EnvelopeMeta | undefined,
     protectedAggregatedBuckets?: ReadonlySet<number>,
-    incompleteAggregatedBuckets?: ReadonlySet<number>,
   ): boolean {
     const toExclusive = Math.min(to + 1, state.bootstrapFrom);
     const incoming = this.deferredCellWindowBars(state, from, to, bars);
@@ -2021,7 +2006,7 @@ export class HistoryLoadCoordinator {
           continue;
         }
       }
-      const merged = mergeCellBar(currentByStart.get(bar.startTime), bar, incompleteAggregatedBuckets, this.startedEmpty);
+      const merged = mergeCellBar(currentByStart.get(bar.startTime), bar, state.isAggregated, this.startedEmpty);
       byStart.set(bar.startTime, merged);
       kept.set(bar.startTime, merged !== bar);
     }
@@ -2055,8 +2040,8 @@ export class HistoryLoadCoordinator {
     preserveCells: boolean,
     notifyBefore: boolean,
     protectedAggregatedBuckets?: ReadonlySet<number>,
-    /** Given for aggregated cell reads only: a bar already on the chart keeps cells these cannot vouch for. */
-    incompleteAggregatedBuckets?: ReadonlySet<number>,
+    /** True for aggregated cell reads: a bar already on the chart may keep its cells over a partial one. */
+    aggregatedCells = false,
   ): boolean {
     const state = this.explicitHistoryReconcile;
     const intervalMs = this.host.getIntervalMs();
@@ -2112,6 +2097,8 @@ export class HistoryLoadCoordinator {
     const candidateSet = new Set(reconciledCandidates);
     const replacementByStart = new Map<number, FootprintBar>();
     const keptCellBuckets = new Set<number>();
+    /** Buckets whose new bar already has the liquidations the old one held. */
+    const carriedBuckets = new Set<number>();
     let keptPartialAggregated = 0;
     for (const bar of bars) {
       if (blockedBuckets.has(bar.startTime)) continue;
@@ -2126,14 +2113,9 @@ export class HistoryLoadCoordinator {
           continue;
         }
       }
-      const existing = this.series.get(bar.startTime);
-      if (keepsAggregatedCells(existing, bar, incompleteAggregatedBuckets)
-        && !givesWayToCells(existing, bar, this.startedEmpty)) {
-        replacementByStart.set(bar.startTime, withKeptCells(existing, bar));
-        keptCellBuckets.add(bar.startTime);
-        continue;
-      }
-      replacementByStart.set(bar.startTime, bar);
+      const merged = mergeCellBar(this.series.get(bar.startTime), bar, aggregatedCells, this.startedEmpty, carriedBuckets);
+      replacementByStart.set(bar.startTime, merged);
+      if (merged !== bar) keptCellBuckets.add(bar.startTime);
     }
     if (keptPartialAggregated > 0) {
       this.recordAggregatedPartialKept(keptPartialAggregated, market, intervalMs);
@@ -2200,7 +2182,8 @@ export class HistoryLoadCoordinator {
         continue;
       }
       const cellsPreservedForAppliedTrade = preservedCellBuckets.has(bucket) && state.applied.has(trade);
-      if (cellsPreservedForAppliedTrade) {
+      const carriedLiquidation = trade.liquidation === true && carriedBuckets.has(bucket) && state.applied.has(trade);
+      if (cellsPreservedForAppliedTrade || carriedLiquidation) {
         retained.add(trade);
         continue;
       }
