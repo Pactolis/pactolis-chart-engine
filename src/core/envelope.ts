@@ -204,5 +204,11 @@ export interface EnvelopeMeta {
      * yayınlanmaz. 0'dan büyükse yanıt, elinde olan hücrelerin bir kısmını taşımıyor.
      */
     droppedBars?: number;
+    /**
+     * Mum hacmi ile footprint hacmi tutmayan kapalı bar sayısı. Bu barlar yanıtta hücreleriyle
+     * ve `completeness: "partial"` işaretiyle gelir; diğer barlar etkilenmez. Alan yoksa sunucu
+     * bu ayrımı bildirmiyordur ve `degraded`in nedeni bilinmez.
+     */
+    mismatchedBars?: number;
   };
 }

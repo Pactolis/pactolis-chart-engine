@@ -36,13 +36,65 @@ export function decimalTradeId(value: unknown): bigint | null {
   return parsed <= MAX_U64 ? parsed : null;
 }
 
+/**
+ * True when `degraded` says nothing more than "some bars' candle and footprint volumes differ"
+ * (CE #766). Those bars carry their own `partial` mark, so the rest of the response is sound.
+ * Any source fault, dropped bars or a `degraded` without that cause makes this false.
+ */
+export function degradedByMismatchOnly(meta: EnvelopeMeta | undefined): boolean {
+  if (meta?.degraded !== true || !((meta.footprint?.mismatchedBars ?? 0) > 0)) return false;
+  const coverageStatus = meta.footprintCoverage?.status;
+  return meta.footprint?.available !== false
+    && (meta.footprint?.droppedBars ?? 0) <= 0
+    && meta.candleCoverage?.status !== "error"
+    && coverageStatus !== "degraded"
+    && coverageStatus !== "error"
+    && !meta.provenance?.some((entry) => Boolean(entry.error));
+}
+
 export function recentCoverageHardFailure(meta: EnvelopeMeta | undefined): boolean {
   if (meta?.footprint?.available === false) return true;
   const provenanceError = meta?.provenance?.some((entry) => Boolean(entry.error)) ?? false;
   const droppedBars = meta?.footprint?.droppedBars ?? 0;
-  if (meta?.degraded === true && (provenanceError || droppedBars <= 0)) return true;
+  if (meta?.degraded === true && !degradedByMismatchOnly(meta) && (provenanceError || droppedBars <= 0)) return true;
   const status = meta?.footprintCoverage?.status;
   return status === "gap" || status === "degraded" || status === "error";
+}
+
+function cellVolume(bar: FootprintBar): number {
+  let volume = 0;
+  for (const cell of bar.cells.values()) volume += cell.buyVol + cell.sellVol;
+  return volume;
+}
+
+/**
+ * True when a `partial` incoming bar must not replace the cells already on the chart (CE #766).
+ * A complete bar always keeps its cells. A live-built (`provisional`) or `partial` one may itself
+ * be short, so it gives way only to a bar that holds more volume.
+ */
+export function keepsCellsOverPartial(existing: FootprintBar | undefined, incoming: FootprintBar): boolean {
+  if (incoming.completeness !== "partial" || !existing || existing.cells.size === 0) return false;
+  if (existing.completeness !== "partial" && existing.completeness !== "provisional") return true;
+  return cellVolume(incoming) <= cellVolume(existing);
+}
+
+/** Relative gap allowed between a bar's candle volume and its cells before they count as different. */
+const CELL_VOLUME_TOLERANCE = 2e-3;
+
+/**
+ * `incoming`'s candle with everything the footprint supplies taken from `existing`. The bar keeps
+ * its completeness while those cells still add up to the candle, and is `partial` otherwise.
+ */
+export function withKeptCells(existing: FootprintBar, incoming: FootprintBar): FootprintBar {
+  const matches = Math.abs(cellVolume(existing) - incoming.volume) <= Math.abs(incoming.volume) * CELL_VOLUME_TOLERANCE;
+  return {
+    ...incoming,
+    cells: existing.cells,
+    deltaBySize: existing.deltaBySize,
+    liquidationBuyVol: existing.liquidationBuyVol,
+    liquidationSellVol: existing.liquidationSellVol,
+    completeness: matches ? existing.completeness : "partial",
+  };
 }
 
 /** Adds `from`'s bar and cell liquidation volumes onto `into`, a snapshot bar that has none of its own. */
@@ -67,6 +119,8 @@ export interface RecentCoverageRepairHost {
   readonly services: Pick<ChartDataPipelineServices, "fetchHistory">;
   readonly integrityReporter?: PipelineIntegrityReporter;
   notifyDataDegraded(degraded: boolean, detail: string): void;
+  /** Why the partial-data badge is up: a mismatch-only response, anything else, or null when it is down. */
+  degradedCause(): "mismatch" | "other" | null;
   isDisposed(): boolean;
   isPaused(): boolean;
   getGeneration(): number;
@@ -186,7 +240,17 @@ export class RecentCoverageRepairCoordinator {
           this.host.handleMeta(meta, !soft);
         },
       });
-      bars = isAggregated ? dedupeAndAggregateFootprintBars(rawBars, intervalMs) : rawBars;
+      if (isAggregated) {
+        const factor = baseSpec!.factor;
+        let baseCounts: Map<number, number> | undefined;
+        // A bar short of a base bar has a short candle too, whatever the response says about itself.
+        // The window ends on a closed bar, so none of its buckets is still filling.
+        bars = dedupeAndAggregateFootprintBars(rawBars, intervalMs, {
+          onBucketBaseCounts: (counts) => { baseCounts = counts; },
+        }).filter((bar) => (baseCounts?.get(bar.startTime) ?? 0) >= factor);
+      } else {
+        bars = rawBars;
+      }
     } catch {
       if (this.state !== state) return "stop";
       const retry = state.overflow || (!this.host.isDisposed() && generation === this.host.getGeneration() && !controller.signal.aborted);
@@ -240,6 +304,7 @@ export class RecentCoverageRepairCoordinator {
       if (existing?.cells.size && !authoritativeClosedSnapshot) continue;
       // `upsertBar` ignores repair ownership, so an unproven snapshot must not reach an owned bucket.
       if (!authoritativeClosedSnapshot && this.host.series.isRepairOwned(bar.startTime)) continue;
+      if (keepsCellsOverPartial(existing, bar)) continue;
       plannedBars.push(bar);
     }
     const snapshotBuckets = new Set(plannedBars.map((bar) => bar.startTime));
@@ -303,7 +368,11 @@ export class RecentCoverageRepairCoordinator {
     if (complete) {
       this.host.markRecentCoverageCompleted(from);
       this.host.integrityReporter?.report("healthy");
-      this.host.notifyDataDegraded(false, "");
+      // A mismatched bar is still partial after the repair, so a badge raised for it stays. A badge
+      // with another cause is out of date now.
+      if (!degradedByMismatchOnly(latestMeta) || this.host.degradedCause() === "other") {
+        this.host.notifyDataDegraded(false, "");
+      }
     }
     return complete ? "complete" : "retry";
   }

@@ -30,6 +30,17 @@ Kaynak: [src/features/chart/historyContracts.ts](../src/features/chart/historyCo
    öncesi hücre sayısını bildirir.
 - **Envelope meta:** `onMeta` callback'i `EnvelopeMeta` (`meta.degraded`, `meta.provenance`) taşır;
   pipeline bunu degraded-data sinyaline çevirir, transport katmanı UI framework'üne bağımlı değildir.
+- **Birleştirilen zaman dilimlerinde kısmi yanıt:** özel dilimler (3m, 10m) taban barlardan birleştirilir.
+  Kaynak hatası (`provenance[].error`, `candleCoverage.status: "error"`, `footprint.available: false`,
+  `footprintCoverage.status` `degraded`/`error`), `droppedBars > 0` ve nedeni bilinmeyen `degraded`
+  yanıtın bütün barlarında mevcut mumu korur. `provenance[].completeness: "partial"` ve yalnız
+  `footprint.mismatchedBars` kaynaklı `degraded` ise bar düzeyindedir: taban barları tam olan bar
+  hücreleriyle uygulanır, uyumsuz dakikayı içeren bar `partial` kalır. `pending` kapsamda
+  `coveredFrom..coveredThrough` içinde kalan kapalı bar eksik sayılmaz. Grafikteki hücreli bar daha eksik
+  veriyle değişmez: kapsam dışındaki barda mevcut hücreler kalır, `partial` gelen bar tam barın hücrelerini
+  değiştirmez, son 36 saatin onarımı taban barı eksik olan kapanmış barı uygulamaz
+  (`tests/issue661-aggregated-partial-coverage-guard.test.mjs`,
+  `tests/issue766-aggregated-open-candle-cells.test.mjs`).
 - **Live trade stream:** `TradeStreamSession` (`generation`, `epoch`, `session`, `boundaryAt`) canlı
   akış oturumlarını tanımlar; open bar seed `fetchLiveOhlc`/`fetchSharedLiveOhlc` ile yapılır ve
   aynı bar seed'i fiyat değişimlerini izler (`tests/chartHistoryLiveSeed.test.mjs`,

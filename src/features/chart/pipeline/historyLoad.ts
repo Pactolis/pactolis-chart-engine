@@ -33,7 +33,7 @@ import {
 import { chartDataSource } from "../chartDataSource.js";
 import { abortableDelay } from "../abortableDelay.js";
 import { anySignal, cleanupAbortSignal, timeoutSignal } from "../../../core/abortSignal.js";
-import { decimalTradeId } from "./recentCoverageRepair.js";
+import { decimalTradeId, degradedByMismatchOnly, keepsCellsOverPartial, withKeptCells } from "./recentCoverageRepair.js";
 import { historyLoadBounds, planFastCandleWindows, type InitialCandlePrefetch } from "./initialCandlePrefetch.js";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -189,12 +189,20 @@ function candleSnapshotOwnsRange(
 
 export interface AggregatedBucketClassification {
   readonly candleVerified: boolean;
+  /** The response as a whole cannot be trusted: a source fault, dropped bars or an unexplained `degraded`. */
   readonly metaDegraded: boolean;
   readonly missingBase: boolean;
   readonly protectExistingOhlcv: boolean;
   readonly cellsIncomplete: boolean;
 }
 
+/**
+ * Decides whether one aggregated bucket of a response may replace the bar on the chart and
+ * whether its cells are complete. Only a fault of the whole response protects every bucket. The
+ * open candle or one mismatched minute also sets a response-wide flag (`provenance` "partial",
+ * `degraded` + `mismatchedBars`), but the bars concerned carry their own `completeness`, which the
+ * aggregation folds in; for the other buckets such a flag only matters when a base bar is missing.
+ */
 export function classifyAggregatedBucket(
   meta: EnvelopeMeta | undefined,
   market: string,
@@ -212,25 +220,27 @@ export function classifyAggregatedBucket(
   const footprintStatusDegraded = includeFootprint
     && fc !== undefined
     && (fc.status === "degraded" || fc.status === "error");
-  const hasProvenanceIssue = meta?.provenance?.some(
-    (entry) => Boolean(entry.error) || entry.completeness === "partial",
-  ) ?? false;
-  const metaDegraded = Boolean(meta?.degraded)
+  const mismatchOnly = degradedByMismatchOnly(meta);
+  const metaDegraded = (Boolean(meta?.degraded) && !mismatchOnly)
     || meta?.candleCoverage?.status === "error"
     || (includeFootprint && meta?.footprint?.available === false)
     || (includeFootprint && (meta?.footprint?.droppedBars ?? 0) > 0)
     || footprintStatusDegraded
-    || hasProvenanceIssue;
+    || (meta?.provenance?.some((entry) => Boolean(entry.error)) ?? false);
+  const flaggedPartial = mismatchOnly
+    || (meta?.provenance?.some((entry) => entry.completeness === "partial") ?? false);
   const missingBase = !isOpenBucket && expectedBaseCount > 1 && baseCount < expectedBaseCount;
   const requiredCoveredThrough = isOpenBucket ? requestTo : bucketEndMs - 1;
+  // `pending` means the proof stops before the end of the request (the open candle), not that the
+  // covered part is in doubt: a bucket inside coveredFrom..coveredThrough is covered.
   const footprintUncovered = includeFootprint && fc !== undefined && !(
-    (fc.status === "complete" || fc.status === "verified")
+    (fc.status === "complete" || fc.status === "verified" || fc.status === "pending")
     && fc.coveredFrom !== null
     && fc.coveredThrough !== null
     && fc.coveredFrom <= bucket
     && fc.coveredThrough >= requiredCoveredThrough
   );
-  const protectExistingOhlcv = metaDegraded || (!candleVerified && missingBase);
+  const protectExistingOhlcv = metaDegraded || (missingBase && (!candleVerified || flaggedPartial));
   const cellsIncomplete = protectExistingOhlcv || footprintUncovered;
   return {
     candleVerified,
@@ -239,6 +249,20 @@ export function classifyAggregatedBucket(
     protectExistingOhlcv,
     cellsIncomplete,
   };
+}
+
+/**
+ * True when an aggregated cell read must leave the cells of the bar on the chart alone (CE #766):
+ * the read does not prove the bucket whole, or its bar is `partial` and the chart's is better.
+ * `incompleteBuckets` is undefined for reads that are not aggregated; those apply as they come.
+ */
+function keepsAggregatedCells(
+  existing: FootprintBar | undefined,
+  incoming: FootprintBar,
+  incompleteBuckets: ReadonlySet<number> | undefined,
+): existing is FootprintBar {
+  if (incompleteBuckets === undefined || !existing || existing.cells.size === 0) return false;
+  return incompleteBuckets.has(incoming.startTime) || keepsCellsOverPartial(existing, incoming);
 }
 
 export function samePriceStructure(previous: readonly FootprintBar[], next: readonly FootprintBar[]): boolean {
@@ -288,7 +312,7 @@ export function lowerBoundByStartTime(bars: readonly FootprintBar[], target: num
 
 export interface HistoryLoadHost {
   readonly integrityReporter?: PipelineIntegrityReporter;
-  notifyDataDegraded(degraded: boolean, detail: string): void;
+  notifyDataDegraded(degraded: boolean, detail: string, mismatchOnly?: boolean): void;
   readonly onHistoryCandlesReady: () => void;
   isDisposed(): boolean;
   getGeneration(): number;
@@ -418,6 +442,7 @@ export class HistoryLoadCoordinator {
   ): {
     bars: FootprintBar[];
     protectedBuckets: Set<number>;
+    /** Buckets whose cells the response does not prove whole; includes every protected one. */
     incompleteBuckets: Set<number>;
   } {
     let bucketBaseCounts: Map<number, number> | undefined;
@@ -476,7 +501,7 @@ export class HistoryLoadCoordinator {
         ? errorEntries.map((p) => (p.source && !p.error.includes(p.source) ? `${p.source}: ${p.error}` : p.error)).join(" · ")
         : errorEntries[0]?.error;
       const detail = provenanceDetail ?? (droppedBars > 0 ? `Footprint dropped ${droppedBars} bars` : (reasonCode ?? ""));
-      this.host.notifyDataDegraded(true, detail);
+      this.host.notifyDataDegraded(true, detail, degradedByMismatchOnly(meta));
     } else {
       this.host.notifyDataDegraded(false, "");
     }
@@ -926,6 +951,7 @@ export class HistoryLoadCoordinator {
           continue;
         }
         let phase2ProtectedBuckets: Set<number> | undefined;
+        let phase2IncompleteBuckets: Set<number> | undefined;
         let aggregatedBars: FootprintBar[];
         if (isAggregated) {
           const prepared = this.prepareAggregatedBars(
@@ -940,6 +966,7 @@ export class HistoryLoadCoordinator {
           );
           aggregatedBars = prepared.bars;
           if (prepared.protectedBuckets.size > 0) phase2ProtectedBuckets = prepared.protectedBuckets;
+          phase2IncompleteBuckets = prepared.incompleteBuckets;
         } else {
           aggregatedBars = receivedBars;
         }
@@ -967,6 +994,7 @@ export class HistoryLoadCoordinator {
               false,
               true,
               phase2ProtectedBuckets,
+              phase2IncompleteBuckets,
             )) return;
             logLoadTrace(traceId, "pipeline.footprint.applied", {
               bars: replaceableBars.length, cells: receivedCells, newestChunk: chunkIndex === 0, seriesBars: this.series.length,
@@ -1031,6 +1059,7 @@ export class HistoryLoadCoordinator {
           continue;
         }
         let singlePhaseProtectedBuckets: Set<number> | undefined;
+        let singlePhaseIncompleteBuckets: Set<number> | undefined;
         let aggregatedBars: FootprintBar[];
         if (isAggregated) {
           const prepared = this.prepareAggregatedBars(
@@ -1045,6 +1074,7 @@ export class HistoryLoadCoordinator {
           );
           aggregatedBars = prepared.bars;
           if (prepared.protectedBuckets.size > 0) singlePhaseProtectedBuckets = prepared.protectedBuckets;
+          singlePhaseIncompleteBuckets = prepared.incompleteBuckets;
         } else {
           aggregatedBars = receivedBars;
         }
@@ -1067,6 +1097,7 @@ export class HistoryLoadCoordinator {
           false,
           emitted,
           singlePhaseProtectedBuckets,
+          singlePhaseIncompleteBuckets,
         )) return;
         const hasAppliedFootprintCells = isAggregated
           ? replaceableBars.some((bar) => !singlePhaseProtectedBuckets?.has(bar.startTime) && bar.cells.size > 0)
@@ -1747,7 +1778,7 @@ export class HistoryLoadCoordinator {
             );
             bars = prepared.bars;
             if (prepared.protectedBuckets.size > 0) protectedBuckets = prepared.protectedBuckets;
-            if (prepared.incompleteBuckets.size > 0) incompleteBuckets = prepared.incompleteBuckets;
+            incompleteBuckets = prepared.incompleteBuckets;
           } else {
             bars = receivedBars;
           }
@@ -1763,12 +1794,16 @@ export class HistoryLoadCoordinator {
               applied = true;
             }
           } else {
-            if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars, protectedBuckets)) return applied;
+            if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars, protectedBuckets, incompleteBuckets)) return applied;
             applied = true;
           }
-          const chunkIncomplete = Boolean(protectedBuckets?.size)
-            || Boolean(incompleteBuckets?.size)
-            || (state.isAggregated && (Boolean(windowMeta?.degraded) || windowMeta?.candleCoverage?.status === "error"));
+          // The load's open bucket and later ones belong to the live stream: this chunk never applies
+          // them, so they cannot keep it pending. Protected buckets are always incomplete ones too.
+          const closedBucketIncomplete = incompleteBuckets !== undefined
+            && [...incompleteBuckets].some((bucket) => bucket < state.bootstrapFrom);
+          const chunkIncomplete = closedBucketIncomplete
+            || (state.isAggregated && ((Boolean(windowMeta?.degraded) && !degradedByMismatchOnly(windowMeta))
+              || windowMeta?.candleCoverage?.status === "error"));
           const chunkKey = `${chunk.from}:${chunk.to}`;
           if (!chunkIncomplete) {
             state.incompleteChunkAttempts.delete(chunkKey);
@@ -1853,6 +1888,7 @@ export class HistoryLoadCoordinator {
     to: number,
     bars: readonly FootprintBar[],
     protectedAggregatedBuckets?: ReadonlySet<number>,
+    incompleteAggregatedBuckets?: ReadonlySet<number>,
   ): boolean {
     const toExclusive = Math.min(to + 1, state.bootstrapFrom);
     const incoming = this.deferredCellWindowBars(state, from, to, bars);
@@ -1879,7 +1915,8 @@ export class HistoryLoadCoordinator {
           continue;
         }
       }
-      byStart.set(bar.startTime, bar);
+      const existing = currentByStart.get(bar.startTime);
+      byStart.set(bar.startTime, keepsAggregatedCells(existing, bar, incompleteAggregatedBuckets) ? withKeptCells(existing, bar) : bar);
     }
     for (const bar of currentBars) if (!byStart.has(bar.startTime)) byStart.set(bar.startTime, bar);
     if (keptPartialAggregated > 0) {
@@ -1902,6 +1939,8 @@ export class HistoryLoadCoordinator {
     preserveCells: boolean,
     notifyBefore: boolean,
     protectedAggregatedBuckets?: ReadonlySet<number>,
+    /** Given for aggregated cell reads only: a bar already on the chart keeps cells these cannot vouch for. */
+    incompleteAggregatedBuckets?: ReadonlySet<number>,
   ): boolean {
     const state = this.explicitHistoryReconcile;
     const intervalMs = this.host.getIntervalMs();
@@ -1956,6 +1995,7 @@ export class HistoryLoadCoordinator {
     });
     const candidateSet = new Set(reconciledCandidates);
     const replacementByStart = new Map<number, FootprintBar>();
+    const keptCellBuckets = new Set<number>();
     let keptPartialAggregated = 0;
     for (const bar of bars) {
       if (blockedBuckets.has(bar.startTime)) continue;
@@ -1969,6 +2009,12 @@ export class HistoryLoadCoordinator {
           keptPartialAggregated++;
           continue;
         }
+      }
+      const existing = this.series.get(bar.startTime);
+      if (keepsAggregatedCells(existing, bar, incompleteAggregatedBuckets)) {
+        replacementByStart.set(bar.startTime, withKeptCells(existing, bar));
+        keptCellBuckets.add(bar.startTime);
+        continue;
       }
       replacementByStart.set(bar.startTime, bar);
     }
@@ -2020,6 +2066,13 @@ export class HistoryLoadCoordinator {
     const retained = new Set<AggTrade>();
     for (const trade of reconciledCandidates) {
       const bucket = bucketStart(trade.time, intervalMs);
+      if (keptCellBuckets.has(bucket)) {
+        // The kept cells are the chart's own: the snapshot's watermark says nothing about them, so
+        // only a trade already applied is in there.
+        if (!state.applied.has(trade)) replayFootprint.push(trade);
+        retained.add(trade);
+        continue;
+      }
       const cellsPreservedForAppliedTrade = preservedCellBuckets.has(bucket) && state.applied.has(trade);
       if (cellsPreservedForAppliedTrade) {
         retained.add(trade);
