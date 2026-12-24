@@ -131,6 +131,7 @@
   "features/controllers/lifecycleController",
   "features/controllers/timeScaleViewportController",
   "features/drawings/drawingGestures",
+  "features/drawings/drawingHandles",
   "features/drawings/drawingHitTest",
   "features/drawings/drawingNotifications",
   "features/drawings/drawingSelection",

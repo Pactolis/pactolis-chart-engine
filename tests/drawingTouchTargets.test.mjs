@@ -2,10 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_POSITION_RISK_SETTINGS, DrawingManager } from "../dist/features/drawings/drawingManager.js";
 import {
+  DRAWING_HANDLE_HIT_RADIUS_PX,
   DRAWING_HANDLE_RADIUS_PX,
+  TOUCH_DRAWING_HANDLE_HIT_RADIUS_PX,
+  TOUCH_DRAWING_HANDLE_RADIUS_PX,
+} from "../dist/features/drawings/drawingHandles.js";
+import {
   DRAWING_HIT_TOLERANCE_PX,
   DRAWING_LEVEL_HIT_TOLERANCE_PX,
-  TOUCH_DRAWING_HANDLE_RADIUS_PX,
   TOUCH_DRAWING_HIT_TOLERANCE_PX,
   TOUCH_DRAWING_LEVEL_HIT_TOLERANCE_PX,
   drawingHitTest,
@@ -64,7 +68,10 @@ test("touch tolerances are wider than the mouse's but still bounded", () => {
   assert.ok(TOUCH_DRAWING_HANDLE_RADIUS_PX > DRAWING_HANDLE_RADIUS_PX);
   assert.equal(DRAWING_HIT_TOLERANCE_PX, 7);
   assert.equal(DRAWING_LEVEL_HIT_TOLERANCE_PX, 9);
-  assert.equal(DRAWING_HANDLE_RADIUS_PX, 4);
+  assert.equal(DRAWING_HANDLE_RADIUS_PX, 6);
+  assert.equal(TOUCH_DRAWING_HANDLE_RADIUS_PX, 10);
+  assert.equal(DRAWING_HANDLE_HIT_RADIUS_PX, 12);
+  assert.equal(TOUCH_DRAWING_HANDLE_HIT_RADIUS_PX, 22);
 });
 
 test("a touch picks a line from farther away than a mouse, within the touch tolerance", () => {

@@ -1,8 +1,9 @@
 /** Owns draft placement and pointer editing, including one-history-step gesture commits. Depends on selection/hit testing and the shared state/notification base; no dependency points back to DrawingManager. The facade delegates through inheritance to preserve method and field identity without a second mutable graph. */
 import { getDrawingTool } from "./toolRegistry.js";
 import type { Drawing, DrawingPoint, DrawingType } from "../../core/drawingTypes.js";
-import { POLYLINE_MAX_VERTICES, applyStylePreset, constrainDraftPoint, constrainPointEdit, defaultBarsPatternPoint, defaultFibonacciExtensionPoint, defaultParallelChannelPoint, defaultPitchforkPoint, distance, isExtendedDrawingTool, isMultiVertexTool, isPositionTool, isSinglePointTool, isTextEditableTool, isThreePointTool, lastOf, normalizeDrawingPointsInPlace, normalizeDrawingStyleInPlace, pointDistance, screenPoint, simplifyBrushPoints } from "./drawingPrimitives.js";
+import { POLYLINE_MAX_VERTICES, applyStylePreset, constrainDraftPoint, constrainPointEdit, defaultBarsPatternPoint, defaultFibonacciExtensionPoint, defaultParallelChannelPoint, defaultPitchforkPoint, distance, isExtendedDrawingTool, isMultiVertexTool, isPositionTool, isSinglePointTool, isTextEditableTool, isThreePointTool, isZoneTool, lastOf, normalizeDrawingPointsInPlace, normalizeDrawingStyleInPlace, pointDistance, screenPoint, simplifyBrushPoints } from "./drawingPrimitives.js";
 import { requestExtendedDrawingTools } from "./extendedDrawingToolsLoader.js";
+import { boxPointsAfterEdit, type DrawingHandleTarget } from "./drawingHandles.js";
 import { positionLevelHitIndex } from "./drawingHitTest.js";
 import { DrawingSelection } from "./drawingSelection.js";
 
@@ -60,6 +61,12 @@ export class DrawingGestures extends DrawingSelection {
     return this.draggingSelection !== null || this.editingPoint !== null || this.draft?.type === "brush";
   }
 
+  /** True while the pointer drags whole drawings; false while it drags one handle. */
+  isMovingSelection(): boolean { return this.draggingSelection !== null; }
+
+  /** What the host subtracts from the pointer position before mapping it to a drag's data point. */
+  dragGrabOffset(): { x: number; y: number } | null { return this.grab; }
+
   cancelDraft(): void {
     if (!this.draft) return;
     const draftId = this.draft.id;
@@ -72,6 +79,7 @@ export class DrawingGestures extends DrawingSelection {
     this.placementCommitted = false;
     this.draggingSelection = null;
     this.editingPoint = null;
+    this.grab = null;
     this.editingDrawing = null;
     this.gestureMoved = false;
     this.editingPointBeforePoints = null;
@@ -164,7 +172,8 @@ export class DrawingGestures extends DrawingSelection {
       }
     }
     if (!this.tool) {
-      const selectable = this.drawingAt(point, screen, this.touchTargets);
+      const pick = this.pickAt(point, screen, this.touchTargets);
+      const selectable = pick?.drawing;
       if (!selectable) {
         if (!options.additive && (this.selectedId !== null || this.selectedIds.size > 0)) {
           this.selectedId = null;
@@ -188,35 +197,35 @@ export class DrawingGestures extends DrawingSelection {
       this.gestureSelectionChanged = this.selectionKey() !== this.lastNotifiedSelectionKey;
       this.gestureMoved = false;
       this.editingPointBeforePoints = null;
+      this.grab = null;
       if (this.selectedIds.size > 1 && this.selectedIds.has(selectable.id)) {
-        this.draggingSelection = {
-          start: { ...point },
-          before: this.selectedInDrawOrder()
-            .filter((drawing) => !drawing.locked)
-            .map((drawing) => ({ drawing, id: drawing.id, points: drawing.points.map((item) => ({ ...item })) })),
-        };
+        this.beginMove(this.selectedInDrawOrder().filter((drawing) => !drawing.locked), point, screen);
+        return true;
+      }
+      if (pick.handle) {
+        this.beginEdit(selectable, pick.handle, screen, pick.handle);
         return true;
       }
       if (isPositionTool(selectable.type)) {
         const levelIndex = positionLevelHitIndex(selectable, point, screen, this.hitContext(this.touchTargets));
         if (levelIndex !== null) {
-          this.editingPoint = levelIndex;
-          this.editingDrawing = selectable;
+          this.beginEdit(selectable, { time: levelIndex, price: levelIndex }, screen);
           return true;
         }
-        this.draggingSelection = {
-          start: { ...point },
-          before: [{ drawing: selectable, id: selectable.id, points: selectable.points.map((item) => ({ ...item })) }],
-        };
+      } else if (isSinglePointTool(selectable.type)) {
+        // One anchor is the whole drawing: editing it keeps the magnet working on a dragged price line.
+        this.beginEdit(selectable, { time: 0, price: 0 }, screen);
+        return true;
+      } else if (!screen || !this.lastView || !this.lastTime) {
+        // Without a screen position there are no handles to test, so the nearest anchor takes the edit.
+        const nearest = selectable.points.reduce(
+          (best, item, index) => pointDistance(item, point) < pointDistance(selectable.points[best]!, point) ? index : best,
+          0,
+        );
+        this.beginEdit(selectable, { time: nearest, price: nearest });
         return true;
       }
-      this.editingPoint = selectable.points.reduce(
-        (best, item, index) =>
-          pointDistance(item, point) < pointDistance(selectable.points[best], point)
-            ? index : best,
-        0
-      );
-      this.editingDrawing = selectable;
+      this.beginMove([selectable], point, screen);
       return true;
     }
     const tool = getDrawingTool(this.tool);
@@ -260,6 +269,30 @@ export class DrawingGestures extends DrawingSelection {
     return true;
   }
 
+  private beginEdit(drawing: Drawing, target: DrawingHandleTarget, screen?: { x: number; y: number }, at?: { x: number; y: number }): void {
+    this.editingPoint = { time: target.time, price: target.price };
+    this.editingDrawing = drawing;
+    if (!screen || !this.lastView || !this.lastTime) return;
+    const handle = at ?? screenPoint(drawing.points[target.price ?? 0]!, this.lastView, this.lastTime);
+    this.grab = {
+      // A horizontal line has no start and a position level keeps its time, so the magnet reads the bar under the pointer.
+      // Otherwise half a column takes the handle from its column's centre to the edge that maps to that column.
+      x: drawing.type === "horizontal" || isPositionTool(drawing.type) ? 0 : screen.x - handle.x + this.lastView.colWidth / 2,
+      y: screen.y - handle.y,
+    };
+  }
+
+  private beginMove(drawings: Drawing[], point: DrawingPoint, screen?: { x: number; y: number }): void {
+    this.draggingSelection = {
+      start: { ...point },
+      before: drawings.map((drawing) => ({ drawing, id: drawing.id, points: drawing.points.map((item) => ({ ...item })) })),
+    };
+    // Measured from the pressed column, so the drawing changes column after half a column of travel either way.
+    if (screen && this.lastView && this.lastTime) {
+      this.grab = { x: screen.x - this.lastView.xOfIndex(this.lastTime.indexForTime(point.time)), y: 0 };
+    }
+  }
+
   pointerMove(point: DrawingPoint): boolean {
     if (this.draggingSelection) {
       const deltaTime = point.time - this.draggingSelection.start.time;
@@ -276,17 +309,18 @@ export class DrawingGestures extends DrawingSelection {
     if (this.editingPoint !== null && this.selectedId) {
       const drawing = this.editingDrawing;
       if (!drawing || drawing.locked) return false;
-      const nextPoint = constrainPointEdit(drawing, this.editingPoint, point);
-      const currentPoint = drawing.points[this.editingPoint];
-      if (currentPoint && currentPoint.time === nextPoint.time && currentPoint.price === nextPoint.price) {
-        return true;
-      }
+      const target = this.editingPoint;
+      const index = target.price ?? target.time!;
+      const nextPoints = isZoneTool(drawing.type) && drawing.type !== "session-box"
+        ? boxPointsAfterEdit(drawing.points, target, point)
+        : drawing.points.map((item, at) => at === index ? constrainPointEdit(drawing, index, point) : item);
+      if (pointsEqual(nextPoints, drawing.points)) return true;
       if (this.editingPointBeforePoints === null) {
         this.editingPointBeforePoints = drawing.points.map((item) => ({ ...item }));
       }
       this.gestureMoved = true;
-      drawing.points[this.editingPoint] = nextPoint;
-      normalizeDrawingPointsInPlace(drawing, this.editingPoint);
+      drawing.points = nextPoints;
+      normalizeDrawingPointsInPlace(drawing, index);
       return true;
     }
     if (!this.draft) return false;
@@ -325,6 +359,7 @@ export class DrawingGestures extends DrawingSelection {
       const moved = this.gestureMoved;
       this.draggingSelection = null;
       this.editingPoint = null;
+      this.grab = null;
       this.editingDrawing = null;
       this.editingPointBeforePoints = null;
       this.gestureMoved = false;
@@ -388,6 +423,7 @@ export class DrawingGestures extends DrawingSelection {
   protected override cancelActiveGesture(): void {
     this.draggingSelection = null;
     this.editingPoint = null;
+    this.grab = null;
     this.editingDrawing = null;
     this.editingPointBeforePoints = null;
     this.gestureMoved = false;

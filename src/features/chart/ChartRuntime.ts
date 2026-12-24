@@ -1689,9 +1689,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   autoFit(): void { this.autoFitter.fit(); }
   emitVisibleRange(): void { this.syncController.emitVisibleRange(); }
   indexToTime(index: number): number | null { return this._indexToTime(index); }
-  screenToDrawingPoint(cx: number, cy: number, temporaryMagnet = false): { time: number; price: number } {
+  screenToDrawingPoint(cx: number, cy: number, temporaryMagnet = false, withoutMagnet = false): { time: number; price: number } {
     if (temporaryMagnet) this.cellDemand.noteTemporaryMagnet();
-    return this.magnetController.screenToDrawingPoint(cx, cy, temporaryMagnet);
+    return this.magnetController.screenToDrawingPoint(cx, cy, temporaryMagnet, withoutMagnet);
   }
   clearMagnetSnap(): void { this.magnetController.clearMagnetSnap(); }
   setPriceAutoScaleFromControl(autoScale: boolean): void { this._setPriceAutoScaleFromControl(autoScale); }
