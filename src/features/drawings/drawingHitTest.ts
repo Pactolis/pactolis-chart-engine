@@ -31,12 +31,9 @@ import { extendedDrawingTools, requestExtendedDrawingTools } from "./extendedDra
 export const DRAWING_HIT_TOLERANCE_PX = 7;
 /** Same, for the entry/stop/target level lines of a position drawing. */
 export const DRAWING_LEVEL_HIT_TOLERANCE_PX = 9;
-/** Radius of the anchor handles drawn on a selected drawing. */
-export const DRAWING_HANDLE_RADIUS_PX = 4;
-/** A fingertip covers far more than a cursor tip, so touch picks wider and draws bigger handles. */
+/** A fingertip covers far more than a cursor tip, so touch picks wider. Handles have their own radii (drawingHandles). */
 export const TOUCH_DRAWING_HIT_TOLERANCE_PX = 16;
 export const TOUCH_DRAWING_LEVEL_HIT_TOLERANCE_PX = 18;
-export const TOUCH_DRAWING_HANDLE_RADIUS_PX = 8;
 
 /** The chart state a hit test reads: the last view and time mapping the manager was given. */
 export interface DrawingHitContext {
@@ -50,13 +47,14 @@ type ScreenPoint = { x: number; y: number };
 
 export function drawingHitTest(
   drawing: Drawing,
-  point: DrawingPoint,
+  /** Data-space pointer, used only when `screen`, the view or the time mapping is missing. */
+  point: DrawingPoint | undefined,
   screen: ScreenPoint | undefined,
   context: DrawingHitContext,
 ): boolean {
   const { view, time } = context;
   if (!screen || !view || !time || drawing.points.length < 2) {
-    return drawing.points.some((item) => pointDistance(item, point) <= 1);
+    return point !== undefined && drawing.points.some((item) => pointDistance(item, point) <= 1);
   }
   const a = screenPoint(drawing.points[0], view, time);
   const b = screenPoint(drawing.points[1], view, time);
@@ -109,13 +107,15 @@ export function drawingHitTest(
 /** Which of a position drawing's three level lines the pointer is on, if any. */
 export function positionLevelHitIndex(
   drawing: Drawing,
-  point: DrawingPoint,
+  /** Data-space pointer, used only when `screen`, the view or the time mapping is missing. */
+  point: DrawingPoint | undefined,
   screen: ScreenPoint | undefined,
   context: DrawingHitContext,
 ): number | null {
   if (!isPositionTool(drawing.type) || drawing.points.length < 3) return null;
   const { view, time } = context;
   if (!screen || !view || !time) {
+    if (!point) return null;
     const distances = drawing.points.slice(0, 3).map((item) => pointDistance(item, point));
     const best = distances.reduce((bestIndex, value, index) => value < distances[bestIndex] ? index : bestIndex, 0);
     return distances[best] <= 1 ? best : null;

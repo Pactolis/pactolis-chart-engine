@@ -61,9 +61,9 @@ export class ChartMagnetController {
     return series.length === 0 ? null : series.timeOfIndex(index);
   }
 
-  screenToDrawingPoint(cx: number, cy: number, temporaryMagnet = false): { time: number; price: number } {
+  screenToDrawingPoint(cx: number, cy: number, temporaryMagnet = false, withoutMagnet = false): { time: number; price: number } {
     const idx = this.host.view.indexOfX(cx);
-    const magnetEnabled = isDrawingMagnetEnabled(settings.magnet, temporaryMagnet);
+    const magnetEnabled = !withoutMagnet && isDrawingMagnetEnabled(settings.magnet, temporaryMagnet);
     let defaultTime: number;
     if (!magnetEnabled && this.host.analysisContextForChart().drawings?.activeTool === "brush") {
       // Brush drafts keep fractional sub-bar x; raw logical x sits on a column edge, so recenter by half a column.

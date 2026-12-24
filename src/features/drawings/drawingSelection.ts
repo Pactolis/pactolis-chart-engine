@@ -2,11 +2,24 @@
 import type { View } from "../../core/engine/view.js";
 import { uiColor, axisMajorLabelColor, drawingAnchorPrimaryFill, drawingAnchorOutline } from "../../core/ui/seriesPalette.js";
 import { drawingIsAvailableAsOf, type Drawing, type DrawingContext, type DrawingPoint } from "../../core/drawingTypes.js";
-import { hasThreeAnchors, isMultiVertexTool, isSinglePointTool, isTextEditableTool, lastOf, screenPoint } from "./drawingPrimitives.js";
-import { DRAWING_HANDLE_RADIUS_PX, TOUCH_DRAWING_HANDLE_RADIUS_PX, drawingHitTest, type DrawingHitContext } from "./drawingHitTest.js";
+import { isTextEditableTool, lastOf, screenPoint } from "./drawingPrimitives.js";
+import { DRAWING_HANDLE_RADIUS_PX, TOUCH_DRAWING_HANDLE_RADIUS_PX, drawingHandles, nearestHandle, sameHandle, type DrawingHandle, type DrawingHandleTarget } from "./drawingHandles.js";
+import { drawingHitTest, positionLevelHitIndex, type DrawingHitContext } from "./drawingHitTest.js";
 import { DrawingState } from "./drawingState.js";
 
+/** How much a hovered or dragged handle grows. */
+const ACTIVE_HANDLE_GROWTH_PX = 2;
+
+/** What a press at one position would act on. */
+export interface DrawingPick {
+  readonly drawing: Drawing;
+  /** The handle under the pointer; null when the press is on the drawing's body. */
+  readonly handle: DrawingHandle | null;
+}
+
 export class DrawingSelection extends DrawingState {
+  /** The drawing under a resting mouse and the chart it is on; that chart shows its handles before it is selected. */
+  private hover: { id: string; handle: DrawingHandleTarget | null; view: View } | null = null;
 
   get selected(): Drawing | null {
     return structuredClone(this.drawings.find((drawing) => drawing.id === this.selectedId) ?? null);
@@ -63,10 +76,16 @@ export class DrawingSelection extends DrawingState {
   }
 
   /** Drops the view and time mapping `view`'s chart supplied, so a disposed chart is not kept reachable here; other charts' stay. */
-  releaseHitTestContext(view: View): void { if (this.lastView === view) { this.lastView = null; this.lastTime = null; } }
+  releaseHitTestContext(view: View): void {
+    if (this.lastView === view) { this.lastView = null; this.lastTime = null; }
+    if (this.hover?.view === view) this.hover = null;
+  }
 
-  hitTestAt(point: DrawingPoint, screen?: { x: number; y: number }): Drawing | null {
-    const selectable = this.drawingAt(point, screen, this.touchTargets);
+  /** Selects the topmost drawing whose body is hit; with `handles`, the handles of selected drawings come first, as for a press. */
+  hitTestAt(point: DrawingPoint, screen?: { x: number; y: number }, options: { handles?: boolean } = {}): Drawing | null {
+    const selectable = options.handles
+      ? this.pickAt(point, screen, this.touchTargets)?.drawing
+      : this.bodyAt(point, screen, this.hitContext(this.touchTargets), this.currentMarket);
     if (!selectable) return null;
     if (!this.selectedIds.has(selectable.id)) this.setSelection([selectable.id], selectable.id, false);
     else this.selectedId = selectable.id;
@@ -75,46 +94,98 @@ export class DrawingSelection extends DrawingState {
 
   /** The drawing under the pointer and whether it is already selected; unlike hitTestAt it selects nothing. */
   peekAt(point: DrawingPoint, screen?: { x: number; y: number }, options: { touch?: boolean } = {}): { id: string; selected: boolean } | null {
-    const found = this.drawingAt(point, screen, options.touch === true);
+    const found = this.pickAt(point, screen, options.touch === true)?.drawing;
     return found ? { id: found.id, selected: this.selectedIds.has(found.id) } : null;
   }
 
-  protected drawingAt(point: DrawingPoint, screen: { x: number; y: number } | undefined, touch: boolean): Drawing | undefined {
-    const context = this.hitContext(touch);
-    for (let i = this.drawings.length - 1; i >= 0; i--) {
-      const drawing = this.drawings[i];
-      if (
-        drawing.visible &&
-        drawing.market === this.currentMarket &&
-        drawingIsAvailableAsOf(drawing, context.time?.asOfTime) &&
-        drawingHitTest(drawing, point, screen, context)
-      ) {
-        return drawing;
+  /**
+   * Tracks the mouse over one chart without selecting anything, and returns the cursor for what a press
+   * there would do (null: nothing under the pointer). The view, time mapping and market come from the
+   * caller, because several charts share this store.
+   */
+  hoverAt(screen: { x: number; y: number }, view: View, time: DrawingContext, market: string): string | null {
+    const context: DrawingHitContext = { view, time, positionRisk: this.positionRiskSettings, touch: false };
+    // The next press comes from this mouse, so the handles are drawn at the size it grabs.
+    this.touchTargets = false;
+    const pick = this.pickAt(undefined, screen, false, false, context, market);
+    if (!pick) {
+      this.hover = null;
+      return null;
+    }
+    const { drawing } = pick;
+    // Several selected drawings move together, so their handles edit nothing.
+    const group = this.selectedIds.size > 1 && this.selectedIds.has(drawing.id);
+    const handle = group ? null : pick.handle;
+    if (this.hover?.id !== drawing.id || this.hover.view !== view || !sameHandle(this.hover.handle, handle)) {
+      this.hover = { id: drawing.id, handle, view };
+    }
+    if (drawing.locked) return "pointer";
+    if (handle) return handle.cursor;
+    return !group && positionLevelHitIndex(drawing, undefined, screen, context) !== null ? "ns-resize" : "move";
+  }
+
+  clearHover(): void { this.hover = null; }
+
+  /**
+   * What a press acts on. The handles of the selected drawing come first, even under another drawing,
+   * unless the press adds to a selection or several drawings are selected (handles edit nothing then);
+   * then the topmost drawing whose body is hit, with its own handle when the pointer is on one.
+   */
+  protected pickAt(
+    point: DrawingPoint | undefined,
+    screen: { x: number; y: number } | undefined,
+    touch: boolean,
+    additive = false,
+    context: DrawingHitContext = this.hitContext(touch),
+    market = this.currentMarket,
+  ): DrawingPick | null {
+    const { view, time } = context;
+    if (screen && view && time && !additive && this.selectedIds.size === 1 && insidePlot(view, screen)) {
+      const drawing = this.drawings.find((item) => this.selectedIds.has(item.id));
+      if (drawing && !drawing.locked && this.isPickable(drawing, market, time)) {
+        const handle = nearestHandle(drawingHandles(drawing, view, time, touch), screen, touch);
+        if (handle) return { drawing, handle };
       }
     }
+    const drawing = this.bodyAt(point, screen, context, market);
+    if (!drawing) return null;
+    const handle = screen && view && time && !drawing.locked && insidePlot(view, screen)
+      ? nearestHandle(drawingHandles(drawing, view, time, touch), screen, touch)
+      : null;
+    return { drawing, handle };
+  }
+
+  private bodyAt(point: DrawingPoint | undefined, screen: { x: number; y: number } | undefined, context: DrawingHitContext, market: string): Drawing | undefined {
+    for (let i = this.drawings.length - 1; i >= 0; i--) {
+      const drawing = this.drawings[i]!;
+      if (this.isPickable(drawing, market, context.time) && drawingHitTest(drawing, point, screen, context)) return drawing;
+    }
     return undefined;
+  }
+
+  private isPickable(drawing: Drawing, market: string, time: DrawingContext | null): boolean {
+    return drawing.visible && drawing.market === market && drawingIsAvailableAsOf(drawing, time?.asOfTime);
   }
 
   protected hitContext(touch: boolean): DrawingHitContext {
     return { view: this.lastView, time: this.lastTime, positionRisk: this.positionRiskSettings, touch };
   }
 
-  /** Render selection anchors on the interaction surface, separate from annotation drawings. */
+  /** Render selection handles on the interaction surface, separate from annotation drawings; a hovered drawing shows its handles too. */
   renderSelection(
     ctx: CanvasRenderingContext2D,
     view: View,
     time: DrawingContext,
     market?: string
   ): void {
-    if (this.selectedIds.size === 0) return;
+    const hover = this.hover?.view === view ? this.hover : null;
+    if (this.selectedIds.size === 0 && !hover) return;
     const renderMarket = market ?? this.currentMarket;
     ctx.save();
     for (const drawing of this.drawings) {
-      if (!this.selectedIds.has(drawing.id) || !drawing.visible || drawing.points.length < 2 || !drawingIsAvailableAsOf(drawing, time.asOfTime)) continue;
-      if (drawing.market !== renderMarket) continue;
-      const a = screenPoint(drawing.points[0], view, time);
-      const b = screenPoint(drawing.points[1], view, time);
-      this.drawSelection(ctx, drawing, a, b, drawing.id === this.selectedId, view, time);
+      const hovered = hover?.id === drawing.id;
+      if ((!hovered && !this.selectedIds.has(drawing.id)) || drawing.points.length < 2 || !this.isPickable(drawing, renderMarket, time)) continue;
+      this.drawSelection(ctx, drawing, view, time, hovered ? hover!.handle : null);
     }
     ctx.restore();
   }
@@ -152,37 +223,43 @@ export class DrawingSelection extends DrawingState {
 
   protected selectionKey(): string { return `${this.selectedId ?? ""}|${[...this.selectedIds].join(",")}`; }
 
-  protected drawSelection(
+  private drawSelection(
     ctx: CanvasRenderingContext2D,
     drawing: Drawing,
-    a: { x: number; y: number },
-    b: { x: number; y: number },
-    primary = false,
-    view: View = this.lastView!,
-    time: DrawingContext = this.lastTime!
+    view: View,
+    time: DrawingContext,
+    hoveredHandle: DrawingHandleTarget | null,
   ): void {
     ctx.save();
-    ctx.fillStyle = primary ? drawingAnchorPrimaryFill : uiColor.buy;
-    ctx.strokeStyle = drawingAnchorOutline;
-    const anchors = isSinglePointTool(drawing.type)
-      ? [a]
-      : isMultiVertexTool(drawing.type)
-        ? drawing.points.map((point) => screenPoint(point, view, time))
-      : hasThreeAnchors(drawing.type) && drawing.points[2]
-        ? [a, b, screenPoint(drawing.points[2], view, time)]
-        : [a, b];
+    const fill = drawing.id === this.selectedId || !this.selectedIds.has(drawing.id) ? drawingAnchorPrimaryFill : uiColor.buy;
     const radius = this.touchTargets ? TOUCH_DRAWING_HANDLE_RADIUS_PX : DRAWING_HANDLE_RADIUS_PX;
-    for (const point of anchors) {
+    const activeHandle = this.editingDrawing === drawing ? this.editingPoint : hoveredHandle;
+    // A brush stroke has no handles; its two ends still show that it is selected.
+    const dots: Array<{ x: number; y: number } & Partial<DrawingHandleTarget>> = drawing.type === "brush"
+      ? [drawing.points[0]!, lastOf(drawing.points)!].map((point) => screenPoint(point, view, time))
+      : drawingHandles(drawing, view, time, this.touchTargets);
+    for (const dot of dots) {
+      const active = activeHandle !== null && dot.time === activeHandle.time && dot.price === activeHandle.price;
+      ctx.fillStyle = active ? uiColor.buy : fill;
+      ctx.strokeStyle = active ? drawingAnchorPrimaryFill : drawingAnchorOutline;
+      ctx.lineWidth = active ? 2 : 1;
       ctx.beginPath();
-      ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+      ctx.arc(dot.x, dot.y, active ? radius + ACTIVE_HANDLE_GROWTH_PX : radius, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
     if (drawing.locked) {
+      const a = screenPoint(drawing.points[0]!, view, time);
       ctx.fillStyle = axisMajorLabelColor;
       ctx.font = "10px ui-monospace, monospace";
       ctx.fillText("🔒", a.x + 7, a.y - 7);
     }
     ctx.restore();
   }
+}
+
+/** Handles are clipped to the price plot, so a pointer in an indicator pane below is not on one. */
+function insidePlot(view: View, screen: { x: number; y: number }): boolean {
+  const { left, top, width, height } = view.area;
+  return screen.x >= left && screen.x <= left + width && screen.y >= top && screen.y <= top + height;
 }

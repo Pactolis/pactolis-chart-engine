@@ -3,6 +3,7 @@ import type { View } from "../../core/engine/view.js";
 import { t } from "../../core/chartLocale.js";
 import type { Drawing, DrawingContext, DrawingNamedPreset, DrawingPoint, DrawingStylePreset, DrawingTemplateState, DrawingType, PositionRiskSettings } from "../../core/drawingTypes.js";
 import { DEFAULT_DRAWING_TEMPLATE_STATE, DEFAULT_POSITION_RISK_SETTINGS, applyStylePreset, drawingStylePresetFromDrawing, duplicateDrawing, lastOf, normalizeDrawing, normalizeDrawingPointsInPlace, normalizeDrawingStyleInPlace, normalizeDrawingTemplateState, normalizePositionRiskSettings, safeDrawingTypeLabel, summarizeMarketDrawings, type DrawingMarketSummary } from "./drawingPrimitives.js";
+import type { DrawingHandleTarget } from "./drawingHandles.js";
 import { DrawingNotifications } from "./drawingNotifications.js";
 
 const MAX_DRAWING_MARKET_CACHE_ENTRIES = 16;
@@ -12,6 +13,14 @@ export interface DrawingDeltaItem {
   readonly index: number;
   readonly before: Drawing | null;
   readonly after: Drawing | null;
+}
+
+/** A drag that moves whole drawings, with the chart it started on. */
+export interface DrawingMove {
+  readonly start: DrawingPoint;
+  readonly view: View | null;
+  readonly time: DrawingContext | null;
+  readonly before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[] }>;
 }
 
 export type DrawingHistoryEntry =
@@ -37,9 +46,12 @@ export abstract class DrawingState extends DrawingNotifications {
   protected multiVertexFinished = false;
   protected selectedId: string | null = null;
   protected selectedIds = new Set<string>();
-  protected editingPoint: number | null = null;
+  /** The handle being dragged: which anchors its time and price go to. */
+  protected editingPoint: DrawingHandleTarget | null = null;
+  /** Press position minus the grabbed handle (or, for a move, minus the pressed column), so nothing jumps to the pointer. */
+  protected grab: { x: number; y: number } | null = null;
   protected editingDrawing: Drawing | null = null;
-  protected draggingSelection: { start: DrawingPoint; before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[] }> } | null = null;
+  protected draggingSelection: DrawingMove | null = null;
   protected gestureMoved = false;
   protected editingPointBeforePoints: DrawingPoint[] | null = null;
   protected gestureSelectionChanged = false;
@@ -266,6 +278,7 @@ export abstract class DrawingState extends DrawingNotifications {
     this.pruneSelection();
     this.draggingSelection = null;
     this.editingPoint = null;
+    this.grab = null;
     this.editingDrawing = null;
     this.gestureMoved = false;
     this.editingPointBeforePoints = null;

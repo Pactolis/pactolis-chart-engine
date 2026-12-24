@@ -23,6 +23,7 @@ import type { ChartSession } from "./ChartSession.js";
 import type { ChartDataPipeline } from "./ChartDataPipeline.js";
 import type { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
 import type { ChartPanelState } from "../../core/chartPanelState.js";
+import type { DrawingContext } from "../../core/drawingTypes.js";
 import { resolveFootprintWheelZoomMode, settings } from "../../core/settings.js";
 import { isDrawingMagnetTransientActive, setDrawingMagnetTransient } from "./drawingInteractionState.js";
 import { executeChartAction, type ChartCommandServices, type ChartCommandTarget } from "./chartCommands.js";
@@ -132,7 +133,8 @@ export interface ChartInputHost extends ChartCommandTarget {
   /** Re-entrancy guard owned by ChartRuntime (link-group sync); input reads only. */
   readonly applyingExternal: boolean;
 
-  screenToDrawingPoint(cx: number, cy: number, temporaryMagnet?: boolean): { time: number; price: number };
+  /** `withoutMagnet` returns the plain position even while the magnet is on (moving whole drawings and time-only box sides). */
+  screenToDrawingPoint(cx: number, cy: number, temporaryMagnet?: boolean, withoutMagnet?: boolean): { time: number; price: number };
   clearMagnetSnap?(): void;
   indexToTime(index: number): number | null;
   /** Internal seam: maps screen coords through the runtime-owned raw cursor contract. */
@@ -353,7 +355,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
 
   const syncTransientMagnet = (modifiers: Pick<MouseEvent, "ctrlKey" | "metaKey">): void => {
     const drawings = host.svc.getAnalysisContext().drawings;
-    const isEditing = drawings.isPointerDragActive?.() === true;
+    const isEditing = drawings.isPointerDragActive?.() === true && drawings.dragIgnoresMagnet?.() !== true;
     const active = isDrawingMagnetTransientActive(drawings.activeTool, modifiers, isEditing);
     if (active === transientMagnetActive || !ownerWindow) return;
     transientMagnetActive = active;
@@ -387,7 +389,25 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       setCanvasCursor("ns-resize");
       return;
     }
-    setCanvasCursor(cursorForTarget(hitTestChartAxis(view, cx, cy)));
+    const target = hitTestChartAxis(view, cx, cy);
+    setCanvasCursor((target === "plot" ? drawingCursorAt(cx, cy) : null) ?? cursorForTarget(target));
+  };
+
+  const drawingTimeContext = (): DrawingContext => ({
+    indexForTime: (time) => host.pipeline.series.indexOfTime(time),
+    timeForIndex: (index) => host.pipeline.series.timeOfIndex(Math.round(index)),
+    asOfTime: host.getReplaySnapshot()?.virtualTime,
+  });
+
+  /** The cursor for the drawing under the mouse, which also shows that drawing's handles; null when there is none. */
+  const drawingCursorAt = (cx: number, cy: number): string | null => {
+    const drawings = host.svc.getAnalysisContext().drawings;
+    if (!drawings.hoverAt) return null;
+    if (drawings.activeTool !== null || drawings.hasDraft() || host.isReplaySelecting()) {
+      drawings.clearHover();
+      return null;
+    }
+    return drawings.hoverAt({ x: cx, y: cy }, view, drawingTimeContext(), host.state.market);
   };
 
   const rebaseActiveGestureAfterWheel = (e: WheelEvent, localX: number, localY: number): void => {
@@ -485,11 +505,26 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     applyHorizontalViewportChange();
   };
 
+  /** Where the current drawing press started, until the pointer has moved far enough to drag a whole drawing. */
+  let drawingPress: { x: number; y: number } | null = null;
+
   const moveDrawing = (e: PointerEvent, cx: number, cy: number): void => {
     const drawings = host.svc.getAnalysisContext().drawings;
     syncTransientMagnet(e);
     drawings.setMarket(host.state.market);
-    drawings.pointerMove(host.screenToDrawingPoint(cx, cy, shouldUseTemporaryDrawingMagnet(drawings.activeTool, e, drawings.isPointerDragActive?.() === true)));
+    if (drawings.isMovingSelection?.() === true && drawingPress) {
+      // A click that only selects must not nudge the drawing.
+      if (!movedBeyondSlop(e.clientX - drawingPress.x, e.clientY - drawingPress.y, clickSlopPx(e))) return;
+      drawingPress = null;
+    }
+    const grab = drawings.dragGrabOffset?.();
+    const withoutMagnet = drawings.dragIgnoresMagnet?.() === true;
+    drawings.pointerMove(host.screenToDrawingPoint(
+      cx - (grab?.x ?? 0),
+      cy - (grab?.y ?? 0),
+      !withoutMagnet && shouldUseTemporaryDrawingMagnet(drawings.activeTool, e, drawings.isPointerDragActive?.() === true),
+      withoutMagnet,
+    ));
     session.invalidateSurface(ChartSurfaceDirty.Annotation | ChartSurfaceDirty.Interaction);
   };
 
@@ -515,6 +550,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   const onPointerLeave = () => {
     clearTransientMagnet();
     host.clearMagnetSnap?.();
+    host.svc.getAnalysisContext().drawings.clearHover?.();
     crosshair.visible = false;
     if (host.isReplaySelecting()) host.previewReplayStart(null);
     if (!gestures.pan) setCanvasCursor("default");
@@ -752,10 +788,18 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     const drawings = host.svc.getAnalysisContext().drawings;
     syncTransientMagnet(e);
     drawings.setMarket(host.state.market);
-    const point = host.screenToDrawingPoint(cx, cy, shouldUseTemporaryDrawingMagnet(drawings.activeTool, e, drawings.isPointerDragActive?.() === true));
+    // The store keeps the view of the chart that painted last, which need not be the pressed one.
+    drawings.setHitTestContext?.(view, drawingTimeContext());
+    const placing = drawings.activeTool !== null || drawings.hasDraft();
+    const point = host.screenToDrawingPoint(cx, cy, shouldUseTemporaryDrawingMagnet(drawings.activeTool, e, drawings.isPointerDragActive?.() === true), !placing);
     if (!drawings.pointerDown(point, { x: cx, y: cy }, { additive: e.shiftKey || e.ctrlKey || e.metaKey, touch: isTouchPointer(e) })) return false;
     gestures.acceptedDrawingPointerId = e.pointerId;
     gestures.drawingActive = drawings.isPointerDragActive();
+    drawingPress = { x: e.clientX, y: e.clientY };
+    if (gestures.drawingActive && !isTouchPointer(e)) {
+      if (drawings.isMovingSelection?.()) setCanvasCursor("move");
+      else if (lastCursor === "grab") setCanvasCursor("grabbing");
+    }
     if (gestures.drawingActive && capture) canvas.setPointerCapture(e.pointerId);
     session.invalidate();
     return true;
@@ -770,7 +814,9 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     gestures.drawingActive = false;
     syncTransientMagnet(e);
     gestures.releasePointer(e.pointerId);
-    setCanvasCursor("default");
+    const rect = getCanvasRect();
+    if (isTouchPointer(e)) setCanvasCursor("default");
+    else updateAxisCursor(e.clientX - rect.left, e.clientY - rect.top);
     session.invalidate();
   };
 
@@ -783,6 +829,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     const drawings = host.svc.getAnalysisContext().drawings;
     if (drawings.activeTool !== null || drawings.hasDraft()) return drawings.activeTool !== "brush";
     drawings.setMarket(host.state.market);
+    drawings.setHitTestContext?.(view, drawingTimeContext());
     const hit = drawings.peekAt(host.screenToDrawingPoint(cx, cy), { x: cx, y: cy }, { touch: true });
     return hit !== null && !hit.selected;
   };
@@ -1052,9 +1099,10 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     let drawingHit = false;
     if (target === "plot") {
       drawings.setMarket(host.state.market);
+      drawings.setHitTestContext?.(view, drawingTimeContext());
       drawingHit = fromMenuButton
         ? drawings.getSelectedIds().length > 0
-        : drawings.hitTestAt(host.screenToDrawingPoint(localX, localY), { x: localX, y: localY }) !== null;
+        : drawings.hitTestAt(host.screenToDrawingPoint(localX, localY), { x: localX, y: localY }, { handles: true }) !== null;
       session.invalidate();
     }
     const detail: ChartContextMenuDetail = {
@@ -1248,12 +1296,8 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
         return;
       }
       drawings.setMarket(host.state.market);
-      drawings.setHitTestContext(view, {
-        indexForTime: (time: number) => host.pipeline.series.indexOfTime(time),
-        timeForIndex: (index: number) => host.pipeline.series.timeOfIndex(Math.round(index)),
-        asOfTime: host.getReplaySnapshot()?.virtualTime,
-      });
-      const hit = drawings.hitTestAt(host.screenToDrawingPoint(cx, cy), { x: cx, y: cy });
+      drawings.setHitTestContext(view, drawingTimeContext());
+      const hit = drawings.hitTestAt(host.screenToDrawingPoint(cx, cy), { x: cx, y: cy }, { handles: true });
       if (hit?.type === "text" || hit?.type === "callout-note") {
         drawings.requestText(hit.id);
         session.invalidate();
