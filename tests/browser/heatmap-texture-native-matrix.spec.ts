@@ -231,9 +231,8 @@ async function prepare(page: Page, empty: boolean, log = false): Promise<string>
  * Then native GPU owns density, annotation is empty, other layers survive.
  * C/D: Given subpixel CSS columns, Then native final image keeps WebGL2 GPU
  * ownership and matches an independent discrete pixel-center coverage oracle;
- * next CW32 frame stays on GPU without toggling. The run path (held with its
- * test seam) paints every covering cell; the linear-axis data texture path
- * (CE #542) paints the largest covering cell once (CE #532 max rule).
+ * next CW32 frame stays on GPU without toggling. Every path, Canvas2D included,
+ * paints the largest covering cell once (CE #532 max rule).
  * Literal fixture: 16 BTC at 75 (exact threshold floor, k=0); 32 BTC at 125; 64 BTC at 225; threshold 16; default opacity 0.85.
  * LOG(32/16)/LOG(64/16)=.5 => mid-ramp turquoise CSS alpha .350, EXT .157; zero .187, peak .578.
  * Frozen source: 0637839fc2ba1e8ee9c07f9a8d13a6ca9209464e / aa45c97d9a4f71beeb9f090a4d6d7e1edb1395d3.
@@ -513,14 +512,12 @@ for (const scenario of scenarios) {
         frame: NativeFrame,
         baseline: NativeFrame,
         oracle: Oracle,
-        cpuExpected: number[][],
+        expected: number[][],
         requireGpu: boolean,
-        gpuExpected: number[][] = cpuExpected,
       ) => {
         expect(frame.enabled, "NATIVE_ASSERT: opt-in must remain true").toBe(true);
         const gpuOwns = frame.annotation.every((p) => p[3] === 0);
         if (requireGpu) expect(gpuOwns, "NATIVE_ASSERT: eligible frame requires GPU ownership").toBe(true);
-        const expected = gpuOwns ? gpuExpected : cpuExpected;
         pixelsNear(frame.composite, expected, 3, "NATIVE_ASSERT: independent native final coverage");
         if (gpuOwns) pixelsNear(frame.gpu, expected, 3, "NATIVE_ASSERT: GPU density owning valid cells");
         else {
@@ -535,31 +532,29 @@ for (const scenario of scenarios) {
       if (scenario.narrow) {
         await spacing(page, id, .5);
         const narrow = await freezeOracle(page, id, true, false);
-        // Device-pixel raster: every covering cell is painted.
+        // Device-pixel raster (CE #754): the largest covering cell, painted once, as on every other path.
         await setCanvasDeviceRaster(page, id, true);
         const off = await read("narrow-default-off", narrow);
-        const expected = await expectedComposite(page, narrow, off);
         const narrowMaxExpected = await expectedGpuPixelCenterMaxComposite(page, narrow, off);
-        pixelsNear(off.annotation, narrow.annotation, 2, "HARNESS_NOTRUN: literal narrow Canvas coverage control");
-        pixelsNear(off.composite, expected, 3, "HARNESS_NOTRUN: literal narrow final control");
+        const narrowMaxAnnotation = await expectedMaxAnnotation(page, narrow);
+        pixelsNear(off.annotation, narrowMaxAnnotation, 2, "HARNESS_NOTRUN: narrow Canvas2D device raster max control");
+        pixelsNear(off.composite, narrowMaxExpected, 3, "HARNESS_NOTRUN: narrow Canvas2D device raster final control");
         // Cell raster (CE #545): the largest covering cell, painted once, as on the data texture.
         await setCanvasDeviceRaster(page, id, false);
         const offCell = await read("narrow-default-off-cell-raster", narrow);
-        const narrowMaxAnnotation = await expectedMaxAnnotation(page, narrow);
         pixelsNear(offCell.annotation, narrowMaxAnnotation, 2, "HARNESS_NOTRUN: narrow Canvas2D cell raster max control");
         pixelsNear(offCell.composite, narrowMaxExpected, 3, "HARNESS_NOTRUN: narrow Canvas2D cell raster final control");
-        console.log("native-matrix-oracle " + JSON.stringify({ title: scenario.title, oracle: narrow, expected,
-          gpuMaxExpected: narrowMaxExpected }));
+        console.log("native-matrix-oracle " + JSON.stringify({ title: scenario.title, oracle: narrow, expected: narrowMaxExpected }));
         // Run path (CE #741): the largest covering cell, painted once, as on the data texture.
         await setRunPath(page, id, true);
         const onRuns = await read("narrow-private-on-run-path", narrow, true);
         expect(await webgl2Storage(page, id), "NATIVE_ASSERT: run path held").toBe("runs");
-        qualify(onRuns, off, narrow, expected, true, narrowMaxExpected);
+        qualify(onRuns, off, narrow, narrowMaxExpected, true);
         // Data texture path (CE #542): the largest covering cell, painted once.
         await setRunPath(page, id, false);
         const on = await read("narrow-private-on", narrow);
         expect(await webgl2Storage(page, id), "NATIVE_ASSERT: linear axis draws from the data texture").toBe("texture");
-        policy = qualify(on, off, narrow, expected, true, narrowMaxExpected);
+        policy = qualify(on, off, narrow, narrowMaxExpected, true);
         // Host storage "runs" (CE #566): the texture memory goes at once and
         // the run path draws the same view; "auto" returns to the texture.
         const runsSet = await setHostStorage(page, id, "runs");
@@ -567,12 +562,12 @@ for (const scenario of scenarios) {
         expect(runsSet.textureScene, "NATIVE_ASSERT: host storage runs frees the data texture").toBeNull();
         const onHostRuns = await read("narrow-private-on-host-runs", narrow);
         expect(await webgl2Storage(page, id), "NATIVE_ASSERT: host storage runs keeps the run path").toBe("runs");
-        qualify(onHostRuns, off, narrow, expected, true, narrowMaxExpected);
+        qualify(onHostRuns, off, narrow, narrowMaxExpected, true);
         const autoSet = await setHostStorage(page, id, "auto");
         expect(autoSet.heatmapStorage, "NATIVE_ASSERT: host storage back to auto").toBe("auto");
         const onHostAuto = await read("narrow-private-on-host-auto", narrow);
         expect(await webgl2Storage(page, id), "NATIVE_ASSERT: host storage auto draws from the data texture").toBe("texture");
-        qualify(onHostAuto, off, narrow, expected, true, narrowMaxExpected);
+        qualify(onHostAuto, off, narrow, narrowMaxExpected, true);
         await spacing(page, id, 32); // NO opt-in toggle, no private recovery mutation.
         const recovered = await read("wide-recovery-still-on", wide);
         qualify(recovered, wideOff, wide, wideExpected, true);

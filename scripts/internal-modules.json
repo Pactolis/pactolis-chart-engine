@@ -29,6 +29,7 @@
   "core/gpu/selectBackend",
   "core/gpu/webgl2/webgl2Surface",
   "core/gpu/webgpu/webgpuDevice",
+  "core/gpu/webgpu/webgpuHeatmapPeakPass",
   "core/gpu/webgpu/webgpuNativeGlyphPipeline",
   "core/gpu/webgpu/webgpuNativeHeatmapPipeline",
   "core/gpu/webgpu/webgpuNativeScenePipeline",
@@ -194,6 +195,7 @@
   "features/orderbook/heatmapHover",
   "features/orderbook/heatmapResidentScene",
   "features/orderbook/heatmapRunColumns",
+  "features/orderbook/heatmapPixelPeaks",
   "features/orderbook/heatmapScreenRaster",
   "features/orderbook/heatmapVisibility"
 ]

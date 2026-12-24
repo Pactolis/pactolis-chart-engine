@@ -148,74 +148,30 @@ function computeColumnMaxReference({
   const drawWidth = Math.max(1, view.colWidth);
   const step = 25;
 
-  const colBuckets = new Map();
+  const peaks = new Float64Array(canvasW * canvasH).fill(-1);
   for (let i = 0; i < bars.length; i++) {
     const x = view.xOfIndex(i);
-    const px0 = x * dpr;
-    const px1 = (x + drawWidth) * dpr;
-    let ix0 = Math.round(px0);
-    let ix1 = Math.round(px1);
-    if (ix1 <= ix0 && px1 > px0) ix1 = ix0 + 1;
-    if (ix0 < clipPxLeft) ix0 = clipPxLeft;
-    if (ix1 > clipPxRight) ix1 = clipPxRight;
-    if (ix1 <= ix0) continue;
-
+    const ix0 = Math.max(clipPxLeft, Math.round(x * dpr));
+    const ix1 = Math.min(clipPxRight, Math.max(Math.round(x * dpr) + 1, Math.round((x + drawWidth) * dpr)));
     for (const [priceStart, bid, ask] of bars[i].cells) {
-      const yTop = view.area.top + (view.priceTop - (priceStart + step)) / view.pricePerPx;
-      const yBottom = view.area.top + (view.priceTop - priceStart) / view.pricePerPx;
-      const cellHeight = Math.max(1, yBottom - yTop);
-      const py0 = yTop * dpr;
-      const py1 = (yTop + cellHeight) * dpr;
-      let iy0 = Math.round(py0);
-      let iy1 = Math.round(py1);
-      if (iy1 <= iy0 && py1 > py0) iy1 = iy0 + 1;
-      if (iy0 < clipPxTop) iy0 = clipPxTop;
-      if (iy1 > clipPxBottom) iy1 = clipPxBottom;
-      if (iy1 <= iy0) continue;
-
       const value = bid + ask;
       if (threshold > 0 && value < threshold) continue;
-      let bucket = colBuckets.get(ix0);
-      if (!bucket) {
-        bucket = { pxEnd: ix1, ys: new Map() };
-        colBuckets.set(ix0, bucket);
-      } else if (ix1 > bucket.pxEnd) {
-        bucket.pxEnd = ix1;
-      }
-      const prev = bucket.ys.get(iy0);
-      if (!prev) {
-        bucket.ys.set(iy0, { val: value, iy1 });
-      } else {
-        if (value > prev.val) prev.val = value;
-        if (iy1 > prev.iy1) prev.iy1 = iy1;
+      const yTop = view.yOfPrice(priceStart + step);
+      const cellHeight = Math.max(1, view.yOfPrice(priceStart) - yTop);
+      const iy0 = Math.round(yTop * dpr);
+      const iy1 = Math.min(clipPxBottom, Math.max(iy0 + 1, Math.round((yTop + cellHeight) * dpr)));
+      for (let py = Math.max(clipPxTop, iy0); py < iy1; py++) {
+        for (let px = ix0; px < ix1; px++) peaks[py * canvasW + px] = Math.max(peaks[py * canvasW + px], value);
       }
     }
   }
-
-  for (const [ix0, bucket] of colBuckets) {
-    for (const [iy0, entry] of bucket.ys) {
-      let k = 0;
-      if (entry.val > 0) {
-        if (hasPositiveFloor) {
-          if (logSpan > 0) {
-            const ratio = Math.log10(entry.val / floor) / logSpan;
-            k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
-          }
-        } else if (ceiling > 0) {
-          const ratio = Math.log10(1 + (entry.val / ceiling) * 100) / log10_101;
-          k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
-        }
-      }
-      const srcPacked = packedLut[Math.round(k * 1000)];
-      if (srcPacked === 0) continue;
-      for (let py = iy0; py < entry.iy1; py++) {
-        const rowOffset = py * canvasW;
-        for (let px = ix0; px < bucket.pxEnd; px++) {
-          refU32[rowOffset + px] = srcPacked;
-        }
-      }
-    }
-  }
+  peaks.forEach((value, at) => {
+    if (value < 0) return;
+    const ratio = hasPositiveFloor
+      ? Math.log10(value / floor) / logSpan
+      : Math.log10(1 + (value / ceiling) * 100) / log10_101;
+    refU32[at] = packedLut[Math.round(Math.min(1, Math.max(0, ratio)) * 1000)];
+  });
 
   return new Uint8ClampedArray(refU32.buffer);
 }
@@ -231,7 +187,7 @@ function measureRgbaDiff(bufA, bufB) {
   return { maxDiff, meanDiff: sumDiff / Math.max(1, bufA.length) };
 }
 
-test("#454: colWidth < 0.5 uses column-first bucket aggregation via ImageData with zero fillRect calls and exact column-max LUT parity", async () => {
+test("#454/#754: bars below 1 px use ImageData with zero fillRect calls and show the largest value in every device pixel", async () => {
   await withHeatmapSettings(async () => {
     const totalBars = 1_000;
     const series = makeSeries(totalBars);
@@ -307,14 +263,27 @@ test("#454: colWidth < 0.5 uses column-first bucket aggregation via ImageData wi
       assert.equal(diff.maxDiff, 0, "column-first ImageData must match column-max reference bytes identically");
       assert.equal(diff.meanDiff, 0);
 
-      // Moderate subpixel overlap (0.5 <= colWidth < 1) must preserve fillRect Skia parity.
-      view.colWidth = 0.65;
-      overlayImg.releaseRasterCache();
-      imageHarness.reset();
-      overlayImg.draw(imageHarness.ctx, view, series, [0, totalBars - 1]);
-      const midStats = imageHarness.stats();
-      assert.ok(midStats.offFillRects > 0, "0.5 <= colWidth < 1 must keep fillRect Skia parity path");
-      assert.equal(midStats.putImageDataCalls, 0, "0.5 <= colWidth < 1 must not use ImageData");
+      // CE #754: the same rule up to 1 px, on a linear and on a log axis.
+      for (const log of [false, true]) {
+        view.setScaleMode(log ? "log" : "linear");
+        view.fitPriceRange(49_900, 50_200, 0);
+        for (const colWidth of [0.2, 0.5, 0.65, 0.95]) {
+          view.colWidth = colWidth;
+          overlayImg.releaseRasterCache();
+          imageHarness.reset();
+          overlayImg.draw(imageHarness.ctx, view, series, [0, totalBars - 1]);
+          const { offFillRects, mainFillRects, lastImageData } = imageHarness.stats();
+          assert.equal(offFillRects + mainFillRects, 0);
+          const expected = computeColumnMaxReference({
+            bars, view, canvasW: 400, canvasH: 400, dpr: 2, floor: 1_000, ceiling: 10_000_000, opacity: 0.85,
+          });
+          assert.ok(expected.some((channel) => channel > 0));
+          assert.equal(measureRgbaDiff(lastImageData.data, expected).maxDiff, 0, `log ${log}, colWidth ${colWidth}`);
+        }
+      }
+      view.setScaleMode("linear");
+      view.priceTop = 50_200;
+      view.pricePerPx = 2;
 
       // Fallback when createImageData is unavailable must still paint via fillRect.
       view.colWidth = 0.2;
@@ -324,7 +293,9 @@ test("#454: colWidth < 0.5 uses column-first bucket aggregation via ImageData wi
       fillHarness.reset();
       overlayFillFallback.draw(fillHarness.ctx, view, series, [0, totalBars - 1]);
       const fillStats = fillHarness.stats();
-      assert.ok(fillStats.offFillRects + fillStats.mainFillRects > 0, "fallback without ImageData must paint via fillRect");
+      const fillRects = fillStats.offFillRects + fillStats.mainFillRects;
+      assert.ok(fillRects > 0, "fallback without ImageData must paint via fillRect");
+      assert.ok(fillRects <= 400 * 2, "the fallback draws each pixel column once, not every overlapping cell");
     } finally {
       overlayImg.dispose();
       overlayFillFallback.dispose();

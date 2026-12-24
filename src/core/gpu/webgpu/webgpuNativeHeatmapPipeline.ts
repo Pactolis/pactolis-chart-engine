@@ -21,6 +21,7 @@ import {
   acquireSharedWebGpuResourceSync,
   type SharedWebGpuLease,
 } from "./webgpuSharedResources.js";
+import { WebGpuHeatmapPeakPass } from "./webgpuHeatmapPeakPass.js";
 
 interface SharedHeatmapPipelineBundle {
   readonly bindGroupLayout: GPUBindGroupLayout;
@@ -52,9 +53,16 @@ export const HEATMAP_WEBGPU_CHART_BUDGET_BYTES = 64 * 1024 * 1024;
 export const HEATMAP_WEBGPU_MODULE_BUDGET_BYTES = 256 * 1024 * 1024;
 
 const HEATMAP_MIN_CEILING_RATIO = 2;
+/** Up to this many visible bars, off-screen price levels are skipped with one draw per bar (CE #753). */
+const RESIDENT_CULL_MAX_BARS = 512;
 const MAX_CELLS = 16 * 1024 * 1024;
 /** Logical CPU payload per unleased prepared cell (matches GPU_PREPARED_CELL_PAYLOAD_BYTES). */
 const KNOWN_FRAME_CELL_BYTES = 352;
+
+const HEATMAP_BLEND: GPUBlendState = {
+  color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+  alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+};
 
 let moduleReservedBytes = 0;
 
@@ -162,7 +170,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 }
 `;
 
-export const NATIVE_RESIDENT_HEATMAP_WGSL = `
+/** The resident heatmap's bindings and its value-to-color step, shared by its quad and peak shaders. */
+const RESIDENT_HEATMAP_COMMON_WGSL = `
 struct ResidentHeatmapUniforms {
   resolution: vec2<f32>,
   floor: f32,
@@ -192,6 +201,35 @@ struct ResidentHeatmapCell {
 @group(0) @binding(1) var<storage, read> residentCells: array<ResidentHeatmapCell>;
 @group(0) @binding(2) var u_paletteLut: texture_2d<f32>;
 
+fn residentColor(value: f32) -> vec4<f32> {
+  let alphaScale = 1.0;
+  var k: f32 = 0.0;
+  if (u_resident.floor > 0.0 && u_resident.logSpan > 0.0) {
+    k = clamp(log2(value / u_resident.floor) * 0.30102999566398120 / u_resident.logSpan, 0.0, 1.0);
+  } else if (u_resident.logSpan > 0.0) {
+    k = clamp(log2(1.0 + (value / u_resident.logSpan) * 100.0) * 0.30102999566398120 / 2.0043213737826426, 0.0, 1.0);
+  } else {
+    k = clamp(log2(1.0 + value) * 0.30102999566398120 / 8.0, 0.0, 1.0);
+  }
+
+  let q = clamp(i32(floor(k * 1000.0 + 0.5)), 0, 1000);
+  let lut = textureLoad(u_paletteLut, vec2<i32>(q, 0), 0);
+  let rgbPacked = u32(lut.r); // an exact integer below 2^24
+  let rgb = vec3<f32>(f32((rgbPacked >> 16u) & 255u), f32((rgbPacked >> 8u) & 255u), f32(rgbPacked & 255u)) / 255.0;
+  // The LUT holds the CPU's final alpha for both alpha scales, opacity included.
+  var alpha: f32;
+  if (abs(alphaScale - 1.0) < 1e-4) {
+    alpha = lut.g;
+  } else if (abs(alphaScale - 0.45) < 1e-4) {
+    alpha = lut.b;
+  } else {
+    alpha = floor(clamp(lut.a * alphaScale * clamp(u_resident.opacity, 0.0, 1.0), 0.0, 1.0) * 1000.0 + 0.5) / 1000.0;
+  }
+  return vec4<f32>(rgb, alpha);
+}
+`;
+
+export const NATIVE_RESIDENT_HEATMAP_WGSL = `${RESIDENT_HEATMAP_COMMON_WGSL}
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) color: vec4<f32>,
@@ -239,35 +277,11 @@ fn vs_main(
 
   let rectX = x;
   let rectW = max(1.0, u_resident.colWidth);
-  let alphaScale = 1.0;
 
   if (rectX + rectW < plotLeft || rectX > plotRight || yTop + height < plotTop || yTop > plotBottom) {
     out.position = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     out.color = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     return out;
-  }
-
-  var k: f32 = 0.0;
-  if (u_resident.floor > 0.0 && u_resident.logSpan > 0.0) {
-    k = clamp(log2(value / u_resident.floor) * 0.30102999566398120 / u_resident.logSpan, 0.0, 1.0);
-  } else if (u_resident.logSpan > 0.0) {
-    k = clamp(log2(1.0 + (value / u_resident.logSpan) * 100.0) * 0.30102999566398120 / 2.0043213737826426, 0.0, 1.0);
-  } else {
-    k = clamp(log2(1.0 + value) * 0.30102999566398120 / 8.0, 0.0, 1.0);
-  }
-
-  let q = clamp(i32(floor(k * 1000.0 + 0.5)), 0, 1000);
-  let lut = textureLoad(u_paletteLut, vec2<i32>(q, 0), 0);
-  let rgbPacked = u32(lut.r); // an exact integer below 2^24
-  let rgb = vec3<f32>(f32((rgbPacked >> 16u) & 255u), f32((rgbPacked >> 8u) & 255u), f32(rgbPacked & 255u)) / 255.0;
-  // The LUT holds the CPU's final alpha for both alpha scales, opacity included.
-  var alpha: f32;
-  if (abs(alphaScale - 1.0) < 1e-4) {
-    alpha = lut.g;
-  } else if (abs(alphaScale - 0.45) < 1e-4) {
-    alpha = lut.b;
-  } else {
-    alpha = floor(clamp(lut.a * alphaScale * clamp(u_resident.opacity, 0.0, 1.0), 0.0, 1.0) * 1000.0 + 0.5) / 1000.0;
   }
 
   let unit = RESIDENT_UNIT_QUAD[vertex_idx % 6u];
@@ -276,7 +290,7 @@ fn vs_main(
   let clip_y = 1.0 - (pos.y / u_resident.resolution.y) * 2.0;
 
   out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
-  out.color = vec4<f32>(rgb, alpha);
+  out.color = residentColor(value);
   return out;
 }
 
@@ -334,6 +348,15 @@ export class WebGpuNativeHeatmapPipeline {
     return !this.disposed && Boolean(this.residentRenderPipeline && this.residentUniformBuffer && this.residentCellBuffer);
   }
 
+  /** The resident path's compute and paint pipelines for bars below 1 px, compiled on first use (CE #750). */
+  public isPeakPipelineReady(): boolean {
+    return !this.disposed && this.peakPass.isReady();
+  }
+
+  public prewarmPeakPipelineAsync(): Promise<void> {
+    return this.disposed ? Promise.resolve() : this.peakPass.prewarm();
+  }
+
   private residentRenderPipeline: GPURenderPipeline | null = null;
   private immediateLease: SharedWebGpuLease<SharedHeatmapPipelineBundle> | null = null;
   private residentLease: SharedWebGpuLease<SharedHeatmapPipelineBundle> | null = null;
@@ -365,6 +388,9 @@ export class WebGpuNativeHeatmapPipeline {
   private readonly residentUniformU32 = new Uint32Array(this.residentUniformRaw);
   private readonly residentUploadedUniformU32 = new Uint32Array(RESIDENT_HEATMAP_UNIFORM_WORDS);
   private hasUploadedResidentUniform = false;
+  /** Grows with every write to the resident uniform or cell buffer. */
+  private residentRevision = 0;
+  private readonly peakPass: WebGpuHeatmapPeakPass;
 
   /** Palette LUT (CE #540): one 1001x1 rgba32float texture shared by the immediate and resident bind groups. */
   private paletteLutTexture: GPUTexture | null = null;
@@ -461,18 +487,7 @@ export class WebGpuNativeHeatmapPipeline {
         targets: [
           {
             format,
-            blend: {
-              color: {
-                srcFactor: "src-alpha",
-                dstFactor: "one-minus-src-alpha",
-                operation: "add",
-              },
-              alpha: {
-                srcFactor: "one",
-                dstFactor: "one-minus-src-alpha",
-                operation: "add",
-              },
-            },
+            blend: HEATMAP_BLEND,
           },
         ],
       },
@@ -524,6 +539,10 @@ export class WebGpuNativeHeatmapPipeline {
     },
   ) {
     this.maxBufferSize = maxBufferSize ?? device.limits?.maxBufferSize ?? 268435456;
+    this.peakPass = new WebGpuHeatmapPeakPass(device, format, RESIDENT_HEATMAP_COMMON_WGSL, HEATMAP_BLEND, {
+      reserve: (bytes) => this.reserve(bytes),
+      release: (bytes) => this.releaseBytes(bytes),
+    });
     if (precompiled?.bindGroupLayout && precompiled?.renderPipeline) {
       this.immediateLease = precompiled.immediateLease ?? null;
       this.bindGroupLayout = precompiled.bindGroupLayout;
@@ -717,6 +736,8 @@ export class WebGpuNativeHeatmapPipeline {
     plot: GpuNativeHeatmapPlot,
     sharedPassEncoder?: GPURenderPassEncoder,
   ): boolean {
+    // Only the resident path needs the per-pixel buffer.
+    this.peakPass.releasePixels();
     const cells = frame.main.length + frame.extension.length;
     if (cells === 0) return true;
     if (!Number.isFinite(cells) || cells > MAX_CELLS) return false;
@@ -1050,18 +1071,7 @@ export class WebGpuNativeHeatmapPipeline {
         targets: [
           {
             format: this.format,
-            blend: {
-              color: {
-                srcFactor: "src-alpha",
-                dstFactor: "one-minus-src-alpha",
-                operation: "add",
-              },
-              alpha: {
-                srcFactor: "one",
-                dstFactor: "one-minus-src-alpha",
-                operation: "add",
-              },
-            },
+            blend: HEATMAP_BLEND,
           },
         ],
       },
@@ -1401,6 +1411,7 @@ export class WebGpuNativeHeatmapPipeline {
 
   private uploadResidentDataSlice(dstCellOffset: number, stagingCellCount: number): void {
     if (stagingCellCount <= 0) return;
+    this.residentRevision++;
     const uploadBytes = stagingCellCount * RESIDENT_HEATMAP_CELL_BYTES;
     const dstByteOffset = dstCellOffset * RESIDENT_HEATMAP_CELL_BYTES;
     this.device.queue.writeBuffer(this.residentCellBuffer!, dstByteOffset, this.residentStagingRaw!, 0, uploadBytes);
@@ -1656,6 +1667,7 @@ export class WebGpuNativeHeatmapPipeline {
         }
       }
       if (needsUniformUpload) {
+        this.residentRevision++;
         this.device.queue.writeBuffer(this.residentUniformBuffer!, 0, this.residentUniformRaw, 0, RESIDENT_HEATMAP_UNIFORM_BYTES);
         incrementPerformanceCounter("gpu.upload.bytes", RESIDENT_HEATMAP_UNIFORM_BYTES);
         incrementPerformanceCounter("gpu.native.heatmap.uniformBytes", RESIDENT_HEATMAP_UNIFORM_BYTES);
@@ -1663,11 +1675,26 @@ export class WebGpuNativeHeatmapPipeline {
         this.hasUploadedResidentUniform = true;
       }
 
+      const narrowBars = frame.view.colWidth < 1;
+      if (narrowBars) {
+        this.peakPass.reduce({
+          uniforms: this.residentUniformBuffer!,
+          cells: this.residentCellBuffer!,
+          palette: this.paletteLutView!,
+          revision: this.residentRevision,
+          cellCount: visibleCellCount,
+          plot: { x: scissorX, y: scissorY, width: scissorW, height: scissorH },
+          pixelRatio: effectiveDpr,
+        });
+      } else {
+        this.peakPass.releasePixels();
+      }
+
       let segCount = 0;
       let culledTotalCells = visibleCellCount;
       let useVerticalSegments = false;
       const priceRelArr = this.residentCellPriceRel;
-      if (visibleCellCount >= 256 && visEndBar - visStartBar + 1 <= 256 && priceRelArr !== null) {
+      if (!narrowBars && visibleCellCount >= 256 && visEndBar - visStartBar + 1 <= RESIDENT_CULL_MAX_BARS && priceRelArr !== null) {
         const priceTopRel = frame.view.priceTop - frame.priceOrigin;
         const eps = 1e-4 * Math.max(1, Math.abs(priceTopRel), frame.bucketStep);
         const minPriceRel = priceTopRel - plot.height * frame.view.pricePerPx - frame.bucketStep - eps;
@@ -1723,17 +1750,24 @@ export class WebGpuNativeHeatmapPipeline {
         }
       }
 
-      if (sharedPassEncoder) {
-        sharedPassEncoder.setScissorRect?.(scissorX, scissorY, scissorW, scissorH);
-        sharedPassEncoder.setPipeline(this.residentRenderPipeline!);
-        sharedPassEncoder.setBindGroup(0, this.residentBindGroup);
+      const record = (pass: GPURenderPassEncoder): void => {
+        pass.setScissorRect?.(scissorX, scissorY, scissorW, scissorH);
+        if (narrowBars) {
+          this.peakPass.paint(pass);
+          return;
+        }
+        pass.setPipeline(this.residentRenderPipeline!);
+        pass.setBindGroup(0, this.residentBindGroup);
         if (useVerticalSegments && culledTotalCells > 0) {
           for (let s = 0; s < segCount; s++) {
-            sharedPassEncoder.draw(6, this.residentCullSegCounts[s], 0, this.residentCullSegStarts[s] - visibleCellOffset);
+            pass.draw(6, this.residentCullSegCounts[s], 0, this.residentCullSegStarts[s] - visibleCellOffset);
           }
         } else {
-          sharedPassEncoder.draw(6, visibleCellCount, 0, 0);
+          pass.draw(6, visibleCellCount, 0, 0);
         }
+      };
+      if (sharedPassEncoder) {
+        record(sharedPassEncoder);
       } else {
         const commandEncoder = this.device.createCommandEncoder({
           label: "WebGpuNativeResidentHeatmapCommandEncoder",
@@ -1748,16 +1782,7 @@ export class WebGpuNativeHeatmapPipeline {
             },
           ],
         });
-        passEncoder.setScissorRect?.(scissorX, scissorY, scissorW, scissorH);
-        passEncoder.setPipeline(this.residentRenderPipeline!);
-        passEncoder.setBindGroup(0, this.residentBindGroup);
-        if (useVerticalSegments && culledTotalCells > 0) {
-          for (let s = 0; s < segCount; s++) {
-            passEncoder.draw(6, this.residentCullSegCounts[s], 0, this.residentCullSegStarts[s] - visibleCellOffset);
-          }
-        } else {
-          passEncoder.draw(6, visibleCellCount, 0, 0);
-        }
+        record(passEncoder);
         passEncoder.end();
         this.device.queue.submit([commandEncoder.finish()]);
       }
@@ -1847,6 +1872,7 @@ export class WebGpuNativeHeatmapPipeline {
     if (this.disposed) return;
     this.disposed = true;
     try {
+      this.peakPass.dispose();
       this.uniformBuffer?.destroy?.();
       this.cellBuffer?.destroy?.();
       this.residentUniformBuffer?.destroy?.();

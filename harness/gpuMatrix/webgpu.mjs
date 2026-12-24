@@ -86,7 +86,7 @@ export async function run(row, options) {
   device.onuncapturederror = event => errors.push(event.error.message);
   device.pushErrorScope("validation");
   const { dpr, issue } = row;
-  const variant = issue === 602 ? (row.limit === 256 ? "" : row.limit) : (row.strategy === "span" ? "" : row.strategy);
+  const variant = issue === 602 ? (row.limit === 512 ? "" : row.limit) : (row.strategy === "span" ? "" : row.strategy);
   const path = "/src/core/gpu/webgpu/webgpuNativeHeatmapPipeline.ts" + (variant ? "?experiment=" + variant : "");
   const { WebGpuNativeHeatmapPipeline } = await import(/* @vite-ignore */ path);
   const format = "rgba8unorm";
