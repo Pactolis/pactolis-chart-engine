@@ -32,8 +32,11 @@ if (values.list) { console.log(JSON.stringify(plan, null, 2)); process.exit(0); 
 const options = measuring ? { duration: Number(values.seconds ?? preset?.seconds ?? 30) * 1000, warmup: 60, repeats: Number(values.repeats ?? preset?.repeats ?? 3) } : { duration: 150, warmup: 4, repeats: 1 };
 const out = values.output ?? "benchmark-results/matrix-" + Date.now();
 await mkdir(out, { recursive: true });
+// An isolated page has a finer clock (5 µs, not 100 µs). The other rows keep the clock of their earlier runs.
+const isolated = plan.every(row => row.study === "redraw");
 const server = await createServer({
-  configFile: false, plugins: [variants()], server: { host: "127.0.0.1", port: 0 }, logLevel: "error",
+  configFile: false, plugins: [variants()], server: { host: "127.0.0.1", port: 0,
+    ...(isolated && { headers: { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" } }) }, logLevel: "error",
 });
 await server.listen();
 const base = server.resolvedUrls.local[0];
@@ -68,10 +71,10 @@ async function fixture(page, issue) {
 }
 
 async function execute(row, repeat) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: row.dpr });
+  const page = await browser.newPage({ viewport: row.study === "redraw" ? { width: 1600, height: 900 } : { width: 1280, height: 720 }, deviceScaleFactor: row.dpr });
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
-  const module = row.study ? { panels: "charts", layouts: "layouts", upload: "layouts", compute: "compute" }[row.study] : [509, 532].includes(row.issue) ? "charts" : [566, 604].includes(row.issue) ? "webgl" : "webgpu";
+  const module = row.study ? { panels: "charts", layouts: "layouts", upload: "layouts", compute: "compute", redraw: "redraw" }[row.study] : [509, 532].includes(row.issue) ? "charts" : [566, 604].includes(row.issue) ? "webgl" : "webgpu";
   try {
     if (module === "charts") await fixture(page, row.issue);
     await page.goto(base + "harness/?gpu=webgl2");
@@ -119,15 +122,16 @@ try {
   await server.close();
   const lines = ["# GPU matrix", "", "Profile " + meta.profile + " · " + meta.sha, "",
     "Device requested: " + (hardware ? "hardware" : "software (no performance evidence)"), "",
-    "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p50 chart ms | p50 charts drawn | p95 submit ms | p95 GPU ms | p50 GPU ms | p50 bytes | Texture MB | Wrong pixels % | p95 upload ms |",
-    "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"];
+    "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p50 chart ms | p50 charts drawn | p95 submit ms | p95 GPU ms | p50 GPU ms | p50 bytes | Texture MB | Wrong pixels % | p95 upload ms | p50 done ms | p95 done ms | p50 full copies |",
+    "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"];
   for (const { row, repeat, device, status, reason, pixelMatch, metrics, image, textureBytes, wrongPixelPct } of results) {
     const { issue, ...scenario } = row;
     const detail = Object.entries(scenario).map(([k, v]) => k + "=" + v).join(" ");
     const outcome = image ? "[" + status + "](" + image + ")" : status + (reason ? " " + reason.split("\n")[0] : "");
     lines.push("| " + [issue, repeat, detail, device, outcome, pixelMatch, metrics?.frameMs?.p95, metrics?.chartMs?.p50, metrics?.chartsDrawn?.p50,
       metrics?.submitMs?.p95, metrics?.gpuMs?.p95, metrics?.gpuMs?.p50, metrics?.uploadBytes?.p50,
-      textureBytes === undefined ? undefined : textureBytes / 1048576, wrongPixelPct, metrics?.uploadMs?.p95]
+      textureBytes === undefined ? undefined : textureBytes / 1048576, wrongPixelPct, metrics?.uploadMs?.p95,
+      metrics?.doneMs?.p50, metrics?.doneMs?.p95, metrics?.fullCopies?.p50]
       .map(v => typeof v === "number" ? Math.round(v * 1000) / 1000 : v ?? "—").join(" | ") + " |");
   }
   await writeFile(out + "/summary.md", lines.join("\n") + "\n");

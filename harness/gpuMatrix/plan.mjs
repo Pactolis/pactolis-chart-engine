@@ -1,4 +1,4 @@
-export const issues = [509, 532, 566, 604, 602, 635, 649];
+export const issues = [509, 532, 566, 604, 602, 635, 649, 643];
 
 export function matrix(full = false) {
   const rows = [];
@@ -55,6 +55,16 @@ export function matrix(full = false) {
   for (const format of ["float", "half"]) {
     for (const upload of ["spread", "burst"]) add({ study: "upload", cells: 4, format, upload });
   }
+  // One DPR: what a frame costs until the GPU has finished it.
+  const redraw = (chart, action, variant, params) => rows.push({ issue: 643, dpr: 1, study: "redraw", ...params, chart, action, variant });
+  for (const action of full ? ["tail", "pan"] : ["tail"]) {
+    for (const chart of full ? ["candles", "footprint", "full"] : ["candles"]) redraw(chart, action, "today");
+    for (const variant of ["today", "glyphs-once", "glyphs-x16"]) redraw("footprint", action, variant, { renderer: "webgpu" });
+  }
+  for (const chart of full ? ["candles", "full"] : ["candles"]) redraw(chart, "tail", "copies-8");
+  for (const chart of full ? ["indicators8", "indicators16"] : ["indicators8"]) {
+    for (const variant of ["today", "indicators-copied"]) redraw(chart, "tail", variant);
+  }
   return rows;
 }
 
@@ -62,6 +72,7 @@ export function matrix(full = false) {
 export const presets = {
   "heatmap-1": { seconds: 6, repeats: 2, keep: row => row.issue === 649 && row.study !== "compute" },
   "heatmap-panels": { seconds: 8, repeats: 4, keep: row => row.study === "panels" },
+  redraw: { seconds: 6, repeats: 4, keep: row => row.study === "redraw" },
   "heatmap-2": {
     seconds: 5, repeats: 2,
     keep: row => row.dpr === 1 && (row.study === "compute" || row.issue === 635
