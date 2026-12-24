@@ -8,7 +8,7 @@ import { positionLevelHitIndex } from "./drawingHitTest.js";
 import { DrawingSelection } from "./drawingSelection.js";
 import type { DrawingMove } from "./drawingState.js";
 
-/** Screen distance under which a click on the last placed vertex finishes a polyline (a double-click does this). */
+/** Screen distance under which a click on the last placed vertex finishes a multi-vertex draft (a double-click does this). */
 const MULTI_VERTEX_FINISH_PX = 6;
 
 function pointsEqual(a: readonly DrawingPoint[], b: readonly DrawingPoint[]): boolean {
@@ -215,7 +215,10 @@ export class DrawingGestures extends DrawingSelection {
 
   private isFinishingClick(previous: DrawingPoint, point: DrawingPoint, screen?: { x: number; y: number }): boolean {
     if (screen && this.lastView && this.lastTime) {
-      return distance(screenPoint(previous, this.lastView, this.lastTime), screen) <= MULTI_VERTEX_FINISH_PX;
+      const placed = screenPoint(previous, this.lastView, this.lastTime);
+      // The magnet and wide columns put a vertex away from the pointer, so the point this click would place counts too.
+      return distance(placed, screen) <= MULTI_VERTEX_FINISH_PX
+        || distance(placed, screenPoint(point, this.lastView, this.lastTime)) <= MULTI_VERTEX_FINISH_PX;
     }
     return previous.time === point.time && previous.price === point.price;
   }

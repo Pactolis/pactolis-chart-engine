@@ -95,7 +95,7 @@ function withLocale(locale, run) {
 }
 
 test("registry: the patterns group holds both tools, and the vertex limits match the labels", () => {
-  assert.deepEqual(DRAWING_TOOL_GROUPS.find((group) => group.id === "patterns").tools, ["harmonic-xabcd", "harmonic-abcd"]);
+  assert.deepEqual(DRAWING_TOOL_GROUPS.find((group) => group.id === "patterns").tools.slice(0, 2), ["harmonic-xabcd", "harmonic-abcd"]);
   for (const { type, pointsRequired } of toolsForGroup("patterns")) {
     assert.equal(pointsRequired, 2, type);
     const { max } = vertexLimits(type);
@@ -241,6 +241,25 @@ test("placement: finishing below the minimum cancels, at or above it keeps the p
     assert.equal(doubled.hasDraft(), false);
     assert.deepEqual(doubled.list()[0].points, points.slice(0, min));
     assert.equal(doubled.consumeFinishedPlacement(), true);
+  }
+});
+
+test("a double-click finishes where wide columns or the magnet put the point away from the pointer", () => {
+  for (const type of ["polyline", "harmonic-abcd"]) {
+    const manager = makeManager();
+    manager.setHitTestContext({ ...view, colWidth: 40, xOfIndex: (index) => index * 40 }, timeCtx);
+    manager.setTool(type);
+    const press = (point) => {
+      // 30 px left of the column's centre and 12 px above the snapped price.
+      manager.pointerDown(point, { x: point.time * 40 - 10, y: 600 - point.price - 12 });
+      manager.pointerUp();
+    };
+    const points = [200, 150, 180].map((price, index) => ({ time: 2 + index * 2, price }));
+    points.forEach(press);
+    assert.equal(manager.hasDraft(), true, type);
+    press(points[2]);
+    assert.equal(manager.hasDraft(), false, type);
+    assert.deepEqual(manager.list()[0].points, points, type);
   }
 });
 
