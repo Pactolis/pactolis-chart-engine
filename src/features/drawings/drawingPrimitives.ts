@@ -14,6 +14,7 @@ import {
 import {
   BARS_PATTERN_SCALES,
   DEFAULT_POSITION_RISK_SETTINGS,
+  ELLIOTT_WAVE_DEGREES,
   HARMONIC_PATTERN_IDS,
   PATTERN_RATIO_TOLERANCE,
   PITCHFORK_VARIANTS,
@@ -82,7 +83,7 @@ export const DRAWING_STYLE_PRESET_KEYS = [
   "riskPercent", "entryOrderType", "stopOrderType", "targetOrderType", "ladder", "fibLevels",
   "fibLabelFormat", "fibLabelSide", "fibReverse", "fibFillBands",
   "pitchforkVariant", "barsPatternScale",
-  "harmonicPattern", "ratioTolerance", "showRatios",
+  "harmonicPattern", "ratioTolerance", "showRatios", "waveDegree", "waveDiagonal",
 ] as const satisfies readonly (keyof DrawingStylePreset)[];
 
 function normalizeFixedRangeProfileStyle(source: DrawingStylePreset | Drawing): DrawingStylePreset {
@@ -202,6 +203,8 @@ function normalizeDrawingStylePreset(type: DrawingType, preset: DrawingStylePres
     if (preset.ratioTolerance !== undefined) next.ratioTolerance = preset.ratioTolerance;
   }
   if (isPatternTool(type) && preset.showRatios !== undefined) next.showRatios = preset.showRatios;
+  if (isElliottTool(type) && preset.waveDegree !== undefined) next.waveDegree = preset.waveDegree;
+  if (type === "elliott-impulse" && preset.waveDiagonal !== undefined) next.waveDiagonal = preset.waveDiagonal;
   normalizePatternFieldsInPlace(next);
   if (type === "fixed-range-volume-profile") Object.assign(next, normalizeFixedRangeProfileStyle(preset));
   return next;
@@ -412,11 +415,20 @@ export interface VertexLimits { readonly min: number; readonly max: number }
 const PATTERN_VERTEX_LIMITS: Partial<Record<DrawingType, VertexLimits>> = {
   "harmonic-xabcd": { min: 4, max: 5 },
   "harmonic-abcd": { min: 3, max: 4 },
+  "elliott-impulse": { min: 2, max: 6 },
+  "elliott-correction": { min: 2, max: 4 },
+  "elliott-triangle": { min: 2, max: 6 },
+  "elliott-double": { min: 2, max: 4 },
+  "elliott-triple": { min: 2, max: 6 },
 };
 const POLYLINE_VERTEX_LIMITS: VertexLimits = { min: 2, max: POLYLINE_MAX_VERTICES };
 
 export function isPatternTool(type: DrawingType): boolean {
   return PATTERN_VERTEX_LIMITS[type] !== undefined;
+}
+
+export function isElliottTool(type: DrawingType): boolean {
+  return type.startsWith("elliott-");
 }
 
 /** Vertex limits of a multi-vertex tool, null for any other tool. */
@@ -459,10 +471,12 @@ export function normalizeRatioTolerance(value: unknown): number {
 }
 
 /** Repairs the pattern fields an object carries and adds none, so saved drawings keep their exact shape. */
-function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" | "ratioTolerance" | "showRatios">): void {
+function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" | "ratioTolerance" | "showRatios" | "waveDegree" | "waveDiagonal">): void {
   if (target.harmonicPattern !== undefined && !HARMONIC_PATTERN_IDS.includes(target.harmonicPattern as HarmonicPatternId)) target.harmonicPattern = "auto";
   if (target.ratioTolerance !== undefined) target.ratioTolerance = normalizeRatioTolerance(target.ratioTolerance);
   if (target.showRatios !== undefined) target.showRatios = target.showRatios !== false;
+  if (target.waveDegree !== undefined && !ELLIOTT_WAVE_DEGREES.includes(target.waveDegree)) target.waveDegree = "minor";
+  if (target.waveDiagonal !== undefined) target.waveDiagonal = target.waveDiagonal === true;
 }
 
 export function hasThreeAnchors(type: DrawingType): boolean {

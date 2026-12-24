@@ -1,5 +1,5 @@
 /**
- * Chart-pattern drawing tools (#785): labelled pivots whose name, ratios and target zones come from the
+ * Chart-pattern drawing tools (#785, #786): labelled pivots whose name, ratios and target zones come from the
  * points on every draw, so they follow a dragged point. Each tool is one row of `PATTERN_SHAPES`, and one
  * renderer and one hit test read that table.
  *
@@ -8,7 +8,7 @@
 import { clampLabelY, placeVerticalLabels } from "../../core/axisLabelUtils.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { ChartMessageKey } from "../../core/chartLocale.js";
-import type { Drawing, DrawingContext, DrawingPoint, DrawingType, HarmonicPatternId } from "../../core/drawingTypes.js";
+import type { Drawing, DrawingContext, DrawingPoint, DrawingType, ElliottWaveDegree, HarmonicPatternId } from "../../core/drawingTypes.js";
 import type { View } from "../../core/engine/view.js";
 import { drawingLabelPillBg, uiColor } from "../../core/ui/seriesPalette.js";
 import { clamp01, drawLine, normalizeRatioTolerance, screenPoint, segmentDistance } from "./drawingPrimitives.js";
@@ -51,12 +51,16 @@ interface PatternConnector {
 }
 
 interface PatternShape {
-  /** One letter per point; as many as the tool takes. */
-  readonly labels: readonly string[];
-  /** Index of point A, so both harmonic tools read their legs the same way. */
-  readonly a: number;
-  readonly fills: readonly (readonly [number, number, number])[];
-  readonly connectors: readonly PatternConnector[];
+  /** One label per point, as many as the tool takes; null for a point without one. */
+  readonly labels: readonly (string | null)[];
+  /** Harmonic tools: index of point A, so both read their legs the same way. */
+  readonly a?: number;
+  readonly fills?: readonly (readonly [number, number, number])[];
+  readonly connectors?: readonly PatternConnector[];
+  /** Elliott tools: the wave each wave is measured against, by point index. */
+  readonly waves?: Readonly<Record<number, number>>;
+  /** Sides that run through two points up to the time of a third one. */
+  readonly sides?: readonly { readonly from: number; readonly to: number; readonly until: number }[];
 }
 
 const PATTERN_SHAPES: Partial<Record<DrawingType, PatternShape>> = {
@@ -77,11 +81,57 @@ const PATTERN_SHAPES: Partial<Record<DrawingType, PatternShape>> = {
     fills: [],
     connectors: [{ from: 0, to: 2, ratio: "c" }, { from: 1, to: 3, ratio: "CD/BC" }],
   },
+  "elliott-impulse": { labels: [null, "1", "2", "3", "4", "5"], waves: { 2: 1, 3: 1, 4: 3, 5: 1 } },
+  "elliott-correction": { labels: [null, "A", "B", "C"], waves: { 2: 1, 3: 2 } },
+  "elliott-triangle": {
+    labels: [null, "A", "B", "C", "D", "E"],
+    waves: { 2: 1, 3: 2, 4: 3, 5: 4 },
+    sides: [{ from: 1, to: 3, until: 5 }, { from: 2, to: 4, until: 5 }],
+  },
+  "elliott-double": { labels: [null, "W", "X", "Y"], waves: { 2: 1, 3: 2 } },
+  "elliott-triple": { labels: [null, "W", "X", "Y", "X", "Z"], waves: { 2: 1, 3: 2, 4: 3, 5: 4 } },
 };
 
-/** Letter of the point at `index`, null where the tool has none. */
-export function patternPointLabel(drawing: Pick<Drawing, "type">, index: number): string | null {
-  return PATTERN_SHAPES[drawing.type]?.labels[index] ?? null;
+/** How each degree writes a count. Roman numerals go with lower-case letters, Arabic numbers with capitals. */
+const WAVE_DEGREES: Readonly<Record<ElliottWaveDegree, { readonly roman?: "upper" | "lower"; readonly mark?: "parentheses" | "circle" }>> = {
+  supercycle: { roman: "upper", mark: "parentheses" },
+  cycle: { roman: "upper" },
+  primary: { mark: "circle" },
+  intermediate: { mark: "parentheses" },
+  minor: {},
+  minute: { roman: "lower", mark: "circle" },
+  minuette: { roman: "lower", mark: "parentheses" },
+  subminuette: { roman: "lower" },
+};
+const ROMAN = ["I", "II", "III", "IV", "V"];
+
+export interface PatternPointLabel {
+  readonly text: string;
+  /** Drawn inside a circle, since fonts lack most circled labels. */
+  readonly circled: boolean;
+}
+
+/** The label of the point at `index` as the drawing writes it, null where there is none. */
+export function patternPointMark(drawing: Pick<Drawing, "type" | "waveDegree">, index: number): PatternPointLabel | null {
+  const shape = PATTERN_SHAPES[drawing.type];
+  const label = shape?.labels[index];
+  if (!label) return null;
+  if (!shape.waves) return { text: label, circled: false };
+  const { roman, mark } = WAVE_DEGREES[drawing.waveDegree ?? "minor"] ?? {};
+  const number = ROMAN[Number(label) - 1];
+  let text = label;
+  if (roman) text = number === undefined || roman === "lower" ? (number ?? label).toLowerCase() : number;
+  return { text: mark === "parentheses" ? `(${text})` : text, circled: mark === "circle" };
+}
+
+/** Text of the label of the point at `index`, null where the tool has none. */
+export function patternPointLabel(drawing: Pick<Drawing, "type" | "waveDegree">, index: number): string | null {
+  return patternPointMark(drawing, index)?.text ?? null;
+}
+
+/** The points the user has set: while a drawing is being placed, its last point only follows the pointer. */
+function placedPoints(drawing: Drawing): readonly DrawingPoint[] {
+  return drawing.dataState === "placing" ? drawing.points.slice(0, -1) : drawing.points;
 }
 
 /**
@@ -172,7 +222,7 @@ export function harmonicTargets(points: readonly DrawingPoint[], tolerance?: num
 
 /** D zones of a drawing that has its C but not yet its D; the point that still follows the pointer does not count. */
 export function patternTargets(drawing: Drawing): HarmonicTarget[] {
-  const placed = drawing.dataState === "placing" ? drawing.points.slice(0, -1) : drawing.points;
+  const placed = placedPoints(drawing);
   if (drawing.type === "harmonic-xabcd") return harmonicTargets(placed, drawing.ratioTolerance, drawing.harmonicPattern);
   if (drawing.type !== "harmonic-abcd" || placed.length !== 3) return [];
   // CD = AB.
@@ -188,6 +238,26 @@ export function drawingHarmonicPattern(drawing: Drawing): HarmonicPattern | null
   return HARMONIC_PATTERNS.find((pattern) => pattern.id === id) ?? null;
 }
 
+/**
+ * Points of an impulse whose wave breaks a rule, read from the placed points only. Prices that just touch
+ * a limit break nothing.
+ * - Wave 2 may not pass the start of wave 1.
+ * - Wave 3 may not be the shortest of 1, 3 and 5; that needs the end of wave 5.
+ * - Wave 4 may not pass the end of wave 1, unless `waveDiagonal` is set.
+ */
+export function elliottRuleBreaks(drawing: Drawing): number[] {
+  if (drawing.type !== "elliott-impulse") return [];
+  const prices = placedPoints(drawing).map((point) => point.price);
+  const direction = Math.sign(prices[1]! - prices[0]!);
+  const length = (wave: number): number => Math.abs(prices[wave]! - prices[wave - 1]!);
+  const broken: number[] = [];
+  // Comparisons with a point that is not there are false.
+  if (direction * (prices[2]! - prices[0]!) < 0) broken.push(2);
+  if (length(3) < length(1) && length(3) < length(5)) broken.push(3);
+  if (drawing.waveDiagonal !== true && direction * (prices[4]! - prices[1]!) < 0) broken.push(4);
+  return broken;
+}
+
 export interface PatternRatioLabel {
   readonly from: number;
   readonly to: number;
@@ -196,10 +266,22 @@ export interface PatternRatioLabel {
   readonly warning: boolean;
 }
 
-/** The ratios a drawing writes on its dashed lines. A ratio other than the usual one for its point is named. */
+/** The ratios of an Elliott count, each on the leg of the measured wave. */
+function waveRatioLabels(points: readonly DrawingPoint[], shape: PatternShape): PatternRatioLabel[] {
+  const length = (wave: number): number => Math.abs((points[wave]?.price ?? Number.NaN) - points[wave - 1]!.price);
+  return Object.entries(shape.waves!).flatMap(([wave, reference]) => {
+    const to = Number(wave);
+    const value = to < points.length ? length(to) / length(reference) : Number.NaN;
+    if (!Number.isFinite(value)) return [];
+    return [{ from: to - 1, to, text: `${shape.labels[to]}/${shape.labels[reference]} ${value.toFixed(3)}`, warning: false }];
+  });
+}
+
+/** The ratios a drawing writes. A harmonic ratio other than the usual one for its point is named. */
 export function patternRatioLabels(drawing: Drawing): PatternRatioLabel[] {
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return [];
+  if (shape.waves) return waveRatioLabels(drawing.points, shape);
   const pattern = drawingHarmonicPattern(drawing);
   const checks: Record<PatternConnector["ratio"], { ratio: PatternRatio; range: Range | null; usual: PatternRatio }> = {
     b: { ratio: "AB/XA", range: pattern?.b ?? null, usual: "AB/XA" },
@@ -208,9 +290,9 @@ export function patternRatioLabels(drawing: Drawing): PatternRatioLabel[] {
     "CD/BC": { ratio: "CD/BC", range: null, usual: "CD/BC" },
   };
   const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
-  return shape.connectors.flatMap(({ from, to, ratio: key }) => {
+  return (shape.connectors ?? []).flatMap(({ from, to, ratio: key }) => {
     const { ratio, range, usual } = checks[key];
-    const value = patternRatio(ratio, drawing.points, shape.a);
+    const value = patternRatio(ratio, drawing.points, shape.a!);
     if (!Number.isFinite(value)) return [];
     const text = Math.abs(value).toFixed(3);
     return [{
@@ -222,6 +304,18 @@ export function patternRatioLabels(drawing: Drawing): PatternRatioLabel[] {
   });
 }
 
+/** The thin lines of a pattern, for drawing and hit testing: connectors between points and extended sides. */
+function guideLines(shape: PatternShape, points: readonly ScreenPoint[]): [ScreenPoint, ScreenPoint][] {
+  const lines = (shape.connectors ?? []).filter(({ to }) => points[to]).map(({ from, to }): [ScreenPoint, ScreenPoint] => [points[from]!, points[to]!]);
+  for (const { from, to, until } of shape.sides ?? []) {
+    const [start, through, limit] = [points[from], points[to], points[until]];
+    if (!start || !through) continue;
+    const extended = limit !== undefined && limit.x > through.x && through.x > start.x;
+    lines.push([start, extended ? { x: limit.x, y: start.y + ((through.y - start.y) * (limit.x - start.x)) / (through.x - start.x) } : through]);
+  }
+  return lines;
+}
+
 const LETTER_FONT = "bold 12px ui-monospace, monospace";
 const TEXT_FONT = "10px ui-monospace, monospace";
 /** Advance of one 10px monospace character, close enough to size a background without measuring. */
@@ -229,6 +323,8 @@ const TEXT_CHAR_PX = 6.1;
 const TEXT_BOX_PX = 13;
 /** Distance from a pivot to the middle of its letter; clears the biggest selection handle. */
 const LETTER_GAP_PX = 18;
+const LETTER_CHAR_PX = 7.3;
+const CIRCLE_MIN_RADIUS_PX = 8;
 const TARGET_MIN_WIDTH_PX = 90;
 
 /** A pivot above its neighbour carries its letter on top, one below it underneath. */
@@ -246,7 +342,7 @@ function centredText(ctx: CanvasRenderingContext2D, text: string, x: number, y: 
 function drawTargets(ctx: CanvasRenderingContext2D, drawing: Drawing, points: readonly ScreenPoint[], view: View): void {
   const targets = patternTargets(drawing);
   if (!targets.length) return;
-  const c = PATTERN_SHAPES[drawing.type]!.a + 2;
+  const c = PATTERN_SHAPES[drawing.type]!.a! + 2;
   const left = points[c]!.x;
   const width = Math.max(TARGET_MIN_WIDTH_PX, left - points[c - 2]!.x);
   const labels = targets.map((target) => {
@@ -277,7 +373,7 @@ export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, v
 
   ctx.save();
   ctx.globalAlpha *= clamp01(drawing.fillOpacity ?? 0.12);
-  for (const corners of shape.fills) {
+  for (const corners of shape.fills ?? []) {
     if (corners.some((index) => !points[index])) continue;
     ctx.beginPath();
     ctx.moveTo(points[corners[0]]!.x, points[corners[0]]!.y);
@@ -296,9 +392,7 @@ export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, v
   ctx.font = TEXT_FONT;
   ctx.lineWidth = 1;
   ctx.setLineDash([4, 4]);
-  for (const { from, to } of shape.connectors) {
-    if (points[to]) drawLine(ctx, points[from]!.x, points[from]!.y, points[to]!.x, points[to]!.y);
-  }
+  for (const [from, to] of guideLines(shape, points)) drawLine(ctx, from.x, from.y, to.x, to.y);
   drawTargets(ctx, drawing, points, view);
   ctx.setLineDash([]);
 
@@ -314,9 +408,20 @@ export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, v
     }
   }
 
-  ctx.fillStyle = drawing.color;
+  const broken = elliottRuleBreaks(drawing);
   ctx.font = LETTER_FONT;
-  points.forEach((point, index) => centredText(ctx, shape.labels[index]!, point.x, point.y + outwardSide(points, index) * LETTER_GAP_PX));
+  points.forEach((point, index) => {
+    const label = patternPointMark(drawing, index);
+    if (!label) return;
+    const y = point.y + outwardSide(points, index) * LETTER_GAP_PX;
+    ctx.fillStyle = ctx.strokeStyle = broken.includes(index) ? uiColor.warn : drawing.color;
+    centredText(ctx, label.text, point.x, y);
+    if (!label.circled) return;
+    ctx.beginPath();
+    ctx.arc(point.x, y, Math.max(CIRCLE_MIN_RADIUS_PX, (label.text.length * LETTER_CHAR_PX) / 2 + 2), 0, Math.PI * 2);
+    ctx.stroke();
+  });
+  ctx.fillStyle = drawing.color;
 
   if (drawing.showLabel !== false) {
     const pattern = drawing.text?.trim() ? null : drawingHarmonicPattern(drawing);
@@ -335,11 +440,11 @@ export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, v
   ctx.restore();
 }
 
-/** True when the pointer is on one of the pattern's legs or dashed lines, within `tolerance` pixels. */
+/** True when the pointer is on one of the pattern's legs or thin lines, within `tolerance` pixels. */
 export function patternHitTest(drawing: Drawing, p: ScreenPoint, view: View, time: DrawingContext, tolerance: number): boolean {
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return false;
   const points = drawing.points.slice(0, shape.labels.length).map((point) => screenPoint(point, view, time));
-  const onSegment = (from: number, to: number): boolean => points[to] !== undefined && segmentDistance(p, points[from]!, points[to]!) <= tolerance;
-  return points.some((_, index) => index > 0 && onSegment(index - 1, index)) || shape.connectors.some(({ from, to }) => onSegment(from, to));
+  const legs = points.slice(1).map((point, index): [ScreenPoint, ScreenPoint] => [points[index]!, point]);
+  return [...legs, ...guideLines(shape, points)].some(([from, to]) => segmentDistance(p, from, to) <= tolerance);
 }

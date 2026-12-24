@@ -10,6 +10,7 @@ export type DrawingType =
   | "fibonacci-retracement" | "fibonacci-extension" | "parallel-channel" | "regression-channel" | "pitchfork" | "gann-fan" | "gann-grid"
   | "fibonacci-time-zones" | "fibonacci-channel" | "bars-pattern"
   | "harmonic-xabcd" | "harmonic-abcd"
+  | "elliott-impulse" | "elliott-correction" | "elliott-triangle" | "elliott-double" | "elliott-triple"
   | "text" | "callout-note" | "arrow-marker" | "arrow-line" | "date-marker" | "event-marker"
   | "anchored-vwap" | "fixed-range-volume-profile";
 
@@ -33,6 +34,10 @@ export const HARMONIC_PATTERN_IDS: readonly HarmonicPatternId[] = ["gartley", "b
 
 /** Relative tolerance of a pattern's ratios: 0.05 accepts 5% below the lowest and above the highest value. */
 export const PATTERN_RATIO_TOLERANCE = { min: 0.01, max: 0.1, default: 0.05 } as const;
+
+/** Degree of an Elliott count, from the largest to the smallest; it only changes how the labels are written. */
+export type ElliottWaveDegree = "supercycle" | "cycle" | "primary" | "intermediate" | "minor" | "minute" | "minuette" | "subminuette";
+export const ELLIOTT_WAVE_DEGREES: readonly ElliottWaveDegree[] = ["supercycle", "cycle", "primary", "intermediate", "minor", "minute", "minuette", "subminuette"];
 
 export type DrawingDataState = "placing" | "ready" | "loading" | "incomplete" | "error";
 
@@ -137,6 +142,8 @@ export type DrawingStylePreset = Partial<Pick<
   | "harmonicPattern"
   | "ratioTolerance"
   | "showRatios"
+  | "waveDegree"
+  | "waveDiagonal"
 >> & {
   ladder?: PositionEntryLadderPreset;
 };
@@ -259,8 +266,12 @@ export interface Drawing {
   harmonicPattern?: "auto" | HarmonicPatternId;
   /** Harmonic XABCD only. Relative, within `PATTERN_RATIO_TOLERANCE`. */
   ratioTolerance?: number;
-  /** Harmonic tools only. Absent means shown. */
+  /** Pattern tools only. Absent means shown. */
   showRatios?: boolean;
+  /** Elliott tools only. Absent means `minor`. */
+  waveDegree?: ElliottWaveDegree;
+  /** Elliott impulse only. True allows wave 4 to enter wave 1's prices, as in a diagonal. */
+  waveDiagonal?: boolean;
 }
 
 export interface DrawingContext {
