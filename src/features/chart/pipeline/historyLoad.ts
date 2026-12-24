@@ -33,7 +33,7 @@ import {
 import { chartDataSource } from "../chartDataSource.js";
 import { abortableDelay } from "../abortableDelay.js";
 import { anySignal, cleanupAbortSignal, timeoutSignal } from "../../../core/abortSignal.js";
-import { decimalTradeId, degradedByMismatchOnly, keepsCellsOverPartial, withKeptCells } from "./recentCoverageRepair.js";
+import { carryLiquidations, decimalTradeId, degradedByMismatchOnly, emptyCellMaps, keepsCellsOverPartial, withKeptCells } from "./recentCoverageRepair.js";
 import { historyLoadBounds, planFastCandleWindows, type InitialCandlePrefetch } from "./initialCandlePrefetch.js";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -265,13 +265,29 @@ function keepsAggregatedCells(
   return incompleteBuckets.has(incoming.startTime) || keepsCellsOverPartial(existing, incoming);
 }
 
-/** The bar a deferred cell read puts in place of `existing`: `incoming`, or its candle around the cells that stay. */
+/** True when `incoming` brings cells and `existing`'s are only the trades of a load that began without any (CE #778). */
+function givesWayToCells(
+  existing: FootprintBar,
+  incoming: FootprintBar,
+  startedEmpty: WeakSet<FootprintBar["cells"]>,
+): boolean {
+  return incoming.cells.size > 0 && startedEmpty.has(existing.cells);
+}
+
+/**
+ * The bar a deferred cell read puts in place of `existing`: `incoming`, or its candle around the cells
+ * that stay. Cells that only live trades have filled since the load give way, except for their liquidations.
+ */
 function mergeCellBar(
   existing: FootprintBar | undefined,
   incoming: FootprintBar,
   incompleteBuckets: ReadonlySet<number> | undefined,
+  startedEmpty: WeakSet<FootprintBar["cells"]>,
 ): FootprintBar {
-  return keepsAggregatedCells(existing, incoming, incompleteBuckets) ? withKeptCells(existing, incoming) : incoming;
+  if (!keepsAggregatedCells(existing, incoming, incompleteBuckets)) return incoming;
+  if (!givesWayToCells(existing, incoming, startedEmpty)) return withKeptCells(existing, incoming);
+  carryLiquidations(existing, incoming);
+  return incoming;
 }
 
 export function samePriceStructure(previous: readonly FootprintBar[], next: readonly FootprintBar[]): boolean {
@@ -380,6 +396,8 @@ export class HistoryLoadCoordinator {
   activeHistoryErrorDetail = "";
   activeHistoryCandlesOnly = false;
   private deferredCells: DeferredCellState | null = null;
+  /** `cells` maps that were empty when the load began or put their candle in: they hold only its live trades (CE #778). */
+  private startedEmpty: WeakSet<FootprintBar["cells"]> = new WeakSet();
   private deferredCellsController: AbortController | null = null;
   private deferredCellsPromise: Promise<boolean> | null = null;
   private deferredCellsWanted: { from: number; to: number } | null = null;
@@ -665,6 +683,7 @@ export class HistoryLoadCoordinator {
       if (this.host.getPendingTradesCount() === 0) this.host.cancelFlush();
     }
     this.explicitHistoryReconcile = historyReconcile;
+    this.startedEmpty = emptyCellMaps(this.series.listReadonly());
     try {
       await this._loadHistory(opts);
     } catch (error) {
@@ -1800,7 +1819,7 @@ export class HistoryLoadCoordinator {
           if (replay) {
             const incoming = this.deferredCellWindowBars(state, chunk.from, chunk.to, bars)
               .filter((bar) => !protectedBuckets?.has(bar.startTime))
-              .map((bar) => mergeCellBar(replay.charted.get(bar.startTime), bar, incompleteBuckets));
+              .map((bar) => mergeCellBar(replay.charted.get(bar.startTime), bar, incompleteBuckets, this.startedEmpty));
             if (incoming.length > 0) {
               replay.sink(incoming);
               applied = true;
@@ -1927,7 +1946,7 @@ export class HistoryLoadCoordinator {
           continue;
         }
       }
-      byStart.set(bar.startTime, mergeCellBar(currentByStart.get(bar.startTime), bar, incompleteAggregatedBuckets));
+      byStart.set(bar.startTime, mergeCellBar(currentByStart.get(bar.startTime), bar, incompleteAggregatedBuckets, this.startedEmpty));
     }
     for (const bar of currentBars) if (!byStart.has(bar.startTime)) byStart.set(bar.startTime, bar);
     if (keptPartialAggregated > 0) {
@@ -2022,7 +2041,8 @@ export class HistoryLoadCoordinator {
         }
       }
       const existing = this.series.get(bar.startTime);
-      if (keepsAggregatedCells(existing, bar, incompleteAggregatedBuckets)) {
+      if (keepsAggregatedCells(existing, bar, incompleteAggregatedBuckets)
+        && !givesWayToCells(existing, bar, this.startedEmpty)) {
         replacementByStart.set(bar.startTime, withKeptCells(existing, bar));
         keptCellBuckets.add(bar.startTime);
         continue;
@@ -2062,6 +2082,7 @@ export class HistoryLoadCoordinator {
       for (const bar of replacementBars) {
         if (blockedBuckets.has(bar.startTime) || protectedKeptBuckets.has(bar.startTime) || bar.startTime < from || bar.startTime >= to || bar.cells.size > 0) continue;
         if ((this.series.get(bar.startTime)?.cells.size ?? 0) > 0) preservedCellBuckets.add(bar.startTime);
+        else this.startedEmpty.add(bar.cells);
       }
     }
 

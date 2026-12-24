@@ -78,6 +78,14 @@ export function keepsCellsOverPartial(existing: FootprintBar | undefined, incomi
   return cellVolume(incoming) <= cellVolume(existing);
 }
 
+/**
+ * The `cells` maps of the bars that hold none (CE #778). A live trade fills the map in place and any
+ * other source brings its own, so such a map only ever holds trades that came after this call.
+ */
+export function emptyCellMaps(bars: readonly FootprintBar[]): WeakSet<FootprintBar["cells"]> {
+  return new WeakSet(bars.filter((bar) => bar.cells.size === 0).map((bar) => bar.cells));
+}
+
 /** Relative gap allowed between a bar's candle volume and its cells before they count as different. */
 const CELL_VOLUME_TOLERANCE = 2e-3;
 
@@ -226,6 +234,7 @@ export class RecentCoverageRepairCoordinator {
       overflow: false,
     };
     this.state = state;
+    const startedEmpty = emptyCellMaps(this.host.series.listReadonly());
     let latestMeta: EnvelopeMeta | undefined;
     let bars: FootprintBar[];
     try {
@@ -300,7 +309,9 @@ export class RecentCoverageRepairCoordinator {
     const plannedBars: FootprintBar[] = [];
     for (const bar of safeBars) {
       if (bar.cells.size === 0) continue;
-      const existing = this.host.series.get(bar.startTime);
+      const charted = this.host.series.get(bar.startTime);
+      // Cells that hold nothing but trades of this repair are no reason to keep the answer's out.
+      const existing = charted && startedEmpty.has(charted.cells) ? undefined : charted;
       if (existing?.cells.size && !authoritativeClosedSnapshot) continue;
       // `upsertBar` ignores repair ownership, so an unproven snapshot must not reach an owned bucket.
       if (!authoritativeClosedSnapshot && this.host.series.isRepairOwned(bar.startTime)) continue;
