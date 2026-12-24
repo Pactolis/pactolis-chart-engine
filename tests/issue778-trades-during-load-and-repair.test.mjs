@@ -210,3 +210,58 @@ for (const kind of /** @type {const} */ (["uncovered", "mismatch"])) {
     });
   }
 }
+
+// ── #779: a trade that waits twice for a bar the answer fills counts once ────
+
+const COPIES = /** @type {const} */ (["both queued", "both applied during the load", "one applied, one queued"]);
+
+for (const path of /** @type {const} */ (["two-phase", "single-phase"])) {
+  for (const intervalMs of [M1, M3]) {
+    const bar = OPEN - intervalMs;
+    const full = 10 * (intervalMs / M1);
+    for (const copies of COPIES) {
+      test(`CE#779 ${path}, ${intervalMs / M1}m, ${copies}: a new trade is counted once`, async (t) => {
+        const chart = makeChart(t, "whole", {
+          intervalMs,
+          during: ({ emit, flush }) => {
+            emit("101");
+            if (copies === "one applied, one queued") flush();
+            emit("101");
+            if (copies === "both applied during the load") flush();
+          },
+        });
+        chart.seed(bar, full);
+        await chart.load(path);
+        assert.deepEqual(chart.bar(bar), { volume: full, cells: full + 2 });
+        chart.emit("101");
+        chart.flush();
+        assert.deepEqual(chart.bar(bar), { volume: full, cells: full + 2 }, "a third copy after the load");
+      });
+    }
+
+    test(`CE#779 ${path}, ${intervalMs / M1}m: a trade applied before the load is added to an answer that lacks it`, async (t) => {
+      const chart = makeChart(t, "whole", { intervalMs });
+      chart.seed(bar, full);
+      chart.emit("101");
+      chart.flush();
+      chart.emit("101");
+      chart.emit("101");
+      await chart.load(path);
+      assert.deepEqual(chart.bar(bar), { volume: full, cells: full + 2 });
+    });
+
+    test(`CE#779 ${path}, ${intervalMs / M1}m: trades without an id and liquidations are all added, as before`, async (t) => {
+      const chart = makeChart(t, "whole", { intervalMs });
+      chart.seed(bar, full);
+      for (const copy of [1, 2]) {
+        chart.emit("", { time: OPEN - 5_000 - copy });
+        chart.emit("", { time: OPEN - 5_000 });
+        chart.emit("7", { liquidation: true, qty: 5 });
+        chart.emit(String(100 + copy), { time: OPEN - 4_000 });
+      }
+      await chart.load(path);
+      assert.deepEqual(chart.bar(bar), { volume: full, cells: full + 12 });
+      assert.equal(chart.liquidations(bar), 10);
+    });
+  }
+}

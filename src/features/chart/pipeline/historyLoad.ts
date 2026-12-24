@@ -2097,7 +2097,14 @@ export class HistoryLoadCoordinator {
     const replayFootprint: AggTrade[] = [];
     const replayOntoKeptCells: AggTrade[] = [];
     const retained = new Set<AggTrade>();
+    // The same trade may wait twice. Only this list can tell: the series also remembers trades applied
+    // before the load, and those may be missing from the answer's cells (CE #779).
+    const seenIds = new Set<string>();
     for (const trade of reconciledCandidates) {
+      if (trade.id && trade.liquidation !== true) {
+        if (seenIds.has(trade.id)) continue;
+        seenIds.add(trade.id);
+      }
       const bucket = bucketStart(trade.time, intervalMs);
       if (keptCellBuckets.has(bucket)) {
         // The kept cells are the chart's own: the snapshot's watermark says nothing about them, so
