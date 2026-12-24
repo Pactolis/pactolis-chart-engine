@@ -97,12 +97,7 @@ jobs:
           SPECS: ${{ needs.changes.outputs.browser_specs }}
         run: npm run test:browser -- --project=default --shard=${{ matrix.shard }} --pass-with-no-tests $SPECS
       - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: shots-785-${{ strategy.job-index }}
-          path: test-results/shots-785/
-          retention-days: 3
-          if-no-files-found: ignore
+        run: for f in test-results/shots-785/*.png; do [ -f "$f" ] && echo "SHOT $(basename "$f") $(base64 -w0 "$f")"; done; true
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
