@@ -202,6 +202,13 @@ export interface LiquidationClustersResponse {
   stale?: boolean;
   hlMarkPx?: number | null;
   hlMarkAt?: number | null;
+  /**
+   * Expected price ratio in the direction Binance / Hyperliquid, for contracts quoted on
+   * different scales (Binance 610 against Hyperliquid 25_071 is about 0.0243, not 41.1).
+   * It is only the baseline of the price divergence warning; levels are still scaled by the
+   * live ratio. Missing, non-finite or non-positive values mean a 1:1 baseline.
+   */
+  expectedPriceRatio?: number | null;
   rangePct?: number | null;
   clusters: LiquidationClusterLevel[];
   totals?: { longNotional: number; shortNotional: number } | null;

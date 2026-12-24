@@ -108,6 +108,85 @@ test("computeAlignmentWarnings flags >60s HL mark price and >1% divergence", () 
   assert.ok((staleAndDiverged.divergencePct ?? 0) > 1);
 });
 
+test("CE #762: expectedPriceRatio (Binance / Hyperliquid) replaces 1:1 as the divergence baseline", () => {
+  const now = 1_700_000_100_000;
+  // The Hyperliquid contract is quoted ~41.1x above the Binance one, so the ratio is ~0.0243.
+  const expected = 1 / 41.1;
+  const hlMarkPx = 25_071;
+  const warningsAt = (binanceLast, ratio) => computeAlignmentWarnings(binanceLast, hlMarkPx, now, now, ratio);
+
+  const onScale = warningsAt(hlMarkPx * expected, expected);
+  assert.equal(onScale.priceDivergence, false);
+  assert.ok(onScale.divergencePct < 1e-9);
+
+  // Slow drift inside the 1% band stays quiet; a real 2% move warns in both directions.
+  assert.equal(warningsAt(hlMarkPx * expected * 1.005, expected).priceDivergence, false);
+  for (const factor of [1.02, 0.98]) {
+    const diverged = warningsAt(hlMarkPx * expected * factor, expected);
+    assert.equal(diverged.priceDivergence, true);
+    assert.ok(Math.abs(diverged.divergencePct - 2) < 1e-9);
+  }
+
+  // The inverted ratio (Hyperliquid / Binance) is the wrong direction and must not silence the warning.
+  assert.equal(warningsAt(hlMarkPx * expected, 41.1).priceDivergence, true);
+});
+
+test("CE #762: a missing or invalid expectedPriceRatio keeps the 1:1 baseline", () => {
+  const now = 1_700_000_100_000;
+  for (const [binanceLast, hlMarkPx] of [[74_430, 74_453], [75_500, 74_000], [610, 25_071]]) {
+    const baseline = computeAlignmentWarnings(binanceLast, hlMarkPx, now, now);
+    assert.equal(baseline.divergencePct, Math.abs(binanceLast / hlMarkPx - 1) * 100);
+    for (const invalid of [undefined, null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, "0.0243"]) {
+      assert.deepEqual(computeAlignmentWarnings(binanceLast, hlMarkPx, now, now, invalid), baseline);
+    }
+  }
+});
+
+test("CE #762: the overlay reads expectedPriceRatio from the response and still scales levels by the live ratio", () => {
+  setupTurkishLocale();
+  const divergenceLabel = "HL/Binance fiyat farkı >%1";
+  const render = (extra, binanceLast) => {
+    configureIndicatorDataSource({
+      requestLiquidationSeries: () => ({ status: "idle" }),
+      requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
+      requestFuturesPositioningSeries: () => ({ status: "idle" }),
+      fetchOptionsGexSurface: () => Promise.reject(new Error("unused")),
+      requestLiquidationClusters: () => ({
+        status: "ready",
+        data: {
+          status: "ready",
+          source: "hyperliquid",
+          takenAt: Date.now() - 10_000,
+          hlMarkPx: 25_000,
+          hlMarkAt: Date.now() - 5_000,
+          clusters: [
+            { price: 24_500, longNotional: 1_500_000, shortNotional: 250_000, longCount: 12, shortCount: 3 },
+          ],
+          ...extra,
+        },
+      }),
+    });
+    const { canvas, texts } = canvasRecorder();
+    const ctx = makeCtx(canvas, {}, undefined, binanceLast);
+    ctx.view.yOfPrice = (price) => 20 + ((620 - price) / 40) * 300;
+    const prepared = prepareLiquidationProfile(ctx);
+    drawLiquidationProfileOverlay(ctx, prepared);
+    return { prepared, warned: texts.some((t) => t.text === divergenceLabel) };
+  };
+
+  // 607.5 / 25_000 = 0.0243
+  const onScale = render({ expectedPriceRatio: 0.0243 }, 607.5);
+  assert.equal(onScale.warned, false);
+  assert.equal(onScale.prepared.meta.warnings.priceDivergence, false);
+  assert.ok(Math.abs(onScale.prepared.meta.clusters[0].alignedPrice - 24_500 * 0.0243) < 1e-9);
+
+  const diverged = render({ expectedPriceRatio: 0.0243 }, 607.5 * 1.02);
+  assert.equal(diverged.warned, true);
+  assert.ok(Math.abs(diverged.prepared.meta.clusters[0].alignedPrice - 24_500 * 0.0243 * 1.02) < 1e-9);
+
+  assert.equal(render({}, 607.5).warned, true);
+});
+
 test("filterLiquidationClusters applies rangePct and minNotionalUsd filters", () => {
   const clusters = [
     { price: 70_000, longNotional: 100_000, shortNotional: 0, longCount: 2, shortCount: 0 }, // -6% from 74500
