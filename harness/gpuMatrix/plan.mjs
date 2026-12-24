@@ -52,6 +52,10 @@ export function matrix(full = false) {
       for (const reduction of [false, true]) add({ study: "compute", cells, width, reduction });
     }
   }
+  // Where the time below 1 px goes, for the engine and the prototype it came from.
+  for (const cells of full ? [4, 200] : [4]) {
+    for (const [code, submits, shader] of PEAK_ROWS) add({ study: "peaks", cells, width: 0.3, code, submits, shader });
+  }
   for (const format of ["float", "half"]) {
     for (const upload of ["spread", "burst"]) add({ study: "upload", cells: 4, format, upload });
   }
@@ -80,9 +84,14 @@ export function matrix(full = false) {
   return rows;
 }
 
+const PEAK_ROWS = [
+  ["prototype", "joined", "today"], ["prototype", "split", "today"], ["prototype", "joined", "cells16"],
+  ["engine", "joined", "today"], ["engine", "split", "today"], ["engine", "joined", "fields"], ["engine", "joined", "no-length"],
+];
+
 /** Row sets for one sitting on a real GPU, at most about 20 minutes each. */
 export const presets = {
-  "heatmap-1": { seconds: 6, repeats: 2, keep: row => row.issue === 649 && row.study !== "compute" },
+  "heatmap-1": { seconds: 6, repeats: 2, keep: row => row.issue === 649 && row.study !== "compute" && row.study !== "peaks" },
   "heatmap-panels": { seconds: 8, repeats: 4, keep: row => row.study === "panels" },
   redraw: { seconds: 6, repeats: 4, keep: row => row.study === "redraw" },
   lines: { seconds: 5, repeats: 3, keep: row => row.study === "lines" },

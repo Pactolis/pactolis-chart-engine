@@ -51,10 +51,11 @@ function buffer(device, usage, data, size = data.byteLength) {
   return out;
 }
 
-function reducer(device, columns, width, height, dpr, format) {
+/** `words` is the size of one cell record; the shader reads the first two. */
+export function createReducer(device, columns, width, height, dpr, format, words = 2) {
   const flat = columns.flatMap((column, bar) => column.map(([row, value]) => [bar * 65536 + row, value]));
-  const cells = new Uint32Array(flat.length * 2), values = new Float32Array(cells.buffer), offsets = [0];
-  flat.forEach(([at, value], i) => { cells[i * 2] = at; values[i * 2 + 1] = value; });
+  const cells = new Uint32Array(flat.length * words), values = new Float32Array(cells.buffer), offsets = [0];
+  flat.forEach(([at, value], i) => { cells[i * words] = at; values[i * words + 1] = value; });
   columns.forEach((column, i) => offsets.push(offsets[i] + column.length));
   const { STORAGE, UNIFORM } = GPUBufferUsage;
   const uniform = buffer(device, UNIFORM, null, 48), store = buffer(device, STORAGE, cells);
@@ -137,7 +138,7 @@ export async function run(row, options) {
   const columns = buildCells(row.cells);
   const target = device.createTexture({ size: [width, height], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
   const surface = target.createView();
-  const scene = (row.reduction ? reducer : production)(device, columns, width, height, dpr, format, plot);
+  const scene = (row.reduction ? createReducer : production)(device, columns, width, height, dpr, format, plot);
   const querySet = timed && device.createQuerySet({ type: "timestamp", count: 2 });
   const resolve = timed && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
   const free = timed ? Array.from({ length: 8 }, () => device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })) : [];

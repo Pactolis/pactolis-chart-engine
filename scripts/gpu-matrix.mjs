@@ -75,7 +75,7 @@ async function execute(row, repeat) {
   const page = await browser.newPage({ viewport: isWholeFrame(row) ? { width: 1600, height: 900 } : { width: 1280, height: 720 }, deviceScaleFactor: row.dpr });
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
-  const module = row.study ? { panels: "charts", layouts: "layouts", upload: "layouts", compute: "compute", redraw: "redraw", lines: "redraw" }[row.study] : [509, 532].includes(row.issue) ? "charts" : [566, 604].includes(row.issue) ? "webgl" : "webgpu";
+  const module = row.study ? { panels: "charts", layouts: "layouts", upload: "layouts", compute: "compute", peaks: "peaks", redraw: "redraw", lines: "redraw" }[row.study] : [509, 532].includes(row.issue) ? "charts" : [566, 604].includes(row.issue) ? "webgl" : "webgpu";
   try {
     if (module === "charts") await fixture(page, row.issue);
     await page.goto(base + "harness/?gpu=webgl2");
