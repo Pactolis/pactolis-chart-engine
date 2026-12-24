@@ -38,9 +38,12 @@ Kaynak: [src/features/chart/historyContracts.ts](../src/features/chart/historyCo
   hücreleriyle uygulanır, uyumsuz dakikayı içeren bar `partial` kalır. `pending` kapsamda
   `coveredFrom..coveredThrough` içinde kalan kapalı bar eksik sayılmaz. Grafikteki hücreli bar daha eksik
   veriyle değişmez: kapsam dışındaki barda mevcut hücreler kalır, `partial` gelen bar tam barın hücrelerini
-  değiştirmez, son 36 saatin onarımı taban barı eksik olan kapanmış barı uygulamaz
+  değiştirmez, son 36 saatin onarımı taban barı eksik olan kapanmış barı uygulamaz. Hücreleri kalan
+  barda daha önce sayılmış bir trade yeniden gelirse tekrar eklenmez, bucket'ın repair sahipliği de
+  hücrelerle birlikte kalır. Replay ertelenen hücreleri aynı kuralla alır
   (`tests/issue661-aggregated-partial-coverage-guard.test.mjs`,
-  `tests/issue766-aggregated-open-candle-cells.test.mjs`).
+  `tests/issue766-aggregated-open-candle-cells.test.mjs`,
+  `tests/issue775-kept-cells-replayed-trade.test.mjs`).
 - **Live trade stream:** `TradeStreamSession` (`generation`, `epoch`, `session`, `boundaryAt`) canlı
   akış oturumlarını tanımlar; open bar seed `fetchLiveOhlc`/`fetchSharedLiveOhlc` ile yapılır ve
   aynı bar seed'i fiyat değişimlerini izler (`tests/chartHistoryLiveSeed.test.mjs`,
