@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   copyGpuDiagnosticsJson,
@@ -238,6 +239,7 @@ test("Canvas2dSurface frame execution applies transform and clears background", 
 });
 
 test("GpuDiagnostics snapshot records frames and exports valid JSON", () => {
+  const packageVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
   resetGpuDiagnosticsForTest();
   recordGpuBackendSelection("webgl2", "webgl2");
   recordGpuFrame("webgl2", 1.2, 16.6);
@@ -246,7 +248,7 @@ test("GpuDiagnostics snapshot records frames and exports valid JSON", () => {
   recordGpuContextEvent("restored");
 
   const snapshot = getGpuDiagnostics();
-  assert.equal(snapshot.engine, "0.2.7");
+  assert.equal(snapshot.engine, packageVersion);
   assert.equal(snapshot.counters["gpu.backend.webgl2.frames"], 2);
   assert.equal(snapshot.counters["chart.gpu.contextLost"], 1);
   assert.equal(snapshot.counters["chart.gpu.contextRestored"], 1);
@@ -255,7 +257,7 @@ test("GpuDiagnostics snapshot records frames and exports valid JSON", () => {
 
   const jsonStr = copyGpuDiagnosticsJson();
   const parsed = JSON.parse(jsonStr);
-  assert.equal(parsed.engine, "0.2.7");
+  assert.equal(parsed.engine, packageVersion);
   assert.equal(parsed.counters["gpu.backend.webgl2.frames"], 2);
 });
 

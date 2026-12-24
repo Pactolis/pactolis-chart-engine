@@ -33,7 +33,7 @@ type RuntimeProbe = {
     fallbackActive: boolean;
     fallbackRecoveries: number;
     lastLayerSubmitMs: number;
-    lastPreparedCells: number;
+    lastPreparedCells: number | null;
     renderer: string | null;
   };
   orderbookHeatmap: {
@@ -271,6 +271,55 @@ for (const theme of ["dark", "light"] as const) {
     expect(summary.cpuDensityCells).toBe(0);
   });
 }
+
+test("CE-764: diagnostics read off, webgl2 and off again as the heatmap is hidden, shown and hidden", async ({ page }) => {
+  test.setTimeout(60_000);
+  const id = await installScenarioFixture(page);
+  const steps = await page.evaluate(async ({ id, bucketStep, hookSelector }) => {
+    const { getChartRuntime, updateOrderbookHeatmapSettings, setOrderbookHeatmapModeFor } =
+      await import("/harness/chart.ts");
+    const { getGpuDiagnostics } = await import("/src/core/gpu/gpuDiagnostics.ts");
+    const r = getChartRuntime(id) as unknown as RuntimeProbe;
+    r.updateState({ ...r.getState(), chartType: "candlestick", scaleMode: "linear" });
+    updateOrderbookHeatmapSettings({ unit: "btc", bucketStep, single: { usd: 0, btc: 50 }, scaleMode: "fixed", fixedCeiling: { usd: 0, btc: 500 } });
+    const read = async () => {
+      r.invalidate();
+      await r.session.captureCompositePng();
+      const { heatmapPath, fallbackReason, fallbackActive } = r.getHeatmapGpuDiagnostics();
+      const { featurePaths, frame } = getGpuDiagnostics();
+      const hook = document.querySelector(hookSelector);
+      return {
+        heatmapPath,
+        fallbackReason,
+        fallbackActive,
+        page: featurePaths?.heatmap,
+        hook: [hook?.getAttribute("data-heatmap-path"), hook?.getAttribute("data-heatmap-fallback-reason")],
+        renderTimes: [frame?.renderP50Ms, frame?.renderP95Ms],
+      };
+    };
+    await r.whenHeatmapGpuRendererReady();
+    const hidden = await read();
+    setOrderbookHeatmapModeFor("BINANCE_FUTURES:btcusdt", "single");
+    await r.whenOrderbookHeatmapReady?.();
+    for (let attempt = 0; attempt < 80 && r.orderbookHeatmap.bars.size === 0; attempt++) {
+      await read();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const shown = await read();
+    setOrderbookHeatmapModeFor("BINANCE_FUTURES:btcusdt", "off");
+    return { hidden, shown, hiddenAgain: await read() };
+  }, { id, bucketStep: BUCKET_STEP, hookSelector: HOOK_SELECTOR });
+
+  const off = {
+    heatmapPath: "off", fallbackReason: null, fallbackActive: false, page: "off", hook: ["off", "none"],
+    renderTimes: [undefined, undefined],
+  };
+  expect(steps).toEqual({
+    hidden: off,
+    shown: { ...off, heatmapPath: "webgl2", page: "webgl2", hook: ["webgl2", "none"] },
+    hiddenAgain: off,
+  });
+});
 
 test("CE#588: resident heatmap hover response redraws the table without another pointer event", async ({ page }) => {
   test.setTimeout(60_000);

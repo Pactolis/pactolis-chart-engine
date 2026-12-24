@@ -470,7 +470,8 @@ export class OrderbookHeatmapOverlay {
     return Number.isFinite(step) && step > 0 ? step : 0;
   }
 
-  private isCurrentlyActive(): boolean {
+  /** Whether the settings show the heatmap on the current market. */
+  isCurrentlyActive(): boolean {
     const settings = this.trySettings();
     return settings !== null && this.activeFor(settings);
   }
