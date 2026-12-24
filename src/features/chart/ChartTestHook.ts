@@ -203,7 +203,7 @@ export function createChartTestHook(doc: Document, panelId: string): HTMLElement
   hook.setAttribute("data-replay-visible", "");
   hook.setAttribute("data-replay-total", "");
   hook.setAttribute("data-gpu-backend", "webgl2");
-  hook.setAttribute("data-heatmap-path", "cpu");
+  hook.setAttribute("data-heatmap-path", "off");
   hook.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none;";
   return hook;
 }

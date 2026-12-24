@@ -227,7 +227,8 @@ test("ChartHeatmapGpuCoordinator: backend changes scope feature fallback episode
   let backendKind = "webgl2";
   const host = {
     get backendKind() { return backendKind; },
-    orderbookHeatmap: null,
+    orderbookHeatmap: { getPrepareCacheKey: () => null },
+    renderCoordinator: { getAnnotationLayerOrder: () => ["orderbook-heatmap"] },
     renderer: { visibleRange: () => [0, 0] },
     invalidateSession: () => Promise.resolve(),
   };

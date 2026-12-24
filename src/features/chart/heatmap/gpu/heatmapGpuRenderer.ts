@@ -213,6 +213,7 @@ export class HeatmapGpuRenderer {
     return this.disposed;
   }
 
+  /** Uploads since the renderer was built, from the run path and the data-texture path together. */
   public getUploadStats(): {
     uploadCalls: number;
     texSubImageCalls: number;
@@ -220,12 +221,24 @@ export class HeatmapGpuRenderer {
     uploadedBytes: number;
     paletteUploads: number;
   } {
+    const scene = this.textureSceneUploads();
     return {
-      uploadCalls: this.uploadCalls,
-      texSubImageCalls: this.texSubImageCalls,
+      uploadCalls: this.uploadCalls + scene.calls,
+      texSubImageCalls: this.texSubImageCalls + scene.subImageCalls,
       bufferSubDataCalls: this.bufferSubDataCalls,
-      uploadedBytes: this.uploadedBytes,
+      uploadedBytes: this.uploadedBytes + scene.bytes,
       paletteUploads: this.paletteUploads,
+    };
+  }
+
+  private textureSceneUploads(): { calls: number; subImageCalls: number; bytes: number } {
+    const stats = this.textureScene?.getStats();
+    if (!stats) return { calls: 0, subImageCalls: 0, bytes: 0 };
+    const subImageCalls = stats.uploadCalls ?? 0;
+    return {
+      calls: subImageCalls + stats.chunkUploads + (stats.previewUploads ?? 0),
+      subImageCalls,
+      bytes: (stats.uploadBytes ?? 0) + (stats.chunkUploadBytes ?? 0),
     };
   }
 
@@ -251,6 +264,11 @@ export class HeatmapGpuRenderer {
    * again on demand if the storage comes back.
    */
   public releaseTextureScene(): void {
+    // The scene takes its counters with it; keep them in the renderer's totals.
+    const uploads = this.textureSceneUploads();
+    this.uploadCalls += uploads.calls;
+    this.texSubImageCalls += uploads.subImageCalls;
+    this.uploadedBytes += uploads.bytes;
     this.textureScene?.dispose();
     this.textureScene = null;
   }

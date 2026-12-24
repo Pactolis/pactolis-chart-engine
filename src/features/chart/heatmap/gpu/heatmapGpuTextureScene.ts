@@ -99,6 +99,8 @@ export interface HeatmapTextureSceneStats {
   readonly columnUploads: number;
   readonly uploadCalls?: number;
   readonly uploadBytes?: number;
+  /** Bytes of whole chunks and previews; `uploadBytes` covers the partial updates only. */
+  readonly chunkUploadBytes?: number;
   readonly rectScratchBytes?: number;
   readonly prepCells: number;
   readonly evictions: number;
@@ -146,6 +148,7 @@ export class HeatmapGpuTextureScene {
     columnUploads: 0,
     uploadCalls: 0,
     uploadBytes: 0,
+    chunkUploadBytes: 0,
     prepCells: 0,
     evictions: 0,
     drawCalls: 0,
@@ -736,6 +739,7 @@ export class HeatmapGpuTextureScene {
         gl.bindTexture(gl.TEXTURE_2D, null);
       }
       this.residentBytes += bytes;
+      this.stats.chunkUploadBytes += bytes;
       if (barStride === 1) {
         this.stats.chunkUploads++;
         incrementPerformanceCounter("chart.gpu.heatmap.texture.chunkUploads");

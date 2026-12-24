@@ -174,7 +174,8 @@ export class ChartHeatmapGpuCoordinator {
   private fallbackRecoveries = 0;
   private currentFrameLayerSubmitMs = 0;
   private lastLayerSubmitMs = 0;
-  private lastPreparedCells = 0;
+  /** Cells in the last prepared cell list; null when the frame used another path. */
+  private lastPreparedCells: number | null = null;
   private lastFallbackReason: string | null = null;
   private lastHeatmapPath = "cpu";
   private heatmapGpuFrame: HeatmapGpuRenderFrame | null = null;
@@ -221,10 +222,29 @@ export class ChartHeatmapGpuCoordinator {
     return !this.heatmapGpuFailureLatched && this.supportsHeatmapGpu();
   }
 
+  /** Whether this chart shows the heatmap, whichever path draws it. */
+  private isLayerActive(): boolean {
+    const overlay = this.host.orderbookHeatmap;
+    if (!overlay) return false;
+    if (!(this.host.renderCoordinator?.getAnnotationLayerOrder() ?? []).includes(HEATMAP_GPU_FEATURE)) return false;
+    return typeof overlay.isCurrentlyActive !== "function" || overlay.isCurrentlyActive();
+  }
+
   private supportsHeatmapGpu(view?: View): boolean {
-    if (!this.heatmapTexturePrototypeEnabled) {
+    const layerActive = this.isLayerActive();
+    const supported = this.resolveHeatmapGpuSupport(layerActive, view);
+    // Without the layer there is nothing to draw, so no path and no fallback to report.
+    if (!layerActive) {
       setGpuFeaturePath(HEATMAP_GPU_FEATURE, undefined);
       setGpuFeaturePath("heatmap", "off");
+    }
+    return supported;
+  }
+
+  private resolveHeatmapGpuSupport(layerActive: boolean, view?: View): boolean {
+    if (!this.heatmapTexturePrototypeEnabled) {
+      setGpuFeaturePath(HEATMAP_GPU_FEATURE, undefined);
+      setGpuFeaturePath("heatmap", "cpu-raster");
       return false;
     }
     const backend = this.host.backendKind ?? "webgl2";
@@ -236,7 +256,9 @@ export class ChartHeatmapGpuCoordinator {
         }
         setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu");
         setGpuFeaturePath("heatmap", "cpu");
-        if (!this.heatmapGpuUnsupportedEpisode) {
+        this.lastHeatmapPath = "cpu";
+        this.lastFallbackReason = "backend_unsupported";
+        if (layerActive && !this.heatmapGpuUnsupportedEpisode) {
           recordGpuFeatureFallback(HEATMAP_GPU_FEATURE, "backend_unsupported");
           this.heatmapGpuUnsupportedEpisode = true;
         }
@@ -254,7 +276,7 @@ export class ChartHeatmapGpuCoordinator {
       setGpuFeaturePath("heatmap", "cpu");
       this.lastHeatmapPath = "cpu";
       this.lastFallbackReason = "backend_unsupported";
-      if (!this.heatmapGpuUnsupportedEpisode) {
+      if (layerActive && !this.heatmapGpuUnsupportedEpisode) {
         recordGpuFeatureFallback(HEATMAP_GPU_FEATURE, "backend_unsupported");
         this.heatmapGpuUnsupportedEpisode = true;
       }
@@ -266,7 +288,7 @@ export class ChartHeatmapGpuCoordinator {
       this.lastFallbackReason = "software_renderer";
       setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu-raster");
       setGpuFeaturePath("heatmap", "cpu-raster");
-      if (!this.heatmapGpuSoftwareEpisode) {
+      if (layerActive && !this.heatmapGpuSoftwareEpisode) {
         recordGpuFeatureFallback(HEATMAP_GPU_FEATURE, "software_renderer");
         this.heatmapGpuSoftwareEpisode = true;
       }
@@ -377,8 +399,7 @@ export class ChartHeatmapGpuCoordinator {
       this.releaseHeatmapGpuLease();
       this.clearPreparedCache();
       this.surface?.disposeNativeHeatmap?.();
-      setGpuFeaturePath(HEATMAP_GPU_FEATURE, undefined);
-      setGpuFeaturePath("heatmap", "off");
+      this.supportsHeatmapGpu();
     }
     this.host.invalidateSession();
   }
@@ -457,23 +478,30 @@ export class ChartHeatmapGpuCoordinator {
     fallbackActive: boolean;
     fallbackRecoveries: number;
     lastLayerSubmitMs: number;
-    lastPreparedCells: number;
+    /** Cells in the last prepared cell list; null when the last frame prepared none (off, or a path without a list). */
+    lastPreparedCells: number | null;
     renderer: string | null;
-    gpuUploadCalls: number;
-    gpuTexSubImageCalls: number;
-    gpuBufferSubDataCalls: number;
-    gpuUploadedBytes: number;
+    /** WebGL2 heatmap uploads since the renderer was built; null where they are not counted (no WebGL2 renderer). */
+    gpuUploadCalls: number | null;
+    gpuTexSubImageCalls: number | null;
+    gpuBufferSubDataCalls: number | null;
+    gpuUploadedBytes: number | null;
     webgl2Storage: "texture" | "runs" | null;
     heatmapStorage: HeatmapStorageMode;
   } {
     const backend = this.host.backendKind ?? "webgl2";
-    const effectiveBackend = this.lastHeatmapPath === "webgl2"
-      ? "webgl2"
-      : this.lastHeatmapPath.startsWith("webgpu")
+    // Resolved on read: a chart without the layer is "off" even if its last frame drew one.
+    const layerActive = this.isLayerActive();
+    const usesGpuPath = layerActive && this._heatmapTexturePrototypeEnabled;
+    const heatmapPath = usesGpuPath ? this.lastHeatmapPath : layerActive ? "cpu-raster" : "off";
+    const fallbackReason = usesGpuPath ? this.lastFallbackReason : null;
+    const effectiveBackend = heatmapPath === "webgl2" || heatmapPath === "off"
+      ? heatmapPath
+      : heatmapPath.startsWith("webgpu")
         ? "webgpu"
         : "cpu";
     const uploadStats =
-      typeof this.heatmapGpuRenderer?.getUploadStats === "function"
+      backend === "webgl2" && typeof this.heatmapGpuRenderer?.getUploadStats === "function"
         ? this.heatmapGpuRenderer.getUploadStats()
         : undefined;
     return {
@@ -481,19 +509,19 @@ export class ChartHeatmapGpuCoordinator {
       backend,
       requestedBackend: backend,
       effectiveBackend,
-      heatmapPath: this.lastHeatmapPath,
+      heatmapPath,
       failureLatched: this.heatmapGpuFailureLatched,
-      fallbackReason: this.lastFallbackReason,
-      fallbackActive: this.lastFallbackReason !== null || this.cooldownFramesRemaining > 0,
+      fallbackReason,
+      fallbackActive: fallbackReason !== null || (usesGpuPath && this.cooldownFramesRemaining > 0),
       fallbackRecoveries: this.fallbackRecoveries,
       lastLayerSubmitMs: this.lastLayerSubmitMs,
-      lastPreparedCells: this.lastPreparedCells,
+      lastPreparedCells: usesGpuPath ? this.lastPreparedCells : null,
       renderer: this.cachedGlRendererName,
-      gpuUploadCalls: uploadStats?.uploadCalls ?? 0,
-      gpuTexSubImageCalls: uploadStats?.texSubImageCalls ?? 0,
-      gpuBufferSubDataCalls: uploadStats?.bufferSubDataCalls ?? 0,
-      gpuUploadedBytes: uploadStats?.uploadedBytes ?? 0,
-      webgl2Storage: this.lastHeatmapPath === "webgl2" ? this.lastWebGl2Storage : null,
+      gpuUploadCalls: uploadStats?.uploadCalls ?? null,
+      gpuTexSubImageCalls: uploadStats?.texSubImageCalls ?? null,
+      gpuBufferSubDataCalls: uploadStats?.bufferSubDataCalls ?? null,
+      gpuUploadedBytes: uploadStats?.uploadedBytes ?? null,
+      webgl2Storage: heatmapPath === "webgl2" ? this.lastWebGl2Storage : null,
       heatmapStorage: this.heatmapStorage,
     };
   }
@@ -590,10 +618,14 @@ export class ChartHeatmapGpuCoordinator {
     const isWebGpu = backend === "webgpu";
     this.pendingResidentFrame = null;
     this.pendingTextureFrame = null;
+    this.lastPreparedCells = null;
     if (!this.supportsHeatmapGpu(v) || this.heatmapGpuFailureLatched) {
       this.clearPreparedCache();
       return null;
     }
+    // Every frame reports its own path and reason; the last frame's must not outlive its cause.
+    this.lastHeatmapPath = "cpu";
+    this.lastFallbackReason = null;
     if (!isWebGpu && !this.heatmapGpuRenderer) {
       this.ensureHeatmapGpuRendererLoaded();
       this.clearPreparedCache();
@@ -606,6 +638,7 @@ export class ChartHeatmapGpuCoordinator {
     }
     if (isWebGpu && typeof this.surface?.reserveNativeHeatmapPayload !== "function") {
       this.clearPreparedCache();
+      this.lastFallbackReason = "backend_unsupported";
       return null;
     }
     if (!this.host.orderbookHeatmap) {
@@ -815,6 +848,8 @@ export class ChartHeatmapGpuCoordinator {
         if (!surface || typeof surface.renderNativeResidentHeatmap !== "function") {
           this.disposeHeatmapGpuRenderer();
           this.heatmapGpuFailureLatched = true;
+          this.lastFallbackReason = "webgpu-surface-missing";
+          this.lastHeatmapPath = "cpu";
           setGpuFeaturePath(HEATMAP_GPU_FEATURE, "cpu");
           setGpuFeaturePath("heatmap", "cpu");
           return;

@@ -14,9 +14,16 @@ export interface GpuAdapterInfo {
   readonly isFallbackAdapter?: boolean;
 }
 
+/** A field is absent while it has no sample; it never reads 0 for "not measured". */
 export interface GpuFrameMetrics {
+  /** Measured only while performance telemetry is on. */
   readonly renderP50Ms?: number;
+  /** Measured only while performance telemetry is on. */
   readonly renderP95Ms?: number;
+  /**
+   * Gap between two frames of one chart. Gaps of 100 ms and more are not sampled and a chart
+   * draws only when something changes, so this is not a frame rate.
+   */
   readonly intervalP95Ms?: number;
 }
 
@@ -46,7 +53,8 @@ export interface GpuSelectionDecision {
   readonly nativeWebGpuDisabledReason?: string;
 }
 
-const ENGINE_VERSION = "0.2.7";
+/** `npm run build` replaces this with the package.json version (scripts/stamp-engine-version.mjs). */
+const ENGINE_VERSION = "source";
 const MAX_SAMPLES = 120;
 /** Most fallback records kept; the counters still hold the total of every kind. */
 const MAX_FALLBACK_RECORDS = 32;
@@ -72,7 +80,6 @@ const renderSamples: number[] = [];
 const intervalSamples: number[] = [];
 
 function percentile(sorted: readonly number[], quantile: number): number {
-  if (sorted.length === 0) return 0;
   return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * quantile) - 1))];
 }
 
@@ -205,9 +212,10 @@ export function getGpuDiagnostics(): GpuDiagnosticsSnapshot {
     const sortedRender = [...renderSamples].sort((a, b) => a - b);
     const sortedInterval = [...intervalSamples].sort((a, b) => a - b);
     frameMetrics = {
-      renderP50Ms: percentile(sortedRender, 0.5),
-      renderP95Ms: percentile(sortedRender, 0.95),
-      intervalP95Ms: percentile(sortedInterval, 0.95),
+      ...(sortedRender.length > 0
+        ? { renderP50Ms: percentile(sortedRender, 0.5), renderP95Ms: percentile(sortedRender, 0.95) }
+        : {}),
+      ...(sortedInterval.length > 0 ? { intervalP95Ms: percentile(sortedInterval, 0.95) } : {}),
     };
   }
 

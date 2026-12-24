@@ -101,6 +101,12 @@ test("default SwiftShader WebGL2 session guards heatmap to cpu-raster with softw
   const hook = page.locator(HOOK_SELECTOR);
   await expect(hook).toHaveCount(1);
   await expect(hook).toHaveAttribute("data-history-loading", "false");
+  // CE #764: the harness starts with the heatmap off, and only a shown heatmap has a fallback.
+  await expect(hook).toHaveAttribute("data-heatmap-path", "off");
+  await page.evaluate(async () => {
+    const { setOrderbookHeatmapModeFor } = await import("/harness/chart.ts");
+    setOrderbookHeatmapModeFor("BINANCE_FUTURES:btcusdt", "single");
+  });
   await expect(hook).toHaveAttribute("data-heatmap-path", "cpu-raster");
 
   const panelId = await hook.getAttribute("data-panel-id");
