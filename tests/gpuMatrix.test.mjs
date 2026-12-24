@@ -27,6 +27,7 @@ test("GPU matrix includes control rows before every experimental variant", () =>
       if (row.storage === "auto") baseline.storage = "runs";
       if (row.heatmap) baseline.heatmap = "off";
       if (row.layout) baseline.layout = "engine";
+      if (row.variant) baseline.variant = "today";
       if (row.reduction) baseline.reduction = false;
       const key = JSON.stringify(row);
       assert.ok(!seen.has(key));
