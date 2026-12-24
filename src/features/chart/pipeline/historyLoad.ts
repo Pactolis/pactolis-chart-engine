@@ -265,6 +265,15 @@ function keepsAggregatedCells(
   return incompleteBuckets.has(incoming.startTime) || keepsCellsOverPartial(existing, incoming);
 }
 
+/** The bar a deferred cell read puts in place of `existing`: `incoming`, or its candle around the cells that stay. */
+function mergeCellBar(
+  existing: FootprintBar | undefined,
+  incoming: FootprintBar,
+  incompleteBuckets: ReadonlySet<number> | undefined,
+): FootprintBar {
+  return keepsAggregatedCells(existing, incoming, incompleteBuckets) ? withKeptCells(existing, incoming) : incoming;
+}
+
 export function samePriceStructure(previous: readonly FootprintBar[], next: readonly FootprintBar[]): boolean {
   if (previous.length !== next.length) return false;
   for (let i = 0; i < previous.length; i++) {
@@ -1683,7 +1692,9 @@ export class HistoryLoadCoordinator {
     this.deferredCellsController = null;
     this.deferredCellsWanted = null;
     state.retryAfter = 0;
-    const promise: Promise<boolean> = this.runDeferredCells(state, state.pending[0].from, state.pending[state.pending.length - 1].to, sink)
+    // Replay cuts the series back to its clock while the cells load; compare with the bars as they are now.
+    const charted = new Map(this.series.listReadonly().map((bar) => [bar.startTime, bar]));
+    const promise: Promise<boolean> = this.runDeferredCells(state, state.pending[0].from, state.pending[state.pending.length - 1].to, { sink, charted })
       .finally(() => { if (this.deferredCellsPromise === promise) this.deferredCellsPromise = null; });
     this.deferredCellsPromise = promise;
     return promise;
@@ -1693,7 +1704,7 @@ export class HistoryLoadCoordinator {
     state: DeferredCellState,
     from: number,
     to: number,
-    sink?: (bars: readonly FootprintBar[]) => void,
+    replay?: { sink: (bars: readonly FootprintBar[]) => void; charted: ReadonlyMap<number, FootprintBar> },
   ): Promise<boolean> {
     const intervalMs = state.intervalMs;
     const lo = bucketStart(from, intervalMs);
@@ -1786,11 +1797,12 @@ export class HistoryLoadCoordinator {
             ? bars.some((bar) => !protectedBuckets?.has(bar.startTime) && bar.cells.size > 0)
             : receivedCells > 0;
           if (hasAppliedFootprintCells) this.activeHistoryFootprintReceived = true;
-          if (sink) {
+          if (replay) {
             const incoming = this.deferredCellWindowBars(state, chunk.from, chunk.to, bars)
-              .filter((bar) => !protectedBuckets?.has(bar.startTime));
+              .filter((bar) => !protectedBuckets?.has(bar.startTime))
+              .map((bar) => mergeCellBar(replay.charted.get(bar.startTime), bar, incompleteBuckets));
             if (incoming.length > 0) {
-              sink(incoming);
+              replay.sink(incoming);
               applied = true;
             }
           } else {
@@ -1915,8 +1927,7 @@ export class HistoryLoadCoordinator {
           continue;
         }
       }
-      const existing = currentByStart.get(bar.startTime);
-      byStart.set(bar.startTime, keepsAggregatedCells(existing, bar, incompleteAggregatedBuckets) ? withKeptCells(existing, bar) : bar);
+      byStart.set(bar.startTime, mergeCellBar(currentByStart.get(bar.startTime), bar, incompleteAggregatedBuckets));
     }
     for (const bar of currentBars) if (!byStart.has(bar.startTime)) byStart.set(bar.startTime, bar);
     if (keptPartialAggregated > 0) {
@@ -2063,13 +2074,14 @@ export class HistoryLoadCoordinator {
 
     for (const trade of reconciledCandidates) state.deferred.delete(trade);
     const replayFootprint: AggTrade[] = [];
+    const replayOntoKeptCells: AggTrade[] = [];
     const retained = new Set<AggTrade>();
     for (const trade of reconciledCandidates) {
       const bucket = bucketStart(trade.time, intervalMs);
       if (keptCellBuckets.has(bucket)) {
         // The kept cells are the chart's own: the snapshot's watermark says nothing about them, so
         // only a trade already applied is in there.
-        if (!state.applied.has(trade)) replayFootprint.push(trade);
+        if (!state.applied.has(trade)) replayOntoKeptCells.push(trade);
         retained.add(trade);
         continue;
       }
@@ -2090,13 +2102,14 @@ export class HistoryLoadCoordinator {
         if (retired === undefined || id > retired) state.retiredWatermarks.set(bucket, id);
         continue;
       }
-      replayFootprint.push(trade);
+      (preservedCellBuckets.has(bucket) ? replayOntoKeptCells : replayFootprint).push(trade);
       retained.add(trade);
     }
-    if (replayFootprint.length) {
-      this.series.addFootprintTrades(replayFootprint);
-      for (const trade of replayFootprint) state.applied.add(trade);
-    }
+    this.series.addFootprintTrades(replayFootprint);
+    // Cells that stayed on the chart also hold what was applied before this load; the series knows a
+    // re-delivery of it (CE #775).
+    this.series.addFootprintTrades(replayOntoKeptCells, true);
+    for (const trade of [...replayFootprint, ...replayOntoKeptCells]) state.applied.add(trade);
     if (reconciledCandidates.length) {
       state.trades = state.trades.filter((trade) => !candidateSet.has(trade) || retained.has(trade));
       // Taken out of the live queue for good: the snapshot and the replay hold them (CE #732).

@@ -818,15 +818,17 @@ export class FootprintSeries {
     // FE-338: committed repair ownership survives the same exact-instance
     // retention as the live trade-order bounds above, but decoupled from
     // whether refTradeBounds exist at all: an owned bucket may have had zero
-    // post-snapshot live prints. Retention is decided against the FINAL
+    // post-snapshot live prints. The watermark speaks for the footprint cells,
+    // so ownership follows the bar's `cells` map: a corrected candle around the
+    // same cells keeps it (CE #775). Retention is decided against the FINAL
     // winning stored identity after all inserts, so a later duplicate bar
     // instance ([stored, new]) still resets ownership while [new, stored]
     // retains it.
-    const retainedOwnership: { start: number; bar: FootprintBar; ownership: RepairOwnership }[] = [];
+    const retainedOwnership: { start: number; cells: FootprintBar["cells"]; ownership: RepairOwnership }[] = [];
     for (const [start, ownership] of this.repairOwnership) {
       if (start < from || start >= to) continue;
       const bar = this.bars.get(start);
-      if (bar !== undefined) retainedOwnership.push({ start, bar, ownership });
+      if (bar !== undefined) retainedOwnership.push({ start, cells: bar.cells, ownership });
     }
     for (const start of [...this.repairOwnership.keys()]) {
       if (start >= from && start < to) this.repairOwnership.delete(start);
@@ -886,10 +888,10 @@ export class FootprintSeries {
     this.inferPricePrecision(preparedBars);
     if (this.pruneLegacyCalendarOverlaps()) changed = true;
     for (const retained of retainedOwnership) {
-      // Only restore ownership where the exact current stored bar instance
-      // is still the FINAL winner after inserts and prunes; a removed,
-      // pruned or replaced bucket keeps the existing reset semantics.
-      if (this.bars.get(retained.start) === retained.bar) {
+      // Only restore ownership where the exact current stored cells are still
+      // on the FINAL winner after inserts and prunes; a removed, pruned or
+      // refilled bucket keeps the existing reset semantics.
+      if (this.bars.get(retained.start)?.cells === retained.cells) {
         this.repairOwnership.set(retained.start, retained.ownership);
       }
     }
@@ -912,8 +914,14 @@ export class FootprintSeries {
     }
   }
 
-  addFootprintTrades(trades: readonly AggTrade[]): void {
-    for (const trade of trades) this.addTradeInternal(trade, false, false, true);
+  /**
+   * Adds only the footprint half of trades whose candle is already in. `dedupe` skips the ones applied
+   * before; like the live path, it never applies to liquidations and trades without an ID.
+   */
+  addFootprintTrades(trades: readonly AggTrade[], dedupe = false): void {
+    for (const trade of trades) {
+      this.addTradeInternal(trade, dedupe && Boolean(trade.id) && trade.liquidation !== true, false, true);
+    }
   }
 
   private raisePrunedTradeIdFloor(market: string, id: TradeId): void {
