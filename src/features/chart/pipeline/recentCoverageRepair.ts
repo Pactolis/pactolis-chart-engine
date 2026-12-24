@@ -320,6 +320,11 @@ export class RecentCoverageRepairCoordinator {
     }
     const snapshotBuckets = new Set(plannedBars.map((bar) => bar.startTime));
     const replay: AggTrade[] = [];
+    // The same trade may have been delivered twice, or before the repair as well (CE #780). A bar the
+    // snapshot replaces may lack a trade the series remembers, so there only this list can tell; a bar
+    // left alone holds every trade the series knows.
+    const seenIds = new Set<bigint>();
+    const replayOntoKeptBars: AggTrade[] = [];
     for (const trade of state.trades) {
       const tradeBucket = bucketStart(trade.time, intervalMs);
       if (snapshotBuckets.has(tradeBucket)) {
@@ -333,9 +338,13 @@ export class RecentCoverageRepairCoordinator {
           this._releaseRecentCoverageRepair(state);
           return "retry";
         }
-        if (id > watermark) replay.push(trade);
+        if (id > watermark && !seenIds.has(id)) {
+          seenIds.add(id);
+          replay.push(trade);
+        }
       } else if (!state.applied.has(trade)) {
-        replay.push(trade);
+        // As on the live path, liquidations and trades without an ID are never taken for a repeat.
+        (trade.id && trade.liquidation !== true ? replayOntoKeptBars : replay).push(trade);
       }
     }
     const appliedCells = plannedBars.length > 0;
@@ -367,14 +376,15 @@ export class RecentCoverageRepairCoordinator {
       if (authoritativeClosedSnapshot) this.host.series.replaceRange(bar.startTime, bucketEnd(bar.startTime, intervalMs), [bar]);
       else this.host.series.upsertBar(bar);
     }
-    if (replay.length) this.host.series.addTrades(replay, { dedupe: false });
+    this.host.series.addTrades(replay, { dedupe: false });
+    this.host.series.addTrades(replayOntoKeptBars);
     // Every buffered trade is now in the series, through the snapshot or the replay (CE #732).
     this.host.series.rememberTrades(state.trades);
     for (const trade of state.trades) this.host.recordLastAppliedTradeTime(trade.time);
     this.state = null;
     if (this.host.getPendingTradesCount() > 0) this.host.scheduleFlush();
     if (appliedCells) this.host.markHistoryFootprintReceived();
-    if (appliedCells || replay.length) this.host.emitHistoryPatched(previous);
+    if (appliedCells || replay.length || replayOntoKeptBars.length) this.host.emitHistoryPatched(previous);
     const complete = authoritativeClosedSnapshot && !this.host.hasUnsyncedBars(from, safeToExclusive);
     if (complete) {
       this.host.markRecentCoverageCompleted(from);

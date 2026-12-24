@@ -265,3 +265,81 @@ for (const path of /** @type {const} */ (["two-phase", "single-phase"])) {
     });
   }
 }
+
+// ── #780: a trade that arrives again while the 36 h repair runs counts once ──
+
+for (const intervalMs of [M1, M3]) {
+  const minutes = `${intervalMs / M1}m`;
+  const open = Math.floor(NOW / intervalMs) * intervalMs;
+  const inOpen = { time: open + 5_000 };
+  const bar = OPEN - intervalMs;
+  const full = 10 * (intervalMs / M1);
+
+  test(`CE#780 ${minutes}, open bar: a trade applied before the repair and delivered again is counted once`, async (t) => {
+    const chart = makeChart(t, "whole", { intervalMs, during: ({ emit }) => emit("150", inOpen) });
+    chart.emit("150", inOpen);
+    chart.flush();
+    await chart.repair();
+    assert.deepEqual(chart.bar(open), { volume: 2, cells: 2 });
+  });
+
+  for (const flushed of [false, true]) {
+    test(`CE#780 ${minutes}, open bar: two copies during the repair${flushed ? ", the first applied," : ""} are counted once`, async (t) => {
+      const chart = makeChart(t, "whole", {
+        intervalMs,
+        during: ({ emit, flush }) => { emit("150", inOpen); if (flushed) flush(); emit("150", inOpen); },
+      });
+      await chart.repair();
+      assert.deepEqual(chart.bar(open), { volume: 2, cells: 2 });
+      chart.emit("150", inOpen);
+      chart.emit("151", inOpen);
+      chart.flush();
+      assert.deepEqual(chart.bar(open), { volume: 4, cells: 4 }, "after the repair: the repeat no, the new trade yes");
+    });
+
+    test(`CE#780 ${minutes}, replaced bar: two copies past the watermark${flushed ? ", the first applied," : ""} are counted once`, async (t) => {
+      const chart = makeChart(t, "whole", {
+        intervalMs,
+        during: ({ emit, flush }) => { emit("101"); if (flushed) flush(); emit("101"); emit("102", { time: OPEN - 4_000 }); emit("90"); },
+      });
+      chart.seed(bar, full);
+      assert.equal(await chart.repair(), "complete");
+      assert.deepEqual(chart.bar(bar), { volume: full + 4, cells: full + 4 });
+    });
+  }
+
+  test(`CE#780 ${minutes}, replaced bar: a trade applied before the repair is added to a snapshot that lacks it`, async (t) => {
+    const chart = makeChart(t, "whole", { intervalMs, during: ({ emit }) => { emit("101"); emit("101"); } });
+    chart.seed(bar, full);
+    chart.emit("101");
+    chart.flush();
+    assert.equal(await chart.repair(), "complete");
+    assert.deepEqual(chart.bar(bar), { volume: full + 2, cells: full + 2 });
+  });
+
+  test(`CE#780 ${minutes}, open bar: trades without an id and liquidations are all added, as before`, async (t) => {
+    const twice = ({ emit }) => {
+      emit("", inOpen);
+      emit("", inOpen);
+      emit("7", { ...inOpen, liquidation: true, qty: 5 });
+      emit("7", { ...inOpen, liquidation: true, qty: 5 });
+      emit("150", inOpen);
+    };
+    const chart = makeChart(t, "whole", { intervalMs, during: twice });
+    await chart.repair();
+    assert.deepEqual(chart.bar(open), { volume: 6, cells: 6 });
+    assert.equal(chart.liquidations(open), 10);
+  });
+}
+
+for (const kind of /** @type {const} */ (["uncovered", "mismatch"])) {
+  test(`CE#780 closed bar the repair leaves alone (${kind}): only the new trade is added`, async (t) => {
+    const chart = makeChart(t, kind, { during: ({ emit }) => { emit("90"); emit("101"); emit("101"); } });
+    chart.seed(BAR, 28);
+    chart.emit("90");
+    chart.flush();
+    assert.deepEqual(chart.bar(), { volume: 30, cells: 30 });
+    await chart.repair();
+    assert.deepEqual(chart.bar(), { volume: 32, cells: 32 });
+  });
+}
