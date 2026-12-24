@@ -90,7 +90,9 @@ export class ChartDataPipeline {
   private generation = 0;
   /** Aborted on dispose so a pending step-lookup retry leaves no timer behind. */
   private readonly disposal = new AbortController();
-  private onDataDegraded?: (degraded: boolean, detail: string) => void;
+  private onDataDegraded?: (degraded: boolean, detail: string, mismatchOnly?: boolean) => void;
+  /** What raised the partial-data badge that is up now (CE #766); null while it is down. */
+  private degradedCause: "mismatch" | "other" | null = null;
   private readonly repair: LiveTradeRepairController;
   private readonly priceStepCoordinator: PriceStepResolutionCoordinator;
   private readonly tradeQueueCoordinator: LiveTradeQueueCoordinator;
@@ -132,8 +134,9 @@ export class ChartDataPipeline {
       dispose: () => integrityReporter?.dispose(),
     };
     const onDataDegraded = opts.onDataDegraded;
-    this.onDataDegraded = onDataDegraded && ((degraded, detail) => {
+    this.onDataDegraded = onDataDegraded && ((degraded, detail, mismatchOnly = false) => {
       if (!degraded && this.conflictHeld()) return;
+      this.degradedCause = !degraded ? null : mismatchOnly ? "mismatch" : "other";
       onDataDegraded(degraded, detail);
     });
     this.series = new FootprintSeries({ intervalMs: opts.intervalMs, priceStep: opts.priceStep, referenceMarket: opts.market });
@@ -154,7 +157,7 @@ export class ChartDataPipeline {
 
     this.historyCoordinator = new HistoryLoadCoordinator({
       integrityReporter: this.integrityReporter,
-      notifyDataDegraded: (degraded, detail) => this.onDataDegraded?.(degraded, detail),
+      notifyDataDegraded: (degraded, detail, mismatchOnly) => this.onDataDegraded?.(degraded, detail, mismatchOnly),
       onHistoryCandlesReady: () => this.onHistoryCandlesReady?.(),
       isDisposed: () => this.disposed,
       getGeneration: () => this.generation,
@@ -185,6 +188,7 @@ export class ChartDataPipeline {
       services: this.services,
       integrityReporter: this.integrityReporter,
       notifyDataDegraded: (degraded, detail) => this.onDataDegraded?.(degraded, detail),
+      degradedCause: () => this.degradedCause,
       isDisposed: () => this.disposed,
       isPaused: () => this.tradeQueueCoordinator.paused,
       getGeneration: () => this.generation,

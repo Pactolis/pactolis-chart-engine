@@ -36,7 +36,9 @@ Kaynak: [src/features/chart/historyContracts.ts](../src/features/chart/historyCo
   yanıtın bütün barlarında mevcut mumu korur. `provenance[].completeness: "partial"` ve yalnız
   `footprint.mismatchedBars` kaynaklı `degraded` ise bar düzeyindedir: taban barları tam olan bar
   hücreleriyle uygulanır, uyumsuz dakikayı içeren bar `partial` kalır. `pending` kapsamda
-  `coveredFrom..coveredThrough` içinde kalan kapalı bar eksik sayılmaz
+  `coveredFrom..coveredThrough` içinde kalan kapalı bar eksik sayılmaz. Grafikteki hücreli bar daha eksik
+  veriyle değişmez: kapsam dışındaki barda mevcut hücreler kalır, `partial` gelen bar tam barın hücrelerini
+  değiştirmez, son 36 saatin onarımı taban barı eksik olan kapanmış barı uygulamaz
   (`tests/issue661-aggregated-partial-coverage-guard.test.mjs`,
   `tests/issue766-aggregated-open-candle-cells.test.mjs`).
 - **Live trade stream:** `TradeStreamSession` (`generation`, `epoch`, `session`, `boundaryAt`) canlı

@@ -320,9 +320,13 @@ const REPAIR_BARS = 36 * 20;
 const REPAIR_TO = T0 + REPAIR_BARS * M3 - 1;
 const REPAIR_NOW = REPAIR_TO + 1 + 30_000;
 
-async function repairWith(t, metaExtra) {
+/**
+ * Repairs 720 bars. `edit` changes the base bars of the answer, `pre` gives the bars already on
+ * the chart extra fields (they hold candles only by default) and `before` runs ahead of the repair.
+ */
+async function repairWith(t, metaExtra, { edit = (bars) => bars, pre = () => ({}), before = () => {} } = {}) {
   pinNow(t, REPAIR_NOW);
-  const base = minutes(T0, REPAIR_BARS * 3, (time) => (time === MISMATCH_MINUTE ? { completeness: "partial" } : {}));
+  const base = edit(minutes(T0, REPAIR_BARS * 3, (time) => (time === MISMATCH_MINUTE ? { completeness: "partial" } : {})));
   const badge = [];
   const pipeline = makePipeline(t, {
     fetchHistory: async (query) => {
@@ -331,8 +335,9 @@ async function repairWith(t, metaExtra) {
     },
   }, { onDataDegraded: (state) => badge.push(state) });
   pipeline.series.replaceRange(T0, REPAIR_TO + 1, Array.from({ length: REPAIR_BARS }, (_, index) => historyBar(T0 + index * M3, {
-    open: 100, high: 101, low: 99, close: 100, volume: 30, delta: 30, count: 3,
+    open: 100, high: 101, low: 99, close: 100, volume: 30, delta: 30, count: 3, ...pre(T0 + index * M3),
   })));
+  before(pipeline);
   const outcome = await pipeline.repairRecentFootprintCoverage(T0, REPAIR_TO);
   return { outcome, badge, bars: pipeline.series.listReadonly() };
 }
@@ -357,3 +362,145 @@ for (const [name, extra] of Object.entries({
     assert.equal(bars.some((bar) => bar.cells.size > 0), false);
   });
 }
+
+// ── A sound bar on the chart is never replaced with less ─────────────────────
+
+const MISMATCH_META = { degraded: true, footprint: { mismatchedBars: 1 } };
+const fullCells = (volume) => ({ cells: [{ priceBin: 100, buyVol: volume, sellVol: 0, count: 3, buyCount: 3, sellCount: 0 }] });
+const shortCells = (bar, volume) => ({ ...bar, cells: new Map([[100, { ...bar.cells.get(100), buyVol: volume }]]) });
+const summary = (bar) => ({ volume: bar.volume, cells: bar.cells.get(100)?.buyVol ?? 0, completeness: bar.completeness });
+
+const LAST_CLOSED = OPEN_START - M3;
+/** The newest chunk while the footprint store lags: the last closed minute has 4 of its 10. */
+const laggingChunk = () => newestChunk().map((bar) => (bar.startTime === OPEN_START - M1 ? shortCells(bar, 4) : bar));
+const laggingCoverage = (query) => ({ footprintCoverage: footprintCoverage(query, OPEN_START - 30_000) });
+
+function chartedBar(pipeline, startTime, fields) {
+  pipeline.series.replaceRange(startTime, startTime + M3, [historyBar(startTime, {
+    open: 100, high: 101, low: 99, close: 100, volume: 30, delta: 30, count: 3, ...fullCells(30), ...fields,
+  })]);
+}
+
+for (const path of PATHS) {
+  test(`CE#766 ${path}: a reload keeps the cells of a closed bar the footprint does not cover yet`, async (t) => {
+    pinNow(t, LIVE_NOW);
+    serve(t, laggingChunk, LIVE_NOW, laggingCoverage);
+    const pipeline = makePipeline(t);
+    chartedBar(pipeline, LAST_CLOSED);
+    await load(pipeline, path, T0, LIVE_NOW);
+    assert.deepEqual(summary(pipeline.series.get(LAST_CLOSED)), { volume: 30, cells: 30, completeness: "complete" });
+    assert.deepEqual(summary(pipeline.series.get(LAST_CLOSED - M3)), { volume: 30, cells: 30, completeness: "complete" });
+    if (path === "deferred") assert.equal(pipeline.footprintCellsDeferred, true, "the uncovered bar is asked for again");
+  });
+
+  test(`CE#766 ${path}: an uncovered bar without cells still shows the ones there are`, async (t) => {
+    pinNow(t, LIVE_NOW);
+    serve(t, laggingChunk, LIVE_NOW, laggingCoverage);
+    const pipeline = makePipeline(t);
+    chartedBar(pipeline, LAST_CLOSED, { cells: [] });
+    await load(pipeline, path, T0, LIVE_NOW);
+    assert.deepEqual(summary(pipeline.series.get(LAST_CLOSED)), { volume: 30, cells: 24, completeness: "partial" });
+  });
+
+  test(`CE#766 ${path}: a reload keeps a complete bar's cells over a mismatched minute that holds fewer`, async (t) => {
+    pinNow(t, LONG_NOW);
+    const short = () => longHistory().map((bar) => (bar.startTime === MISMATCH_MINUTE ? shortCells(bar, 4) : bar));
+    serve(t, short, LONG_NOW, mismatchMeta);
+    const pipeline = makePipeline(t);
+    chartedBar(pipeline, MISMATCH_BAR);
+    await load(pipeline, path, T0, LONG_TO);
+    assert.deepEqual(summary(pipeline.series.get(MISMATCH_BAR)), { volume: 30, cells: 30, completeness: "complete" });
+    if (path === "deferred") assert.equal(pipeline.footprintCellsDeferred, false);
+  });
+}
+
+test("CE#766 kept cells take a verified candle correction and turn partial when they no longer add up to it", async (t) => {
+  pinNow(t, LIVE_NOW);
+  const corrected = () => laggingChunk().map((bar) => (bar.startTime === LAST_CLOSED ? { ...bar, high: 107, volume: 25 } : bar));
+  serve(t, corrected, LIVE_NOW, laggingCoverage);
+  const pipeline = makePipeline(t);
+  chartedBar(pipeline, LAST_CLOSED);
+  await load(pipeline, "single-phase", T0, LIVE_NOW);
+  assert.equal(pipeline.series.get(LAST_CLOSED).high, 107);
+  assert.deepEqual(summary(pipeline.series.get(LAST_CLOSED)), { volume: 45, cells: 30, completeness: "partial" });
+});
+
+test("CE#766 a trade still queued for a bar with kept cells is added to them, not taken as covered", async (t) => {
+  pinNow(t, LIVE_NOW);
+  let emitTrade;
+  serve(t, laggingChunk, LIVE_NOW, laggingCoverage);
+  const pipeline = makePipeline(t, {
+    subscribeToTrades(_market, onTrade) {
+      emitTrade = onTrade;
+      return () => {};
+    },
+  }, { scheduler: { request: () => 1, cancel() {} } });
+  chartedBar(pipeline, LAST_CLOSED, fullCells(28));
+  // Its id is below the response's watermark (100), but the kept cells do not hold it.
+  emitTrade({
+    id: "90", time: OPEN_START - 5_000, price: 100, qty: 2, isBuy: true, liquidation: false,
+    market: MARKET, source: "live", receivedAt: LIVE_NOW,
+  });
+  await load(pipeline, "single-phase", T0, LIVE_NOW);
+  assert.equal(pipeline.series.get(LAST_CLOSED).volume, 30, "the candle comes from the snapshot, which holds the trade");
+  assert.equal(pipeline.series.get(LAST_CLOSED).cells.get(100)?.buyVol, 30);
+});
+
+const GAP_BAR = T0 + 100 * M3;
+const withoutGapMinute = (bars) => bars.filter((bar) => bar.startTime !== GAP_BAR + M1);
+
+for (const [name, metaExtra, edit] of /** @type {const} */ ([
+  ["flagged", MISMATCH_META, withoutGapMinute],
+  ["clean-looking", {}, (bars) => withoutGapMinute(bars).map((bar) => ({ ...bar, completeness: "complete" }))],
+])) {
+  test(`CE#766 the 36 h repair does not apply a closed bar with a missing minute from a ${name} answer`, async (t) => {
+    const { outcome, bars } = await repairWith(t, metaExtra, { edit, pre: () => fullCells(30) });
+    assert.equal(outcome, "complete");
+    assert.deepEqual(summary(bars.find((bar) => bar.startTime === GAP_BAR)), { volume: 30, cells: 30, completeness: "complete" });
+  });
+}
+
+test("CE#766 a bar the repair could not fill for a missing minute is asked for again", async (t) => {
+  const { outcome, bars } = await repairWith(t, MISMATCH_META, { edit: withoutGapMinute });
+  assert.equal(outcome, "retry");
+  assert.deepEqual(summary(bars.find((bar) => bar.startTime === GAP_BAR)), { volume: 30, cells: 0, completeness: "complete" });
+  assert.equal(bars.filter((bar) => bar.cells.size === 0).length, 1, "every other bar is filled");
+});
+
+const shortMismatch = (bars) => bars.map((bar) => (bar.startTime === MISMATCH_MINUTE ? shortCells(bar, 4) : bar));
+
+test("CE#766 the 36 h repair keeps a complete bar's cells over a partial answer that holds fewer", async (t) => {
+  const { outcome, bars } = await repairWith(t, MISMATCH_META, { edit: shortMismatch, pre: () => fullCells(30) });
+  assert.equal(outcome, "complete");
+  assert.deepEqual(summary(bars.find((bar) => bar.startTime === MISMATCH_BAR)), { volume: 30, cells: 30, completeness: "complete" });
+});
+
+for (const completeness of /** @type {const} */ (["provisional", "partial"])) {
+  test(`CE#766 over a ${completeness} bar the repair applies a partial answer only when it holds more`, async (t) => {
+    const pre = (volume) => (time) => ({ ...fullCells(30), ...(time === MISMATCH_BAR ? { ...fullCells(volume), completeness } : {}) });
+    const find = (bars) => bars.find((bar) => bar.startTime === MISMATCH_BAR);
+    await t.test("the chart holds more", async (st) => {
+      const { bars } = await repairWith(st, MISMATCH_META, { edit: shortMismatch, pre: pre(30) });
+      assert.deepEqual(summary(find(bars)), { volume: 30, cells: 30, completeness });
+    });
+    await t.test("the answer holds more", async (st) => {
+      const { bars } = await repairWith(st, MISMATCH_META, { edit: shortMismatch, pre: pre(12) });
+      assert.deepEqual(summary(find(bars)), { volume: 30, cells: 24, completeness: "partial" });
+    });
+  });
+}
+
+test("CE#766 a mismatched answer leaves the badge up only when a mismatch raised it", async (t) => {
+  const query = { from: T0, to: REPAIR_TO };
+  const raise = (extra) => (pipeline) => pipeline.handleMeta(envelope(query, [minute(T0)], REPAIR_NOW, extra));
+  await t.test("raised by a mismatch", async (st) => {
+    const { outcome, badge } = await repairWith(st, MISMATCH_META, { before: raise(MISMATCH_META) });
+    assert.equal(outcome, "complete");
+    assert.deepEqual(badge, [true]);
+  });
+  await t.test("raised by a source error", async (st) => {
+    const { outcome, badge } = await repairWith(st, MISMATCH_META, { before: raise({ degraded: true, provenanceError: "shard timeout" }) });
+    assert.equal(outcome, "complete");
+    assert.deepEqual(badge, [true, false]);
+  });
+});
