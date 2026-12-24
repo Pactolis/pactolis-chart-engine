@@ -242,6 +242,8 @@ açık bara hücre yazmaya devam eder.
 - Sonradan gelen hücreler mum değiştirmez. Bu yüzden `updateAnalysisFromSeries` yalnız host analizi hücre
   okuyorsa (`analysisReadsFootprintCells(market) === true`) yeniden çalışır; böylece yakalama ve analiz
   anlık görüntüsü okudukları analiz revizyonunu korur.
+- Hücre okunana kadar kapanmış bara gelen işlemler tutulur ve yanıtın içermedikleri hücrelere bir kez
+  eklenir. En çok 10.000 işlem tutulur; sınır aşılınca en eskiler düşer ve `history.cells.deferred.trade_dropped` artar.
 - Telemetri sayaçları: `history.cells.deferred` (erteleme sayısı), `history.cells.deferred.chunk` ve
   `history.cells.deferred.error`.
 - Worker'da geçmişi host yükler. Worker aynı kuralı uygular ve sonuç değişince

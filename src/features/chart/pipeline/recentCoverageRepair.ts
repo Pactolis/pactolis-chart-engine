@@ -67,15 +67,21 @@ function cellVolume(bar: FootprintBar): number {
   return volume;
 }
 
+/** Relative gap allowed between a bar's candle volume and its cells before they count as different. */
+const CELL_VOLUME_TOLERANCE = 2e-3;
+
+function cellsMatchCandle(cells: FootprintBar, candle: FootprintBar): boolean {
+  return Math.abs(cellVolume(cells) - candle.volume) <= Math.abs(candle.volume) * CELL_VOLUME_TOLERANCE;
+}
+
 /**
- * True when a `partial` incoming bar must not replace the cells already on the chart (CE #766).
- * A complete bar always keeps its cells. A live-built (`provisional`) or `partial` one may itself
- * be short, so it gives way only to a bar that holds more volume.
+ * True when the chart's cells must stay although an answer that may be short brings its own (CE #766):
+ * they add up to the answer's candle, or hold no less than its cells. The bar's own `completeness` and
+ * volume prove nothing: a single late trade may have come to a bar without cells, or made the bar (CE #784).
  */
-export function keepsCellsOverPartial(existing: FootprintBar | undefined, incoming: FootprintBar): boolean {
-  if (incoming.completeness !== "partial" || !existing || existing.cells.size === 0) return false;
-  if (existing.completeness !== "partial" && existing.completeness !== "provisional") return true;
-  return cellVolume(incoming) <= cellVolume(existing);
+export function keepsCells(existing: FootprintBar | undefined, incoming: FootprintBar): existing is FootprintBar {
+  return existing !== undefined && existing.cells.size > 0
+    && (cellVolume(incoming) <= cellVolume(existing) || cellsMatchCandle(existing, incoming));
 }
 
 /**
@@ -86,22 +92,18 @@ export function emptyCellMaps(bars: readonly FootprintBar[]): WeakSet<FootprintB
   return new WeakSet(bars.filter((bar) => bar.cells.size === 0).map((bar) => bar.cells));
 }
 
-/** Relative gap allowed between a bar's candle volume and its cells before they count as different. */
-const CELL_VOLUME_TOLERANCE = 2e-3;
-
 /**
  * `incoming`'s candle with everything the footprint supplies taken from `existing`. The bar keeps
  * its completeness while those cells still add up to the candle, and is `partial` otherwise.
  */
 export function withKeptCells(existing: FootprintBar, incoming: FootprintBar): FootprintBar {
-  const matches = Math.abs(cellVolume(existing) - incoming.volume) <= Math.abs(incoming.volume) * CELL_VOLUME_TOLERANCE;
   return {
     ...incoming,
     cells: existing.cells,
     deltaBySize: existing.deltaBySize,
     liquidationBuyVol: existing.liquidationBuyVol,
     liquidationSellVol: existing.liquidationSellVol,
-    completeness: matches ? existing.completeness : "partial",
+    completeness: cellsMatchCandle(existing, incoming) ? existing.completeness : "partial",
   };
 }
 
@@ -312,10 +314,9 @@ export class RecentCoverageRepairCoordinator {
       const charted = this.host.series.get(bar.startTime);
       // Cells that hold nothing but trades of this repair are no reason to keep the answer's out.
       const existing = charted && startedEmpty.has(charted.cells) ? undefined : charted;
-      if (existing?.cells.size && !authoritativeClosedSnapshot) continue;
+      if ((!authoritativeClosedSnapshot || bar.completeness === "partial") && keepsCells(existing, bar)) continue;
       // `upsertBar` ignores repair ownership, so an unproven snapshot must not reach an owned bucket.
       if (!authoritativeClosedSnapshot && this.host.series.isRepairOwned(bar.startTime)) continue;
-      if (keepsCellsOverPartial(existing, bar)) continue;
       plannedBars.push(bar);
     }
     const snapshotBuckets = new Set(plannedBars.map((bar) => bar.startTime));
