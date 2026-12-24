@@ -49,7 +49,7 @@ async function capture(r, mode, dpr) {
 }
 
 /** #649: every panel draws the heatmap through the requested WebGL2 path, or none does. */
-async function showHeatmap(charts, heatmap) {
+async function showHeatmap(charts, heatmap, view) {
   if (heatmap !== "off") {
     updateOrderbookHeatmapSettings({
       unit: "btc", bucketStep: 25, single: { usd: 0, btc: 100 },
@@ -60,9 +60,15 @@ async function showHeatmap(charts, heatmap) {
   for (const r of charts) {
     r.setHeatmapStorage(heatmap === "texture" ? "auto" : "runs");
     r.setResidentHeatmapEnabled(heatmap !== "off", heatmap !== "off");
-    if (heatmap === "off") continue;
-    await r.whenOrderbookHeatmapReady();
-    await r.whenHeatmapGpuRendererReady();
+    if (heatmap !== "off") {
+      await r.whenOrderbookHeatmapReady();
+      await r.whenHeatmapGpuRendererReady();
+    }
+    if (view === "all") {
+      const { series } = r.pipeline;
+      r.setVisibleTimeRange({ from: series.timeOfIndex(0), to: series.timeOfIndex(series.length - 1) });
+    }
+    // The control row draws the same price range, so only the heatmap differs.
     r.view.fitPriceRange(50000, 70000, 0);
   }
   if (heatmap === "off") return;
@@ -132,7 +138,7 @@ export async function run(row, options) {
       return { adapter, device: classify(adapter) };
     };
     if (row.issue === 532) return { ...await capture(charts[0], mode, row.dpr), ...identity() };
-    if (row.study) await showHeatmap(charts, row.heatmap);
+    if (row.study) await showHeatmap(charts, row.heatmap, row.view);
     else if (charts.some(r => Boolean(r.getInteractionQualityController()) !== enabled)) {
       throw Error("Chart opt-ins did not reach every panel");
     }
