@@ -94,7 +94,8 @@ try {
   browser = await chromium.launch({ headless: !values.headed, executablePath: process.env.CHROMIUM_PATH, args });
   meta.chromium = browser.version();
   for (let repeat = 1; repeat <= options.repeats; repeat++) {
-    for (const row of plan) {
+    // Every other pass runs backwards, so that warm-up does not favour the same rows each time.
+    for (const row of repeat % 2 ? plan : plan.toReversed()) {
       if (repeat > 1 && row.issue === 532) continue;
       let result;
       try { result = await execute(row, repeat); }

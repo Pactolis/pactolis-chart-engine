@@ -39,6 +39,8 @@ export function matrix(full = false) {
   for (const panels of full ? [1, 4, 8] : [1]) {
     for (const heatmap of ["off", "runs", "texture"]) add({ study: "panels", panels, heatmap });
   }
+  // The whole history on screen: more than one bar per pixel in every panel.
+  for (const heatmap of full ? ["off", "runs", "texture"] : []) add({ study: "panels", panels: 4, view: "all", heatmap });
   for (const cells of full ? [4, 200] : [60]) {
     for (const width of widths) {
       for (const layout of LAYOUTS) add({ study: "layouts", cells, width, layout });
@@ -56,9 +58,10 @@ export function matrix(full = false) {
   return rows;
 }
 
-/** Row sets for one sitting on a real GPU, about 15 to 20 minutes each. */
+/** Row sets for one sitting on a real GPU, at most about 20 minutes each. */
 export const presets = {
   "heatmap-1": { seconds: 6, repeats: 2, keep: row => row.issue === 649 && row.study !== "compute" },
+  "heatmap-panels": { seconds: 8, repeats: 4, keep: row => row.study === "panels" },
   "heatmap-2": {
     seconds: 5, repeats: 2,
     keep: row => row.dpr === 1 && (row.study === "compute" || row.issue === 635
