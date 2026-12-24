@@ -27,6 +27,7 @@ export type {
   DrawingStylePreset,
   DrawingTemplateState,
   DrawingType,
+  ElliottWaveDegree,
   FibonacciLabelFormat,
   FibonacciLabelSide,
   FibonacciLevel,
@@ -40,7 +41,7 @@ export type {
   PositionRiskSettings,
 } from "../../core/drawingTypes.js";
 
-export { BARS_PATTERN_SCALES, HARMONIC_PATTERN_IDS, PATTERN_RATIO_TOLERANCE, PITCHFORK_VARIANTS } from "../../core/drawingTypes.js";
+export { BARS_PATTERN_SCALES, ELLIOTT_WAVE_DEGREES, HARMONIC_PATTERN_IDS, PATTERN_RATIO_TOLERANCE, PITCHFORK_VARIANTS } from "../../core/drawingTypes.js";
 
 export type {
   FormatLadderOrdersOptions,

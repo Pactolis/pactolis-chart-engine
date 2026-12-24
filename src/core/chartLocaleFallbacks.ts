@@ -29,6 +29,26 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Harmonik ABCD",
     en: "Harmonic ABCD",
   },
+  "draw.elliottImpulse": {
+    tr: "Elliott İtki Dalgası",
+    en: "Elliott Impulse Wave",
+  },
+  "draw.elliottCorrection": {
+    tr: "Elliott Düzeltme Dalgası",
+    en: "Elliott Correction Wave",
+  },
+  "draw.elliottTriangle": {
+    tr: "Elliott Üçgen Dalgası",
+    en: "Elliott Triangle Wave",
+  },
+  "draw.elliottDouble": {
+    tr: "Elliott İkili Kombinasyon",
+    en: "Elliott Double Combination",
+  },
+  "draw.elliottTriple": {
+    tr: "Elliott Üçlü Kombinasyon",
+    en: "Elliott Triple Combination",
+  },
   "draw.harmonicPattern.gartley": {
     tr: "Gartley",
     en: "Gartley",

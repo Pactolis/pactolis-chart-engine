@@ -79,6 +79,11 @@ export const DRAWING_TOOLS: readonly DrawingToolDefinition[] = [
   { id: "bars-pattern", type: "bars-pattern", group: "advanced", icon: "▯▮", labelKey: "draw.barsPattern", pointsRequired: 3, color: drawingChannelColorDefault, lineWidth: 1, lineStyle: "dashed", showLabel: true, showPriceLabel: false, showTimeLabel: false, opacity: 0.6, fillOpacity: 0.35 },
   { id: "harmonic-xabcd", type: "harmonic-xabcd", group: "patterns", icon: "⋈", labelKey: "draw.harmonicXabcd", pointsRequired: 2, color: drawingChannelColorDefault, lineWidth: 1.5, lineStyle: "solid", showLabel: true, showPriceLabel: false, showTimeLabel: false, fillOpacity: 0.12 },
   { id: "harmonic-abcd", type: "harmonic-abcd", group: "patterns", icon: "AB", labelKey: "draw.harmonicAbcd", pointsRequired: 2, color: drawingChannelColorDefault, lineWidth: 1.5, lineStyle: "solid", showLabel: true, showPriceLabel: false, showTimeLabel: false, fillOpacity: 0.12 },
+  { id: "elliott-impulse", type: "elliott-impulse", group: "patterns", icon: "12", labelKey: "draw.elliottImpulse", pointsRequired: 2, color: drawingAccentColorDefault, lineWidth: 1.5, lineStyle: "solid", showLabel: true, showPriceLabel: false, showTimeLabel: false },
+  { id: "elliott-correction", type: "elliott-correction", group: "patterns", icon: "AC", labelKey: "draw.elliottCorrection", pointsRequired: 2, color: drawingAccentColorDefault, lineWidth: 1.5, lineStyle: "solid", showLabel: true, showPriceLabel: false, showTimeLabel: false },
+  { id: "elliott-triangle", type: "elliott-triangle", group: "patterns", icon: "△E", labelKey: "draw.elliottTriangle", pointsRequired: 2, color: drawingAccentColorDefault, lineWidth: 1.5, lineStyle: "solid", showLabel: true, showPriceLabel: false, showTimeLabel: false },
+  { id: "elliott-double", type: "elliott-double", group: "patterns", icon: "WX", labelKey: "draw.elliottDouble", pointsRequired: 2, color: drawingAccentColorDefault, lineWidth: 1.5, lineStyle: "solid", showLabel: true, showPriceLabel: false, showTimeLabel: false },
+  { id: "elliott-triple", type: "elliott-triple", group: "patterns", icon: "XZ", labelKey: "draw.elliottTriple", pointsRequired: 2, color: drawingAccentColorDefault, lineWidth: 1.5, lineStyle: "solid", showLabel: true, showPriceLabel: false, showTimeLabel: false },
   { id: "anchored-vwap", type: "anchored-vwap", group: "orderflow", icon: "◇", labelKey: "draw.avwap", pointsRequired: 1, color: uiColor.warn, lineWidth: 1.5, showLabel: true, showPriceLabel: true },
   { id: "fixed-range-volume-profile", type: "fixed-range-volume-profile", group: "orderflow", icon: "▥", labelKey: "draw.fixedRangeVolumeProfile", pointsRequired: 2, color: uiColor.warn, lineWidth: 1.5, showLabel: true, opacity: 0.55 },
 ] as const;
@@ -94,7 +99,7 @@ export const DRAWING_TOOL_GROUPS: readonly DrawingToolGroupDefinition[] = [
   { id: "annotations", icon: "T", labelKey: "draw.group.annotations", tools: ["text", "callout-note", "arrow-marker", "arrow-line", "date-marker", "event-marker"] },
   { id: "measurement", icon: "↕", labelKey: "draw.group.measurement", tools: ["measure", "price-range", "date-range", "long-position", "short-position"] },
   { id: "advanced", icon: "F", labelKey: "draw.group.advanced", tools: ["fibonacci-retracement", "fibonacci-extension", "parallel-channel", "regression-channel", "pitchfork", "gann-fan", "gann-grid", "fibonacci-time-zones", "fibonacci-channel", "bars-pattern"] },
-  { id: "patterns", icon: "⋈", labelKey: "draw.group.patterns", tools: ["harmonic-xabcd", "harmonic-abcd"] },
+  { id: "patterns", icon: "⋈", labelKey: "draw.group.patterns", tools: ["harmonic-xabcd", "harmonic-abcd", "elliott-impulse", "elliott-correction", "elliott-triangle", "elliott-double", "elliott-triple"] },
   { id: "orderflow", icon: "▥", labelKey: "draw.group.orderflow", tools: ["anchored-vwap", "fixed-range-volume-profile"] },
 ] as const;
 
