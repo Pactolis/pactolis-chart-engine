@@ -1,6 +1,7 @@
 import type { IndicatorDrawContext, IndicatorPreparedData, IndicatorSettings } from "../types.js";
 import type { FootprintBar } from "../../../core/types.js";
 import type { PlotSeries, SeriesPoint } from "./taShared.js";
+import { openPolylinePen } from "../../../core/render/polylinePen.js";
 import { readWarmupMeta, warmingUpLabel } from "../warmup.js";
 
 export interface OverlayPreparedMeta extends Record<string, unknown> {
@@ -69,10 +70,9 @@ export function drawPriceOverlayLines(ctx: IndicatorDrawContext<IndicatorSetting
   canvas.lineCap = "round";
   // CE #541: the legend says so while part of the visible range is still warming up.
   const warmingSuffix = readWarmupMeta(prepared)?.visibleUnwarmed ? ` · ${warmingUpLabel()}` : "";
+  const pen = openPolylinePen(canvas, view.area);
   for (const series of data.meta.series) {
-    canvas.strokeStyle = series.color;
-    canvas.lineWidth = Math.max(1, Number(ctx.settings.lineWidth ?? 1.5));
-    canvas.beginPath();
+    pen.begin(series.color, Math.max(1, Number(ctx.settings.lineWidth ?? 1.5)));
     let started = false;
     for (const point of series.points) {
       if (point.value === null) {
@@ -82,25 +82,27 @@ export function drawPriceOverlayLines(ctx: IndicatorDrawContext<IndicatorSetting
       const x = view.xOfIndex(point.index) + view.colWidth / 2;
       const y = view.yOfPrice(point.value);
       if (!started) {
-        canvas.moveTo(x, y);
+        pen.moveTo(x, y);
         started = true;
       } else {
-        canvas.lineTo(x, y);
+        pen.lineTo(x, y);
       }
     }
-    canvas.stroke();
+    pen.end();
     const last = lastValue(series.points);
     if (last && ctx.queuePriceLabel && ctx.settings.showLastValueLabel !== false) {
       ctx.queuePriceLabel(last.value, `${series.label} ${formatPrice(last.value)}${warmingSuffix}`, series.color, 60);
     }
     if (last && series.chartLabel && ctx.settings.showChartLabels === true) {
       const text = `${series.chartLabel}${warmingSuffix}`;
+      pen.flush();
       canvas.font = "10px ui-monospace, monospace";
       canvas.fillStyle = series.color;
       const x = Math.min(view.xOfIndex(last.index) + view.colWidth / 2 + 6, view.area.left + view.area.width - canvas.measureText(text).width - 4);
       canvas.fillText(text, x, view.yOfPrice(last.value) - 4);
     }
   }
+  pen.flush();
   canvas.restore();
 }
 

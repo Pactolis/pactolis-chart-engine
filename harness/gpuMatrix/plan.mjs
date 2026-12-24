@@ -65,15 +65,16 @@ export function matrix(full = false) {
   for (const chart of full ? ["indicators8", "indicators16"] : ["indicators8"]) {
     for (const variant of ["today", "indicators-copied"]) redraw(chart, "tail", variant);
   }
-  // Ways to paint the long lines of indicators. `wait: false` rows do not wait for the GPU, so
-  // their frame interval shows whether frames are dropped.
-  const lines = (action, variant, params) => rows.push({ issue: 757, dpr: 1, study: "lines", chart: "indicators16", ...params, action, variant });
-  for (const variant of ["today", "lines-off", ...LINES]) lines("tail", variant);
-  if (full) {
-    for (const variant of ["today", "lines-off", "lines-webgl", "lines-webgl-8"]) lines("pan", variant);
-    lines("pan", "today", { chart: "indicators8" });
-    for (const chart of ["indicators8", "indicators16"]) {
-      for (const action of ["tail", "pan"]) lines(action, "today", { chart, wait: false });
+  // Indicator lines through the engine's WebGL pen ("today") and as Canvas2D strokes. `wait: false`
+  // rows do not wait for the GPU, so their frame interval shows whether frames are dropped.
+  const lines = (chart, action, params) => {
+    for (const variant of ["today", "lines-canvas"]) rows.push({ issue: 757, dpr: 1, study: "lines", chart, action, ...params, variant });
+  };
+  lines("candles", "tail");
+  for (const chart of full ? ["indicators8", "indicators16"] : ["indicators8"]) {
+    for (const action of full ? ["tail", "pan"] : ["tail"]) {
+      lines(chart, action);
+      if (full) lines(chart, action, { wait: false });
     }
   }
   return rows;
@@ -94,9 +95,6 @@ export const presets = {
 
 /** Storage candidates of #649; "chunk" is the control of the ones after it. */
 export const LAYOUTS = ["engine", "chunk", "half", "xlod", "tile64x64", "tile128x128", "sparse"];
-
-/** Candidates of #757 for the long lines of indicators. */
-export const LINES = ["lines-1px", "lines-1px-twice", "lines-rects", "lines-path2d", "lines-cached", "lines-webgl", "lines-webgl-8"];
 
 export function summarize(samples) {
   const values = samples.filter(Number.isFinite).sort((a, b) => a - b);
