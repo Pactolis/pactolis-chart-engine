@@ -1,5 +1,6 @@
 import type { FootprintBar } from "../../../core/types.js";
 import type { NumberPoint } from "../../../core/analysis/calc/ta.js";
+import { openPolylinePen, type PolylinePen } from "../../../core/render/polylinePen.js";
 import type {
   IndicatorDefinition,
   IndicatorDrawContext,
@@ -259,9 +260,16 @@ export function drawMultiSeries(ctx: IndicatorDrawContext<MultiSeriesIndicatorSe
   canvas.restore();
 
   const lineWidth = Math.max(1, settings.lineWidth ?? 1.5);
+  canvas.save();
+  canvas.lineJoin = "round";
+  canvas.lineCap = "round";
+  const pen = openPolylinePen(canvas);
   for (const plot of data.meta.series) {
-    drawSeriesPath(ctx, plot, scale, top, bottom, lineWidth);
+    if (plot.style === "histogram" || plot.style === "area") pen.flush();
+    drawSeriesPath(ctx, plot, scale, bottom, lineWidth, pen);
   }
+  pen.flush();
+  canvas.restore();
 
   if (settings.showAxisTicks) drawIndicatorAxisTicks(ctx, scale, top, bottom, 3, data.meta.axisTicks);
 
@@ -318,19 +326,14 @@ function drawSeriesPath(
   ctx: IndicatorDrawContext<MultiSeriesIndicatorSettings>,
   series: PlotSeries,
   scale: ReturnType<typeof createIndicatorScale>,
-  top: number,
   bottom: number,
   lineWidth: number,
+  pen: PolylinePen,
 ): void {
   const { ctx: canvas, view } = ctx;
-  canvas.save();
-  canvas.lineJoin = "round";
-  canvas.lineCap = "round";
-  canvas.lineWidth = lineWidth;
-  canvas.strokeStyle = series.color;
-  canvas.fillStyle = series.color;
   const style = series.style ?? "line";
   if (style === "histogram") {
+    canvas.save();
     const zeroY = scale.contains(0) ? scale.y(0) : bottom;
     canvas.globalAlpha = 0.72;
     for (const point of series.points) {
@@ -344,54 +347,48 @@ function drawSeriesPath(
     canvas.restore();
     return;
   }
-  canvas.beginPath();
+  if (style === "area") {
+    canvas.save();
+    canvas.beginPath();
+    const ends = traceSeries(canvas, series, view, scale);
+    if (ends) {
+      canvas.lineTo(view.xOfIndex(ends.last) + view.colWidth / 2, bottom);
+      canvas.lineTo(view.xOfIndex(ends.first) + view.colWidth / 2, bottom);
+      canvas.closePath();
+      canvas.fillStyle = series.color;
+      canvas.globalAlpha = 0.16;
+      canvas.fill();
+    }
+    canvas.restore();
+  }
+  pen.begin(series.color, lineWidth);
+  traceSeries(pen, series, view, scale);
+  pen.end();
+}
+
+/** Traces the line, broken where a value is missing; returns the bars it starts and ends at. */
+function traceSeries(
+  path: Pick<PolylinePen, "moveTo" | "lineTo">,
+  series: PlotSeries,
+  view: IndicatorDrawContext["view"],
+  scale: ReturnType<typeof createIndicatorScale>,
+): { first: number; last: number } | null {
+  let ends: { first: number; last: number } | null = null;
   let started = false;
-  let firstValid: (SeriesPoint & { value: number }) | null = null;
-  let lastValid: (SeriesPoint & { value: number }) | null = null;
   for (const point of series.points) {
     if (point.value === null) {
       started = false;
       continue;
     }
-    const validPoint = point as SeriesPoint & { value: number };
-    if (firstValid === null) firstValid = validPoint;
-    lastValid = validPoint;
+    if (ends) ends.last = point.index;
+    else ends = { first: point.index, last: point.index };
     const x = view.xOfIndex(point.index) + view.colWidth / 2;
     const y = scale.y(point.value);
-    if (!started) {
-      canvas.moveTo(x, y);
-      started = true;
-    } else {
-      canvas.lineTo(x, y);
-    }
+    if (started) path.lineTo(x, y);
+    else path.moveTo(x, y);
+    started = true;
   }
-  if (style === "area" && firstValid !== null && lastValid !== null) {
-    canvas.lineTo(view.xOfIndex(lastValid.index) + view.colWidth / 2, bottom);
-    canvas.lineTo(view.xOfIndex(firstValid.index) + view.colWidth / 2, bottom);
-    canvas.closePath();
-    canvas.globalAlpha = 0.16;
-    canvas.fill();
-    canvas.globalAlpha = 1;
-    canvas.beginPath();
-    started = false;
-    for (const point of series.points) {
-      if (point.value === null) {
-        started = false;
-        continue;
-      }
-      const x = view.xOfIndex(point.index) + view.colWidth / 2;
-      const y = scale.y(point.value);
-      if (!started) {
-        canvas.moveTo(x, y);
-        started = true;
-      } else {
-        canvas.lineTo(x, y);
-      }
-    }
-  }
-  canvas.stroke();
-  canvas.restore();
-  void top;
+  return ends;
 }
 
 function findSeriesPointAt(

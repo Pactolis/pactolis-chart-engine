@@ -6,7 +6,7 @@ import { createIndicatorInstance, preloadIndicatorDefinition } from "../../src/f
 import { configurePerformanceTelemetry, resetPerformanceTelemetry, snapshotPerformanceTelemetry } from "../../src/core/performanceTelemetry.ts";
 import { SIZE_BUCKET_COUNT_V1 } from "../../src/core/analysis/calc/ta.ts";
 import { ChartChange, ChartSurfaceDirty } from "../../src/core/render/scene/chartScene.ts";
-import { takeOverLines } from "./lines.mjs";
+import { configurePolylinePen, polylinePenBackend } from "../../src/core/render/polylinePen.ts";
 import { measure } from "./measure.mjs";
 import { classify, summarize } from "./plan.mjs";
 import { timer } from "./webgl.mjs";
@@ -157,6 +157,7 @@ export async function run(row, options) {
     if (classify(webgpuName, info.isFallbackAdapter) === "software") presentOffscreen();
     history.replaceState(null, "", "?gpu=webgpu");
   }
+  configurePolylinePen({ native: variant === "lines-canvas", allowSoftware: !options.hardware });
   serveData(buildData());
   if (spec.heatmap) {
     updateOrderbookHeatmapSettings({ unit: "btc", bucketStep: STEP, single: { usd: 1e6, btc: 10 }, scaleMode: "auto", opacity: 0.85 });
@@ -194,8 +195,7 @@ export async function run(row, options) {
       overlay.getIndicatorPriceOverlays = () => [{ draw: target => blit(target, bitmap) }];
     }
 
-    const lines = row.study === "lines" ? takeOverLines(ctx, variant) : null;
-    const samples = { chartMs: [], doneMs: [], fullCopies: [], uploadBytes: [], lines: [] }, gpu = [], pending = new Set();
+    const samples = { chartMs: [], doneMs: [], fullCopies: [], uploadBytes: [] }, gpu = [], pending = new Set();
     const clock = gl && timer(gl, gpu), finish = gl && finisher(gl, ctx.canvas);
     let recording = false, copies = 0, glyphBytes = 0;
     const { drawImage } = ctx;
@@ -216,14 +216,12 @@ export async function run(row, options) {
     session.renderDirtySurfaces = function () {
       if (!recording || !(this.dirtySurfaces & (ChartSurfaceDirty.GpuScene | ChartSurfaceDirty.Annotation))) {
         draw.call(this);
-        lines?.end();
         return;
       }
       copies = glyphBytes = 0;
       const timed = clock?.start(), start = performance.now();
       try {
         draw.call(this);
-        if (lines) samples.lines.push(lines.end());
         if (variant === "copies-8") for (let i = 0; i < 8; i++) blit(ctx, bitmap);
       } finally { if (timed) clock.end(); }
       samples.chartMs.push(performance.now() - start);
@@ -265,7 +263,8 @@ export async function run(row, options) {
       if (variant !== "glyphs-once" && !metrics.uploadBytes?.p50) throw Error("No glyphs were uploaded");
     }
     if (!metrics.chartMs) throw Error("No chart frame was drawn");
-    if (lines && !metrics.lines?.p50) throw Error("No long lines were drawn");
+    const pen = polylinePenBackend();
+    if (spec.indicators.length && pen !== (variant === "lines-canvas" ? "canvas2d" : "webgl2") && variant !== "indicators-copied") throw Error("Indicator lines were drawn with " + pen);
     if (gl && (gl.isContextLost() || gl.getError() !== gl.NO_ERROR)) throw Error("WebGL context or draw error");
     const ext = gl?.getExtension("WEBGL_debug_renderer_info");
     const adapter = webgpu ? webgpuName : ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "";

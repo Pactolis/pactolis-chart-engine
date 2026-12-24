@@ -29,7 +29,7 @@ const plan = matrix(full || values.quick).filter(row => (!preset || preset.keep(
   (!values.issue || row.issue === Number(values.issue)) && (!values.study || values.study.split(",").includes(row.study)) && (!values.dpr || row.dpr === Number(values.dpr)));
 if (!plan.length) throw Error("No matching rows");
 if (values.list) { console.log(JSON.stringify(plan, null, 2)); process.exit(0); }
-const options = measuring ? { duration: Number(values.seconds ?? preset?.seconds ?? 30) * 1000, warmup: 60, repeats: Number(values.repeats ?? preset?.repeats ?? 3) } : { duration: 150, warmup: 4, repeats: 1 };
+const options = measuring ? { hardware, duration: Number(values.seconds ?? preset?.seconds ?? 30) * 1000, warmup: 60, repeats: Number(values.repeats ?? preset?.repeats ?? 3) } : { hardware, duration: 150, warmup: 4, repeats: 1 };
 const out = values.output ?? "benchmark-results/matrix-" + Date.now();
 await mkdir(out, { recursive: true });
 // An isolated page has a finer clock (5 µs, not 100 µs). The other rows keep the clock of their earlier runs.
