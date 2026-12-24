@@ -25,6 +25,7 @@ import {
   type HeatmapShownRange,
 } from "./heatmapFrame.js";
 import type { HeatmapAutoScale } from "./heatmapAutoScale.js";
+import { HeatmapPixelPeaks } from "./heatmapPixelPeaks.js";
 
 /** Maximum RGBA byte footprint for a single chart's CPU heatmap offscreen raster cache (32 MiB). */
 export const HEATMAP_CPU_RASTER_CHART_BUDGET_BYTES = 32 * 1024 * 1024;
@@ -109,8 +110,7 @@ export class HeatmapScreenRaster {
   private blitBounds: { x: number; y: number; w: number; h: number } | null = null;
   private imageData: ImageData | null = null;
   private imageDataU32: Uint32Array | null = null;
-  private subpixelColMaxVal: Float64Array | null = null;
-  private subpixelColActiveYs: Int32Array | null = null;
+  private peaks: HeatmapPixelPeaks | null = null;
 
   constructor(private readonly host: HeatmapScreenRasterHost) {}
 
@@ -275,7 +275,7 @@ export class HeatmapScreenRaster {
         !viewportMoving
         || (
           offCtx !== null
-          && (view.colWidth >= 1 || (view.colWidth < 0.5 && !this.subpixelImageDataDisabledForTest))
+          && (view.colWidth >= 1 || !this.subpixelImageDataDisabledForTest)
           && transform.b === 0
           && transform.c === 0
           && transform.a > 0
@@ -453,7 +453,7 @@ export class HeatmapScreenRaster {
     }
   }
 
-  private resolveCtxTransform(ctx: CanvasRenderingContext2D, view: View): {
+  private resolveCtxTransform(ctx: Canvas2dContext, view: View): {
     a: number;
     b: number;
     c: number;
@@ -929,9 +929,10 @@ export class HeatmapScreenRaster {
       const clearLeftCss = (pxClearLeft - e) / a;
       const clearWidthCss = right - clearLeftCss;
       if (clearWidthCss > 0) {
-        const patchFirst = liveIndex > frame.first && (clearLeftCss < liveX || view.colWidth < 1)
-          ? liveIndex - 1
-          : liveIndex;
+        // Below 1 px many earlier bars reach into the cleared columns.
+        const patchFirst = view.colWidth < 1
+          ? Math.max(frame.first, Math.min(liveIndex, Math.floor(view.indexOfX(clearLeftCss - 1)) - 1))
+          : liveIndex > frame.first && clearLeftCss < liveX ? liveIndex - 1 : liveIndex;
         offCtx.save();
         offCtx.setTransform?.(a, 0, 0, d, e, f);
         offCtx.beginPath();
@@ -1124,14 +1125,12 @@ export class HeatmapScreenRaster {
     let clipPxBottom = 0;
     let dirtyW = 0;
     let dirtyH = 0;
-    // Standard columns (colWidth >= 1) use per-cell ImageData rasterization; dense subpixel
-    // zoom-outs (colWidth < 0.5) use column-first bucket max aggregation via ImageData;
-    // moderate overlapping subpixel columns (0.5 <= colWidth < 1) fall back to fillRect to
-    // preserve exact Skia 8-bit premultiplied multi-layer coverage parity.
-    const useSubpixelImageData = colWidth < 0.5 && !this.subpixelImageDataDisabledForTest;
+    // Bars narrower than 1 CSS px overlap, because each is drawn 1 px wide. Every device
+    // pixel then shows the largest value covering it (CE #754), like the WebGL2 paths.
+    const reduceOverlaps = colWidth < 1 && !this.subpixelImageDataDisabledForTest;
     if (
       imageDataTransform &&
-      (colWidth >= 1 || useSubpixelImageData) &&
+      (colWidth >= 1 || reduceOverlaps) &&
       imageDataTransform.b === 0 &&
       imageDataTransform.c === 0 &&
       imageDataTransform.a > 0 &&
@@ -1188,61 +1187,53 @@ export class HeatmapScreenRaster {
 
     const packedLut = u32 ? getHeatmapPackedRgbaLut(1, this.host.shown.opacity, palette) : null;
     const mainLut = u32 ? null : getHeatmapColorLut(1, this.host.shown.opacity, palette);
-    const useColumnBucket = Boolean(u32 && packedLut && useSubpixelImageData);
-
-    let colMaxVal: Float64Array | null = null;
-    let colActiveYs: Int32Array | null = null;
-    let colActiveCount = 0;
-    let curPx = -1;
-    let curPxEnd = -1;
-    if (useColumnBucket) {
-      const scratch = this.ensureSubpixelScratchBuffers(canvasH);
-      colMaxVal = scratch.colMaxVal;
-      colActiveYs = scratch.colActiveYs;
-      colMaxVal.fill(-1, clipPxTop, clipPxBottom);
-    }
-
-    const flushColumn = (): void => {
-      if (colActiveCount === 0 || curPx < 0 || !u32 || !packedLut || !colMaxVal || !colActiveYs) {
-        colActiveCount = 0;
-        return;
-      }
-      const pxStart = curPx;
-      const pxEnd = curPxEnd;
-      let packedVal = -1;
-      let srcPacked = 0;
-      for (let i = 0; i < colActiveCount; i++) {
-        const py = colActiveYs[i];
-        const val = colMaxVal[py];
-        colMaxVal[py] = -1;
-        // Rows of one cell follow each other, so its color is resolved once.
-        if (val !== packedVal) {
-          packedVal = val;
-          let k = 0;
-          if (val > 0) {
-            if (hasPositiveFloor) {
-              if (logSpan > 0) {
-                const ratio = Math.log10(val / floor) / logSpan;
-                k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
-              }
-            } else if (ceiling > 0) {
-              const ratio = Math.log10(1 + (val / ceiling) * 100) / log10_101;
-              k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
-            } else {
-              const ratio = Math.log10(1 + val) / 8;
-              k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
-            }
-          }
-          srcPacked = packedLut[Math.round(k * 1000)];
-        }
-        if (srcPacked === 0) continue;
-        const rowOffset = py * canvasW;
-        for (let px = pxStart; px < pxEnd; px++) {
-          u32[rowOffset + px] = srcPacked;
+    const lutIndexOf = (value: number): number => {
+      let k = 0;
+      if (value > 0) {
+        if (hasPositiveFloor) {
+          if (logSpan > 0) k = Math.log10(value / floor) / logSpan;
+        } else if (ceiling > 0) {
+          k = Math.log10(1 + (value / ceiling) * 100) / log10_101;
+        } else {
+          k = Math.log10(1 + value) / 8;
         }
       }
-      colActiveCount = 0;
+      return Math.round((k <= 0 ? 0 : k >= 1 ? 1 : k) * 1000);
     };
+
+    let peaks: HeatmapPixelPeaks | null = null;
+    if (reduceOverlaps) {
+      if (!u32) {
+        // Straight to the canvas: the same device-pixel grid, drawn as rectangles.
+        const transform = this.resolveCtxTransform(targetCtx, view);
+        if (transform.b === 0 && transform.c === 0 && transform.a > 0 && transform.d > 0) {
+          ta = transform.a;
+          td = transform.d;
+          te = transform.e;
+          tf = transform.f;
+          clipPxLeft = Math.max(0, Math.floor(clipLeft * ta + te));
+          clipPxTop = Math.max(0, Math.floor(clipTop * td + tf));
+          clipPxRight = Math.ceil((clipLeft + clipWidth) * ta + te);
+          clipPxBottom = Math.ceil((clipTop + clipHeight) * td + tf);
+          peaks = this.peaks ??= new HeatmapPixelPeaks();
+        }
+      } else {
+        peaks = this.peaks ??= new HeatmapPixelPeaks();
+      }
+      // One bar covers at most this many device-pixel columns.
+      peaks?.begin(clipPxTop, clipPxBottom, Math.ceil(ta) + 1, (px, pyStart, pyEnd, value) => {
+        const q = lutIndexOf(value);
+        if (u32 && packedLut) {
+          const packed = packedLut[q];
+          if (packed === 0) return;
+          for (let at = pyStart * canvasW + px; at < pyEnd * canvasW; at += canvasW) u32[at] = packed;
+        } else if (mainLut) {
+          if (mainLut[q] !== lastFillStyle) targetCtx.fillStyle = lastFillStyle = mainLut[q];
+          targetCtx.fillRect((px - te) / ta, (pyStart - tf) / td, 1 / ta, (pyEnd - pyStart) / td);
+          fillRectCalls++;
+        }
+      });
+    }
 
     if (!u32) {
       targetCtx.save();
@@ -1256,52 +1247,18 @@ export class HeatmapScreenRaster {
       frame,
       null,
       (x, yTop, cellHeight, value) => {
-        if (useColumnBucket && colMaxVal && colActiveYs) {
+        if (peaks) {
           const px0 = x * ta + te;
           const px1 = (x + drawWidth) * ta + te;
           const py0 = yTop * td + tf;
           const py1 = (yTop + cellHeight) * td + tf;
-          let ix0 = Math.round(px0);
-          let ix1 = Math.round(px1);
-          if (ix1 <= ix0 && px1 > px0) ix1 = ix0 + 1;
-          if (ix0 < clipPxLeft) ix0 = clipPxLeft;
-          if (ix1 > clipPxRight) ix1 = clipPxRight;
-          let iy0 = Math.round(py0);
-          let iy1 = Math.round(py1);
-          if (iy1 <= iy0 && py1 > py0) iy1 = iy0 + 1;
-          if (iy0 < clipPxTop) iy0 = clipPxTop;
-          if (iy1 > clipPxBottom) iy1 = clipPxBottom;
-          if (ix1 > ix0 && iy1 > iy0) {
-            if (ix0 !== curPx) {
-              if (colActiveCount > 0) flushColumn();
-              curPx = ix0;
-              curPxEnd = ix1;
-            } else if (ix1 > curPxEnd) {
-              curPxEnd = ix1;
-            }
-            for (let py = iy0; py < iy1; py++) {
-              const rowMax = colMaxVal[py];
-              if (rowMax < 0) colActiveYs[colActiveCount++] = py;
-              if (value > rowMax) colMaxVal[py] = value;
-            }
-          }
+          const ix0 = Math.round(px0);
+          const iy0 = Math.round(py0);
+          const ix1 = Math.max(ix0 + 1, Math.round(px1));
+          const iy1 = Math.max(iy0 + 1, Math.round(py1));
+          peaks.add(Math.max(ix0, clipPxLeft), Math.min(ix1, clipPxRight), iy0, iy1, value);
         } else {
-          let k = 0;
-          if (value > 0) {
-            if (hasPositiveFloor) {
-              if (logSpan > 0) {
-                const ratio = Math.log10(value / floor) / logSpan;
-                k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
-              }
-            } else if (ceiling > 0) {
-              const ratio = Math.log10(1 + (value / ceiling) * 100) / log10_101;
-              k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
-            } else {
-              const ratio = Math.log10(1 + value) / 8;
-              k = ratio <= 0 ? 0 : ratio >= 1 ? 1 : ratio;
-            }
-          }
-          const q = Math.round(k * 1000);
+          const q = lutIndexOf(value);
           if (u32 && packedLut) {
             const srcPacked = packedLut[q];
             if (srcPacked !== 0) {
@@ -1357,9 +1314,7 @@ export class HeatmapScreenRaster {
       clipTop,
       clipHeight,
     );
-    if (useColumnBucket && colActiveCount > 0) {
-      flushColumn();
-    }
+    peaks?.finish();
     this.stats.lastPaintedCells = paintedCount;
     this.stats.lastFillRectCalls = fillRectCalls;
     this.stats.totalPaintedCells += paintedCount;
@@ -1390,21 +1345,6 @@ export class HeatmapScreenRaster {
   }
 
   dispose(): void {
-    this.subpixelColMaxVal = null;
-    this.subpixelColActiveYs = null;
-  }
-
-  private ensureSubpixelScratchBuffers(canvasH: number): {
-    colMaxVal: Float64Array;
-    colActiveYs: Int32Array;
-  } {
-    if (!this.subpixelColMaxVal || this.subpixelColMaxVal.length < canvasH) {
-      this.subpixelColMaxVal = new Float64Array(canvasH);
-      this.subpixelColActiveYs = new Int32Array(canvasH);
-    }
-    return {
-      colMaxVal: this.subpixelColMaxVal,
-      colActiveYs: this.subpixelColActiveYs!,
-    };
+    this.peaks = null;
   }
 }

@@ -304,3 +304,104 @@ for (const dpr of [1, 2]) {
     }
   });
 }
+
+for (const dpr of [1, 1.25, 2]) {
+  test(`CE-754: Canvas2D and runs draw the same pixels below 1 px bars on a log axis at DPR ${dpr}`, async ({ page }) => {
+    await openHarness(page);
+    const results = await page.evaluate(async (dpr) => {
+      const { View } = await import("/src/core/engine/view.ts");
+      const { OrderbookHeatmapOverlay } = await import("/src/features/orderbook/heatmapOverlay.ts");
+      const { configureOrderbookHeatmapSettingsSource } = await import("/src/features/orderbook/heatmapSettingsSource.ts");
+      const { HeatmapGpuRenderer } = await import("/src/features/chart/heatmap/gpu/heatmapGpuRenderer.ts");
+      const [bars, levels, step, interval] = [500, 120, 25, 900_000];
+      const timeOfIndex = (i: number) => Date.UTC(2026, 0, 1) + i * interval;
+      const series = { length: bars, config: { intervalMs: interval, priceStep: step }, timeOfIndex } as unknown as FootprintSeries;
+      const limits = { btc: 100, usd: 1 };
+      configureOrderbookHeatmapSettingsSource({
+        settingsFor: () => ({
+          mode: "single", unit: "btc", bucketStep: step, opacity: 0.85, palette: "viridis",
+          scaleMode: "fixed", fixedCeiling: { btc: 500, usd: 1 }, single: limits, aggregated: limits,
+        }),
+        onChange: () => () => {},
+      });
+      const overlay = new OrderbookHeatmapOverlay({
+        getMarket: () => "BINANCE_FUTURES:btcusdt", now: () => timeOfIndex(bars) - 1,
+        fetch: () => new Promise(() => {}), invalidate() {},
+      });
+      overlay.ingestWorkerHeatmapChunk({
+        resolution: "15m", bucketStep: step,
+        bars: Array.from({ length: bars }, (_, i) => ({
+          t: timeOfIndex(i),
+          cells: Array.from({ length: levels }, (_, j): [number, number, number] => {
+            const price = 57_500 + j * step;
+            return [price, (110 + (i * i * 7 + j * 11) % 390) * (price + step / 2), 0];
+          }).filter((_, j) => (i + j) % 5 !== 0),
+        })),
+      });
+      const surface = () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 480 * dpr;
+        canvas.height = 300 * dpr;
+        document.body.append(canvas); // A detached canvas counts as hidden.
+        return canvas;
+      };
+      const [flat, gpu] = [surface(), surface()];
+      const ctx = flat.getContext("2d", { willReadFrequently: true })!;
+      const gl = gpu.getContext("webgl2", { antialias: false })!;
+      gl.clearColor(0, 0, 0, 1);
+      const plot = { left: 0, top: 0, width: 480, height: 300, pixelRatio: dpr };
+      const view = new View();
+      view.area = plot;
+      view.pixelRatio = dpr;
+      view.setScaleMode("log");
+      view.fitPriceRange(57_500, 57_500 + levels * step, 0);
+      // The GPU rounds edges to its subpixel grid, so a row whose center that can move across an edge is not compared.
+      const snap = 0.5 / 2 ** gl.getParameter(gl.SUBPIXEL_BITS) + 1e-3;
+      const edges = Array.from({ length: levels + 1 }, (_, j) => view.yOfPrice(57_500 + j * step) * dpr);
+      const onEdge = (y: number) => edges.some((edge) => Math.abs(edge - y - 0.5) < snap);
+      const out: Array<{ width: number; direct: boolean; painted: number; different: number }> = [];
+      for (const width of [0.947, 0.6973, 0.4973, 0.1013]) {
+        view.colWidth = width;
+        view.offsetX = -0.1234;
+        const range: [number, number] = [0, bars - 1];
+        const renderer = new HeatmapGpuRenderer();
+        const frame = overlay.prepareGpuCells(view, series, range, (bytes) => renderer.reservePreparedPayload(bytes), false, dpr);
+        if (!frame) throw new Error("no run frame");
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        if (!renderer.renderFrame(gl, frame, plot)) throw new Error("runs not drawn");
+        frame.preparedLease?.release();
+        const expected = new Uint8Array(gpu.width * gpu.height * 4);
+        gl.readPixels(0, 0, gpu.width, gpu.height, gl.RGBA, gl.UNSIGNED_BYTE, expected);
+        renderer.dispose();
+        // `direct`: the raster canvas does not fit its budget, so the cells go straight to the chart.
+        for (const direct of [false, true]) {
+          overlay.setRasterCacheDisabledForTest(direct);
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.fillStyle = "#000";
+          ctx.fillRect(0, 0, flat.width, flat.height);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          overlay.draw(ctx, view, series, range);
+          const actual = ctx.getImageData(0, 0, flat.width, flat.height).data;
+          let painted = 0, different = 0;
+          for (let y = 0; y < flat.height; y++) {
+            if (onEdge(y)) continue;
+            for (let x = 0; x < flat.width; x++) {
+              const a = (y * flat.width + x) * 4, b = ((flat.height - 1 - y) * flat.width + x) * 4;
+              if (expected[b] + expected[b + 1] + expected[b + 2] > 0) painted++;
+              // Two steps of 255 allow for rounding between the two APIs.
+              for (let c = 0; c < 3; c++) if (Math.abs(actual[a + c] - expected[b + c]) > 2) { different++; break; }
+            }
+          }
+          out.push({ width, direct, painted, different });
+        }
+      }
+      overlay.dispose();
+      return out;
+    }, dpr);
+    console.log("CE_754_PARITY", JSON.stringify(results));
+    for (const { width, direct, painted, different } of results) {
+      expect(painted, `width ${width}`).toBeGreaterThan(1_000);
+      expect(different, `width ${width} direct ${direct}`).toBe(0);
+    }
+  });
+}

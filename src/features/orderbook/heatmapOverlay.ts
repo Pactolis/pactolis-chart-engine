@@ -1662,7 +1662,7 @@ export class OrderbookHeatmapOverlay {
     return this.cellRaster?.reservedBytes() ?? 0;
   }
 
-  /** Test-only seam: disables ImageData column aggregation for colWidth < 0.5 to benchmark legacy fillRect. */
+  /** Test-only seam: draws every cell of bars below 1 px on its own (overlaps blend), to benchmark legacy fillRect. */
   setSubpixelImageDataDisabledForTest(disabled: boolean): void {
     this.screenRaster.subpixelImageDataDisabledForTest = disabled;
   }

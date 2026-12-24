@@ -194,6 +194,7 @@
   "features/orderbook/heatmapHover",
   "features/orderbook/heatmapResidentScene",
   "features/orderbook/heatmapRunColumns",
+  "features/orderbook/heatmapPixelPeaks",
   "features/orderbook/heatmapScreenRaster",
   "features/orderbook/heatmapVisibility"
 ]
