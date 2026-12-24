@@ -12,6 +12,8 @@ import {
 } from "../dist/features/chart/heatmap/gpu/heatmapTextureChunks.js";
 import { configureOrderbookHeatmapSettingsSource, orderbookHeatmapSettingsSource } from "../dist/features/orderbook/heatmapSettingsSource.js";
 import { OrderbookHeatmapOverlay } from "../dist/features/orderbook/heatmapOverlay.js";
+import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
+import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
 
 // CE #749: a history change rebuilds only the chunks that hold changed bars,
 // and missing chunks are built over several frames without an empty heatmap.
@@ -111,6 +113,15 @@ function newScene() {
   };
 }
 
+/** Pixels with a cell, per chunk-wide part of a view of 4,000 bars. */
+function drawnShare(values) {
+  const parts = Array.from({ length: 8 }, () => 0);
+  values.forEach((v, i) => {
+    if (v >= 0) parts[Math.floor(((i % WIDTH) * 4_000) / WIDTH / HEATMAP_TEXTURE_CHUNK_BARS)] += 1;
+  });
+  return parts;
+}
+
 const fromScratch = (frame) => {
   const fresh = newScene();
   const { result, draws } = fresh.draw(frame);
@@ -125,6 +136,74 @@ function random(seed) {
     let t = Math.imul(s ^ (s >>> 15), 1 | s);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makePortPair() {
+  const listenersA = new Set();
+  const listenersB = new Set();
+  const port = (own, other) => ({
+    postMessage(data) { for (const fn of [...other]) fn({ data }); },
+    addEventListener(_type, fn) { own.add(fn); },
+    removeEventListener(_type, fn) { own.delete(fn); },
+    start() {},
+    close() {},
+  });
+  return { portA: port(listenersA, listenersB), portB: port(listenersB, listenersA) };
+}
+
+function makeMockCanvas(width = 640, height = 360) {
+  const canvas = {
+    width,
+    height,
+    getContext(kind) {
+      if (kind !== "2d") return null;
+      return new Proxy({ canvas }, {
+        get(target, key) {
+          if (key in target) return target[key];
+          if (key === "measureText") return (text) => ({ width: String(text ?? "").length * 6 });
+          if (key === "createImageData" || key === "getImageData") {
+            return (...args) => {
+              const w = args.length === 2 ? args[0] : args[2];
+              const h = args.length === 2 ? args[1] : args[3];
+              return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+            };
+          }
+          return () => {};
+        },
+        set(target, key, value) { target[key] = value; return true; },
+      });
+    },
+  };
+  return canvas;
+}
+
+async function startWorker(panelId, options = {}) {
+  const ports = makePortPair();
+  const runtime = new ChartWorkerPanelRuntime({
+    panelId,
+    marketId: MARKET,
+    backendPreference: "canvas2d",
+    createScratchCanvas: () => makeMockCanvas(),
+    ...options,
+  });
+  runtime.attachPorts({ mainPort: ports.portB });
+  const bridge = new WorkerChartHostBridge({ panelId, marketId: MARKET });
+  bridge.attachPorts({ mainPort: ports.portA });
+  bridge.sendInit(
+    [
+      { role: "gpu-scene", zIndex: 0, width: 640, height: 360, dpr: 1 },
+      { role: "annotation", zIndex: 1, width: 640, height: 360, dpr: 1 },
+      { role: "interaction", zIndex: 2, width: 640, height: 360, dpr: 1 },
+    ],
+    { width: 640, height: 360, dpr: 1 },
+    { backendPreference: "canvas2d" },
+  );
+  await runtime.waitUntilReady();
+  return {
+    runtime,
+    bridge,
+    dispose() { runtime.dispose(); bridge.dispose(); },
   };
 }
 
@@ -371,12 +450,6 @@ test("#749: a zoomed out opening builds one chunk per frame and is never empty",
     await book.loadAll();
     const { scene, draw } = newScene();
     const complete = fromScratch(book.frame());
-    const drawnShare = (values) => {
-      // Pixels with a cell, per chunk-wide part of the plot.
-      const parts = Array.from({ length: 8 }, () => 0);
-      values.forEach((v, i) => { if (v >= 0) parts[Math.floor(((i % WIDTH) * 4_000) / WIDTH / HEATMAP_TEXTURE_CHUNK_BARS)] += 1; });
-      return parts;
-    };
     const wanted = drawnShare(complete);
     let frames = 0;
     let uploads = 0;
@@ -394,6 +467,77 @@ test("#749: a zoomed out opening builds one chunk per frame and is never empty",
     assert.equal(uploads, 8);
     assert.deepEqual(picture(shown.draws), complete);
   });
+});
+
+test("#749: chunks drawn before any reply get a preview as soon as their data arrives", async () => {
+  await withBook({ first: 0, last: 3_999 }, async (book) => {
+    book.show(4_000, 4_000);
+    const { scene, draw } = newScene();
+    assert.ok(picture(draw(book.frame(), 1).draws).every((v) => v < 0), "nothing has arrived yet");
+    while (book.replies.length > 0) {
+      while (book.replies.length > 0) await book.reply();
+      const now = drawnShare(picture(draw(book.frame(), 1).draws));
+      const wanted = drawnShare(fromScratch(book.frame()));
+      // Data that joins a chunk with an older picture waits for that chunk's turn.
+      now.forEach((count, part) => assert.ok(wanted[part] === 0 || count > 0, `part ${part} is blank`));
+    }
+    while (scene.getStats().pendingChunks > 0) draw(book.frame(), 1);
+    assert.deepEqual(picture(draw(book.frame(), 1).draws), fromScratch(book.frame()));
+  });
+});
+
+test("#749: evicting history off screen leaves the visible chunks alone", async () => {
+  await withBook({ first: 0, last: 14_999 }, async (book) => {
+    const { scene, draw } = newScene();
+    let evictions = 0;
+    for (let end = 15_000; end >= 1_000; end -= 500) {
+      book.show(end, 900);
+      while (true) {
+        const frame = book.frame();
+        draw(frame, 1);
+        if (book.replies.length === 0 && scene.getStats().pendingChunks === 0) break;
+        const before = book.overlay.softEvictions;
+        const previews = scene.getStats().previewUploads;
+        while (book.replies.length > 0) await book.reply();
+        draw(book.frame(), 1);
+        if (book.overlay.softEvictions === before) continue;
+        evictions++;
+        assert.equal(scene.getStats().previewUploads, previews, "no visible chunk goes back to a preview");
+      }
+      assert.deepEqual(picture(draw(book.frame(), 1).draws), fromScratch(book.frame()));
+    }
+    assert.ok(evictions > 0, "history was evicted");
+  });
+});
+
+test("#749: smaller chunks that fit are drawn although the old textures fill the budget", () => {
+  const bars = HEATMAP_TEXTURE_CHUNK_BARS * 4;
+  // The chunk built first gets taller, the others get shorter.
+  let rows = [100, 100, 100, 100];
+  let revision = 1;
+  const owner = {};
+  const frame = () => ({
+    syncGeneration: revision, tailSyncRevision: 0, barCount: bars, priceOrigin: 50_000, bucketStep: STEP,
+    liveBarIndex: bars - 1, dataKey: "k",
+    view: { offsetX: 0, colWidth: WIDTH / bars, priceTop: 53_000, pricePerPx: 40 },
+    floor: 1, ceiling: 100, threshold: 0, opacity: 1, visibleRange: [0, bars - 1],
+    changes: { owner, revision, prependedBars: 0, since: (seen) => (seen < revision ? [[0, bars - 1]] : []) },
+    readBarCells: () => [],
+    forEachBarCell(bar, visit) {
+      if (bar < 0 || bar >= bars) return 0;
+      visit(50_000, 10);
+      visit(50_000 + (rows[Math.floor(bar / HEATMAP_TEXTURE_CHUNK_BARS)] - 1) * STEP, 20);
+      return 2;
+    },
+  });
+  const { scene, draw } = newScene();
+  draw(frame());
+  scene.setBudgetBytesForTest(scene.getStats().residentBytes);
+  rows = [80, 80, 80, 130];
+  revision++;
+  assert.equal(draw(frame(), 1).result, "drawn");
+  while (scene.getStats().pendingChunks > 0) assert.equal(draw(frame(), 1).result, "drawn");
+  assert.deepEqual(picture(draw(frame(), 1).draws), fromScratch(frame()));
 });
 
 test("#749: a set over the budget is refused before a chunk is built and leaves no preview behind", async () => {
@@ -422,6 +566,7 @@ test("#749: the chart asks for frames until the heatmap is complete; an export g
     await book.loadAll();
     for (const capturing of [false, true]) {
       let asked = 0;
+      let slowEpisodes = 0;
       const { gl, draws } = pictureGl();
       const coordinator = new ChartHeatmapGpuCoordinator({
         backendKind: "webgl2",
@@ -431,7 +576,7 @@ test("#749: the chart asks for frames until the heatmap is complete; an export g
         invalidateSession: () => { asked++; },
         isCapturePending: () => capturing,
       });
-      coordinator.setHeatmapTexturePrototypeEnabled(true);
+      coordinator.setResidentHeatmapEnabled(true);
       coordinator.setGl(gl);
       await coordinator.whenHeatmapGpuRendererReady();
       const drawFrame = () => {
@@ -439,6 +584,9 @@ test("#749: the chart asks for frames until the heatmap is complete; an export g
         coordinator.beginFrameAttempt();
         const cells = coordinator.prepareHeatmapGpuCells(book.view, book.series);
         coordinator.renderHeatmapGpuCells(cells, book.view, book.series);
+        // A slow device: building frames must not count as a slow heatmap.
+        const slow = { renderMs: 80, heatmapGpuMs: 80 };
+        slowEpisodes += coordinator.observeRenderedFrame(slow) ? 1 : 0;
       };
       asked = 0;
       let frames = 0;
@@ -449,8 +597,28 @@ test("#749: the chart asks for frames until the heatmap is complete; an export g
         frames++;
       } while (asked > before && frames < 30);
       assert.equal(frames, capturing ? 1 : 9);
+      assert.equal(slowEpisodes, 0);
       assert.deepEqual(picture(draws), fromScratch(book.frame()));
       coordinator.dispose?.();
     }
   });
+});
+
+test("#749: a capture of a worker chart asks for the complete heatmap", async () => {
+  const { runtime, dispose } = await startWorker("worker-749");
+  try {
+    const seen = [];
+    const { host } = runtime.heatmapGpuCoordinator;
+    const renderNow = runtime.renderNow.bind(runtime);
+    runtime.renderNow = (...args) => {
+      seen.push(host.isCapturePending());
+      return renderNow(...args);
+    };
+    runtime.renderNow();
+    await runtime.handleCapture({ format: "bitmap" });
+    assert.deepEqual(seen, [false, true]);
+    assert.equal(host.isCapturePending(), false);
+  } finally {
+    dispose();
+  }
 });

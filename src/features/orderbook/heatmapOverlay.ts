@@ -904,6 +904,13 @@ export class OrderbookHeatmapOverlay {
     else this.resident.noteRebuild();
   }
 
+  /** Stored bars in these time ranges were evicted; the bars around them are unchanged. */
+  private bumpEvictedBars(ranges: ReadonlyArray<readonly [number, number]>): void {
+    this.barsRevision++;
+    this.historicalBarsRevision++;
+    for (const [from, to] of ranges) this.resident.noteRange(from, to);
+  }
+
   private reprojectCanonicalTailBars(
     settings: OrderbookHeatmapSettings,
     tier: HeatmapTier,
@@ -2154,17 +2161,19 @@ export class OrderbookHeatmapOverlay {
     candidates.sort((a, b) => a.fetchedAt - b.fetchedAt);
 
     let evictedCount = 0;
+    const evictedRanges: Array<readonly [number, number]> = [];
     for (let i = 0; i < candidates.length && this.chunks.size > OrderbookHeatmapOverlay.MAX_CACHED_CHUNKS; i++) {
-      const { chunkStart } = candidates[i]!;
+      const { chunkStart, chunkEnd } = candidates[i]!;
       this.chunks.delete(chunkStart);
       this.chunkCoverage.delete(chunkStart);
       evictedCount += this.deleteBarsInChunk(chunkStart, tier);
+      evictedRanges.push([chunkStart, chunkEnd]);
     }
 
     if (evictedCount > 0) {
       this.softEvictions += evictedCount;
       this.barKeysRevision++;
-      this.bumpBarsRevision();
+      this.bumpEvictedBars(evictedRanges);
     }
     this.evictStaleLiveBars(tier);
   }
@@ -2201,6 +2210,8 @@ export class OrderbookHeatmapOverlay {
     const now = this.now();
     const touchedChunks = new Set<number>();
     let evictedCount = 0;
+    let firstEvicted = Number.POSITIVE_INFINITY;
+    let lastEvicted = Number.NEGATIVE_INFINITY;
 
     for (const barTime of nonVisibleLiveTimes) {
       if (remainingNonVisible <= 1) break;
@@ -2215,6 +2226,8 @@ export class OrderbookHeatmapOverlay {
       }
       if (this.deleteBarTime(barTime, tier)) {
         evictedCount++;
+        firstEvicted = Math.min(firstEvicted, barTime);
+        lastEvicted = Math.max(lastEvicted, barTime);
       }
       remainingNonVisible--;
       touchedChunks.add(heatmapChunkStart(barTime, tier));
@@ -2237,7 +2250,7 @@ export class OrderbookHeatmapOverlay {
       this.softEvictions += evictedCount;
       if (!hardCompacted) {
         this.barKeysRevision++;
-        this.bumpBarsRevision();
+        this.bumpEvictedBars([[firstEvicted, lastEvicted]]);
       }
     }
     return evictedCount > 0 || hardCompacted;

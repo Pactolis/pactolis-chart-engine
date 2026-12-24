@@ -106,6 +106,8 @@ export interface HeatmapTextureSceneStats {
   readonly previewUploads?: number;
   /** Visible chunks still waiting to be built; the host must draw another frame. */
   readonly pendingChunks?: number;
+  /** Chunk c starts at bar c * CHUNK_BARS - gridOffset. */
+  readonly gridOffset?: number;
   readonly residentChunks: number;
   readonly residentBytes: number;
   readonly drawCalls: number;
@@ -166,6 +168,7 @@ export class HeatmapGpuTextureScene {
       ...this.stats,
       rectScratchBytes: this.rectScratch.byteLength,
       pendingChunks: this.pendingChunks,
+      gridOffset: this.gridOffset,
       residentChunks: this.chunks.size,
       residentBytes: this.residentBytes,
       lastSkipReason: this.lastSkipReason,
@@ -548,7 +551,12 @@ export class HeatmapGpuTextureScene {
     const stale: number[] = [];
     // Newest first: that is where the user looks.
     for (const index of [...needed].reverse()) {
-      const chunk = this.chunks.get(index);
+      let chunk = this.chunks.get(index);
+      if (chunk?.stale && chunk.rowCount === 0) {
+        // It got its first cells: its old picture is blank, so it needs a preview.
+        this.deleteChunk(chunk);
+        chunk = undefined;
+      }
       if (chunk) chunk.lastUsed = this.frameCounter;
       if (!chunk) (this.previews.has(index) ? previewed : bare).push(index);
       else if (chunk.stale) stale.push(index);
@@ -588,11 +596,17 @@ export class HeatmapGpuTextureScene {
         // Probably too much: find out exactly before building any more.
         const exact = this.timePrep(() => this.measureChunks(wanted, room, frame, source, maxAtlasRows));
         if (typeof exact === "string") return exact;
+        // It fits, but not next to the larger old textures: replace them all now.
+        build = wanted;
+        extents = exact;
+        buildBytes = 0;
+        for (const extent of exact) buildBytes += heatmapTextureChunkBytes(extent.columns, extent.atlasRows);
       }
     }
     for (const index of build) {
-      const replaced = this.chunks.get(index) ?? this.previews.get(index);
-      if (replaced) this.deleteChunk(replaced);
+      for (const replaced of [this.chunks.get(index), this.previews.get(index)]) {
+        if (replaced) this.deleteChunk(replaced);
+      }
     }
     const evict = pickHeatmapTextureEvictions(
       [...this.chunks.values()].map((c) => ({ key: c.index, bytes: c.bytes, lastUsed: c.lastUsed })),
