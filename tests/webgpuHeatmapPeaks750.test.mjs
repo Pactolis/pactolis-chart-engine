@@ -127,6 +127,11 @@ test("CE #750: from 1 px on the cells are drawn as before and the pixel buffer i
     draw(gpu, pipeline, frameOf({ colWidth: 1 }));
     assert.equal(peakBuffers(gpu)[0].destroyed, true);
     assert.ok(getWebGpuHeatmapModuleReservedBytesForTest() < reservedWide + PIXEL_BYTES);
+
+    draw(gpu, pipeline, frameOf());
+    const logFrame = { dataKey: "log", threshold: 0, ceiling: 100, main: [{ x: 10, yTop: 20, width: 1, height: 1, value: 50 }], extension: [] };
+    assert.equal(pipeline.renderIntoPass(gpu.pass({}), PLOT.width, PLOT.height, 1, logFrame, PLOT), true);
+    assert.equal(peakBuffers(gpu)[1].destroyed, true, "the log axis does not use the pixel buffer");
   } finally {
     pipeline.dispose();
   }
@@ -170,6 +175,8 @@ test("CE #750: the first narrow frame compiles without blocking and leaves that 
   let compiled;
   const gpu = fakeGpu({ asyncPeaks: () => new Promise((resolve) => { compiled = resolve; }) });
   const surface = await surfaceOf(gpu);
+  let redraws = 0;
+  surface.onHeatmapReady(() => { redraws++; });
   try {
     assert.equal(surface.renderNativeResidentHeatmap(frameOf({ colWidth: 2 }), PLOT), true);
     assert.equal(compiled, undefined, "bars from 1 px on need no compute pipeline");
@@ -177,6 +184,7 @@ test("CE #750: the first narrow frame compiles without blocking and leaves that 
     assert.equal(surface.wasLastHeatmapFailureRecoverable(), true);
     compiled();
     await settle();
+    assert.equal(redraws, 1, "an idle chart is drawn again once the pipelines are ready");
     assert.equal(surface.renderNativeResidentHeatmap(frameOf(), PLOT), true);
   } finally {
     surface.dispose();
@@ -185,14 +193,18 @@ test("CE #750: the first narrow frame compiles without blocking and leaves that 
   assert.equal(getWebGpuHeatmapModuleReservedBytesForTest(), 0);
 });
 
-test("CE #750: a rejected compute pipeline hands the heatmap to the CPU for good", async () => {
-  const gpu = fakeGpu({ asyncPeaks: () => Promise.reject(new Error("no compute")) });
+test("CE #750: compute pipelines that fail twice leave only bars below 1 px to the CPU", async () => {
+  let attempts = 0;
+  const gpu = fakeGpu({ asyncPeaks: () => { attempts++; return Promise.reject(new Error("no compute")); } });
   const surface = await surfaceOf(gpu);
   try {
-    assert.equal(surface.renderNativeResidentHeatmap(frameOf(), PLOT), false);
-    await settle();
-    assert.equal(surface.renderNativeResidentHeatmap(frameOf(), PLOT), false);
-    assert.equal(surface.wasLastHeatmapFailureRecoverable(), false);
+    for (let i = 0; i < 4; i++) {
+      assert.equal(surface.renderNativeResidentHeatmap(frameOf(), PLOT), false);
+      assert.equal(surface.wasLastHeatmapFailureRecoverable(), true);
+      await settle();
+    }
+    assert.equal(attempts, 2);
+    assert.equal(surface.renderNativeResidentHeatmap(frameOf({ colWidth: 2 }), PLOT), true);
   } finally {
     surface.dispose();
     resetGlyphAtlasForTest();

@@ -736,6 +736,8 @@ export class WebGpuNativeHeatmapPipeline {
     plot: GpuNativeHeatmapPlot,
     sharedPassEncoder?: GPURenderPassEncoder,
   ): boolean {
+    // Only the resident path needs the per-pixel buffer.
+    this.peakPass.releasePixels();
     const cells = frame.main.length + frame.extension.length;
     if (cells === 0) return true;
     if (!Number.isFinite(cells) || cells > MAX_CELLS) return false;

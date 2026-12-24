@@ -94,6 +94,9 @@ export class WebGpuSurface implements GpuSurface {
   private basePrewarmPromise: Promise<void> | null = null;
   private heatmapPrewarmPromise: Promise<void> | null = null;
   private heatmapPrewarmFailedOnce = false;
+  /** The narrow-bar (below 1 px) pipelines; when they cannot be compiled only those frames stay on the CPU. */
+  private peakPrewarmPending = false;
+  private peakPrewarmFailures = 0;
 
   static async createAsync(
     canvas: CanvasTarget,
@@ -402,6 +405,22 @@ export class WebGpuSurface implements GpuSurface {
     return () => {
       this.heatmapReadyListeners.delete(listener);
     };
+  }
+
+  private startPeakPrewarm(pipeline: WebGpuNativeHeatmapPipeline): void {
+    if (this.peakPrewarmPending || this.peakPrewarmFailures >= 2) return;
+    this.peakPrewarmPending = true;
+    pipeline.prewarmPeakPipelineAsync().then(
+      () => {
+        this.peakPrewarmPending = false;
+        this.peakPrewarmFailures = 0;
+        if (this.nativeHeatmapPipeline === pipeline && !this.disposed && !this.handle.isLost()) this.notifyHeatmapReady();
+      },
+      (error: unknown) => {
+        this.peakPrewarmPending = false;
+        this.peakPrewarmFailures += (error as { reason?: string } | null)?.reason === "validation" ? 2 : 1;
+      },
+    );
   }
 
   private notifyHeatmapReady(): void {
@@ -739,11 +758,7 @@ export class WebGpuSurface implements GpuSurface {
     }
     if (this.supportsAsyncPipelineCompile() && frame.view.colWidth < 1 && !pipeline.isPeakPipelineReady()) {
       // The CPU raster draws the same picture until the first narrow frame's pipelines are compiled.
-      pipeline.prewarmPeakPipelineAsync().catch(() => {
-        if (this.nativeHeatmapPipeline !== pipeline) return;
-        this.disposeNativeHeatmap();
-        this.nativeHeatmapDisabled = true;
-      });
+      this.startPeakPrewarm(pipeline);
       this.lastHeatmapFailureRecoverable = true;
       incrementPerformanceCounter("gpu.native.heatmap.prewarmSkippedFrames");
       return false;
