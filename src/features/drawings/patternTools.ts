@@ -1,5 +1,5 @@
 /**
- * Chart-pattern drawing tools (#785, #786): labelled pivots whose name, ratios and target zones come from the
+ * Chart-pattern drawing tools (#785, #786, #787): labelled pivots whose name, ratios and target zones come from the
  * points on every draw, so they follow a dragged point. Each tool is one row of `PATTERN_SHAPES`, and one
  * renderer and one hit test read that table.
  *
@@ -51,8 +51,10 @@ interface PatternConnector {
 }
 
 interface PatternShape {
-  /** One label per point, as many as the tool takes; null for a point without one. */
+  /** One label per point, null for a point without one. A Wyckoff drawing stores its own in `pointLabels`. */
   readonly labels: readonly (string | null)[];
+  /** Wyckoff tools: events whose first occurrence sets the trading range, and the one that is phase C. */
+  readonly wyckoff?: { readonly range: readonly [string, string]; readonly phaseC: string; readonly lastPoint: string };
   /** Harmonic tools: index of point A, so both read their legs the same way. */
   readonly a?: number;
   readonly fills?: readonly (readonly [number, number, number])[];
@@ -90,6 +92,8 @@ const PATTERN_SHAPES: Partial<Record<DrawingType, PatternShape>> = {
   },
   "elliott-double": { labels: [null, "W", "X", "Y"], waves: { 2: 1, 3: 2 } },
   "elliott-triple": { labels: [null, "W", "X", "Y", "X", "Z"], waves: { 2: 1, 3: 2, 4: 3, 5: 4 } },
+  "wyckoff-accumulation": { labels: [], wyckoff: { range: ["SC", "AR"], phaseC: "Spring", lastPoint: "LPS" } },
+  "wyckoff-distribution": { labels: [], wyckoff: { range: ["BC", "AR"], phaseC: "UTAD", lastPoint: "LPSY" } },
 };
 
 /** How each degree writes a count. Roman numerals go with lower-case letters, Arabic numbers with capitals. */
@@ -112,10 +116,10 @@ export interface PatternPointLabel {
 }
 
 /** The label of the point at `index` as the drawing writes it, null where there is none. */
-export function patternPointMark(drawing: Pick<Drawing, "type" | "waveDegree">, index: number): PatternPointLabel | null {
+export function patternPointMark(drawing: Pick<Drawing, "type" | "waveDegree" | "pointLabels">, index: number): PatternPointLabel | null {
   const shape = PATTERN_SHAPES[drawing.type];
-  const label = shape?.labels[index];
-  if (!label) return null;
+  const label = shape?.wyckoff ? drawing.pointLabels?.[index] : shape?.labels[index];
+  if (!shape || !label) return null;
   if (!shape.waves) return { text: label, circled: false };
   const { roman, mark } = WAVE_DEGREES[drawing.waveDegree ?? "minor"] ?? {};
   const number = ROMAN[Number(label) - 1];
@@ -125,7 +129,7 @@ export function patternPointMark(drawing: Pick<Drawing, "type" | "waveDegree">, 
 }
 
 /** Text of the label of the point at `index`, null where the tool has none. */
-export function patternPointLabel(drawing: Pick<Drawing, "type" | "waveDegree">, index: number): string | null {
+export function patternPointLabel(drawing: Pick<Drawing, "type" | "waveDegree" | "pointLabels">, index: number): string | null {
   return patternPointMark(drawing, index)?.text ?? null;
 }
 
@@ -258,6 +262,56 @@ export function elliottRuleBreaks(drawing: Drawing): number[] {
   return broken;
 }
 
+/** Low and high of a Wyckoff trading range and the point it starts at; null while one of its two events is missing. */
+export function wyckoffRange(drawing: Drawing): { from: number; low: number; high: number } | null {
+  const events = PATTERN_SHAPES[drawing.type]?.wyckoff?.range;
+  const [climax, rally] = events?.map((event) => drawing.pointLabels?.indexOf(event) ?? -1) ?? [-1, -1];
+  const [a, b] = [drawing.points[climax!], drawing.points[rally!]];
+  if (!a || !b) return null;
+  return { from: Math.min(climax!, rally!), low: Math.min(a.price, b.price), high: Math.max(a.price, b.price) };
+}
+
+export interface WyckoffPhase {
+  /** One letter, or the first and last of phases whose border has no event, like `B-D`. */
+  readonly name: string;
+  readonly from: number;
+  readonly to: number;
+}
+
+/**
+ * The phases between the points of a schematic. A ends at the first ST. C starts at the point before the Spring
+ * (or UTAD) and ends there, or at a Test right after it. E starts at the last LPS (or LPSY) and needs a point after it.
+ */
+export function wyckoffPhases(drawing: Drawing): WyckoffPhase[] {
+  const events = PATTERN_SHAPES[drawing.type]?.wyckoff;
+  if (!events) return [];
+  const last = drawing.points.length - 1;
+  const labels = drawing.pointLabels ?? [];
+  const phases: WyckoffPhase[] = [];
+  const add = (name: string, from: number, to: number): void => { if (to > from) phases.push({ name, from, to }); };
+  const c = labels.indexOf(events.phaseC);
+  const st = labels.indexOf("ST");
+  let open = "A";
+  let start = 0;
+  if (st >= 0 && (c < 0 || st < c)) {
+    add("A", 0, st);
+    open = "B";
+    start = st;
+  }
+  if (c >= 0) {
+    const before = Math.max(start, c - 1);
+    add(open === "A" ? "A-B" : "B", start, before);
+    start = labels[c + 1] === "Test" ? c + 1 : c;
+    add("C", before, start);
+    open = "D";
+  }
+  const lastSupport = labels.lastIndexOf(events.lastPoint);
+  const end = lastSupport > start ? lastSupport : last;
+  add(open === "D" ? "D" : `${open}-D`, start, end);
+  add("E", end, last);
+  return phases;
+}
+
 export interface PatternRatioLabel {
   readonly from: number;
   readonly to: number;
@@ -324,6 +378,8 @@ const TEXT_BOX_PX = 13;
 /** Distance from a pivot to the middle of its letter; clears the biggest selection handle. */
 const LETTER_GAP_PX = 18;
 const LETTER_CHAR_PX = 7.3;
+/** Phase names sit below the labels of the lowest points. */
+const PHASE_GAP_PX = 42;
 const CIRCLE_MIN_RADIUS_PX = 8;
 const TARGET_MIN_WIDTH_PX = 90;
 
@@ -364,11 +420,35 @@ function drawTargets(ctx: CanvasRenderingContext2D, drawing: Drawing, points: re
   for (const label of placeVerticalLabels(visible, view.area.top, view.area.top + view.area.height)) ctx.fillText(label.name, right, label.y);
 }
 
+/** The trading range behind a Wyckoff schematic and its phases under it, both up to the last point. */
+function drawWyckoff(ctx: CanvasRenderingContext2D, drawing: Drawing, points: readonly ScreenPoint[], view: View): void {
+  const right = points[points.length - 1]!.x;
+  const range = drawing.showRange === false ? null : wyckoffRange(drawing);
+  if (range) {
+    const left = points[range.from]!.x;
+    const [top, bottom] = [view.yOfPrice(range.high), view.yOfPrice(range.low)];
+    ctx.save();
+    ctx.globalAlpha *= clamp01(drawing.fillOpacity ?? 0.08);
+    ctx.fillRect(left, top, right - left, bottom - top);
+    ctx.restore();
+    drawLine(ctx, left, top, right, top);
+    drawLine(ctx, left, bottom, right, bottom);
+  }
+  if (drawing.showPhases === false) return;
+  const top = Math.min(...points.map((point) => point.y));
+  const y = Math.max(...points.map((point) => point.y)) + PHASE_GAP_PX;
+  const phases = wyckoffPhases(drawing);
+  phases.forEach(({ name, from, to }, index) => {
+    if (index > 0) drawLine(ctx, points[from]!.x, top, points[from]!.x, y);
+    centredText(ctx, name, (points[from]!.x + points[to]!.x) / 2, y);
+  });
+}
+
 /** Draws a pattern tool from its anchors. `displayName` is the drawing's text or, without one, its numbered type name. */
 export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, time: DrawingContext, displayName: string): void {
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return;
-  const points = drawing.points.slice(0, shape.labels.length).map((point) => screenPoint(point, view, time));
+  const points = drawing.points.map((point) => screenPoint(point, view, time));
   ctx.save();
 
   ctx.save();
@@ -394,6 +474,7 @@ export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, v
   ctx.setLineDash([4, 4]);
   for (const [from, to] of guideLines(shape, points)) drawLine(ctx, from.x, from.y, to.x, to.y);
   drawTargets(ctx, drawing, points, view);
+  if (shape.wyckoff) drawWyckoff(ctx, drawing, points, view);
   ctx.setLineDash([]);
 
   if (drawing.showRatios !== false) {
@@ -444,7 +525,7 @@ export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, v
 export function patternHitTest(drawing: Drawing, p: ScreenPoint, view: View, time: DrawingContext, tolerance: number): boolean {
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return false;
-  const points = drawing.points.slice(0, shape.labels.length).map((point) => screenPoint(point, view, time));
+  const points = drawing.points.map((point) => screenPoint(point, view, time));
   const legs = points.slice(1).map((point, index): [ScreenPoint, ScreenPoint] => [points[index]!, point]);
   return [...legs, ...guideLines(shape, points)].some(([from, to]) => segmentDistance(p, from, to) <= tolerance);
 }

@@ -18,6 +18,7 @@ import {
   HARMONIC_PATTERN_IDS,
   PATTERN_RATIO_TOLERANCE,
   PITCHFORK_VARIANTS,
+  WYCKOFF_EVENTS,
   isSeriesDependentDrawingType,
   normalizePositionOrderKind,
   normalizePositionRiskPercent,
@@ -83,7 +84,7 @@ export const DRAWING_STYLE_PRESET_KEYS = [
   "riskPercent", "entryOrderType", "stopOrderType", "targetOrderType", "ladder", "fibLevels",
   "fibLabelFormat", "fibLabelSide", "fibReverse", "fibFillBands",
   "pitchforkVariant", "barsPatternScale",
-  "harmonicPattern", "ratioTolerance", "showRatios", "waveDegree", "waveDiagonal",
+  "harmonicPattern", "ratioTolerance", "showRatios", "waveDegree", "waveDiagonal", "showRange", "showPhases",
 ] as const satisfies readonly (keyof DrawingStylePreset)[];
 
 function normalizeFixedRangeProfileStyle(source: DrawingStylePreset | Drawing): DrawingStylePreset {
@@ -202,7 +203,10 @@ function normalizeDrawingStylePreset(type: DrawingType, preset: DrawingStylePres
     if (preset.harmonicPattern !== undefined) next.harmonicPattern = preset.harmonicPattern;
     if (preset.ratioTolerance !== undefined) next.ratioTolerance = preset.ratioTolerance;
   }
-  if (isPatternTool(type) && preset.showRatios !== undefined) next.showRatios = preset.showRatios;
+  if (isWyckoffTool(type)) {
+    if (preset.showRange !== undefined) next.showRange = preset.showRange;
+    if (preset.showPhases !== undefined) next.showPhases = preset.showPhases;
+  } else if (isPatternTool(type) && preset.showRatios !== undefined) next.showRatios = preset.showRatios;
   if (isElliottTool(type) && preset.waveDegree !== undefined) next.waveDegree = preset.waveDegree;
   if (type === "elliott-impulse" && preset.waveDiagonal !== undefined) next.waveDiagonal = preset.waveDiagonal;
   normalizePatternFieldsInPlace(next);
@@ -420,6 +424,8 @@ const PATTERN_VERTEX_LIMITS: Partial<Record<DrawingType, VertexLimits>> = {
   "elliott-triangle": { min: 2, max: 6 },
   "elliott-double": { min: 2, max: 4 },
   "elliott-triple": { min: 2, max: 6 },
+  "wyckoff-accumulation": { min: 3, max: 40 },
+  "wyckoff-distribution": { min: 3, max: 40 },
 };
 const POLYLINE_VERTEX_LIMITS: VertexLimits = { min: 2, max: POLYLINE_MAX_VERTICES };
 
@@ -429,6 +435,27 @@ export function isPatternTool(type: DrawingType): boolean {
 
 export function isElliottTool(type: DrawingType): boolean {
   return type.startsWith("elliott-");
+}
+
+export function isWyckoffTool(type: DrawingType | null): type is keyof typeof WYCKOFF_EVENTS {
+  return type !== null && type in WYCKOFF_EVENTS;
+}
+
+/** The events a Wyckoff point may carry after points labelled `before`: a distribution takes a test after its UTAD. */
+export function wyckoffLabelChoices(type: DrawingType, before: readonly (string | null)[]): string[] {
+  if (!isWyckoffTool(type)) return [];
+  const choices: string[] = [...WYCKOFF_EVENTS[type]];
+  if (type === "wyckoff-distribution" && before.includes("UTAD")) choices.splice(choices.indexOf("UTAD") + 1, 0, "Test");
+  return choices;
+}
+
+/** The event suggested after points labelled `before`: the one that follows their last event, null after the last. */
+export function nextWyckoffLabel(type: DrawingType, before: readonly (string | null)[]): string | null {
+  if (!isWyckoffTool(type)) return null;
+  const events: readonly string[] = WYCKOFF_EVENTS[type];
+  const last = lastOf(before.filter((label) => label !== null));
+  if (last === undefined) return events[0]!;
+  return events[events.indexOf(type === "wyckoff-distribution" && last === "Test" ? "UTAD" : last) + 1] ?? null;
 }
 
 /** Vertex limits of a multi-vertex tool, null for any other tool. */
@@ -470,13 +497,27 @@ export function normalizeRatioTolerance(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
 }
 
+/** Gives every point of a Wyckoff schematic that has labels exactly one known label or null; other tools carry none. */
+function normalizePointLabelsInPlace(drawing: Drawing): void {
+  if (drawing.pointLabels === undefined) return;
+  if (!isWyckoffTool(drawing.type)) {
+    delete drawing.pointLabels;
+    return;
+  }
+  const known = wyckoffLabelChoices(drawing.type, ["UTAD"]);
+  const labels: readonly unknown[] = Array.isArray(drawing.pointLabels) ? drawing.pointLabels : [];
+  drawing.pointLabels = drawing.points.map((_, index) => known.find((label) => label === labels[index]) ?? null);
+}
+
 /** Repairs the pattern fields an object carries and adds none, so saved drawings keep their exact shape. */
-function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" | "ratioTolerance" | "showRatios" | "waveDegree" | "waveDiagonal">): void {
+function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" | "ratioTolerance" | "showRatios" | "waveDegree" | "waveDiagonal" | "showRange" | "showPhases">): void {
   if (target.harmonicPattern !== undefined && !HARMONIC_PATTERN_IDS.includes(target.harmonicPattern as HarmonicPatternId)) target.harmonicPattern = "auto";
   if (target.ratioTolerance !== undefined) target.ratioTolerance = normalizeRatioTolerance(target.ratioTolerance);
   if (target.showRatios !== undefined) target.showRatios = target.showRatios !== false;
   if (target.waveDegree !== undefined && !ELLIOTT_WAVE_DEGREES.includes(target.waveDegree)) target.waveDegree = "minor";
   if (target.waveDiagonal !== undefined) target.waveDiagonal = target.waveDiagonal === true;
+  if (target.showRange !== undefined) target.showRange = target.showRange !== false;
+  if (target.showPhases !== undefined) target.showPhases = target.showPhases !== false;
 }
 
 export function hasThreeAnchors(type: DrawingType): boolean {
@@ -523,6 +564,7 @@ export function normalizeDrawing(drawing: Drawing): Drawing {
   if (normalized.pitchforkVariant !== undefined) normalized.pitchforkVariant = normalizePitchforkVariant(normalized.pitchforkVariant);
   if (normalized.barsPatternScale !== undefined) normalized.barsPatternScale = normalizeBarsPatternScale(normalized.barsPatternScale);
   normalizePatternFieldsInPlace(normalized);
+  normalizePointLabelsInPlace(normalized);
   return normalized;
 }
 
@@ -598,6 +640,7 @@ export function normalizeDrawingStyleInPlace(drawing: Drawing): void {
     drawing.fibFillBands = drawing.fibFillBands ?? true;
   }
   normalizePatternFieldsInPlace(drawing);
+  normalizePointLabelsInPlace(drawing);
   normalizePositionRiskConfigInPlace(drawing);
   if (drawing.type === "fixed-range-volume-profile") {
     Object.assign(drawing, normalizeFixedRangeOrderFlowProfileSettings(drawing as unknown as Record<string, unknown>));

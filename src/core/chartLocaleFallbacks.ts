@@ -49,6 +49,14 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Elliott Üçlü Kombinasyon",
     en: "Elliott Triple Combination",
   },
+  "draw.wyckoffAccumulation": {
+    tr: "Wyckoff Birikim",
+    en: "Wyckoff Accumulation",
+  },
+  "draw.wyckoffDistribution": {
+    tr: "Wyckoff Dağıtım",
+    en: "Wyckoff Distribution",
+  },
   "draw.harmonicPattern.gartley": {
     tr: "Gartley",
     en: "Gartley",

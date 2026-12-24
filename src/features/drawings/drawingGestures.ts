@@ -1,7 +1,7 @@
 /** Owns draft placement and pointer editing, including one-history-step gesture commits. Depends on selection/hit testing and the shared state/notification base; no dependency points back to DrawingManager. The facade delegates through inheritance to preserve method and field identity without a second mutable graph. */
 import { getDrawingTool } from "./toolRegistry.js";
 import type { Drawing, DrawingContext, DrawingPoint, DrawingType } from "../../core/drawingTypes.js";
-import { applyStylePreset, constrainDraftPoint, constrainPointEdit, defaultBarsPatternPoint, defaultFibonacciExtensionPoint, defaultParallelChannelPoint, defaultPitchforkPoint, distance, isExtendedDrawingTool, isMultiVertexTool, isPatternTool, isPositionTool, isResumableDrawing, isSinglePointTool, isTextEditableTool, isThreePointTool, isZoneTool, lastOf, normalizeDrawingPointsInPlace, normalizeDrawingStyleInPlace, pointDistance, screenPoint, simplifyBrushPoints, vertexLimits } from "./drawingPrimitives.js";
+import { applyStylePreset, constrainDraftPoint, constrainPointEdit, defaultBarsPatternPoint, defaultFibonacciExtensionPoint, defaultParallelChannelPoint, defaultPitchforkPoint, distance, isExtendedDrawingTool, isMultiVertexTool, isPatternTool, isPositionTool, isResumableDrawing, isSinglePointTool, isTextEditableTool, isThreePointTool, isWyckoffTool, isZoneTool, lastOf, nextWyckoffLabel, normalizeDrawingPointsInPlace, normalizeDrawingStyleInPlace, pointDistance, screenPoint, simplifyBrushPoints, vertexLimits, wyckoffLabelChoices } from "./drawingPrimitives.js";
 import { extendedDrawingTools, loadExtendedDrawingTools } from "./extendedDrawingToolsLoader.js";
 import { boxPointsAfterEdit, type DrawingHandleTarget } from "./drawingHandles.js";
 import { positionLevelHitIndex } from "./drawingHitTest.js";
@@ -37,8 +37,10 @@ export interface DrawingPlacementStatus {
   requiredAnchors: number;
   /** Pattern tools only: how many points are placed. */
   placedAnchors?: number;
-  /** Pattern tools only: letter of the point that follows the pointer, null until the pattern module has loaded. */
+  /** Pattern tools only: label of the point that follows the pointer; null when it has none, or until the pattern module has loaded. */
   nextLabel?: string | null;
+  /** Wyckoff tools only: the events `setDraftLabel` takes for that point. */
+  labelChoices?: readonly string[];
   /** Pattern tools only: the draft continues a finished drawing, so cancelling brings that drawing back. */
   resumed?: boolean;
 }
@@ -54,12 +56,15 @@ function seedThirdPoint(draft: Drawing): void {
 }
 
 export class DrawingGestures extends DrawingSelection {
+  /** Event the first point of the active Wyckoff tool will get. */
+  private firstLabel: string | null = null;
 
   setTool(tool: DrawingType | null): void {
     if (this.draft && tool !== this.tool) this.cancelDraft();
     if (tool === null) this.cancelDraft();
     if (tool !== null && isExtendedDrawingTool(tool)) this.loadToolModule();
     this.tool = tool;
+    this.firstLabel = tool === null ? null : nextWyckoffLabel(tool, []);
     this.onToolChange?.(this.tool);
   }
 
@@ -72,6 +77,11 @@ export class DrawingGestures extends DrawingSelection {
   hasDraft(): boolean { return this.draft !== null; }
 
   getPlacementStatus(): DrawingPlacementStatus | null {
+    if (!this.draft && isWyckoffTool(this.tool)) {
+      // The first event can be skipped too, so the hint is there before the first click.
+      const { min } = vertexLimits(this.tool)!;
+      return { state: "placing", remainingAnchors: min, requiredAnchors: min, placedAnchors: 0, nextLabel: this.firstLabel, labelChoices: wyckoffLabelChoices(this.tool, []), resumed: false };
+    }
     if (!this.draft || this.draft.type === "brush") return null;
     const limits = vertexLimits(this.draft.type);
     if (limits) {
@@ -83,6 +93,7 @@ export class DrawingGestures extends DrawingSelection {
         ...status,
         placedAnchors: placed,
         nextLabel: extendedDrawingTools()?.patternPointLabel(this.draft, placed) ?? null,
+        ...(isWyckoffTool(this.draft.type) && { labelChoices: wyckoffLabelChoices(this.draft.type, this.placedLabels()) }),
         resumed: this.resumedFrom !== null,
       };
     }
@@ -94,6 +105,30 @@ export class DrawingGestures extends DrawingSelection {
       remainingAnchors: Math.max(1, requiredAnchors - lockedAnchors),
       requiredAnchors,
     };
+  }
+
+  private placedLabels(): (string | null)[] {
+    return this.draft?.pointLabels?.slice(0, this.draft.points.length - 1) ?? [];
+  }
+
+  /**
+   * Sets the event of the Wyckoff point being placed, null for a point without one; skipping and repeating an
+   * event is the same call. Works before the first click too. Returns false for an event the schematic lacks.
+   */
+  setDraftLabel(label: string | null): boolean {
+    const type = this.draft?.type ?? this.tool;
+    if (!isWyckoffTool(type) || (label !== null && !wyckoffLabelChoices(type, this.placedLabels()).includes(label))) return false;
+    if (this.draft) this.draft.pointLabels = [...this.placedLabels(), label];
+    else this.firstLabel = label;
+    this.onToolChange?.(this.tool);
+    return true;
+  }
+
+  /** Suggests the event of the point just added to the draft. */
+  private suggestDraftLabel(): void {
+    if (!this.draft || !isWyckoffTool(this.draft.type)) return;
+    const placed = this.draft.points.slice(0, -1).map((_, index) => this.draft!.pointLabels?.[index] ?? null);
+    this.draft.pointLabels = [...placed, nextWyckoffLabel(this.draft.type, placed)];
   }
 
   isPointerDragActive(): boolean {
@@ -159,6 +194,7 @@ export class DrawingGestures extends DrawingSelection {
     this.drawings = this.drawings.map((drawing) => drawing === original ? draft : drawing);
     this.resumedFrom = original;
     this.draft = draft;
+    this.suggestDraftLabel();
     this.draftStage = 1;
     this.tool = draft.type;
     this.loadToolModule();
@@ -184,6 +220,7 @@ export class DrawingGestures extends DrawingSelection {
       this.cancelDraft();
       return false;
     }
+    this.draft.pointLabels?.pop();
     this.multiVertexFinished = true;
     this.commitDraft();
     return true;
@@ -210,6 +247,7 @@ export class DrawingGestures extends DrawingSelection {
       return;
     }
     draft.points.push({ ...point });
+    this.suggestDraftLabel();
     this.onToolChange?.(this.tool);
   }
 
@@ -341,6 +379,10 @@ export class DrawingGestures extends DrawingSelection {
     };
     applyStylePreset(this.draft, this.drawingTemplates.defaults[this.tool] ?? {});
     normalizeDrawingStyleInPlace(this.draft);
+    if (isWyckoffTool(this.tool)) {
+      this.draft.pointLabels = [this.firstLabel];
+      this.suggestDraftLabel();
+    }
     this.draftStage = 1;
     this.placementPointerDown = true;
     this.placementMoved = false;

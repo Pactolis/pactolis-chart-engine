@@ -78,4 +78,6 @@ export type ChartMessageKey =
   | "draw.trend"
   | "draw.trendRay"
   | "draw.triangle"
-  | "draw.vertical";
+  | "draw.vertical"
+  | "draw.wyckoffAccumulation"
+  | "draw.wyckoffDistribution";
