@@ -10,9 +10,9 @@ sabitleri ve saf yardımcılar), [src/features/chart/interactionPolicy.ts](../sr
 
 Testler: `tests/chartAxisInteraction.test.mjs`, `tests/chartInteractionPolicy.test.mjs`,
 `tests/chartWheelPolicy.test.mjs`, `tests/chartDrawingMagnet.test.mjs`, `tests/touchGestures.test.mjs`,
-`tests/touchControls.test.mjs`, `tests/drawingTouchTargets.test.mjs`, `tests/drawingHandles768.test.mjs`, `tests/drawingDraftPreview771.test.mjs`, `tests/hudLayout.test.mjs`,
+`tests/touchControls.test.mjs`, `tests/drawingTouchTargets.test.mjs`, `tests/drawingHandles768.test.mjs`, `tests/drawingDraftPreview771.test.mjs`, `tests/pointOnClickedBar791.test.mjs`, `tests/hudLayout.test.mjs`,
 `tests/compactChartRender.test.mjs`,
-`tests/browser/chart-pointer-ownership.spec.ts`, `tests/browser/drawing-handles-768.spec.ts`, `tests/browser/drawing-draft-preview-771.spec.ts`, `tests/browser/chart-keyboard-ownership.spec.ts`,
+`tests/browser/chart-pointer-ownership.spec.ts`, `tests/browser/drawing-handles-768.spec.ts`, `tests/browser/drawing-draft-preview-771.spec.ts`, `tests/browser/point-on-clicked-bar-791.spec.ts`, `tests/browser/chart-keyboard-ownership.spec.ts`,
 `tests/browser/chart-touch-input.spec.ts` (sentetik pointer event'leri, kayıt tutan host),
 `tests/browser/chart-touch-e2e.spec.ts` (Chromium dokunma emülasyonu, gerçek `touch-action`).
 
@@ -33,6 +33,7 @@ Testler: `tests/chartAxisInteraction.test.mjs`, `tests/chartInteractionPolicy.te
 | Plot | Sağ tık | Context menu (`chartcontextmenu` event) |
 | Price axis | Sol-drag | Y scale genişletme/daraltma (`dragScaleFactor`) |
 | Price axis | Wheel / Alt + wheel | Y/price zoom |
+| Çizim yerleştirme | Tıklama veya dokunma | Nokta, sütunu imlecin altında olan bara yazılır; HUD ve zaman ekseni aynı barı gösterir. Son mumun sağındaki boş sütunlar gelecekteki barlardır. Mıknatıs yalnız bu barın OHLC ve POC seviyelerine, hacim profili seviyelerine ve başka çizimlerin noktalarına oturur; yandaki mumun fitiline atlamaz. Mıknatıs kapalıyken fırça, bar içindeki yerini korur |
 | Çizim yerleştirme | Sol tık, sonra mouse move | Konan her nokta hemen tutamaç noktasıyla görünür. Sonraki nokta seçilene kadar çizimin önizlemesi imleci izler, üç noktalı araçların üçüncü noktası ve polyline dahil. `Escape` taslağı siler |
 | Çizim tutamacı | Sol-drag | Seçili çizimin tutamacı 12 px içinden yakalanır ve üstünde başka çizim olsa da önce gelir; en yakın tutamaç kazanır. Birbirine yakın tutamaçların payı aralarındaki mesafenin üçte birine iner (en az görünen nokta, 6 px). Basış anındaki fark korunur, nokta imlece sıçramaz. Dikdörtgen ve bölge kutularında dört köşe ve (kenar 48 px'ten uzunsa) dört kenar tutamacı vardır; yalnız zamanı değiştiren kenarlarda mıknatıs uygulanmaz. Shift/Ctrl ile basarken ve çoklu seçimde tutamaçlar devre dışıdır ([drawingHandles.ts](../src/features/drawings/drawingHandles.ts)) |
 | Çizim gövdesi | Sol-drag | Bütün çizim taşınır; 3 px'e kadar olan hareket tıklama sayılır. Taşırken mıknatıs uygulanmaz; şekil logaritmik eksende ve aralığı eşit olmayan barlarda korunur, replay'de çizim replay barını geçmez. Tek noktalı araçlar (yatay çizgi, metin vb.) ve pozisyon seviyeleri bunun dışındadır: noktayı veya seviyeyi düzenler, mıknatıs çalışır |

@@ -118,7 +118,7 @@ function prepareBarStats(ctx: IndicatorDrawContext<BarStatsSettings>): BarStatsP
   if (!bars.length) return emptyPrepared("no-data", t("indicator.barStats.noData"));
   const [from, to] = ctx.range;
   const mode = stringSetting(ctx.settings, "mode", "latest");
-  const crosshairIndex = ctx.crosshair?.visible ? Math.round(ctx.view.indexOfX(ctx.crosshair.x)) : -1;
+  const crosshairIndex = ctx.crosshair?.visible ? Math.floor(ctx.view.indexOfX(ctx.crosshair.x)) : -1;
   const index = mode === "crosshair" && crosshairIndex >= 0 ? crosshairIndex : Math.min(bars.length - 1, Math.max(0, to - 1));
 
   if (mode === "per-bar") {

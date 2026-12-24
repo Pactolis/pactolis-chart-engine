@@ -63,13 +63,15 @@ export class ChartMagnetController {
 
   screenToDrawingPoint(cx: number, cy: number, temporaryMagnet = false, withoutMagnet = false): { time: number; price: number } {
     const idx = this.host.view.indexOfX(cx);
+    // A column covers [i, i + 1), so the whole candle writes to the bar the HUD and the time axis name.
+    const barIdx = Math.floor(idx);
     const magnetEnabled = !withoutMagnet && isDrawingMagnetEnabled(settings.magnet, temporaryMagnet);
     let defaultTime: number;
     if (!magnetEnabled && this.host.analysisContextForChart().drawings?.activeTool === "brush") {
       // Brush drafts keep fractional sub-bar x; raw logical x sits on a column edge, so recenter by half a column.
       defaultTime = this.indexToTime(idx - 0.5) ?? Date.now();
     } else {
-      defaultTime = this.indexToTime(Math.round(idx)) ?? Date.now();
+      defaultTime = this.indexToTime(barIdx) ?? Date.now();
     }
     const rawPrice = this.host.view.priceOfY(cy);
 
@@ -81,15 +83,15 @@ export class ChartMagnetController {
     if (this.host.analysisContextForChart().drawings?.activeTool === "brush") {
       this.clearMagnetSnap();
       const forceNearest = settings.magnetMode === "strong" || temporaryMagnet;
-      const snappedPrice = this.magnetSnapPrice(idx, cy, rawPrice, forceNearest);
+      const snappedPrice = this.magnetSnapPrice(barIdx, cy, rawPrice, forceNearest);
       return { time: defaultTime, price: snappedPrice };
     }
 
-    return this.resolveMagnetSnap(cx, cy, rawPrice, defaultTime, idx, temporaryMagnet);
+    return this.resolveMagnetSnap(cx, cy, rawPrice, defaultTime, barIdx, temporaryMagnet);
   }
 
-  private magnetSnapPrice(idx: number, cy: number, rawPrice: number, forceNearest: boolean): number {
-    const bar = this.host.pipeline.series.at(Math.round(idx));
+  private magnetSnapPrice(barIdx: number, cy: number, rawPrice: number, forceNearest: boolean): number {
+    const bar = this.host.pipeline.series.at(barIdx);
     if (!bar) return rawPrice;
     return snapPriceToOhlc(
       rawPrice,
@@ -105,10 +107,12 @@ export class ChartMagnetController {
     cy: number,
     rawPrice: number,
     defaultTime: number,
-    idx: number,
+    barIdx: number,
     temporaryMagnet: boolean,
   ): { time: number; price: number } {
     const forceNearest = settings.magnetMode === "strong" || temporaryMagnet;
+    // Anchors and candles are painted in the middle of their column.
+    const centerOf = (index: number): number => this.host.view.xOfIndex(index) + this.host.view.colWidth / 2;
     interface SnapCandidate {
       x: number;
       y: number;
@@ -175,8 +179,8 @@ export class ChartMagnetController {
       const anchors = anchorCache.anchors;
       if (anchors.length > 0) {
         if (!forceNearest) {
-          const tLeft = this.indexToTime(this.host.view.indexOfX(cx - MAGNET_SNAP_THRESHOLD_CSS_PX));
-          const tRight = this.indexToTime(this.host.view.indexOfX(cx + MAGNET_SNAP_THRESHOLD_CSS_PX));
+          const tLeft = this.indexToTime(this.host.view.indexOfX(cx - MAGNET_SNAP_THRESHOLD_CSS_PX) - 0.5);
+          const tRight = this.indexToTime(this.host.view.indexOfX(cx + MAGNET_SNAP_THRESHOLD_CSS_PX) - 0.5);
           if (tLeft !== null && tRight !== null) {
             const minTime = Math.min(tLeft, tRight) - 1;
             const maxTime = Math.max(tLeft, tRight) + 1;
@@ -199,7 +203,7 @@ export class ChartMagnetController {
               if (anchor.price < minPrice || anchor.price > maxPrice) continue;
               if (selectedSet !== null && selectedSet.has(anchor.drawingId)) continue;
               const ptIdx = this.host.pipeline.series.indexOfTime(anchor.time);
-              const ax = this.host.view.xOfIndex(ptIdx);
+              const ax = centerOf(ptIdx);
               const ay = this.host.view.yOfPrice(anchor.price);
               if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
               const dist = Math.hypot(ax - cx, ay - cy);
@@ -213,7 +217,7 @@ export class ChartMagnetController {
             const anchor = anchors[i];
             if (selectedSet !== null && selectedSet.has(anchor.drawingId)) continue;
             const ptIdx = this.host.pipeline.series.indexOfTime(anchor.time);
-            const ax = this.host.view.xOfIndex(ptIdx);
+            const ax = centerOf(ptIdx);
             const ay = this.host.view.yOfPrice(anchor.price);
             if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
             const dist = Math.hypot(ax - cx, ay - cy);
@@ -223,11 +227,10 @@ export class ChartMagnetController {
       }
     }
 
-    // 2. Primary Bar OHLC + POC
-    const barIdx = Math.round(idx);
+    // 2. OHLC + POC of the bar under the pointer; a neighbor's wick would write the point to another bar
     const bar = this.host.pipeline.series.at(barIdx);
     if (bar) {
-      const barX = this.host.view.xOfIndex(barIdx);
+      const barX = centerOf(barIdx);
       const barTime = this.indexToTime(barIdx) ?? bar.startTime;
 
       const considerBarLevel = (lvlPrice: number, lvlLabel: string) => {
@@ -274,23 +277,7 @@ export class ChartMagnetController {
       }
     }
 
-    // 3. Neighbor Bar (+-1 bar wicks: High / Low)
-    for (const offset of [-1, 1]) {
-      const nIdx = barIdx + offset;
-      const nBar = this.host.pipeline.series.at(nIdx);
-      if (!nBar) continue;
-      const nX = this.host.view.xOfIndex(nIdx);
-      const nTime = this.indexToTime(nIdx) ?? nBar.startTime;
-      for (const [nPrice, nLabel] of [[nBar.high, "H"], [nBar.low, "L"]] as const) {
-        const nY = this.host.view.yOfPrice(nPrice);
-        const dist = Math.hypot(nX - cx, nY - cy);
-        if (forceNearest || dist <= WEAK_MAGNET_THRESHOLD_PX) {
-          considerCandidate(nX, nY, nPrice, nTime, nLabel, dist);
-        }
-      }
-    }
-
-    // 4. Volume Profile levels (PPOC, VAH, VAL)
+    // 3. Volume Profile levels (PPOC, VAH, VAL)
     const vpLevels = this.host.overlay?.getActiveVolumeProfileLevels?.() ?? null;
     if (vpLevels) {
       const profileItems: Array<{ price: number | null; label: string }> = [
