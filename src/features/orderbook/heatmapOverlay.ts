@@ -872,9 +872,11 @@ export class OrderbookHeatmapOverlay {
   private bumpBarsRevision(bars?: readonly OrderbookHeatmapBar[], allowLiveOnly = false): void {
     if (bars !== undefined && bars.length === 0) return;
     let minChangedTime = Number.POSITIVE_INFINITY;
+    let maxChangedTime = Number.NEGATIVE_INFINITY;
     if (bars !== undefined) {
       for (const bar of bars) {
         if (bar.t < minChangedTime) minChangedTime = bar.t;
+        if (bar.t > maxChangedTime) maxChangedTime = bar.t;
       }
     }
     if (
@@ -898,7 +900,8 @@ export class OrderbookHeatmapOverlay {
     }
     this.barsRevision++;
     this.historicalBarsRevision++;
-    this.resident.noteRebuild();
+    if (bars !== undefined) this.resident.noteRange(minChangedTime, maxChangedTime);
+    else this.resident.noteRebuild();
   }
 
   private reprojectCanonicalTailBars(
@@ -1141,7 +1144,9 @@ export class OrderbookHeatmapOverlay {
         const limit = Math.min(toRemove, candidates.length);
         for (let i = 0; i < limit; i++) {
           const t = candidates[i]!;
-          if (this.deleteBarTime(t)) count++;
+          if (!this.deleteBarTime(t)) continue;
+          this.resident.noteRemoved(t, t);
+          count++;
         }
         if (count > 0) {
           this.softEvictions += count;
@@ -2511,6 +2516,8 @@ export class OrderbookHeatmapOverlay {
         if (key !== this.dataKey || controller.signal.aborted) return;
         if (refreshFrom === chunkStart && state?.stale) {
           this.deleteBarsInChunk(chunkStart, tier);
+          // The reply may lack some of the dropped bars.
+          this.resident.noteRemoved(chunkStart, chunkEnd);
         }
         const chunkStep =
           response.bucketStep !== undefined && Number.isFinite(response.bucketStep) && response.bucketStep > 0

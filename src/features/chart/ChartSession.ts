@@ -552,6 +552,11 @@ export class ChartSession {
     });
   }
 
+  /** Whether the next frame is read back by `captureCompositePng`. */
+  isCapturePending(): boolean {
+    return this.pendingCapture !== null;
+  }
+
   /** Permanent: a destroyed session never activates, schedules or draws again. */
   destroy(): void {
     if (this.destroyed) return;

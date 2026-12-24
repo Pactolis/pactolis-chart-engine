@@ -20,6 +20,8 @@
 
 /** Bars per chunk texture (its width). */
 export const HEATMAP_TEXTURE_CHUNK_BARS = 512;
+/** Chunks one frame builds while the chart is in use; the rest wait for the next frames. */
+export const HEATMAP_TEXTURE_CHUNKS_PER_FRAME = 1;
 /** Texel value of a bucket with no cell; every present value is >= 0. */
 export const HEATMAP_TEXTURE_ABSENT = -1;
 /**
@@ -69,7 +71,7 @@ export function heatmapTextureBucketOf(priceStart: number, priceOrigin: number, 
 /** Rows and size of one chunk, known before any texel is allocated. */
 export interface HeatmapTextureChunkExtent {
   readonly startBar: number;
-  /** Texture width; always HEATMAP_TEXTURE_CHUNK_BARS so new bars fit. */
+  /** Texture width; HEATMAP_TEXTURE_CHUNK_BARS so new bars fit (a preview has fewer). */
   readonly columns: number;
   /** Bars of this chunk present in the series when measured. */
   readonly filledColumns: number;
@@ -104,8 +106,8 @@ export function measureHeatmapTextureChunk(
   bucketStep: number,
   maxAtlasRows: number,
   rowPad = 0,
+  columns = HEATMAP_TEXTURE_CHUNK_BARS,
 ): HeatmapTextureChunkExtent | "off-grid" | "too-tall" {
-  const columns = HEATMAP_TEXTURE_CHUNK_BARS;
   const filledColumns = Math.max(0, Math.min(columns, barCount - startBar));
   let minBucket = Number.POSITIVE_INFINITY;
   let maxBucket = Number.NEGATIVE_INFINITY;
@@ -169,6 +171,28 @@ export function fillHeatmapTextureChunk(
     srcRows = dstRows;
   }
   return { ...extent, texels };
+}
+
+/**
+ * The cells of a chunk's preview: one column per `stride` bars, taken from the
+ * first of them that has cells. Column 0 is `startBar`.
+ */
+export function heatmapTexturePreviewSource(
+  source: HeatmapTextureCellSource,
+  startBar: number,
+  barCount: number,
+  stride: number,
+): HeatmapTextureCellSource {
+  return {
+    forEachBarCell: (column, visit) => {
+      const from = startBar + column * stride;
+      for (let bar = from; bar < Math.min(barCount, from + stride); bar++) {
+        const count = source.forEachBarCell(bar, visit);
+        if (count > 0) return count;
+      }
+      return 0;
+    },
+  };
 }
 
 /** Measures and fills one chunk (see the two functions above). */

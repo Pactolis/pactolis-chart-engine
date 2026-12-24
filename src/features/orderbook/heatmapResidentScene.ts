@@ -35,6 +35,28 @@ export interface HeatmapResidentSceneHost {
   paletteSpecFor(settingsPalette: unknown): HeatmapPaletteSpec;
 }
 
+/** Most changes kept apart; older ones are merged into one wider range. */
+const MAX_CHANGE_LOG = 32;
+
+/** Bars whose start time is in [from, to] changed at `revision`. */
+interface HeatmapBarChange {
+  readonly revision: number;
+  readonly from: number;
+  readonly to: number;
+}
+
+/** The first index in [0, length) that passes `test` (false, then true), or `length`. */
+function firstIndex(length: number, test: (index: number) => boolean): number {
+  let lo = 0;
+  let hi = length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (test(mid)) hi = mid;
+    else lo = mid + 1;
+  }
+  return lo;
+}
+
 export class HeatmapResidentScene {
   /** Bumped when GPU-resident dataset must rebuild (reset, eviction, history shift, unit/threshold change). */
   private syncGeneration = 0;
@@ -53,6 +75,18 @@ export class HeatmapResidentScene {
   private gpuDirtyFromTime = Number.POSITIVE_INFINITY;
   /** Same as gpuDirtyFromTime, read by the Canvas2D cell raster (each consumer keeps its own). */
   private cellDirtyFromTime = Number.POSITIVE_INFINITY;
+  /**
+   * What changed and when, for a consumer that keeps the unchanged bars (the
+   * WebGL2 texture scene). It asks with the last revision it has seen, so a
+   * frame it did not draw loses nothing. Kept in bar times: bars added in
+   * front move the indices, not the times.
+   */
+  private changeLog: HeatmapBarChange[] = [];
+  private changeRevision = 0;
+  /** A consumer older than this must read every bar again. */
+  private rebuildRevision = 0;
+  /** Bars added in front of the series since this scene exists. */
+  private prependedBars = 0;
 
   constructor(private readonly host: HeatmapResidentSceneHost) {}
 
@@ -61,13 +95,79 @@ export class HeatmapResidentScene {
     this.gpuDirtyFromTime = Math.min(this.gpuDirtyFromTime, fromTime);
     this.cellDirtyFromTime = Math.min(this.cellDirtyFromTime, fromTime);
     this.tailSyncRevision++;
+    this.logChange(fromTime, Number.POSITIVE_INFINITY);
   }
 
-  /** History changed; both consumers read every bar again. */
+  /**
+   * Stored bars from `fromTime` to `toTime` changed (a history chunk arrived).
+   * A consumer that follows `frame.changes` reads only those again, the others
+   * read every bar again.
+   */
+  noteRange(fromTime: number, toTime: number): void {
+    this.bumpGeneration();
+    this.logChange(fromTime, toTime);
+  }
+
+  /** Stored bars were dropped; the caller also reports the bars that replaced them. */
+  noteRemoved(fromTime: number, toTime: number): void {
+    this.logChange(fromTime, toTime);
+  }
+
+  /** History changed; every consumer reads every bar again. */
   noteRebuild(): void {
+    this.bumpGeneration();
+    this.changeLog = [];
+    this.rebuildRevision = ++this.changeRevision;
+  }
+
+  private bumpGeneration(): void {
     this.syncGeneration++;
     this.gpuDirtyFromTime = Number.POSITIVE_INFINITY;
     this.cellDirtyFromTime = Number.POSITIVE_INFINITY;
+  }
+
+  private logChange(from: number, to: number): void {
+    this.changeLog.push({ revision: ++this.changeRevision, from, to });
+    if (this.changeLog.length <= MAX_CHANGE_LOG) return;
+    const [a, b] = this.changeLog.splice(0, 2);
+    this.changeLog.unshift({ revision: b.revision, from: Math.min(a.from, b.from), to: Math.max(a.to, b.to) });
+  }
+
+  /** Bar index ranges [first, last] changed after `revision`; null = read every bar again. */
+  private changedBarsSince(revision: number, series: FootprintSeries): Array<readonly [number, number]> | null {
+    if (revision < this.rebuildRevision) return null;
+    const ranges: Array<readonly [number, number]> = [];
+    const live = series.length - 1;
+    if (live < 0) return ranges;
+    const liveStart = series.timeOfIndex(live);
+    // The live bar shows the previous bar's book until its own arrives.
+    const liveReadsFrom = 2 * liveStart - series.timeOfIndex(live + 1);
+    for (const change of this.changeLog) {
+      if (change.revision <= revision) continue;
+      // A chart bar shows the stored bars inside [its start, the next start).
+      const first = firstIndex(series.length, (i) => series.timeOfIndex(i + 1) > change.from);
+      const last = change.to >= liveReadsFrom
+        ? live
+        : firstIndex(series.length, (i) => series.timeOfIndex(i) > change.to) - 1;
+      if (first <= last) ranges.push([first, last]);
+      else if (last === live) ranges.push([live, live]);
+    }
+    return ranges;
+  }
+
+  /**
+   * How many bars were added in front of an otherwise unchanged series (older
+   * candles loaded), or 0. At most one new bar at the end may come with them.
+   */
+  private barsAddedInFront(series: FootprintSeries): number {
+    const added = series.length - this.lastSeriesLength;
+    if (added <= 0 || this.lastSeriesLength === 0) return 0;
+    for (const front of [added, added - 1]) {
+      if (front > 0
+        && series.timeOfIndex(front) === this.lastSeriesStartTime
+        && series.timeOfIndex(front + this.lastSeriesLength - 1) === this.lastBarTime) return front;
+    }
+    return 0;
   }
 
   /** A higher threshold after the stored bars were projected again: the cells below it are not needed. */
@@ -130,24 +230,24 @@ export class HeatmapResidentScene {
         return null;
       };
 
-      const structureReset =
+      const datasetReset =
         !Number.isFinite(this.priceOrigin)
         || (!this.priceOriginFromBars && this.host.bars.size > 0)
         || this.lastSeries !== series
         || this.lastUnit !== unit
         || !Number.isFinite(this.coverageThreshold)
         || threshold < this.coverageThreshold
-        || this.lastReplayActive !== replayActive
-        || this.lastSeriesStartTime !== seriesStartTime
+        || this.lastReplayActive !== replayActive;
+      const addedInFront = datasetReset ? 0 : this.barsAddedInFront(series);
+      const structureReset = datasetReset || (addedInFront === 0 && (
+        this.lastSeriesStartTime !== seriesStartTime
         || (series.length === this.lastSeriesLength && seriesStructRev !== this.lastStructureRevision)
         || (series.length === this.lastSeriesLength + 1 && series.length >= 2 && prevLastBarTime !== this.lastBarTime)
         || series.length < this.lastSeriesLength
-        || series.length > this.lastSeriesLength + 1;
+        || series.length > this.lastSeriesLength + 1));
 
       if (structureReset) {
-        this.syncGeneration++;
-        this.gpuDirtyFromTime = Number.POSITIVE_INFINITY;
-        this.cellDirtyFromTime = Number.POSITIVE_INFINITY;
+        this.noteRebuild();
         this.coverageThreshold = threshold;
         const sampleOrigin = findSampleBarPrice();
         if (sampleOrigin !== null) {
@@ -159,8 +259,18 @@ export class HeatmapResidentScene {
         }
         this.host.autoScale.cache = null;
         this.host.autoScale.historyCache = null;
+      } else if (addedInFront > 0) {
+        // The old bars only got new indices; the price origin stays valid.
+        this.prependedBars += addedInFront;
+        this.noteRange(seriesStartTime, this.lastSeriesStartTime - 1);
+        if (series.length > this.lastSeriesLength + addedInFront) {
+          this.logChange(this.lastBarTime, Number.POSITIVE_INFINITY);
+        }
+        this.host.autoScale.cache = null;
+        this.host.autoScale.historyCache = null;
       } else if (series.length === this.lastSeriesLength + 1) {
         this.tailSyncRevision++;
+        this.logChange(this.lastBarTime, Number.POSITIVE_INFINITY);
       }
 
       this.lastSeries = series;
@@ -247,6 +357,12 @@ export class HeatmapResidentScene {
         opacity: resolved.opacity,
         palette,
         ...(dirtyFromBarIndex !== undefined ? { dirtyFromBarIndex } : {}),
+        changes: {
+          owner: this,
+          revision: this.changeRevision,
+          prependedBars: this.prependedBars,
+          since: (revision: number) => this.changedBarsSince(revision, series),
+        },
         visibleRange: [preamble.first, preamble.last],
         readBarCells: (barIndex: number): readonly GpuNativeHeatmapResidentCell[] => {
           if (barIndex < 0 || barIndex >= series.length) return [];

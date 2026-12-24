@@ -496,6 +496,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       get renderCoordinator() { return self.renderCoordinator; },
       renderer: this.renderer,
       invalidateSession: () => this.invalidateSession(),
+      isCapturePending: () => this.session?.isCapturePending() ?? false,
     });
     this.heatmapSettingsUnsub = orderbookHeatmapSettingsSource().onChange(() => {
       this.ensureOrderbookHeatmap();

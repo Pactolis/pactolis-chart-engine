@@ -7,7 +7,7 @@ import { normalizeHeatmapStorage, type HeatmapStorageMode } from "../../core/gpu
 import { recordGpuFeatureFallback, setGpuFeaturePath } from "../../core/gpu/gpuDiagnostics.js";
 import { isSoftwareRendererName } from "../../core/gpu/selectBackend.js";
 import { incrementPerformanceCounter } from "../../core/performanceTelemetry.js";
-import { HEATMAP_TEXTURE_CHUNK_BARS } from "./heatmap/gpu/heatmapTextureChunks.js";
+import { HEATMAP_TEXTURE_CHUNK_BARS, HEATMAP_TEXTURE_CHUNKS_PER_FRAME } from "./heatmap/gpu/heatmapTextureChunks.js";
 
 const HEATMAP_GPU_FEATURE = "orderbook-heatmap";
 
@@ -143,6 +143,8 @@ export interface ChartHeatmapGpuCoordinatorHost {
   readonly renderCoordinator?: { getAnnotationLayerOrder(): readonly string[] };
   readonly renderer: { visibleRange(view: View, seriesLength: number): [number, number] };
   invalidateSession(): void;
+  /** This frame is read back for an export, so it must be complete. */
+  isCapturePending?(): boolean;
 }
 
 /**
@@ -1014,7 +1016,8 @@ export class ChartHeatmapGpuCoordinator {
     if (!renderer) return;
     let result: "drawn" | "skipped" | "failed";
     try {
-      result = renderer.renderTextureScene(gl, textureFrame, plot);
+      result = renderer.renderTextureScene(gl, textureFrame, plot,
+        this.host.isCapturePending?.() ? Number.POSITIVE_INFINITY : HEATMAP_TEXTURE_CHUNKS_PER_FRAME);
     } catch (error) {
       if (error instanceof Error && error.message === "Heatmap GPU prototype budget exceeded") {
         this.lastFallbackReason = "budget-exceeded";
@@ -1052,6 +1055,7 @@ export class ChartHeatmapGpuCoordinator {
       incrementPerformanceCounter("chart.gpu.heatmap.fallback.recoverable");
       return;
     }
+    if ((renderer.getTextureSceneStats()?.pendingChunks ?? 0) > 0) this.host.invalidateSession();
     this.recordHeatmapGpuClaim(v, s, {
       dataKey: textureFrame.dataKey,
       threshold: textureFrame.threshold,
