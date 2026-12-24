@@ -58,6 +58,8 @@ import {
   drawMondayRange,
   drawNakedPocs,
   drawPreviousWeekStrategy,
+  hasStrategyLevels,
+  resolveCellText,
   drawReferenceLevels,
   drawSubPanes,
   drawVolumeProfile,
@@ -269,6 +271,8 @@ export class Overlay {
     private readonly isOpenBarLiveOnly?: (bar: FootprintBar) => boolean,
     private readonly shouldSkipFootprintText?: () => boolean,
     private readonly onShowNotionalChange?: (show: boolean) => void,
+    /** False when `drawForeground` has nothing to draw; left out, it is assumed to draw. */
+    private readonly hasVisibleDrawings?: () => boolean,
   ) {
     this.ctx = ctx as CanvasRenderingContext2D;
     this.interactionCtx = interactionCtx as CanvasRenderingContext2D | undefined;
@@ -530,7 +534,7 @@ export class Overlay {
               if ((this.chartConfig ?? settings).chartType !== "tpo") canRetainTpo = false;
               this.paintRetainedAnnotationPass("closed-footprint-text", "", changes, () => {
                 drawCells(this.annotationHost, view, series, [range[0], Math.min(range[1], series.length - 1)]);
-              });
+              }, false, resolveCellText(this.annotationHost, view, series) !== null);
               if (range[1] > series.length - 1) drawCells(this.annotationHost, view, series, [Math.max(range[0], series.length - 1), range[1]]);
               break;
             case "volume-profile":
@@ -582,7 +586,7 @@ export class Overlay {
         const main = ctx;
         ctx = this.ctx;
         try { paint(); } finally { ctx = main; }
-      }, livePass);
+      }, livePass, this.layerHasContent(layerId, empty || mainSuppressed));
       if (retained) incrementPerformanceCounter(`chart.annotation.pass.${metricLayer}.reuse`);
       if (layerId === "axis" && !mainSuppressed && !empty) {
         drawPriceMarkers(ctx, view, this.priceMarkers, series.config.priceStep, series.config.pricePrecision, this.displayOptions);
@@ -657,13 +661,33 @@ export class Overlay {
     }
   }
 
+  /**
+   * Whether a layer is worth a bitmap. A layer without content is still painted, directly, so a
+   * wrong answer here costs time and never hides anything.
+   */
+  private layerHasContent(layerId: string, suppressed: boolean): boolean {
+    switch (layerId) {
+      case "strategy-levels": return !suppressed && hasStrategyLevels(this.annotationHost);
+      case "naked-poc": return !suppressed && (this.getNakedPocs?.().length ?? 0) > 0;
+      case "reference-levels": return !suppressed && (this.getReferenceLevels?.().length ?? 0) > 0;
+      case "drawings": return !suppressed && this.drawForeground !== undefined && (this.hasVisibleDrawings?.() ?? true);
+      default: return true;
+    }
+  }
+
   private paintRetainedAnnotationPass(
     id: string,
     key: string,
     changes: ChartChange,
     draw: () => void,
     live = false,
+    hasContent = true,
   ): boolean {
+    if (!hasContent) {
+      this.annotationPassCache.release(id);
+      draw();
+      return false;
+    }
     const main = this.ctx;
     const handled = this.annotationPassCache.render(main, annotationPass(id, live), key, changes, (target) => {
       const priceStart = this.priceMarkers.length;

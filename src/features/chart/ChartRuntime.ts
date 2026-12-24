@@ -642,6 +642,10 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this.renderer?.setShowNotional(show);
         this.session?.invalidate(ChartChange.Style);
       },
+      () => {
+        const { drawings } = this.analysisContextForChart();
+        return drawings ? drawings.hasVisibleDrawings?.(this.state.market) ?? true : false;
+      },
     );
 
     // #546: footprint text strips only on the WebGL2 backend (worker does the same).

@@ -485,6 +485,8 @@ test("#1195: AnnotationPassCache reuses invalidated canvas briefly then evicts s
   for (let i = 1; i <= 5; i++) {
     cache.begin(ChartChange.Viewport, `v${i}`);
   }
+  assert.equal(cache.render(ctx, drawingsPass, "", ChartChange.Viewport, () => 2, () => {}), false, "a moving viewport paints directly");
+  cache.begin(ChartChange.Viewport, "v5");
   assert.equal(cache.render(ctx, drawingsPass, "", ChartChange.Viewport, () => 2, () => {}), "miss");
   assert.equal(createdCanvases.length, 1, "brief invalidation reuses same backing canvas");
 
@@ -496,7 +498,7 @@ test("#1195: AnnotationPassCache reuses invalidated canvas briefly then evicts s
   assert.equal(createdCanvases[0].height, 0, "stale offscreen canvas height zeroed");
 
   // Rendering again after eviction allocates a new canvas cleanly.
-  cache.begin(ChartChange.Viewport, "pan-after");
+  cache.begin(ChartChange.Viewport, "pan-65");
   assert.equal(cache.render(ctx, drawingsPass, "", ChartChange.Viewport, () => 3, () => {}), "miss");
   assert.equal(createdCanvases.length, 2, "new canvas allocated after stale eviction");
 });

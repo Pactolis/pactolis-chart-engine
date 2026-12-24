@@ -240,6 +240,8 @@ export interface DrawingMarketSummary {
   selectedCount: number;
   /** Types of the market's committed drawings (the in-progress draft is left out). */
   types: DrawingType[];
+  /** True when the market has a visible drawing, the in-progress draft included. */
+  hasVisibleDrawings: boolean;
   /** True when the market has a visible drawing whose values recompute with series tail data. */
   hasLiveSeriesDrawings: boolean;
   /** True when the market has a visible drawing whose values come from footprint cells (CE #549). */
@@ -255,13 +257,14 @@ export function summarizeMarketDrawings(
   draftId: string | null,
 ): DrawingMarketSummary {
   const summary: DrawingMarketSummary = {
-    selectedId: null, selectedCount: 0, types: [], hasLiveSeriesDrawings: false, hasFootprintCellDrawings: false,
+    selectedId: null, selectedCount: 0, types: [], hasVisibleDrawings: false, hasLiveSeriesDrawings: false, hasFootprintCellDrawings: false,
   };
   for (const drawing of drawings) {
     if (drawing.market !== market) continue;
     if (drawing.id === selectedId) summary.selectedId = drawing.id;
     if (selectedIds.has(drawing.id)) summary.selectedCount++;
     if (drawing.id !== draftId) summary.types.push(drawing.type);
+    if (drawing.visible) summary.hasVisibleDrawings = true;
     if (drawing.visible && isSeriesDependentDrawingType(drawing.type)) {
       summary.hasLiveSeriesDrawings = true;
     }
