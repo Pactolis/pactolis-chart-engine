@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DrawingManager, HARMONIC_PATTERN_IDS, extendedDrawingTools, isResumableDrawing, loadExtendedDrawingTools } from "../dist/features/drawings/drawingManager.js";
 import { drawingStylePresetFromDrawing, normalizeDrawing, vertexLimits } from "../dist/features/drawings/drawingPrimitives.js";
-import { DRAWING_TOOL_GROUPS, getDrawingTool, toolsForGroup } from "../dist/features/drawings/toolRegistry.js";
+import { DRAWING_TOOL_GROUPS, getDrawingTool } from "../dist/features/drawings/toolRegistry.js";
 import { chartLocale, configureChartLocale } from "../dist/core/chartLocale.js";
 import { uiColor } from "../dist/core/ui/seriesPalette.js";
 import { checkDefaultImportGraph } from "../scripts/check-default-import-graph.mjs";
@@ -96,8 +96,8 @@ function withLocale(locale, run) {
 
 test("registry: the patterns group holds both tools, and the vertex limits match the labels", () => {
   assert.deepEqual(DRAWING_TOOL_GROUPS.find((group) => group.id === "patterns").tools.slice(0, 2), ["harmonic-xabcd", "harmonic-abcd"]);
-  for (const { type, pointsRequired } of toolsForGroup("patterns")) {
-    assert.equal(pointsRequired, 2, type);
+  for (const type of ["harmonic-xabcd", "harmonic-abcd"]) {
+    assert.equal(getDrawingTool(type).pointsRequired, 2, type);
     const { max } = vertexLimits(type);
     assert.equal(pattern.patternPointLabel({ type }, max) ?? null, null);
     assert.notEqual(pattern.patternPointLabel({ type }, max - 1), null);
