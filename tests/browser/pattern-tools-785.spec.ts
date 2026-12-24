@@ -81,7 +81,7 @@ async function patterns(page: Page): Promise<Pattern[]> {
 }
 
 const shot = async (page: Page, name: string): Promise<void> => {
-  await painted(page);
+  await manager(page, "hasDraft");
   await page.waitForTimeout(400);
   await page.screenshot({ path: `test-results/shots-785/${name}.png` });
 };
