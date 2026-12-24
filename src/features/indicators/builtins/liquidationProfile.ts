@@ -150,6 +150,8 @@ export function computeAlignmentWarnings(
   hlMarkPx: number | null | undefined,
   hlMarkAt: number | null | undefined,
   nowMs = Date.now(),
+  /** Binance / Hyperliquid, see `LiquidationClustersResponse.expectedPriceRatio`. */
+  expectedPriceRatio?: number | null,
 ): LiquidationAlignmentWarnings {
   const staleMarkPx = hlMarkAt != null && Number.isFinite(hlMarkAt) && (nowMs - hlMarkAt) > HL_MARK_STALE_MS;
   let priceDivergence = false;
@@ -158,7 +160,10 @@ export function computeAlignmentWarnings(
     binanceLast != null && Number.isFinite(binanceLast) && binanceLast > 0
     && hlMarkPx != null && Number.isFinite(hlMarkPx) && hlMarkPx > 0
   ) {
-    const ratioDiff = Math.abs(binanceLast / hlMarkPx - 1);
+    const expected = typeof expectedPriceRatio === "number" && Number.isFinite(expectedPriceRatio) && expectedPriceRatio > 0
+      ? expectedPriceRatio
+      : 1;
+    const ratioDiff = Math.abs(binanceLast / hlMarkPx / expected - 1);
     divergencePct = ratioDiff * 100;
     priceDivergence = ratioDiff > HL_DIVERGENCE_THRESHOLD;
   }
@@ -699,7 +704,7 @@ export function prepareLiquidationProfile(
     cachedHyperliquidAligned.set(response, { key: hlKey, aligned });
   }
 
-  const warnings = computeAlignmentWarnings(pinnedBinanceRef, hlMarkPx, hlMarkAt);
+  const warnings = computeAlignmentWarnings(pinnedBinanceRef, hlMarkPx, hlMarkAt, undefined, response.expectedPriceRatio);
   const message = buildLiquidationProfileStatusText(responseStatus, takenAt);
 
   return {
