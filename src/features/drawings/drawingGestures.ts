@@ -1,11 +1,12 @@
 /** Owns draft placement and pointer editing, including one-history-step gesture commits. Depends on selection/hit testing and the shared state/notification base; no dependency points back to DrawingManager. The facade delegates through inheritance to preserve method and field identity without a second mutable graph. */
 import { getDrawingTool } from "./toolRegistry.js";
-import type { Drawing, DrawingPoint, DrawingType } from "../../core/drawingTypes.js";
+import type { Drawing, DrawingContext, DrawingPoint, DrawingType } from "../../core/drawingTypes.js";
 import { POLYLINE_MAX_VERTICES, applyStylePreset, constrainDraftPoint, constrainPointEdit, defaultBarsPatternPoint, defaultFibonacciExtensionPoint, defaultParallelChannelPoint, defaultPitchforkPoint, distance, isExtendedDrawingTool, isMultiVertexTool, isPositionTool, isSinglePointTool, isTextEditableTool, isThreePointTool, isZoneTool, lastOf, normalizeDrawingPointsInPlace, normalizeDrawingStyleInPlace, pointDistance, screenPoint, simplifyBrushPoints } from "./drawingPrimitives.js";
 import { requestExtendedDrawingTools } from "./extendedDrawingToolsLoader.js";
 import { boxPointsAfterEdit, type DrawingHandleTarget } from "./drawingHandles.js";
 import { positionLevelHitIndex } from "./drawingHitTest.js";
 import { DrawingSelection } from "./drawingSelection.js";
+import type { DrawingMove } from "./drawingState.js";
 
 /** Screen distance under which a click on the last placed vertex finishes a polyline (a double-click does this). */
 const MULTI_VERTEX_FINISH_PX = 6;
@@ -16,6 +17,16 @@ function pointsEqual(a: readonly DrawingPoint[], b: readonly DrawingPoint[]): bo
     if (a[i]!.time !== b[i]!.time || a[i]!.price !== b[i]!.price) return false;
   }
   return true;
+}
+
+/** Moves a time by whole bars, keeping its place inside the bar, so a drawing keeps its width where bars are unevenly spaced. */
+function shiftTimeByBars(time: number, bars: number, context: DrawingContext): number {
+  if (bars === 0) return time;
+  const position = context.indexForTime(time);
+  const index = Math.floor(position);
+  const start = context.timeForIndex(index + bars);
+  if (position === index) return start;
+  return Math.round(start + (position - index) * (context.timeForIndex(index + bars + 1) - start));
 }
 
 /** Third anchor a three-anchor tool shows while its second anchor is being placed. */
@@ -63,6 +74,9 @@ export class DrawingGestures extends DrawingSelection {
 
   /** True while the pointer drags whole drawings; false while it drags one handle. */
   isMovingSelection(): boolean { return this.draggingSelection !== null; }
+
+  /** A whole drawing and a box side that edits only time have no price to snap, so the host maps them without the magnet. */
+  dragIgnoresMagnet(): boolean { return this.draggingSelection !== null || this.editingPoint?.price === null; }
 
   /** What the host subtracts from the pointer position before mapping it to a drag's data point. */
   dragGrabOffset(): { x: number; y: number } | null { return this.grab; }
@@ -172,7 +186,7 @@ export class DrawingGestures extends DrawingSelection {
       }
     }
     if (!this.tool) {
-      const pick = this.pickAt(point, screen, this.touchTargets);
+      const pick = this.pickAt(point, screen, this.touchTargets, options.additive === true);
       const selectable = pick?.drawing;
       if (!selectable) {
         if (!options.additive && (this.selectedId !== null || this.selectedIds.size > 0)) {
@@ -285,6 +299,9 @@ export class DrawingGestures extends DrawingSelection {
   private beginMove(drawings: Drawing[], point: DrawingPoint, screen?: { x: number; y: number }): void {
     this.draggingSelection = {
       start: { ...point },
+      // Captured here: another chart on this store may paint, and replace them, during the drag.
+      view: this.lastView,
+      time: this.lastTime,
       before: drawings.map((drawing) => ({ drawing, id: drawing.id, points: drawing.points.map((item) => ({ ...item })) })),
     };
     // Measured from the pressed column, so the drawing changes column after half a column of travel either way.
@@ -293,16 +310,34 @@ export class DrawingGestures extends DrawingSelection {
     }
   }
 
+  /** How a move takes each anchor along: by bars and by distance on the price scale, so the drawing keeps its shape on screen. */
+  private moveShift(drag: DrawingMove, point: DrawingPoint): (original: DrawingPoint) => DrawingPoint {
+    const { start, view, time } = drag;
+    const deltaPrice = point.price - start.price;
+    const shiftPrice = view?.scaleMode === "log"
+      ? (price: number) => view.fromScale(view.toScale(price) + view.toScale(point.price) - view.toScale(start.price))
+      : (price: number) => price + deltaPrice;
+    if (!time) return (original) => ({ time: original.time + point.time - start.time, price: shiftPrice(original.price) });
+    let bars = Math.round(time.indexForTime(point.time) - time.indexForTime(start.time));
+    if (time.asOfTime !== undefined && bars > 0) {
+      // Replay hides a drawing with an anchor in the future, so a move stops at the replay bar.
+      let latest = -Infinity;
+      for (const item of drag.before) for (const original of item.points) latest = Math.max(latest, original.time);
+      while (bars > 0 && shiftTimeByBars(latest, bars, time) > time.asOfTime) bars--;
+    }
+    return (original) => ({ time: shiftTimeByBars(original.time, bars, time), price: shiftPrice(original.price) });
+  }
+
   pointerMove(point: DrawingPoint): boolean {
     if (this.draggingSelection) {
-      const deltaTime = point.time - this.draggingSelection.start.time;
-      const deltaPrice = point.price - this.draggingSelection.start.price;
-      if (!this.gestureMoved && deltaTime === 0 && deltaPrice === 0) return true;
+      const { start } = this.draggingSelection;
+      if (!this.gestureMoved && point.time === start.time && point.price === start.price) return true;
       this.gestureMoved = true;
+      const shift = this.moveShift(this.draggingSelection, point);
       for (const item of this.draggingSelection.before) {
         const drawing = item.drawing;
         if (!drawing || drawing.locked) continue;
-        drawing.points = item.points.map((original) => ({ time: original.time + deltaTime, price: original.price + deltaPrice }));
+        drawing.points = item.points.map(shift);
       }
       return true;
     }
@@ -311,7 +346,7 @@ export class DrawingGestures extends DrawingSelection {
       if (!drawing || drawing.locked) return false;
       const target = this.editingPoint;
       const index = target.price ?? target.time!;
-      const nextPoints = isZoneTool(drawing.type) && drawing.type !== "session-box"
+      const nextPoints = isZoneTool(drawing.type)
         ? boxPointsAfterEdit(drawing.points, target, point)
         : drawing.points.map((item, at) => at === index ? constrainPointEdit(drawing, index, point) : item);
       if (pointsEqual(nextPoints, drawing.points)) return true;

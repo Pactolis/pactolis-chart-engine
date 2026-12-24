@@ -15,6 +15,14 @@ export interface DrawingDeltaItem {
   readonly after: Drawing | null;
 }
 
+/** A drag that moves whole drawings, with the chart it started on. */
+export interface DrawingMove {
+  readonly start: DrawingPoint;
+  readonly view: View | null;
+  readonly time: DrawingContext | null;
+  readonly before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[] }>;
+}
+
 export type DrawingHistoryEntry =
   | { readonly kind: "full"; readonly before: Drawing[]; readonly after: Drawing[] }
   | { readonly kind: "delta"; readonly changes: DrawingDeltaItem[] };
@@ -43,7 +51,7 @@ export abstract class DrawingState extends DrawingNotifications {
   /** Press position minus the grabbed handle (or, for a move, minus the pressed column), so nothing jumps to the pointer. */
   protected grab: { x: number; y: number } | null = null;
   protected editingDrawing: Drawing | null = null;
-  protected draggingSelection: { start: DrawingPoint; before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[] }> } | null = null;
+  protected draggingSelection: DrawingMove | null = null;
   protected gestureMoved = false;
   protected editingPointBeforePoints: DrawingPoint[] | null = null;
   protected gestureSelectionChanged = false;

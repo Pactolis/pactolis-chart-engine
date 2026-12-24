@@ -105,7 +105,9 @@ export class DrawingSelection extends DrawingState {
    */
   hoverAt(screen: { x: number; y: number }, view: View, time: DrawingContext, market: string): string | null {
     const context: DrawingHitContext = { view, time, positionRisk: this.positionRiskSettings, touch: false };
-    const pick = this.pickAt(undefined, screen, false, context, market);
+    // The next press comes from this mouse, so the handles are drawn at the size it grabs.
+    this.touchTargets = false;
+    const pick = this.pickAt(undefined, screen, false, false, context, market);
     if (!pick) {
       this.hover = null;
       return null;
@@ -125,31 +127,30 @@ export class DrawingSelection extends DrawingState {
   clearHover(): void { this.hover = null; }
 
   /**
-   * What a press acts on. The handles of selected drawings come first, even under another drawing;
+   * What a press acts on. The handles of the selected drawing come first, even under another drawing,
+   * unless the press adds to a selection or several drawings are selected (handles edit nothing then);
    * then the topmost drawing whose body is hit, with its own handle when the pointer is on one.
    */
   protected pickAt(
     point: DrawingPoint | undefined,
     screen: { x: number; y: number } | undefined,
     touch: boolean,
+    additive = false,
     context: DrawingHitContext = this.hitContext(touch),
     market = this.currentMarket,
   ): DrawingPick | null {
     const { view, time } = context;
-    let best: { drawing: Drawing; handle: DrawingHandle; distance: number } | null = null;
-    if (screen && view && time && this.selectedIds.size > 0 && insidePlot(view, screen)) {
-      for (let i = this.drawings.length - 1; i >= 0; i--) {
-        const drawing = this.drawings[i]!;
-        if (drawing.locked || !this.selectedIds.has(drawing.id) || !this.isPickable(drawing, market, time)) continue;
-        const found = nearestHandle(drawingHandles(drawing, view, time, touch), screen, touch);
-        if (found && (!best || found.distance < best.distance)) best = { drawing, ...found };
+    if (screen && view && time && !additive && this.selectedIds.size === 1 && insidePlot(view, screen)) {
+      const drawing = this.drawings.find((item) => this.selectedIds.has(item.id));
+      if (drawing && !drawing.locked && this.isPickable(drawing, market, time)) {
+        const handle = nearestHandle(drawingHandles(drawing, view, time, touch), screen, touch);
+        if (handle) return { drawing, handle };
       }
     }
-    if (best) return best;
     const drawing = this.bodyAt(point, screen, context, market);
     if (!drawing) return null;
     const handle = screen && view && time && !drawing.locked && insidePlot(view, screen)
-      ? nearestHandle(drawingHandles(drawing, view, time, touch), screen, touch)?.handle ?? null
+      ? nearestHandle(drawingHandles(drawing, view, time, touch), screen, touch)
       : null;
     return { drawing, handle };
   }

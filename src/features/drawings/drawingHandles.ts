@@ -56,9 +56,13 @@ function boxHandles(a: { x: number; y: number }, b: { x: number; y: number }, to
 /** The handles a drawing shows, in screen pixels. A brush stroke has none: it only moves as a whole. */
 export function drawingHandles(drawing: Drawing, view: View, time: DrawingContext, touch: boolean): DrawingHandle[] {
   if (drawing.points.length < 2 || drawing.type === "brush") return [];
-  // A session box spans the full height and keeps one price, so its two anchors are its only handles.
-  if (isZoneTool(drawing.type) && drawing.type !== "session-box") {
-    return boxHandles(screenPoint(drawing.points[0]!, view, time), screenPoint(drawing.points[1]!, view, time), touch);
+  if (isZoneTool(drawing.type)) {
+    const a = screenPoint(drawing.points[0]!, view, time);
+    const b = screenPoint(drawing.points[1]!, view, time);
+    if (drawing.type !== "session-box") return boxHandles(a, b, touch);
+    // A session box fills the plot's height whatever its anchors' price, so its two sides are its only handles.
+    const y = view.area.top + view.area.height / 2;
+    return [a, b].map(({ x }, index) => ({ time: index, price: null, x, y, cursor: "ew-resize" }));
   }
   const count = isSinglePointTool(drawing.type)
     ? 1
@@ -75,7 +79,7 @@ export function drawingHandles(drawing: Drawing, view: View, time: DrawingContex
  * together shrink to a third of their gap (never below the visible dot), which leaves room between
  * them to grab the drawing itself.
  */
-export function nearestHandle(handles: readonly DrawingHandle[], screen: { x: number; y: number }, touch: boolean): { handle: DrawingHandle; distance: number } | null {
+export function nearestHandle(handles: readonly DrawingHandle[], screen: { x: number; y: number }, touch: boolean): DrawingHandle | null {
   let handle: DrawingHandle | null = null;
   let best = handleHitRadius(touch);
   for (const item of handles) {
@@ -89,7 +93,7 @@ export function nearestHandle(handles: readonly DrawingHandle[], screen: { x: nu
   let spacing = Infinity;
   for (const item of handles) if (item !== handle) spacing = Math.min(spacing, distance(item, handle));
   const radius = Math.max(touch ? TOUCH_DRAWING_HANDLE_RADIUS_PX : DRAWING_HANDLE_RADIUS_PX, spacing / 3);
-  return best <= radius ? { handle, distance: best } : null;
+  return best <= radius ? handle : null;
 }
 
 /** The anchors after a box handle was dragged to `point`: only the sides the handle holds move. */

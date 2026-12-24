@@ -133,7 +133,7 @@ export interface ChartInputHost extends ChartCommandTarget {
   /** Re-entrancy guard owned by ChartRuntime (link-group sync); input reads only. */
   readonly applyingExternal: boolean;
 
-  /** `withoutMagnet` returns the plain position even while the magnet is on (moving whole drawings). */
+  /** `withoutMagnet` returns the plain position even while the magnet is on (moving whole drawings and time-only box sides). */
   screenToDrawingPoint(cx: number, cy: number, temporaryMagnet?: boolean, withoutMagnet?: boolean): { time: number; price: number };
   clearMagnetSnap?(): void;
   indexToTime(index: number): number | null;
@@ -355,7 +355,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
 
   const syncTransientMagnet = (modifiers: Pick<MouseEvent, "ctrlKey" | "metaKey">): void => {
     const drawings = host.svc.getAnalysisContext().drawings;
-    const isEditing = drawings.isPointerDragActive?.() === true && drawings.isMovingSelection?.() !== true;
+    const isEditing = drawings.isPointerDragActive?.() === true && drawings.dragIgnoresMagnet?.() !== true;
     const active = isDrawingMagnetTransientActive(drawings.activeTool, modifiers, isEditing);
     if (active === transientMagnetActive || !ownerWindow) return;
     transientMagnetActive = active;
@@ -512,18 +512,18 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     const drawings = host.svc.getAnalysisContext().drawings;
     syncTransientMagnet(e);
     drawings.setMarket(host.state.market);
-    const moving = drawings.isMovingSelection?.() === true;
-    if (moving && drawingPress) {
+    if (drawings.isMovingSelection?.() === true && drawingPress) {
       // A click that only selects must not nudge the drawing.
       if (!movedBeyondSlop(e.clientX - drawingPress.x, e.clientY - drawingPress.y, clickSlopPx(e))) return;
       drawingPress = null;
     }
     const grab = drawings.dragGrabOffset?.();
+    const withoutMagnet = drawings.dragIgnoresMagnet?.() === true;
     drawings.pointerMove(host.screenToDrawingPoint(
       cx - (grab?.x ?? 0),
       cy - (grab?.y ?? 0),
-      !moving && shouldUseTemporaryDrawingMagnet(drawings.activeTool, e, drawings.isPointerDragActive?.() === true),
-      moving,
+      !withoutMagnet && shouldUseTemporaryDrawingMagnet(drawings.activeTool, e, drawings.isPointerDragActive?.() === true),
+      withoutMagnet,
     ));
     session.invalidateSurface(ChartSurfaceDirty.Annotation | ChartSurfaceDirty.Interaction);
   };
