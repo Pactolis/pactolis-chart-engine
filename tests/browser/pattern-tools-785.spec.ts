@@ -80,6 +80,12 @@ async function patterns(page: Page): Promise<Pattern[]> {
   });
 }
 
+const shot = async (page: Page, name: string): Promise<void> => {
+  await painted(page);
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: `test-results/shots-785/${name}.png` });
+};
+
 const nextLabel = async (page: Page): Promise<string | null | undefined> =>
   ((await manager(page, "getPlacementStatus")) as { nextLabel?: string | null } | null)?.nextLabel;
 
@@ -102,6 +108,7 @@ test.describe("mouse", () => {
       await expect.poll(() => nextLabel(page)).toBe("ABCD"[index]);
     }
     await page.mouse.move(last.x - 30, last.y - 60);
+    await shot(page, "zones");
     expect(await manager(page, "finishDraft")).toBe(true);
     expect(await patterns(page)).toEqual([{ type: "harmonic-xabcd", points: 4, name: null }]);
 
@@ -117,6 +124,33 @@ test.describe("mouse", () => {
     await click(page, last);
     expect(await manager(page, "hasDraft")).toBe(false);
     expect(await patterns(page)).toEqual([{ type: "harmonic-xabcd", points: 5, name: "gartley" }]);
+    await page.mouse.move(20, 20);
+    await shot(page, "gartley-selected");
+    await manager(page, "clearSelection");
+    await shot(page, "gartley");
+    await page.evaluate(async () => {
+      const { getChartRuntime } = await import("/harness/chart.ts");
+      const { drawings } = (getChartRuntime("harness-chart")! as any).svc.getAnalysisContext();
+      (window as any).__kept = drawings.list();
+      drawings.updateWithHistory(drawings.list()[0].id, { harmonicPattern: "bat" });
+    });
+    await shot(page, "chosen-bat");
+    await page.evaluate(async () => {
+      const { getChartRuntime } = await import("/harness/chart.ts");
+      const { drawings } = (getChartRuntime("harness-chart")! as any).svc.getAnalysisContext();
+      drawings.undo();
+      const kept = (window as any).__kept;
+      drawings.replace([{ ...kept[0], type: "polyline", showLabel: false }]);
+    });
+    await shot(page, "before-polyline");
+    await page.evaluate(async () => {
+      const { getChartRuntime } = await import("/harness/chart.ts");
+      const { drawings } = (getChartRuntime("harness-chart")! as any).svc.getAnalysisContext();
+      const kept = (window as any).__kept;
+      drawings.replace([{ ...kept[0], points: kept[0].points.slice(0, 4) }]);
+      drawings.resumeDraft(kept[0].id);
+    });
+    await click(page, last);
     await manager(page, "undo");
     expect(await patterns(page)).toEqual([{ type: "harmonic-xabcd", points: 4, name: null }]);
     await manager(page, "redo");
@@ -160,10 +194,12 @@ test.describe("touch", () => {
     expect(await manager(page, "hasDraft")).toBe(false);
     expect(await patterns(page)).toEqual([{ type: "harmonic-xabcd", points: 5, name: "gartley" }]);
 
+    await shot(page, "phone-xabcd");
     await manager(page, "replace", []);
     await manager(page, "setTool", "harmonic-abcd");
     for (const pivot of pivots.slice(1)) await tap(cdp, page, pivot);
     expect(await manager(page, "hasDraft")).toBe(false);
     expect(await patterns(page)).toEqual([{ type: "harmonic-abcd", points: 4, name: null }]);
+    await shot(page, "phone-abcd");
   });
 });

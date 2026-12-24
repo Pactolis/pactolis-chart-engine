@@ -96,6 +96,13 @@ jobs:
       - env:
           SPECS: ${{ needs.changes.outputs.browser_specs }}
         run: npm run test:browser -- --project=default --shard=${{ matrix.shard }} --pass-with-no-tests $SPECS
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shots-785-${{ strategy.job-index }}
+          path: test-results/shots-785/
+          retention-days: 3
+          if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
