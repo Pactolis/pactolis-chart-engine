@@ -222,7 +222,10 @@ export class ChartDataPipeline {
       getGeneration: () => this.generation,
       isBlockingMaintenance: () => this.repair.isBlockingMaintenance() || this.reportedTradeBarGap !== null,
       isTradeBarMode: () => this.tradeBarType !== null,
-      recordRecentRepairTrade: (trade) => this.recentRepairCoordinator.recordIncomingTrade(trade),
+      recordRecentRepairTrade: (trade) => {
+        this.historyCoordinator.holdDeferredTrade(trade);
+        return this.recentRepairCoordinator.recordIncomingTrade(trade);
+      },
       handleRepairTrade: (trade) => this.repair.handleTrade(trade),
       getExplicitHistoryReconcile: () => this.historyCoordinator.explicitHistoryReconcile,
       shouldDeferExplicitHistoryTrade: (state, trade) => this.historyCoordinator.shouldDeferExplicitHistoryTrade(state, trade),

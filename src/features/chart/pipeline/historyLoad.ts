@@ -1,5 +1,5 @@
 /** History window loading, explicit reconcile barrier, day patching, cell refill, and live OHLC seed coordinator. */
-import type { FootprintSeries } from "../../../core/model/footprint.js";
+import { FootprintSeries } from "../../../core/model/footprint.js";
 import { dedupeAndAggregateFootprintBars } from "../../../core/model/aggregateFootprintBars.js";
 import { barEndTime, bucketEnd, bucketStart } from "../../../core/time.js";
 import { selectBaseTimeframe } from "../../../core/timeframes.js";
@@ -95,7 +95,12 @@ interface DeferredCellState {
   retryAfter: number;
   /** Consecutive incomplete/degraded attempts per `${chunk.from}:${chunk.to}` chunk. */
   readonly incompleteChunkAttempts: Map<string, number>;
+  /** Live trades of the pending bars, oldest first: an answer may not hold them yet (CE #783). */
+  trades: AggTrade[];
 }
+
+/** Most trades kept for cells that are still to be read; past it the oldest, likeliest to be in the answer, go. */
+export const DEFERRED_CELL_TRADE_CAP = 10_000;
 
 /** Pause after a failed deferred cell load before the next demand may ask again. */
 const DEFERRED_CELL_RETRY_MS = 5_000;
@@ -929,7 +934,10 @@ export class HistoryLoadCoordinator {
           degraded: false,
           retryAfter: 0,
           incompleteChunkAttempts: new Map(),
+          trades: [],
         };
+        // The load's own trades: its reconcile state ends with it, the cells come later.
+        for (const trade of this.explicitHistoryReconcile?.trades ?? []) this.holdDeferredTrade(trade);
         incrementPerformanceCounter("history.cells.deferred");
         this.activeHistoryFootprintDegraded = loadHasDegradedMeta && this.activeHistoryCandleSourceGap === null;
         this.emitJob("applied", generation);
@@ -1663,6 +1671,52 @@ export class HistoryLoadCoordinator {
     return this.footprintCellsDeferred ? this.deferredCells!.pending.map((range) => ({ ...range })) : [];
   }
 
+  /** Keeps a live trade for the cells its bar still waits for (CE #783). */
+  holdDeferredTrade(trade: AggTrade): void {
+    const state = this.deferredCells;
+    if (state === null || state.generation !== this.host.getGeneration()) return;
+    const bucket = bucketStart(trade.time, state.intervalMs);
+    if (bucket >= state.bootstrapFrom || !state.pending.some((range) => bucket >= range.from && bucket <= range.to)) return;
+    // Without an ID nothing tells whether an answer holds the trade.
+    if (trade.liquidation === true || decimalTradeId(trade.id) === null) return;
+    if (state.trades.length >= DEFERRED_CELL_TRADE_CAP) {
+      state.trades.shift();
+      incrementPerformanceCounter("history.cells.deferred.trade_dropped");
+    }
+    state.trades.push(trade);
+  }
+
+  /**
+   * Sorts the trades held or queued for the bars an answer was read for. `kept` says per bar whether the
+   * chart's own cells stay. An answer without a watermark says nothing about any trade.
+   */
+  private planDeferredTrades(state: DeferredCellState, meta: EnvelopeMeta | undefined, kept: ReadonlyMap<number, boolean>): {
+    /** Every trade of these bars; the answer or a replay has them now. */
+    all: Set<AggTrade>;
+    /** New to the answer's cells, one per ID. */
+    missing: AggTrade[];
+    /** For cells that stay; the series knows which of them are already in. */
+    ontoKept: AggTrade[];
+  } {
+    const plan = { all: new Set<AggTrade>(), missing: [] as AggTrade[], ontoKept: [] as AggTrade[] };
+    const watermark = decimalTradeId(meta?.footprintCoverage?.projectionThroughId);
+    if (watermark === null) return plan;
+    const seenIds = new Set<bigint>();
+    for (const trade of [...state.trades, ...this.host.getPendingTrades()]) {
+      const keptCells = kept.get(bucketStart(trade.time, state.intervalMs));
+      if (keptCells === undefined || trade.liquidation === true) continue;
+      const id = decimalTradeId(trade.id);
+      if (id === null) continue;
+      plan.all.add(trade);
+      if (keptCells) plan.ontoKept.push(trade);
+      else if (id > watermark && !seenIds.has(id)) {
+        seenIds.add(id);
+        plan.missing.push(trade);
+      }
+    }
+    return plan;
+  }
+
   /** Forgets deferred cells and stops a running deferred cell load. */
   clearDeferredCells(): void {
     this.deferredCellsController?.abort();
@@ -1817,15 +1871,20 @@ export class HistoryLoadCoordinator {
             : receivedCells > 0;
           if (hasAppliedFootprintCells) this.activeHistoryFootprintReceived = true;
           if (replay) {
+            const kept = new Map<number, boolean>();
             const incoming = this.deferredCellWindowBars(state, chunk.from, chunk.to, bars)
               .filter((bar) => !protectedBuckets?.has(bar.startTime))
-              .map((bar) => mergeCellBar(replay.charted.get(bar.startTime), bar, incompleteBuckets, this.startedEmpty));
+              .map((bar) => {
+                const merged = mergeCellBar(replay.charted.get(bar.startTime), bar, incompleteBuckets, this.startedEmpty);
+                kept.set(bar.startTime, merged !== bar);
+                return merged;
+              });
             if (incoming.length > 0) {
-              replay.sink(incoming);
+              replay.sink(this.withMissingTrades(incoming, this.planDeferredTrades(state, windowMeta, kept).missing));
               applied = true;
             }
           } else {
-            if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars, protectedBuckets, incompleteBuckets)) return applied;
+            if (!this.applyDeferredCellBars(state, chunk.from, chunk.to, bars, windowMeta, protectedBuckets, incompleteBuckets)) return applied;
             applied = true;
           }
           // The load's open bucket and later ones belong to the live stream: this chunk never applies
@@ -1855,6 +1914,11 @@ export class HistoryLoadCoordinator {
               state.incompleteChunkAttempts.set(chunkKey, attempts);
             }
           }
+          // A bar no longer pending has its cells; the live stream alone feeds it from here on.
+          state.trades = state.trades.filter((trade) => {
+            const bucket = bucketStart(trade.time, intervalMs);
+            return state.pending.some((range) => bucket >= range.from && bucket <= range.to);
+          });
           logLoadTrace(state.traceId, "pipeline.footprint.deferred_applied", {
             bars: bars.length, cells: receivedCells, pendingRanges: state.pending.length, seriesBars: this.series.length,
           });
@@ -1900,11 +1964,6 @@ export class HistoryLoadCoordinator {
     }
   }
 
-  /**
-   * Puts a deferred cell window on the series. Every bucket here is older than the load's open
-   * bucket, so no live trade waits for it: the response's bars replace the phase-1 candles and a
-   * bucket the response left out keeps its candle.
-   */
   /** The bars of a deferred cell window that belong to `[from, to]`, older than the load's open bucket. */
   private deferredCellWindowBars(state: DeferredCellState, from: number, to: number, bars: readonly FootprintBar[]): FootprintBar[] {
     const toExclusive = Math.min(to + 1, state.bootstrapFrom);
@@ -1913,11 +1972,26 @@ export class HistoryLoadCoordinator {
       && (state.maxVisibleBarEnd === undefined || barEndTime(bar, state.intervalMs) <= state.maxVisibleBarEnd));
   }
 
+  /** `bars` with the footprint of `missing` added, for replay: its series is not the chart's (CE #783). */
+  private withMissingTrades(bars: FootprintBar[], missing: readonly AggTrade[]): readonly FootprintBar[] {
+    if (missing.length === 0) return bars;
+    const series = new FootprintSeries({ ...this.series.config, referenceMarket: this.host.getMarket() });
+    series.loadBars(bars);
+    series.addFootprintTrades(missing);
+    return series.listReadonly();
+  }
+
+  /**
+   * Puts a deferred cell window on the series. Every bucket here is older than the load's open
+   * bucket: the response's bars replace the phase-1 candles and a bucket the response left out keeps
+   * its candle. Late trades the response lacks are added to its cells (CE #783).
+   */
   private applyDeferredCellBars(
     state: DeferredCellState,
     from: number,
     to: number,
     bars: readonly FootprintBar[],
+    meta: EnvelopeMeta | undefined,
     protectedAggregatedBuckets?: ReadonlySet<number>,
     incompleteAggregatedBuckets?: ReadonlySet<number>,
   ): boolean {
@@ -1933,6 +2007,7 @@ export class HistoryLoadCoordinator {
     const currentByStart = new Map<number, FootprintBar>();
     for (const bar of currentBars) currentByStart.set(bar.startTime, bar);
     const byStart = new Map<number, FootprintBar>();
+    const kept = new Map<number, boolean>();
     let keptPartialAggregated = 0;
     for (const bar of incoming) {
       if (protectedAggregatedBuckets?.has(bar.startTime)) {
@@ -1946,7 +2021,9 @@ export class HistoryLoadCoordinator {
           continue;
         }
       }
-      byStart.set(bar.startTime, mergeCellBar(currentByStart.get(bar.startTime), bar, incompleteAggregatedBuckets, this.startedEmpty));
+      const merged = mergeCellBar(currentByStart.get(bar.startTime), bar, incompleteAggregatedBuckets, this.startedEmpty);
+      byStart.set(bar.startTime, merged);
+      kept.set(bar.startTime, merged !== bar);
     }
     for (const bar of currentBars) if (!byStart.has(bar.startTime)) byStart.set(bar.startTime, bar);
     if (keptPartialAggregated > 0) {
@@ -1955,7 +2032,16 @@ export class HistoryLoadCoordinator {
     const merged = [...byStart.values()].sort((a, b) => a.startTime - b.startTime);
     const priceChanged = !samePriceStructure(currentBars, merged);
     const previous = snapshotFromSeries(this.series);
+    const trades = this.planDeferredTrades(state, meta, kept);
     this.series.replaceRange(from, toExclusive, merged);
+    if (trades.all.size > 0) {
+      // As in a two-phase load: the candle is the answer's, the queue lets go of what is in now.
+      this.host.filterPendingTrades((trade) => !trades.all.has(trade));
+      this.series.addFootprintTrades(trades.missing);
+      this.series.addFootprintTrades(trades.ontoKept, true);
+      this.series.rememberTrades([...trades.all]);
+      for (const trade of trades.all) this.host.recordLastAppliedTradeTime(trade.time);
+    }
     this.host.emitUpdate("history-patched", "history", previous, { priceChanged });
     return true;
   }
