@@ -10,9 +10,9 @@ sabitleri ve saf yardımcılar), [src/features/chart/interactionPolicy.ts](../sr
 
 Testler: `tests/chartAxisInteraction.test.mjs`, `tests/chartInteractionPolicy.test.mjs`,
 `tests/chartWheelPolicy.test.mjs`, `tests/chartDrawingMagnet.test.mjs`, `tests/touchGestures.test.mjs`,
-`tests/touchControls.test.mjs`, `tests/drawingTouchTargets.test.mjs`, `tests/drawingHandles768.test.mjs`, `tests/hudLayout.test.mjs`,
+`tests/touchControls.test.mjs`, `tests/drawingTouchTargets.test.mjs`, `tests/drawingHandles768.test.mjs`, `tests/drawingDraftPreview771.test.mjs`, `tests/hudLayout.test.mjs`,
 `tests/compactChartRender.test.mjs`,
-`tests/browser/chart-pointer-ownership.spec.ts`, `tests/browser/drawing-handles-768.spec.ts`, `tests/browser/chart-keyboard-ownership.spec.ts`,
+`tests/browser/chart-pointer-ownership.spec.ts`, `tests/browser/drawing-handles-768.spec.ts`, `tests/browser/drawing-draft-preview-771.spec.ts`, `tests/browser/chart-keyboard-ownership.spec.ts`,
 `tests/browser/chart-touch-input.spec.ts` (sentetik pointer event'leri, kayıt tutan host),
 `tests/browser/chart-touch-e2e.spec.ts` (Chromium dokunma emülasyonu, gerçek `touch-action`).
 
@@ -33,6 +33,7 @@ Testler: `tests/chartAxisInteraction.test.mjs`, `tests/chartInteractionPolicy.te
 | Plot | Sağ tık | Context menu (`chartcontextmenu` event) |
 | Price axis | Sol-drag | Y scale genişletme/daraltma (`dragScaleFactor`) |
 | Price axis | Wheel / Alt + wheel | Y/price zoom |
+| Çizim yerleştirme | Sol tık, sonra mouse move | Konan her nokta hemen tutamaç noktasıyla görünür. Sonraki nokta seçilene kadar çizimin önizlemesi imleci izler, üç noktalı araçların üçüncü noktası ve polyline dahil. `Escape` taslağı siler |
 | Çizim tutamacı | Sol-drag | Seçili çizimin tutamacı 12 px içinden yakalanır ve üstünde başka çizim olsa da önce gelir; en yakın tutamaç kazanır. Birbirine yakın tutamaçların payı aralarındaki mesafenin üçte birine iner (en az görünen nokta, 6 px). Basış anındaki fark korunur, nokta imlece sıçramaz. Dikdörtgen ve bölge kutularında dört köşe ve (kenar 48 px'ten uzunsa) dört kenar tutamacı vardır; yalnız zamanı değiştiren kenarlarda mıknatıs uygulanmaz. Shift/Ctrl ile basarken ve çoklu seçimde tutamaçlar devre dışıdır ([drawingHandles.ts](../src/features/drawings/drawingHandles.ts)) |
 | Çizim gövdesi | Sol-drag | Bütün çizim taşınır; 3 px'e kadar olan hareket tıklama sayılır. Taşırken mıknatıs uygulanmaz; şekil logaritmik eksende ve aralığı eşit olmayan barlarda korunur, replay'de çizim replay barını geçmez. Tek noktalı araçlar (yatay çizgi, metin vb.) ve pozisyon seviyeleri bunun dışındadır: noktayı veya seviyeyi düzenler, mıknatıs çalışır |
 | Çizim | Mouse move | İmleç yapılacak işi gösterir (`grab`, `move`, yön okları; kilitli çizimde `pointer`), çizimin tutamaçları seçilmeden de görünür, imlecin altındaki tutamaç büyür |
@@ -71,7 +72,7 @@ cihaz).
 | Plot | `LONG_PRESS_MS` (400 ms) kıpırdamadan basılı tutma | İnceleme modu: crosshair ve HUD parmağı izler (plot ve altındaki panellerle sınırlı), grafik kaymaz. Parmak kalkınca (veya `pointercancel`) crosshair kapanır. Tarayıcının uzun basma context menu'sü bastırılır ve `chartcontextmenu` dispatch edilmez |
 | Plot | İki parmak (pinch) | Yalnız zaman ekseni: parmak aralığı oranında X zoom (parmakların orta noktası yerinde kalır), orta noktanın hareketi pan'dır; auto-scale kapalıysa dikey hareket manuel Y pan'dır. Parmaklar `PINCH_MIN_DISTANCE_PX` (24 px) altındaysa o adım atlanır. Pinch crosshair'i kapatır. Bir parmak kalkınca kalan parmak plot pan'ına devam eder; üçüncü ve sonraki parmaklar yok sayılır |
 | Plot, sağ üst köşe | `⋯` düğmesine dokunma | Sağ tık menüsünün aynısı: `chartcontextmenu` (`target: "plot"`), menü düğmenin altına demirlenir (`clientX/clientY`). Konumdan çizim aranmaz; seçili çizim varsa `drawingHit` true olur. Düğme (36×36 px, üstten 4 px yani bar özetinin ilk satırıyla aynı hizada, sağdan 8 px, 4 px hit payı) yalnız dokunma modunda ve crosshair kapalıyken çizilir; küçük plotta (160×120 altı) yoktur. Bar özeti bu köşe sütununu (`TOUCH_MENU_BUTTON_RESERVE`, 50 px) boş bırakır ve gerekirse satırlara sarılır |
-| Plot | Çizim aracı aktif veya taslak var | Dokunma noktayı parmağın kalktığı yere koyar; sürükleme grafiği kaydırır, ikinci parmak pinch yapar (mouse'taki bas-sürükle-bırak yerleştirme dokunmada yok). Fırça (`brush`) istisnadır: basar basmaz çizer |
+| Plot | Çizim aracı aktif veya taslak var | Dokunma noktayı parmağın kalktığı yere koyar; sürükleme grafiği kaydırır, ikinci parmak pinch yapar (mouse'taki bas-sürükle-bırak yerleştirme dokunmada yok). İlk dokunuştan sonra konan nokta görünür. Fırça (`brush`) istisnadır: basar basmaz çizer |
 | Plot | Araç yok, çizime dokunma | Seçili olmayan çizim parmak kalkınca seçilir; seçili çizim basar basmaz düzenlenir/sürüklenir (mouse gibi); boş yere basmak seçimi kaldırır ve parmak grafiği kaydırır |
 | Çizimler | Hit toleransı | Gövde 7 → 16 px, seviye çizgisi 9 → 18 px, tutamaç yakalama 12 → 22 px, tutamaç yarıçapı 6 → 10 px ([drawingHitTest.ts](../src/features/drawings/drawingHitTest.ts), [drawingHandles.ts](../src/features/drawings/drawingHandles.ts)) |
 | Price axis | Sürükleme | Y scale (mouse ile aynı) |
