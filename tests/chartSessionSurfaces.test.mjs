@@ -108,6 +108,7 @@ function makeSession({ annotationInteractionCoupled = false, onInvalidate, onRen
   };
   const counts = { gpu: 0, annotation: 0, interaction: 0 };
   const rendered = { gpu: [], annotation: [], interaction: [] };
+  const annotationChanges = [];
   const defaultView = {
     colWidth: 8, offsetX: -24, priceTop: 120, pricePerPx: 0.25,
     subPanesH: 16, priceAxisW: 64,
@@ -138,7 +139,7 @@ function makeSession({ annotationInteractionCoupled = false, onInvalidate, onRen
     getTailDependencyContext,
   };
   const annotation = {
-    render(actualView, actualSeries, actualCrosshair) { counts.annotation++; rendered.annotation.push({ view: snapshotView(actualView), series: snapshotSeries(actualSeries), crosshair: snapshotCrosshair(actualCrosshair) }); },
+    render(actualView, actualSeries, actualCrosshair, _range, changes) { counts.annotation++; annotationChanges.push(changes); rendered.annotation.push({ view: snapshotView(actualView), series: snapshotSeries(actualSeries), crosshair: snapshotCrosshair(actualCrosshair) }); },
     requiresInteractionRedraw() { return annotationInteractionCoupled; },
   };
   const interaction = {
@@ -173,6 +174,7 @@ function makeSession({ annotationInteractionCoupled = false, onInvalidate, onRen
     series,
     crosshair,
     rendered,
+    annotationChanges,
     gpuCanvas,
     win,
     counts,
@@ -526,6 +528,34 @@ test("changes coalesced into one frame are reported together", () => {
   session.invalidateSurface(ChartSurfaceDirty.Annotation);
   win.runNextFrame();
   assert.deepEqual(frames.at(-1), { surfaces: ChartSurfaceDirty.Annotation, changes: ChartChange.None }, "an explicit surface request names no change");
+  session.destroy();
+});
+
+test("#771 an explicit annotation request repaints even when crosshair or tail changes share its frame", () => {
+  const { session, win, renderer, annotationChanges } = makeSession();
+  session.activate();
+  win.runNextFrame();
+  const frame = (changes, request = false) => {
+    if (request) session.invalidateSurface(ChartSurfaceDirty.Annotation);
+    if (changes) session.invalidate(changes);
+    win.runNextFrame();
+    return annotationChanges.at(-1);
+  };
+
+  // None is what makes the annotation layers repaint instead of replaying their bitmaps.
+  assert.equal(frame(ChartChange.Interaction, true), ChartChange.None);
+  assert.equal(frame(ChartChange.DataTail, true), ChartChange.None);
+  assert.equal(frame(ChartChange.Viewport, true), ChartChange.Viewport, "a change that already repaints keeps its name");
+  assert.equal(frame(ChartChange.DataTail), ChartChange.DataTail, "without a request the bitmaps stay usable");
+
+  // A request whose frames failed is still owed to the frame that repays them.
+  const render = renderer.render;
+  renderer.render = () => { throw new Error("draw failed"); };
+  assert.throws(() => frame(ChartChange.DataTail, true), /draw failed/);
+  assert.throws(() => win.runNextFrame(), /draw failed/);
+  renderer.render = render;
+  assert.equal(frame(ChartChange.DataTail), ChartChange.None);
+  assert.equal(frame(ChartChange.DataTail), ChartChange.DataTail);
   session.destroy();
 });
 

@@ -2,7 +2,7 @@
 import type { View } from "../../core/engine/view.js";
 import { uiColor, axisMajorLabelColor, drawingAnchorPrimaryFill, drawingAnchorOutline } from "../../core/ui/seriesPalette.js";
 import { drawingIsAvailableAsOf, type Drawing, type DrawingContext, type DrawingPoint } from "../../core/drawingTypes.js";
-import { isTextEditableTool, lastOf, screenPoint } from "./drawingPrimitives.js";
+import { isMultiVertexTool, isTextEditableTool, lastOf, screenPoint } from "./drawingPrimitives.js";
 import { DRAWING_HANDLE_RADIUS_PX, TOUCH_DRAWING_HANDLE_RADIUS_PX, drawingHandles, nearestHandle, sameHandle, type DrawingHandle, type DrawingHandleTarget } from "./drawingHandles.js";
 import { drawingHitTest, positionLevelHitIndex, type DrawingHitContext } from "./drawingHitTest.js";
 import { DrawingState } from "./drawingState.js";
@@ -179,7 +179,7 @@ export class DrawingSelection extends DrawingState {
     market?: string
   ): void {
     const hover = this.hover?.view === view ? this.hover : null;
-    if (this.selectedIds.size === 0 && !hover) return;
+    if (this.selectedIds.size === 0 && !hover && !this.draft) return;
     const renderMarket = market ?? this.currentMarket;
     ctx.save();
     for (const drawing of this.drawings) {
@@ -187,7 +187,24 @@ export class DrawingSelection extends DrawingState {
       if ((!hovered && !this.selectedIds.has(drawing.id)) || drawing.points.length < 2 || !this.isPickable(drawing, renderMarket, time)) continue;
       this.drawSelection(ctx, drawing, view, time, hovered ? hover!.handle : null);
     }
+    if (this.draft && this.isPickable(this.draft, renderMarket, time)) this.drawPlacedAnchors(ctx, this.draft, view, time);
     ctx.restore();
+  }
+
+  /** Dots on the anchors already placed, so the first press shows before the pointer moves (a finger never hovers). */
+  private drawPlacedAnchors(ctx: CanvasRenderingContext2D, draft: Drawing, view: View, time: DrawingContext): void {
+    if (draft.type === "brush") return;
+    const placed = isMultiVertexTool(draft.type) ? draft.points.length - 1 : this.draftStage ?? 1;
+    ctx.fillStyle = drawingAnchorPrimaryFill;
+    ctx.strokeStyle = drawingAnchorOutline;
+    ctx.lineWidth = 1;
+    for (const point of draft.points.slice(0, placed)) {
+      const { x, y } = screenPoint(point, view, time);
+      ctx.beginPath();
+      ctx.arc(x, y, this.touchTargets ? TOUCH_DRAWING_HANDLE_RADIUS_PX : DRAWING_HANDLE_RADIUS_PX, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
   }
 
   protected setSelection(ids: string[], primary: string | null | undefined = undefined, emit = false): void {

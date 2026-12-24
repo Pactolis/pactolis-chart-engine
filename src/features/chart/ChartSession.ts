@@ -20,6 +20,7 @@ import { effectivePixelRatio } from "../../core/model/chartDisplayOptions.js";
 import type { ChartWebGlOptions } from "../../core/model/chartDisplayOptions.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { Crosshair } from "../../core/render/overlay.js";
+import { isCachePreservingChange } from "../../core/render/overlay/annotationPassCache.js";
 import type {
   InteractionQualityController,
   InteractionQualityMotionSample,
@@ -236,6 +237,8 @@ export class ChartSession {
   private dirtySurfaces = ChartSurfaceDirty.All;
   /** Semantic changes waiting for the next frame; travels with `dirtySurfaces`, never narrows it. */
   private pendingChanges: ChartChange = ChartChange.All;
+  /** Something on the annotation surface changed without a semantic change to name it (a drawing draft, late analysis data). */
+  private annotationRequested = false;
   /**
    * A resize notification (RO / DPR change / container adoption) asked for a commit. The actual
    * bitmap/CSS/transform mutation happens inside the next owner-window RAF — never synchronously
@@ -525,6 +528,7 @@ export class ChartSession {
   invalidateSurface(surfaces: ChartSurfaceDirty): void {
     if (this.destroyed) return;
     this.dirtySurfaces |= surfaces;
+    if (surfaces & ChartSurfaceDirty.Annotation) this.annotationRequested = true;
     this.startRaf();
   }
 
@@ -668,6 +672,7 @@ export class ChartSession {
     if (this.dirtySurfaces & ~ChartSurfaceDirty.Interaction) {
       this.dirtySurfaces |= this.owedSurfaces;
       this.pendingChanges |= this.owedChanges;
+      if (this.owedSurfaces & ChartSurfaceDirty.Annotation) this.annotationRequested = true;
       this.owedSurfaces = ChartSurfaceDirty.None;
       this.owedChanges = ChartChange.None;
     }
@@ -763,7 +768,11 @@ export class ChartSession {
       incrementPerformanceCounter("chart.surface.annotation.draw");
       const drawStartedAt = telemetryEnabled ? performance.now() : null;
       try {
-        this.annotationRenderer.render(this.view, this.series, this.crosshair, range, changes);
+        // Crosshair and tail changes let the annotation layers reuse their bitmaps. An explicit request
+        // coalesced with them must still repaint, or a drawing draft stays invisible (CE #771).
+        const repaint = this.annotationRequested && isCachePreservingChange(changes);
+        this.annotationRequested = false;
+        this.annotationRenderer.render(this.view, this.series, this.crosshair, range, repaint ? ChartChange.None : changes);
       } finally {
         if (drawStartedAt !== null) {
           recordPerformanceDuration("chart.surface.annotation.draw.ms", performance.now() - drawStartedAt);
