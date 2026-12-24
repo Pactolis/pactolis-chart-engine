@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classify, issues, matrix, summarize, dirtyRanges } from "../harness/gpuMatrix/plan.mjs";
+import { classify, issues, matrix, presets, summarize, dirtyRanges } from "../harness/gpuMatrix/plan.mjs";
+import { baselineRow, rowFailure } from "../harness/gpuMatrix/verdict.mjs";
+import { buildCells } from "../harness/gpuMatrix/cells.mjs";
 
 test("GPU matrix distinguishes missing samples, software adapters and hardware", () => {
   assert.equal(summarize([]), null);
@@ -23,12 +25,43 @@ test("GPU matrix includes control rows before every experimental variant", () =>
       if (row.grouped) baseline.grouped = false;
       if (row.enabled) baseline.enabled = false;
       if (row.storage === "auto") baseline.storage = "runs";
+      if (row.heatmap) baseline.heatmap = "off";
+      if (row.layout) baseline.layout = "engine";
+      if (row.reduction) baseline.reduction = false;
       const key = JSON.stringify(row);
       assert.ok(!seen.has(key));
       seen.add(key);
       assert.ok(seen.has(JSON.stringify(baseline)));
     }
   }
+});
+
+test("every row a preset runs is compared with a control row of the same preset", () => {
+  for (const [name, { keep, seconds, repeats }] of Object.entries(presets)) {
+    const rows = matrix(true).filter(keep);
+    const keys = new Set(rows.map(row => JSON.stringify(row)));
+    for (const row of rows) {
+      const baseline = baselineRow(row);
+      if (baseline) assert.ok(keys.has(JSON.stringify(baseline)), `${name}: ${JSON.stringify(row)}`);
+    }
+    // Loading, warm-up and readback take about three seconds on top of the samples.
+    assert.ok(rows.length * repeats * (seconds + 3) <= 20 * 60, name);
+  }
+});
+
+test("#649 storage candidates must match the control pixels, except 16-bit values", () => {
+  const verdict = layout => rowFailure({ row: { issue: 649, study: "layouts", layout }, status: "measured", pixelMatch: false });
+  assert.equal(verdict("tile64x64"), "pixel difference");
+  assert.equal(verdict("sparse"), "pixel difference");
+  assert.equal(verdict("half"), null);
+});
+
+test("#649 synthetic book is the same on every run and has the asked depth", () => {
+  const book = buildCells(60, 200);
+  assert.deepEqual(book, buildCells(60, 200));
+  assert.equal(book.length, 200);
+  const depth = book.reduce((sum, column) => sum + column.length, 0) / book.length;
+  assert.ok(depth > 40 && depth < 80, `${depth} cells per bar`);
 });
 
 test("#635 range planner copies whole records, merges short gaps and never drops the tail at the call limit", () => {

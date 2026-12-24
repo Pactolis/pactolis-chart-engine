@@ -7,6 +7,7 @@ import { normalizeHeatmapStorage, type HeatmapStorageMode } from "../../core/gpu
 import { recordGpuFeatureFallback, setGpuFeaturePath } from "../../core/gpu/gpuDiagnostics.js";
 import { isSoftwareRendererName } from "../../core/gpu/selectBackend.js";
 import { incrementPerformanceCounter } from "../../core/performanceTelemetry.js";
+import { HEATMAP_TEXTURE_CHUNK_BARS } from "./heatmap/gpu/heatmapTextureChunks.js";
 
 const HEATMAP_GPU_FEATURE = "orderbook-heatmap";
 
@@ -177,8 +178,12 @@ export class ChartHeatmapGpuCoordinator {
   private pendingResidentFrame: GpuNativeHeatmapResidentFrame | null = null;
   /** WebGL2 data-texture scene for the frame being drawn (CE #542). */
   private pendingTextureFrame: GpuNativeHeatmapResidentFrame | null = null;
-  /** Data the texture scene skipped for good; such data uses the run path. */
-  private textureSceneBlockedKey: string | null = null;
+  /**
+   * Data the texture scene cannot hold; it uses the run path until it changes.
+   * `chunks` is set when only the texture budget refused it: a view that no
+   * longer needs all of those chunks tries the texture scene again.
+   */
+  private textureSceneBlocked: { key: string; chunks: readonly [number, number] | null } | null = null;
   private webGl2TextureSceneDisabledForTest = false;
   /** Host storage choice for WebGL2 (CE #566): `"runs"` keeps the run path. */
   private heatmapStorage: HeatmapStorageMode = "auto";
@@ -308,7 +313,7 @@ export class ChartHeatmapGpuCoordinator {
     if (next === this.heatmapStorage) return;
     this.heatmapStorage = next;
     this.pendingTextureFrame = null;
-    this.textureSceneBlockedKey = null;
+    this.textureSceneBlocked = null;
     if (next === "runs") this.heatmapGpuRenderer?.releaseTextureScene?.();
     this.host.invalidateSession();
   }
@@ -335,6 +340,14 @@ export class ChartHeatmapGpuCoordinator {
       ? view.pixelRatio
       : (typeof globalThis.devicePixelRatio === "number" && globalThis.devicePixelRatio > 0 ? globalThis.devicePixelRatio : 1);
     return renderer.supportsTextureScene(view.colWidth, pixelRatio);
+  }
+
+  private isTextureSceneBlocked(frame: GpuNativeHeatmapResidentFrame): boolean {
+    const blocked = this.textureSceneBlocked;
+    if (!blocked || blocked.key !== textureSceneKey(frame)) return false;
+    if (!blocked.chunks) return true;
+    const [first, last] = visibleTextureChunks(frame);
+    return first <= blocked.chunks[0] && last >= blocked.chunks[1];
   }
 
   private latchWebGpuHeatmapFailure(resident: boolean): void {
@@ -623,7 +636,7 @@ export class ChartHeatmapGpuCoordinator {
       }
       // Data the texture path could not hold (cells off the bucket grid, too
       // many rows, over the texture budget) uses the run path until it changes.
-      if (this.textureSceneBlockedKey !== textureSceneKey(sceneFrame)) {
+      if (!this.isTextureSceneBlocked(sceneFrame)) {
         this.clearPreparedCache();
         this.pendingTextureFrame = sceneFrame;
         return null;
@@ -1027,7 +1040,10 @@ export class ChartHeatmapGpuCoordinator {
     if (result === "skipped") {
       const reason = renderer.getTextureSceneStats()?.lastSkipReason ?? "skipped";
       if (reason === "offGrid" || reason === "rows" || reason === "budget") {
-        this.textureSceneBlockedKey = textureSceneKey(textureFrame);
+        this.textureSceneBlocked = {
+          key: textureSceneKey(textureFrame),
+          chunks: reason === "budget" ? visibleTextureChunks(textureFrame) : null,
+        };
       }
       this.lastFallbackReason = `texture-${reason}`;
       this.lastHeatmapPath = "cpu";
@@ -1230,4 +1246,10 @@ export class ChartHeatmapGpuCoordinator {
 
 function textureSceneKey(frame: GpuNativeHeatmapResidentFrame): string {
   return `${frame.syncGeneration}|${frame.dataKey}`;
+}
+
+/** First and last data-texture chunk the visible bars fall in. */
+function visibleTextureChunks(frame: GpuNativeHeatmapResidentFrame): [number, number] {
+  const [first, last] = frame.visibleRange;
+  return [Math.floor(first / HEATMAP_TEXTURE_CHUNK_BARS), Math.floor(last / HEATMAP_TEXTURE_CHUNK_BARS)];
 }

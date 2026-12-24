@@ -3,7 +3,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { chromium } from "@playwright/test";
 import { createServer } from "vite";
-import { matrix, issues } from "../harness/gpuMatrix/plan.mjs";
+import { matrix, issues, presets } from "../harness/gpuMatrix/plan.mjs";
+import { buildCells } from "../harness/gpuMatrix/cells.mjs";
 import { buildHeatmapPanBars } from "../harness/heatmapPanBenchmark.mjs";
 import { applyPixelParity, rowFailure } from "../harness/gpuMatrix/verdict.mjs";
 import { variants } from "./gpu-matrix-variants.mjs";
@@ -11,21 +12,24 @@ import { variants } from "./gpu-matrix-variants.mjs";
 const { values } = parseArgs({ options: {
   quick: { type: "boolean" }, dpr: { type: "string" },
   full: { type: "boolean" }, hardware: { type: "boolean" }, software: { type: "boolean" }, list: { type: "boolean" },
-  issue: { type: "string" }, output: { type: "string" }, headed: { type: "boolean" },
+  preset: { type: "string" }, issue: { type: "string" }, study: { type: "string" }, seconds: { type: "string" }, repeats: { type: "string" }, output: { type: "string" }, headed: { type: "boolean" },
   "expect-rejected": { type: "string" },
 } });
 if (values.hardware && values.software) throw Error("Choose --hardware or --software");
-const measuring = Boolean(values.full && !values.quick);
+const preset = values.preset ? presets[values.preset] : undefined;
+if (values.preset && !preset) throw Error("Unknown preset");
+const full = Boolean(values.full || preset);
+const measuring = full && !values.quick;
 // The full profile exists to measure a GPU, so it needs one unless --software is explicit.
 const hardware = Boolean(values.hardware || (measuring && !values.software));
 const expectRejected = (values["expect-rejected"] ?? "").split(",").filter(Boolean).map(Number);
 if (values.issue && !issues.includes(Number(values.issue))) throw Error("Unknown issue");
 if (values.dpr && !["1", "2"].includes(values.dpr)) throw Error("DPR must be 1 or 2");
-const plan = matrix(values.full || values.quick).filter(row =>
-  (!values.issue || row.issue === Number(values.issue)) && (!values.dpr || row.dpr === Number(values.dpr)));
+const plan = matrix(full || values.quick).filter(row => (!preset || preset.keep(row)) &&
+  (!values.issue || row.issue === Number(values.issue)) && (!values.study || values.study.split(",").includes(row.study)) && (!values.dpr || row.dpr === Number(values.dpr)));
 if (!plan.length) throw Error("No matching rows");
 if (values.list) { console.log(JSON.stringify(plan, null, 2)); process.exit(0); }
-const options = measuring ? { duration: 30000, warmup: 60, repeats: 3 } : { duration: 150, warmup: 4, repeats: 1 };
+const options = measuring ? { duration: Number(values.seconds ?? preset?.seconds ?? 30) * 1000, warmup: 60, repeats: Number(values.repeats ?? preset?.repeats ?? 3) } : { duration: 150, warmup: 4, repeats: 1 };
 const out = values.output ?? "benchmark-results/matrix-" + Date.now();
 await mkdir(out, { recursive: true });
 const server = await createServer({
@@ -35,15 +39,19 @@ await server.listen();
 const base = server.resolvedUrls.local[0];
 let browser;
 const results = [];
-const meta = { profile: values.quick ? "quick" : values.full ? "full" : "smoke", sha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+const total = plan.length * options.repeats;
+const meta = { profile: values.quick ? "quick" : values.preset ?? (full ? "full" : "smoke"), sha: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
   timestamp: new Date().toISOString(), platform: process.platform, options, hardwareRequested: hardware };
 const args = hardware ? ["--use-gl=angle", "--use-angle=default"] :
   ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--enable-unsafe-webgpu"];
 async function fixture(page, issue) {
-  const { bars } = buildHeatmapPanBars({ barsCount: issue === 509 ? 500 : 40, levelsPerBar: 24, basePrice: 59600 });
+  const { bars } = buildHeatmapPanBars({ barsCount: { 509: 500, 649: 1000 }[issue] ?? 40, levelsPerBar: 24, basePrice: 59600 });
   await page.route(/\/history\?/, route => route.fulfill({ json: {
     ok: true, data: { bars }, meta: { schemaVersion: 1, generatedAt: bars.at(-1).t },
   } }));
+  // #649 draws a book of about 60 levels per bar around the price.
+  const book = issue === 649 && buildCells(60, bars.length).map(column =>
+    column.map(([row, btc]) => [48500 + row * 25, btc * (48500 + row * 25), 0]));
   const cells = Array.from({ length: 24 }, (_, j) => {
     const p = 65000 + j * 25;
     return [p, (p === 65175 ? 1000 : 15) * (p + 12.5), 0];
@@ -53,7 +61,8 @@ async function fixture(page, issue) {
     const from = Number(q.get("from")), to = Number(q.get("to"));
     return route.fulfill({ json: { ok: true, data: {
       schemaVersion: 1, generatedAt: bars.at(-1).t, base: "BTC", bucketStep: 25, source: "single",
-      resolution: "15m", from, to, bars: bars.filter(b => b.t >= from && b.t <= to).map(({ t }) => ({ t, cells })),
+      resolution: "15m", from, to, bars: bars.filter(b => b.t >= from && b.t <= to)
+        .map(b => ({ t: b.t, cells: book ? book[bars.indexOf(b)] : cells })),
     } } });
   });
 }
@@ -62,7 +71,7 @@ async function execute(row, repeat) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: row.dpr });
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
-  const module = [509, 532].includes(row.issue) ? "charts" : [566, 604].includes(row.issue) ? "webgl" : "webgpu";
+  const module = row.study ? { panels: "charts", layouts: "layouts", upload: "layouts", compute: "compute" }[row.study] : [509, 532].includes(row.issue) ? "charts" : [566, 604].includes(row.issue) ? "webgl" : "webgpu";
   try {
     if (module === "charts") await fixture(page, row.issue);
     await page.goto(base + "harness/?gpu=webgl2");
@@ -93,7 +102,7 @@ try {
       results.push({ row, repeat, ...result });
       applyPixelParity(results);
       const { status, reason, device, pixelMatch } = results.at(-1);
-      console.log(JSON.stringify(row), status, reason ?? device ?? "", pixelMatch ?? "");
+      console.log(`${results.length}/${total}`, JSON.stringify(row), status, reason ?? device ?? "", pixelMatch ?? "");
       await writeFile(out + "/results.json", JSON.stringify({ ...meta, results }, null, 2));
     }
   }
@@ -109,14 +118,15 @@ try {
   await server.close();
   const lines = ["# GPU matrix", "", "Profile " + meta.profile + " · " + meta.sha, "",
     "Device requested: " + (hardware ? "hardware" : "software (no performance evidence)"), "",
-    "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p95 submit ms | p95 GPU ms | p50 bytes |",
-    "|---|---|---|---|---|---|---:|---:|---:|---:|"];
-  for (const { row, repeat, device, status, reason, pixelMatch, metrics, image } of results) {
+    "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p50 chart ms | p50 charts drawn | p95 submit ms | p95 GPU ms | p50 GPU ms | p50 bytes | Texture MB | Wrong pixels % | p95 upload ms |",
+    "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"];
+  for (const { row, repeat, device, status, reason, pixelMatch, metrics, image, textureBytes, wrongPixelPct } of results) {
     const { issue, ...scenario } = row;
     const detail = Object.entries(scenario).map(([k, v]) => k + "=" + v).join(" ");
     const outcome = image ? "[" + status + "](" + image + ")" : status + (reason ? " " + reason.split("\n")[0] : "");
-    lines.push("| " + [issue, repeat, detail, device, outcome, pixelMatch, metrics?.frameMs?.p95,
-      metrics?.submitMs?.p95, metrics?.gpuMs?.p95, metrics?.uploadBytes?.p50]
+    lines.push("| " + [issue, repeat, detail, device, outcome, pixelMatch, metrics?.frameMs?.p95, metrics?.chartMs?.p50, metrics?.chartsDrawn?.p50,
+      metrics?.submitMs?.p95, metrics?.gpuMs?.p95, metrics?.gpuMs?.p50, metrics?.uploadBytes?.p50,
+      textureBytes === undefined ? undefined : textureBytes / 1048576, wrongPixelPct, metrics?.uploadMs?.p95]
       .map(v => typeof v === "number" ? Math.round(v * 1000) / 1000 : v ?? "—").join(" | ") + " |");
   }
   await writeFile(out + "/summary.md", lines.join("\n") + "\n");

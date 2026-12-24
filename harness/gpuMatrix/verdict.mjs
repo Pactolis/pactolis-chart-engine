@@ -1,5 +1,6 @@
 /** The control row a variant's pixels are compared with, or null for a control row. */
 export function baselineRow(row) {
+  if (row.layout && row.layout !== "engine") return { ...row, layout: row.layout === "chunk" ? "engine" : "chunk" };
   const variant = row.grouped || (row.limit && row.limit !== 256) || (row.strategy && row.strategy !== "span");
   if (!variant) return null;
   const baseline = { ...row };
@@ -36,7 +37,8 @@ export function rowFailure(result, { requireHardware = false, expectRejected = [
     && (row.storage === "runs" || (1 + 1 / row.dpr) / row.width > 63);
   if (status === "fallback" && !cellCap) return "unexpected fallback";
   if (pixelMatch === null) return "pixel parity not measured";
-  if (pixelMatch === false && !(row.grouped && expectRejected.includes(row.issue))) return "pixel difference";
+  // 16-bit values may land one colour step away; that is what the row measures.
+  if (pixelMatch === false && row.layout !== "half" && !(row.grouped && expectRejected.includes(row.issue))) return "pixel difference";
   if (requireHardware && status !== "fallback" && device !== "hardware") return `device is ${device ?? "unknown"}, not hardware`;
   return null;
 }
