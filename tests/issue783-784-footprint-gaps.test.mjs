@@ -337,8 +337,8 @@ for (const way of WAYS) {
       assert.deepEqual(chart.bar(), { volume: 30, cells: 24 });
     });
 
-    test(`CE#784 ${way}, ${kind}: a liquidation from before stays, one from meanwhile is added once`, async (t) => {
-      for (const flushed of [false, true]) {
+    for (const flushed of [false, true]) {
+      test(`CE#784 ${way}, ${kind}: a liquidation from before stays, one ${flushed ? "applied" : "queued"} meanwhile is added once`, async (t) => {
         const chart = makeChart(t, kind, {
           during: ({ emit, flush }) => { emit("", { liquidation: true, qty: 7 }); if (flushed) flush(); },
         });
@@ -348,9 +348,9 @@ for (const way of WAYS) {
         chart.flush();
         await run(chart, way);
         assert.deepEqual(chart.bar(), { volume: 30, cells: 24 });
-        assert.equal(chart.liquidations(), 12, flushed ? "applied meanwhile" : "queued meanwhile");
-      }
-    });
+        assert.equal(chart.liquidations(), 12);
+      });
+    }
 
     test(`CE#784 ${way}, ${kind}: a bar keeps its cells when they hold more than the answer's`, async (t) => {
       const chart = makeChart(t, kind);
@@ -381,13 +381,13 @@ for (const way of WAYS) {
 
 for (const kind of SHORT) {
   for (const flushed of [false, true]) {
-    test(`CE#784 repair, ${kind}, bar absent when it begins: a trade ${flushed ? "applied" : "queued"} meanwhile leaves the answer's candle and cells`, async (t) => {
-      for (const [id, expected] of /** @type {const} */ ([["90", { volume: 30, cells: 24 }], ["101", { volume: 32, cells: 26 }]])) {
+    for (const [id, expected] of /** @type {const} */ ([["90", { volume: 30, cells: 24 }], ["101", { volume: 32, cells: 26 }]])) {
+      test(`CE#784 repair, ${kind}, bar absent when it begins: trade ${id} ${flushed ? "applied" : "queued"} meanwhile leaves the answer's candle and cells`, async (t) => {
         const chart = makeChart(t, kind, { during: ({ emit, flush }) => { emit(id); emit(id); if (flushed) flush(); } });
         await chart.repair();
-        assert.deepEqual(chart.bar(), expected, `trade ${id}`);
-      }
-    });
+        assert.deepEqual(chart.bar(), expected);
+      });
+    }
   }
 }
 
