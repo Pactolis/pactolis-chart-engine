@@ -14,6 +14,8 @@ import {
 import {
   BARS_PATTERN_SCALES,
   DEFAULT_POSITION_RISK_SETTINGS,
+  HARMONIC_PATTERN_IDS,
+  PATTERN_RATIO_TOLERANCE,
   PITCHFORK_VARIANTS,
   isSeriesDependentDrawingType,
   normalizePositionOrderKind,
@@ -38,6 +40,7 @@ import type {
   FibonacciLabelFormat,
   FibonacciLabelSide,
   FibonacciLevel,
+  HarmonicPatternId,
   PitchforkVariant,
   PositionRiskMetrics,
   PositionRiskSettings,
@@ -79,6 +82,7 @@ export const DRAWING_STYLE_PRESET_KEYS = [
   "riskPercent", "entryOrderType", "stopOrderType", "targetOrderType", "ladder", "fibLevels",
   "fibLabelFormat", "fibLabelSide", "fibReverse", "fibFillBands",
   "pitchforkVariant", "barsPatternScale",
+  "harmonicPattern", "ratioTolerance", "showRatios",
 ] as const satisfies readonly (keyof DrawingStylePreset)[];
 
 function normalizeFixedRangeProfileStyle(source: DrawingStylePreset | Drawing): DrawingStylePreset {
@@ -193,6 +197,12 @@ function normalizeDrawingStylePreset(type: DrawingType, preset: DrawingStylePres
   }
   if (type === "pitchfork" && preset.pitchforkVariant !== undefined) next.pitchforkVariant = normalizePitchforkVariant(preset.pitchforkVariant);
   if (type === "bars-pattern" && preset.barsPatternScale !== undefined) next.barsPatternScale = normalizeBarsPatternScale(preset.barsPatternScale);
+  if (type === "harmonic-xabcd") {
+    if (preset.harmonicPattern !== undefined) next.harmonicPattern = preset.harmonicPattern;
+    if (preset.ratioTolerance !== undefined) next.ratioTolerance = preset.ratioTolerance;
+  }
+  if (isPatternTool(type) && preset.showRatios !== undefined) next.showRatios = preset.showRatios;
+  normalizePatternFieldsInPlace(next);
   if (type === "fixed-range-volume-profile") Object.assign(next, normalizeFixedRangeProfileStyle(preset));
   return next;
 }
@@ -294,7 +304,8 @@ export function duplicateDrawing(drawing: Drawing, drawings: readonly Drawing[],
     text: drawing.text && drawing.text.trim() ? `${drawing.text} copy` : undefined,
     market: market ?? drawing.market,
   });
-  if (!copy.text) {
+  // A pattern without a text is named after its ratios; a text would hide that name.
+  if (!copy.text && !isPatternTool(copy.type)) {
     const label = safeDrawingTypeLabel(copy.type);
     const sameCount = drawings.filter((item) => item.type === copy.type).length;
     copy.text = `${label} ${sameCount + 1}`;
@@ -391,17 +402,42 @@ export function isThreePointTool(type: DrawingType): boolean {
     || type === "bars-pattern";
 }
 
-/** Tools whose anchors are an open list of vertices, added one click at a time. */
-export function isMultiVertexTool(type: DrawingType): boolean {
-  return type === "polyline";
-}
-
 /** Most vertices one polyline keeps; placement finishes on its own at this count. */
 export const POLYLINE_MAX_VERTICES = 64;
 
-/** Tools #539 added. Their drawing and hit testing load on first use (see extendedDrawingToolsLoader). */
+/** Fewest vertices a finished drawing may have, and the count at which placement finishes on its own. */
+export interface VertexLimits { readonly min: number; readonly max: number }
+
+/** Tools whose points are the labelled pivots of a chart pattern. Labels, ratios and drawing load with patternTools. */
+const PATTERN_VERTEX_LIMITS: Partial<Record<DrawingType, VertexLimits>> = {
+  "harmonic-xabcd": { min: 4, max: 5 },
+  "harmonic-abcd": { min: 3, max: 4 },
+};
+const POLYLINE_VERTEX_LIMITS: VertexLimits = { min: 2, max: POLYLINE_MAX_VERTICES };
+
+export function isPatternTool(type: DrawingType): boolean {
+  return PATTERN_VERTEX_LIMITS[type] !== undefined;
+}
+
+/** Vertex limits of a multi-vertex tool, null for any other tool. */
+export function vertexLimits(type: DrawingType): VertexLimits | null {
+  return type === "polyline" ? POLYLINE_VERTEX_LIMITS : PATTERN_VERTEX_LIMITS[type] ?? null;
+}
+
+/** Tools whose anchors are an open list of vertices, added one click at a time. */
+export function isMultiVertexTool(type: DrawingType): boolean {
+  return vertexLimits(type) !== null;
+}
+
+/** True for a pattern that still misses points and can take them, see `DrawingManager.resumeDraft`. */
+export function isResumableDrawing(drawing: Drawing): boolean {
+  return isPatternTool(drawing.type) && !drawing.locked && drawing.visible
+    && drawing.points.length > 0 && drawing.points.length < vertexLimits(drawing.type)!.max;
+}
+
+/** Tools whose drawing and hit testing load on first use (see extendedDrawingToolsLoader). */
 export function isExtendedDrawingTool(type: DrawingType): boolean {
-  return type === "polyline" || type === "fibonacci-time-zones" || type === "fibonacci-channel" || type === "bars-pattern";
+  return isPatternTool(type) || type === "polyline" || type === "fibonacci-time-zones" || type === "fibonacci-channel" || type === "bars-pattern";
 }
 
 /** Tools that carry editable fibonacci levels. */
@@ -415,6 +451,18 @@ export function normalizePitchforkVariant(value: unknown): PitchforkVariant {
 
 export function normalizeBarsPatternScale(value: unknown): BarsPatternScale {
   return BARS_PATTERN_SCALES.includes(value as BarsPatternScale) ? value as BarsPatternScale : "percent";
+}
+
+export function normalizeRatioTolerance(value: unknown): number {
+  const { min, max, default: fallback } = PATTERN_RATIO_TOLERANCE;
+  return typeof value === "number" && Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+}
+
+/** Repairs the pattern fields an object carries and adds none, so saved drawings keep their exact shape. */
+function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" | "ratioTolerance" | "showRatios">): void {
+  if (target.harmonicPattern !== undefined && !HARMONIC_PATTERN_IDS.includes(target.harmonicPattern as HarmonicPatternId)) target.harmonicPattern = "auto";
+  if (target.ratioTolerance !== undefined) target.ratioTolerance = normalizeRatioTolerance(target.ratioTolerance);
+  if (target.showRatios !== undefined) target.showRatios = target.showRatios !== false;
 }
 
 export function hasThreeAnchors(type: DrawingType): boolean {
@@ -460,6 +508,7 @@ export function normalizeDrawing(drawing: Drawing): Drawing {
   // Only rewrite the variant fields a drawing already carries, so saved drawings keep their exact shape.
   if (normalized.pitchforkVariant !== undefined) normalized.pitchforkVariant = normalizePitchforkVariant(normalized.pitchforkVariant);
   if (normalized.barsPatternScale !== undefined) normalized.barsPatternScale = normalizeBarsPatternScale(normalized.barsPatternScale);
+  normalizePatternFieldsInPlace(normalized);
   return normalized;
 }
 
@@ -487,6 +536,7 @@ function normalizeDrawingPoints(drawing: Drawing): DrawingPoint[] {
   if (drawing.type === "fibonacci-extension" && points.length >= 2) {
     normalizeFibonacciExtensionPoints(points);
   }
+  if (isPatternTool(drawing.type)) points.splice(vertexLimits(drawing.type)!.max);
   return points;
 }
 
@@ -533,6 +583,7 @@ export function normalizeDrawingStyleInPlace(drawing: Drawing): void {
     drawing.fibReverse = drawing.fibReverse === true;
     drawing.fibFillBands = drawing.fibFillBands ?? true;
   }
+  normalizePatternFieldsInPlace(drawing);
   normalizePositionRiskConfigInPlace(drawing);
   if (drawing.type === "fixed-range-volume-profile") {
     Object.assign(drawing, normalizeFixedRangeOrderFlowProfileSettings(drawing as unknown as Record<string, unknown>));

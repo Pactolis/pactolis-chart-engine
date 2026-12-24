@@ -3,11 +3,12 @@ import type { Drawing, DrawingType } from "../../core/drawingTypes.js";
 
 export abstract class DrawingNotifications {
   protected abstract drawings: Drawing[];
-  protected abstract draft: Drawing | null;
   protected abstract selectedId: string | null;
   protected abstract selectedIds: Set<string>;
   protected abstract displayNameCache: Map<string, string> | null;
   protected abstract summaryRevision: number;
+  /** The drawings a save sees: without the draft being placed, and with a resumed drawing as it was before. */
+  protected abstract committedDrawings(): Drawing[];
   protected lastNotifiedSelectionKey = "|";
 
   /**
@@ -32,7 +33,7 @@ export abstract class DrawingNotifications {
     if (!transient) {
       this.lastNotifiedSelectionKey = this.currentSelectionKey();
     }
-    this.onChange(structuredClone(this.drawings.filter((drawing) => drawing.id !== this.draft?.id)), transient);
+    this.onChange(structuredClone(this.committedDrawings()), transient);
   }
 
   protected selectionChanged(): void {

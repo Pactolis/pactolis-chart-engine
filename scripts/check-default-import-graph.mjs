@@ -14,10 +14,11 @@ const FORBIDDEN_DEFAULT_MODULES =
 
 /**
  * Modules of features a default chart never uses (CE #574). They load with `import()` on first
- * use through `features/chart/optionalModules.js`, so they must not be in either default graph.
+ * use through `features/chart/optionalModules.js`, or for the drawing tools (CE #785) through
+ * `features/drawings/extendedDrawingToolsLoader.js`, so they must not be in either default graph.
  */
 const DEFAULT_OFF_MODULES =
-  /(?:^|\/)(?:core\/analysis\/heikinAshi|features\/orderbook\/bookProfileController|features\/indicators\/higherTimeframeOhlc|features\/chart\/chartMemoryDiagnostics)(?:\.js)?$/;
+  /(?:^|\/)(?:core\/analysis\/heikinAshi|features\/orderbook\/bookProfileController|features\/indicators\/higherTimeframeOhlc|features\/chart\/chartMemoryDiagnostics|features\/drawings\/(?:extendedDrawingTools|patternTools))(?:\.js)?$/;
 
 // Tick, volume and range bar code (CE #533) loads on first use through the loader table in
 // core/tradeBars/tradeBarModules.js; a time chart must not load it. barType.js (parsing the

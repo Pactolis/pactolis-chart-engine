@@ -1,6 +1,7 @@
 /**
  * Geometry, rendering and hit testing for the drawing tools added in #539:
- * polyline, fibonacci time zones, fibonacci channel and bars pattern.
+ * polyline, fibonacci time zones, fibonacci channel and bars pattern. The
+ * chart-pattern tools live in patternTools and load with this module.
  *
  * Loaded on first use through extendedDrawingToolsLoader so a chart that never
  * draws one of these tools does not pay for this code. The pure geometry
@@ -16,6 +17,7 @@ import {
   drawLine,
   drawObjectName,
   fibonacciLevelTitle,
+  isPatternTool,
   normalizeBarsPatternScale,
   pointInConvexQuad,
   screenPoint,
@@ -23,6 +25,9 @@ import {
   trendRenderLine,
   visibleFibonacciLevels,
 } from "./drawingPrimitives.js";
+import { patternHitTest, renderPattern } from "./patternTools.js";
+
+export * from "./patternTools.js";
 
 type ScreenPoint = { x: number; y: number };
 type ScreenLine = { a: ScreenPoint; b: ScreenPoint };
@@ -134,6 +139,10 @@ export function renderExtendedDrawing(
   displayName: string,
 ): void {
   if (drawing.points.length < 2) return;
+  if (isPatternTool(drawing.type)) {
+    renderPattern(ctx, drawing, view, time, displayName);
+    return;
+  }
   if (drawing.type === "polyline") {
     const points = polylineScreenPoints(drawing, view, time);
     ctx.beginPath();
@@ -253,6 +262,7 @@ export function extendedDrawingHitTest(
   tolerance: number,
 ): boolean {
   if (drawing.points.length < 2) return false;
+  if (isPatternTool(drawing.type)) return patternHitTest(drawing, p, view, time, tolerance);
   if (drawing.type === "polyline") {
     const points = polylineScreenPoints(drawing, view, time);
     for (let index = 1; index < points.length; index++) {
