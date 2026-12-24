@@ -15,9 +15,10 @@ npm run benchmark:gpu-matrix -- --preset heatmap-1 --headed
 npm run benchmark:gpu-matrix -- --preset heatmap-2 --headed
 npm run benchmark:gpu-matrix -- --preset heatmap-panels --headed
 npm run benchmark:gpu-matrix -- --preset redraw --headed
+npm run benchmark:gpu-matrix -- --preset lines --headed
 ```
 
-Varsayılan kısa koşu SwiftShader ile tüm başlıkların işlevini sınar. `--quick` seçilen başlığın tüm satırlarını kısa süreyle çalıştırır. Bu iki moddan performans kararı çıkarılmaz. `--full` 60 ısınma karesi ardından her ölçüm satırını üç kez en az 30 saniye çalıştırır. #532 görsel kontrolü bir kez yapılır. Tam matris saatler sürebilir. `--issue`, `--study` ve `--dpr` ile bölünebilir. `--seconds` ve `--repeats` ölçüm süresini ve tekrar sayısını değiştirir. `--preset` tek oturumda yaklaşık 15–20 dakika süren hazır bir satır kümesini donanım modunda çalıştırır: `heatmap-1` #649'un çok grafik, depolama düzeni ve yükleme satırlarını, `heatmap-2` WebGPU hesaplama satırlarıyla #602 ve #635'in DPR 1 satırlarını içerir. `heatmap-panels` yalnız çok grafik satırlarını daha uzun ölçer ve yaklaşık 10 dakika sürer. `redraw` #643'ün satırlarını ölçer ve yaklaşık 15 dakika sürer. `--output` ile her koşu için ayrı dizin verilebilir.
+Varsayılan kısa koşu SwiftShader ile tüm başlıkların işlevini sınar. `--quick` seçilen başlığın tüm satırlarını kısa süreyle çalıştırır. Bu iki moddan performans kararı çıkarılmaz. `--full` 60 ısınma karesi ardından her ölçüm satırını üç kez en az 30 saniye çalıştırır. #532 görsel kontrolü bir kez yapılır. Tam matris saatler sürebilir. `--issue`, `--study` ve `--dpr` ile bölünebilir. `--seconds` ve `--repeats` ölçüm süresini ve tekrar sayısını değiştirir. `--preset` tek oturumda yaklaşık 15–20 dakika süren hazır bir satır kümesini donanım modunda çalıştırır: `heatmap-1` #649'un çok grafik, depolama düzeni ve yükleme satırlarını, `heatmap-2` WebGPU hesaplama satırlarıyla #602 ve #635'in DPR 1 satırlarını içerir. `heatmap-panels` yalnız çok grafik satırlarını daha uzun ölçer ve yaklaşık 10 dakika sürer. `redraw` #643'ün satırlarını ölçer ve yaklaşık 15 dakika sürer. `lines` #757'nin çizgi adaylarını yaklaşık 10 dakikada ölçer. `--output` ile her koşu için ayrı dizin verilebilir.
 
 `--hardware` yerel ANGLE yolunu ister. Tanınmayan veya yazılım tabanlı aygıt bu modda hata üretir. Adaptör adı sınıflandırması fiziksel cihaz envanterinin yerini tutmaz. Entegre ve harici GPU sonuçlarını ayrı saklayın. DPR 2 mobil cihaz kanıtı sağlamaz.
 
@@ -36,6 +37,10 @@ Varsayılan kısa koşu SwiftShader ile tüm başlıkların işlevini sınar. `-
   - `glyphs-once` WebGPU metin verisini yalnız ilk karede, `glyphs-x16` her karede 16 kez yükler. Birincisi her karede yüklemeyi bırakmanın üst sınırıdır, ikincisi yüklemenin maliyetini büyüterek ölçülebilir kılar.
   - `indicators-copied` göstergeleri çizmek yerine bir bitmap kopyalar. Göstergelerin kapanmış kısmını saklamanın üst sınırıdır, çünkü gerçek çözüm son mumu yine çizer.
   - Yazılımsal WebGPU'da tuval yerine ekran dışı bir doku kullanılır. Bu koşular yalnız işlev kontrolüdür.
+- [#757](../harness/gpuMatrix/lines.mjs) aynı kareyi, göstergelerin uzun çizgilerini başka yollarla çizerek ölçer. Adaylar 20'den fazla noktası olan `stroke()` çağrılarının yerine geçer, kırpma alanını ve kesikli çizgiyi yok sayar.
+  - `lines-off` çizgileri hiç çizmez, kazancın üst sınırıdır. `lines-1px` 1 piksel, `lines-1px-twice` yarım piksel arayla iki kez 1 piksel çizer. `lines-rects` her parçayı döndürülmüş dikdörtgenle, `lines-path2d` kapanmış kısmı saklanan bir `Path2D` ile çizer.
+  - `lines-cached` kapanmış kısmı bir bitmap'ten kopyalar. `lines-webgl` bütün çizgileri ayrı bir WebGL tuvaline çizip bir kez, `lines-webgl-8` yedi parçada kopyalar. İkincisi her panelin katman sırasını koruyan çözümü temsil eder.
+  - `wait=false` satırları ekran kartını beklemez. `frameMs` yalnız bu satırlarda uygulamadaki kare atlamasını gösterir.
 - Dağılımlar p50, p95, p99 ve örnek sayısını içerir. `frameMs` ardışık rAF aralığıdır. `submitMs` CPU gönderim süresidir. WebGL2 zamanlayıcısı çizim komutlarını, WebGPU zamanlayıcısı yalnız render geçişini kapsar. İki API'nin GPU süreleri doğrudan karşılaştırılamaz. Desteklenmeyen veya boş ölçüm `null` olur. GPU zamanlayıcısı olmadan GPU kazancı iddia edilmemelidir.
 
 Üretim kararı için gerçek cihazda tekrarlanabilir kazanç, görsel eşitlik ve canlı iş yükü kanıtı ayrıca gerekir. Sentetik WebGPU senaryoları uygulamanın hangi sıklıkla o yolu kullandığını ölçmez.
