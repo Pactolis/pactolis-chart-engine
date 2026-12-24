@@ -208,6 +208,7 @@ export class DrawingSelection extends DrawingState {
   }
 
   protected setSelection(ids: string[], primary: string | null | undefined = undefined, emit = false): void {
+    if (ids.length > 0) this.cancelResume();
     const validIds = new Set(this.drawings.map((drawing) => drawing.id));
     const valid = ids.filter((id) => validIds.has(id));
     this.selectedIds = new Set(valid);
@@ -217,6 +218,7 @@ export class DrawingSelection extends DrawingState {
   }
 
   protected toggleSelection(id: string): void {
+    this.cancelResume();
     if (!this.drawings.some((drawing) => drawing.id === id)) return;
     if (this.selectedIds.has(id)) {
       this.selectedIds.delete(id);

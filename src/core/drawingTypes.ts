@@ -9,6 +9,7 @@ export type DrawingType =
   | "measure" | "price-range" | "date-range" | "long-position" | "short-position"
   | "fibonacci-retracement" | "fibonacci-extension" | "parallel-channel" | "regression-channel" | "pitchfork" | "gann-fan" | "gann-grid"
   | "fibonacci-time-zones" | "fibonacci-channel" | "bars-pattern"
+  | "harmonic-xabcd" | "harmonic-abcd"
   | "text" | "callout-note" | "arrow-marker" | "arrow-line" | "date-marker" | "event-marker"
   | "anchored-vwap" | "fixed-range-volume-profile";
 
@@ -25,6 +26,13 @@ export const PITCHFORK_VARIANTS: readonly PitchforkVariant[] = ["standard", "sch
 /** How a bars pattern projection maps copied prices onto its anchor: by percent change or by absolute offset. */
 export type BarsPatternScale = "percent" | "absolute";
 export const BARS_PATTERN_SCALES: readonly BarsPatternScale[] = ["percent", "absolute"];
+
+/** Named harmonic patterns; their ratios live in patternTools. */
+export type HarmonicPatternId = "gartley" | "bat" | "alt-bat" | "butterfly" | "crab" | "deep-crab" | "shark" | "cypher";
+export const HARMONIC_PATTERN_IDS: readonly HarmonicPatternId[] = ["gartley", "bat", "alt-bat", "butterfly", "crab", "deep-crab", "shark", "cypher"];
+
+/** Relative tolerance of a pattern's ratios: 0.05 accepts 5% below the lowest and above the highest value. */
+export const PATTERN_RATIO_TOLERANCE = { min: 0.01, max: 0.1, default: 0.05 } as const;
 
 export type DrawingDataState = "placing" | "ready" | "loading" | "incomplete" | "error";
 
@@ -126,6 +134,9 @@ export type DrawingStylePreset = Partial<Pick<
   | "fibFillBands"
   | "pitchforkVariant"
   | "barsPatternScale"
+  | "harmonicPattern"
+  | "ratioTolerance"
+  | "showRatios"
 >> & {
   ladder?: PositionEntryLadderPreset;
 };
@@ -244,6 +255,12 @@ export interface Drawing {
   pitchforkVariant?: PitchforkVariant;
   /** Bars pattern only. Absent means `percent`. */
   barsPatternScale?: BarsPatternScale;
+  /** Harmonic XABCD only. Absent or `auto` names the drawing from its ratios; an id fixes the name and checks the ratios against it. */
+  harmonicPattern?: "auto" | HarmonicPatternId;
+  /** Harmonic XABCD only. Relative, within `PATTERN_RATIO_TOLERANCE`. */
+  ratioTolerance?: number;
+  /** Harmonic tools only. Absent means shown. */
+  showRatios?: boolean;
 }
 
 export interface DrawingContext {

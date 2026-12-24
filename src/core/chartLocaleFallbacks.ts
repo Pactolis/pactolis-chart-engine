@@ -17,6 +17,50 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Bar Deseni",
     en: "Bars Pattern",
   },
+  "draw.group.patterns": {
+    tr: "Formasyonlar",
+    en: "Patterns",
+  },
+  "draw.harmonicXabcd": {
+    tr: "Harmonik XABCD",
+    en: "Harmonic XABCD",
+  },
+  "draw.harmonicAbcd": {
+    tr: "Harmonik ABCD",
+    en: "Harmonic ABCD",
+  },
+  "draw.harmonicPattern.gartley": {
+    tr: "Gartley",
+    en: "Gartley",
+  },
+  "draw.harmonicPattern.bat": {
+    tr: "Yarasa",
+    en: "Bat",
+  },
+  "draw.harmonicPattern.alt-bat": {
+    tr: "Alternatif Yarasa",
+    en: "Alternate Bat",
+  },
+  "draw.harmonicPattern.butterfly": {
+    tr: "Kelebek",
+    en: "Butterfly",
+  },
+  "draw.harmonicPattern.crab": {
+    tr: "Yengeç",
+    en: "Crab",
+  },
+  "draw.harmonicPattern.deep-crab": {
+    tr: "Derin Yengeç",
+    en: "Deep Crab",
+  },
+  "draw.harmonicPattern.shark": {
+    tr: "Köpekbalığı",
+    en: "Shark",
+  },
+  "draw.harmonicPattern.cypher": {
+    tr: "Cypher",
+    en: "Cypher",
+  },
   "analysis.tpo.partial": {
     tr: "Kısmi",
     en: "Partial",
