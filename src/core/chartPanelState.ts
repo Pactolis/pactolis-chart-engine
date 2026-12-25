@@ -136,21 +136,6 @@ export function hasChartAutomaticVisibility(state: ChartPanelState): boolean {
     || state.referenceVisibility !== undefined;
 }
 
-export function createNewTpoPanelState(
-  base: Omit<ChartPanelState, "type" | "chartType"> & {
-    type?: "chart";
-    chartType?: ChartType;
-  },
-): ChartPanelState {
-  return {
-    ...base,
-    type: "chart",
-    chartType: base.chartType ?? "tpo",
-    tpoPriceView: resolveTpoPriceView(base.tpoPriceView, DEFAULT_NEW_TPO_PRICE_VIEW),
-    tpoOrderFlowProfile: resolveTpoOrderFlowProfileSettings(base.tpoOrderFlowProfile),
-  };
-}
-
 export function resolveTpoPanelState(state: ChartPanelState): ChartPanelState & {
   tpoPriceView: TpoPriceView;
   tpoOrderFlowProfile: ResolvedTpoOrderFlowProfileSettings;

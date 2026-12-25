@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { HeikinAshiCache, computeHeikinAshi, heikinAshiFor } from "../dist/core/analysis/heikinAshi.js";
+import { HeikinAshiCache, heikinAshiFor } from "../dist/core/analysis/heikinAshi.js";
 import * as chartPanelStateMod from "../dist/core/chartPanelState.js";
 import * as settingsMod from "../dist/core/settings.js";
 import { View } from "../dist/core/engine/view.js";
@@ -164,6 +164,18 @@ function makePortPair() {
     removeEventListener(type, fn) { if (type === "message") listenersB.delete(fn); },
   };
   return { portA, portB };
+}
+
+/** Full recompute from the documented formula; the incremental cache must equal it. */
+function computeHeikinAshi(bars) {
+  const out = [];
+  for (const bar of bars) {
+    const prev = out.at(-1);
+    const close = (bar.open + bar.high + bar.low + bar.close) / 4;
+    const open = prev ? (prev.open + prev.close) / 2 : (bar.open + bar.close) / 2;
+    out.push({ open, high: Math.max(bar.high, open, close), low: Math.min(bar.low, open, close), close });
+  }
+  return out;
 }
 
 test("CE#534 Heikin Ashi formula matches hand-computed fixture", () => {

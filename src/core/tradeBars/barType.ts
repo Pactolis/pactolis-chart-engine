@@ -9,8 +9,6 @@ import type { FootprintBar } from "../types.js";
 /** Most trades a tick bar may hold; the backend rejects larger values. */
 export const MAX_TICK_BAR_COUNT = 1_000_000;
 
-export type TradeBarKind = "tick" | "volume" | "range";
-
 /** A tick, volume or range bar definition. */
 export type TradeBarType =
   | { readonly kind: "tick"; readonly count: number }

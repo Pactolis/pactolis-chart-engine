@@ -274,30 +274,6 @@ export function formatEffectiveTpoBracketLabel(
   return trText("analysis.tpo.effectiveBracket", fallback, { requested, effective });
 }
 
-export function buildTpoSessionSpans(
-  bars: readonly FootprintBar[],
-  from: number,
-  to: number,
-  sessionMs: number
-): TpoSessionSpan[] {
-  const spans: TpoSessionSpan[] = [];
-  let cur: TpoSessionSpan | null = null;
-  const start = Math.max(0, Math.floor(from));
-  const end = Math.min(bars.length, Math.max(start, Math.floor(to)));
-  for (let i = start; i < end; i++) {
-    const bar = bars[i];
-    if (!bar) continue;
-    const sessionStart = bucketStart(bar.startTime, sessionMs);
-    if (!cur || cur.sessionStart !== sessionStart) {
-      cur = { sessionStart, firstIdx: i, lastIdx: i };
-      spans.push(cur);
-    } else {
-      cur.lastIdx = i;
-    }
-  }
-  return spans;
-}
-
 function lowerBoundStartTime(bars: readonly FootprintBar[], lo: number, hi: number, targetTime: number): number {
   let low = lo;
   let high = hi;

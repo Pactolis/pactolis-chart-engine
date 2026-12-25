@@ -8,12 +8,12 @@ import { HeatmapGpuTextureScene } from "../dist/features/chart/heatmap/gpu/heatm
 import {
   HEATMAP_TEXTURE_ABSENT,
   HEATMAP_TEXTURE_CHUNK_BARS,
-  sampleHeatmapTextureMax,
 } from "../dist/features/chart/heatmap/gpu/heatmapTextureChunks.js";
 import { configureOrderbookHeatmapSettingsSource, orderbookHeatmapSettingsSource } from "../dist/features/orderbook/heatmapSettingsSource.js";
 import { OrderbookHeatmapOverlay } from "../dist/features/orderbook/heatmapOverlay.js";
 import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
 import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
+import { sampleHeatmapTextureMax } from "./support/heatmapTextureSampler.mjs";
 
 // CE #749: a history change rebuilds only the chunks that hold changed bars,
 // and missing chunks are built over several frames without an empty heatmap.

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { PriceRange } from "../dist/core/model/priceRange.js";
 import { PriceScaleModel, PriceScaleMode } from "../dist/core/model/priceScale.js";
 import { toLog } from "../dist/core/model/priceScaleConversions.js";
-import { footprintAutoscaleSource } from "../dist/core/model/footprintAutoscale.js";
+import { footprintVisiblePriceRange } from "../dist/core/model/footprintAutoscale.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 
 function source(priceRange, visible = true) {
@@ -67,7 +67,7 @@ test("price autoscale pipeline respects logarithmic mode in scale-space", () => 
   assert.ok(range.maxValue() > toLog(400, formula));
 });
 
-test("footprint autoscale source uses only the visible logical bar range", () => {
+test("footprint autoscale range uses only the visible logical bar range", () => {
   const series = new FootprintSeries({ intervalMs: 60_000, priceStep: 1 });
   series.loadBars([
     emptyBar(0, 10, 12, 9, 11),
@@ -75,6 +75,5 @@ test("footprint autoscale source uses only the visible logical bar range", () =>
     emptyBar(120_000, 49, 55, 40, 41),
   ]);
 
-  const info = footprintAutoscaleSource(series).autoscaleInfo({ from: 1, to: 3 });
-  assert.deepEqual(info?.priceRange?.toRaw(), { minValue: 10, maxValue: 55 });
+  assert.deepEqual(footprintVisiblePriceRange(series, { from: 1, to: 3 })?.toRaw(), { minValue: 10, maxValue: 55 });
 });

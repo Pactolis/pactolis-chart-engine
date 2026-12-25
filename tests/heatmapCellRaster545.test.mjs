@@ -12,9 +12,9 @@ import {
   HEATMAP_TEXTURE_LIVE_ROW_PAD,
   heatmapTextureChunkGeometry,
   packHeatmapTextureChunk,
-  sampleHeatmapTextureMax,
 } from "../dist/features/chart/heatmap/gpu/heatmapTextureChunks.js";
 import { getHeatmapPackedRgbaLut } from "../dist/features/orderbook/heatmapModel.js";
+import { sampleHeatmapTextureMax } from "./support/heatmapTextureSampler.mjs";
 
 // CE #545: the Canvas2D heatmap keeps a cell-resolution raster per chunk of
 // bars and draws each visible chunk with one drawImage. These tests run the

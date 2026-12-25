@@ -52,10 +52,6 @@ export function convertPriceRangeFromLog(range: PriceRange | null, logFormula: L
   return range === null ? null : mapRange(range, (value) => fromLog(value, logFormula));
 }
 
-export function canConvertPriceRangeFromLog(range: PriceRange | null, logFormula: LogFormula): boolean {
-  return convertPriceRangeFromLog(range, logFormula) !== null;
-}
-
 /** Pick the log offset for a raw price range: one extra decimal digit of offset per decade the span is below 1. */
 export function logFormulaForPriceRange(range: PriceRange | null): LogFormula {
   if (range === null) return formulaWithOffset(BASE_LOG_OFFSET);

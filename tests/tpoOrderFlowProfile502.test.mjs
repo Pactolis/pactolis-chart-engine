@@ -203,14 +203,18 @@ test("CE#502 contracts export metrics (without oi-delta), price views, and migra
   assert.equal(savedLegacy.tpoPriceView, "chart-candles");
   assert.equal(savedLegacy.tpoOrderFlowProfile.enabled, false);
 
-  const createdNew = chartPanelStateMod.createNewTpoPanelState({
+  // A new TPO panel stores the new default view, and reading it back keeps that view.
+  const savedNew = chartPanelStateMod.resolveTpoPanelState({
+    type: "chart",
     market: "BINANCE_FUTURES:btcusdt",
     timeframe: "30m",
     scaleMode: "linear",
+    chartType: "tpo",
+    tpoPriceView: chartPanelStateMod.DEFAULT_NEW_TPO_PRICE_VIEW,
   });
-  assert.equal(createdNew.chartType, "tpo");
-  assert.equal(createdNew.tpoPriceView, "open-close");
-  assert.equal(createdNew.tpoOrderFlowProfile.enabled, false);
+  assert.equal(savedNew.chartType, "tpo");
+  assert.equal(savedNew.tpoPriceView, "open-close");
+  assert.equal(savedNew.tpoOrderFlowProfile.enabled, false);
 });
 
 test("CE#502 2-row sample: volume selects row 1 (190 VPOC), delta selects row 2 (-50 |Delta| max), TPO POC unchanged", () => {

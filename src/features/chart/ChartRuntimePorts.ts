@@ -1,7 +1,5 @@
 import type { ChartPanelState, LinkGroupColor } from "../../core/chartPanelState.js";
 import type { ReplaySnapshot } from "../replay/replayController.js";
-import type { ChartCaptureReadiness } from "./captureReadiness.js";
-import type { NativeChartCapture } from "./nativeCapture.js";
 
 /**
  * Narrow capability contracts exposed by ChartRuntime.
@@ -48,10 +46,4 @@ export interface ChartSyncPort extends ChartRuntimeStatePort {
   adoptReplayClock(): void;
   setLinkGroup(color: LinkGroupColor | null): void;
   subscribeLinkGroupChange(cb: (previous: LinkGroupColor | undefined) => void): () => void;
-}
-
-export interface ChartCapturePort extends ChartRuntimeStatePort {
-  getCaptureReadiness(): ChartCaptureReadiness;
-  subscribeCaptureReadiness(cb: (snapshot: ChartCaptureReadiness) => void): () => void;
-  captureNativePng(): Promise<NativeChartCapture>;
 }

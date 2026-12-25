@@ -103,10 +103,6 @@ export interface ChartInvalidationScope {
   readonly surfaces: ChartSurfaceDirty;
 }
 
-export function invalidationScopeForChanges(changes: ChartChange): ChartInvalidationScope {
-  return { changes, surfaces: surfaceDirtyForChanges(changes) };
-}
-
 export function surfaceDirtyForChanges(
   changes: ChartChange,
   tailDependencyContext?: TailDependencyContext,

@@ -14,9 +14,8 @@
 // pyramid runs along the price axis only, so a column update touches one
 // texture column and nothing else.
 //
-// `sampleHeatmapTextureMax` is the shader's coverage and max rule written in
-// TypeScript; unit tests check it against every cell rectangle the old run
-// path drew. Nothing here touches WebGL.
+// The shader's coverage and max rule, written in JS for the unit tests, is in
+// `tests/support/heatmapTextureSampler.mjs`. Nothing here touches WebGL.
 
 /** Bars per chunk texture (its width). */
 export const HEATMAP_TEXTURE_CHUNK_BARS = 512;
@@ -294,98 +293,6 @@ export function heatmapTextureChunkGeometry(
     yTopRow: view.areaTop + (view.priceTop - topPrice) / view.pricePerPx,
     rowsPerPx: view.pricePerPx / bucketStep,
   };
-}
-
-/**
- * Local bar range [first, last] whose drawn rectangle (width max(1, colWidth))
- * contains the point x, relative to a chunk starting at x0.
- */
-export function heatmapTextureBarRange(x: number, x0: number, colWidth: number): [number, number] {
-  const last = Math.floor((x - x0) / colWidth);
-  // At colWidth >= 1 the rectangles tile the axis: exactly one bar.
-  if (colWidth >= 1) return [last, last];
-  const first = Math.floor((x - x0 - 1) / colWidth) + 1;
-  return [first, last];
-}
-
-/**
- * Local row range [first, last] whose drawn rectangle (height
- * max(1, bucketStep / pricePerPx)) contains the point y.
- */
-export function heatmapTextureRowRange(y: number, yTopRow: number, rowsPerPx: number, rowCount: number): [number, number] {
-  const t = rowCount - (y - yTopRow) * rowsPerPx;
-  const first = Math.ceil(t - 1);
-  // At most one bucket per pixel the rectangles tile the axis: exactly one row.
-  if (rowsPerPx <= 1) return [first, first];
-  const last = Math.ceil(t - 1 + rowsPerPx) - 1;
-  return [first, last];
-}
-
-/** Max over level-0 rows [first, last] of one column, through the pyramid. */
-export function heatmapTextureColumnMax(
-  read: (column: number, atlasRow: number) => number,
-  column: number,
-  rowCount: number,
-  first: number,
-  last: number,
-): number {
-  let best = HEATMAP_TEXTURE_ABSENT;
-  let lo = Math.max(0, first);
-  let hi = Math.min(rowCount - 1, last) + 1;
-  let offset = 0;
-  let levelRows = rowCount;
-  while (lo < hi) {
-    if (lo & 1) {
-      const v = read(column, offset + lo);
-      if (v > best) best = v;
-      lo++;
-    }
-    if (hi & 1) {
-      hi--;
-      const v = read(column, offset + hi);
-      if (v > best) best = v;
-    }
-    lo >>= 1;
-    hi >>= 1;
-    offset += levelRows;
-    levelRows = (levelRows + 1) >> 1;
-  }
-  return best;
-}
-
-/** A chunk as the sampler sees it: geometry plus a texel reader. */
-export interface HeatmapTextureSampleChunk {
-  readonly geometry: HeatmapTextureChunkGeometry;
-  readonly rowCount: number;
-  readonly filledColumns: number;
-  read(column: number, atlasRow: number): number;
-}
-
-/**
- * The shader's rule for the pixel whose center is (x, y): the max value of
- * every cell whose drawn rectangle contains the center, or
- * HEATMAP_TEXTURE_ABSENT. `previous` is the chunk to the left, read for bars
- * left of `current` when a pixel straddles the chunk edge.
- */
-export function sampleHeatmapTextureMax(
-  current: HeatmapTextureSampleChunk,
-  previous: HeatmapTextureSampleChunk | null,
-  x: number,
-  y: number,
-): number {
-  const [firstBar, rawLastBar] = heatmapTextureBarRange(x, current.geometry.x0, current.geometry.colWidth);
-  const lastBar = Math.min(rawLastBar, current.filledColumns - 1);
-  let best = HEATMAP_TEXTURE_ABSENT;
-  for (let bar = firstBar; bar <= lastBar; bar++) {
-    const chunk = bar >= 0 ? current : previous;
-    if (!chunk) continue;
-    const column = bar >= 0 ? bar : bar + HEATMAP_TEXTURE_CHUNK_BARS;
-    if (column < 0 || column >= chunk.filledColumns || chunk.rowCount === 0) continue;
-    const [firstRow, lastRow] = heatmapTextureRowRange(y, chunk.geometry.yTopRow, chunk.geometry.rowsPerPx, chunk.rowCount);
-    const v = heatmapTextureColumnMax((c, r) => chunk.read(c, r), column, chunk.rowCount, firstRow, lastRow);
-    if (v > best) best = v;
-  }
-  return best;
 }
 
 /** Texture bytes of one chunk (R32F). */

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calculateRangeProfile } from "../dist/core/analysis/rangeProfile.js";
+import { calculateOrderFlowRangeProfile } from "../dist/core/analysis/rangeProfile.js";
 
 test("range profile reports missing days and deterministic poc", () => {
   const bars = [
@@ -13,8 +13,9 @@ test("range profile reports missing days and deterministic poc", () => {
       cells: new Map([[2, { priceBin: 2, buyVol: 10, sellVol: 0 }]]),
     },
   ];
-  const result = calculateRangeProfile(bars, 0, 2 * 86_400_000, 0.7);
+  const result = calculateOrderFlowRangeProfile(bars, 0, 2 * 86_400_000, { valueAreaPercent: 0.7 });
   assert.equal(result.complete, true);
   assert.equal(result.coverage, 1);
-  assert.ok(result.poc);
+  assert.deepEqual(result.missingDays, []);
+  assert.equal(result.poc, 2);
 });

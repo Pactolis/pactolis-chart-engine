@@ -179,13 +179,3 @@ export interface GpuSurface {
   onLost(listener: (reason: GpuLossReason) => void): () => void;
   dispose(): void;
 }
-
-export interface GpuProbe {
-  readonly supported: boolean;
-  readonly reason?: string;
-}
-
-export interface GpuSurfaceInit {
-  readonly canvas: CanvasTarget;
-  readonly options?: unknown;
-}

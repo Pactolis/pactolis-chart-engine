@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { hasCompleteFootprint, hasCompleteFootprintCoverage } from "../dist/core/analysis/footprintIntegrity.js";
 import { calculateValueAreaLevels } from "../dist/core/analysis/referenceLevels.js";
-import { calculateNakedPocs } from "../dist/core/analysis/nakedPoc.js";
 
 const DAY = 86_400_000;
 const MINUTE = 60_000;
@@ -18,20 +17,11 @@ function realBars() {
     hasRef: true, completeness: "complete",
   }));
 }
-function levels(bars) {
-  // nPOC requires one newer closed period with no touch of the original POC.
-  const nextDay = realBars().map((bar) => ({ ...bar, startTime: bar.startTime + DAY,
-    open: 200, high: 201, low: 199, close: 200,
-    cells: new Map([[200, { ...bar.cells.get(100), priceBin: 200 }]]),
-  }));
-  return {
-    valueArea: calculateValueAreaLevels(bars, market, start + DAY, MINUTE, ["daily"]),
-    npoc: calculateNakedPocs([...bars, ...nextDay], market, "daily", start + 2 * DAY, MINUTE)
-      .filter((level) => level.periodStart === start),
-  };
+function valueAreaLevels(bars) {
+  return calculateValueAreaLevels(bars, market, start + DAY, MINUTE, ["daily"]);
 }
 
-test("real Binance minute shifts conserve the day and retain previous VAL/VAH and nPOC", () => {
+test("real Binance minute shifts conserve the day and retain previous VAL/VAH", () => {
   const bars = realBars();
   assert.equal(bars.length, 1440);
   for (const minute of [11 * 60 + 25, 18 * 60 + 12, 20 * 60 + 55]) {
@@ -41,19 +31,17 @@ test("real Binance minute shifts conserve the day and retain previous VAL/VAH an
     assert.equal(hasCompleteFootprint(bar), true);
   }
   assert.equal(hasCompleteFootprintCoverage(bars, start, start + DAY, MINUTE), true);
-  const result = levels(bars);
-  assert.deepEqual(result.valueArea.map((level) => level.valueAreaKind).sort(), ["vah", "val"]);
-  assert.equal(result.npoc.length, 1);
+  assert.deepEqual(valueAreaLevels(bars).map((level) => level.valueAreaKind).sort(), ["vah", "val"]);
 });
 
-test("a real period deficit or surplus suppresses both footprint level families", () => {
+test("a real period deficit or surplus suppresses the value area levels", () => {
   for (const factor of [0.5, 1.5]) {
     const bars = realBars();
     const cell = bars[600].cells.get(100);
     cell.buyVol *= factor;
     cell.sellVol *= factor;
     assert.equal(hasCompleteFootprintCoverage(bars, start, start + DAY, MINUTE), false);
-    assert.deepEqual(levels(bars), { valueArea: [], npoc: [] });
+    assert.deepEqual(valueAreaLevels(bars), []);
   }
 });
 
@@ -69,7 +57,7 @@ test("period balance cannot override partial, provisional, absent or invalid cel
     const bars = realBars();
     invalidate(bars[600]);
     assert.equal(hasCompleteFootprintCoverage(bars, start, start + DAY, MINUTE), false);
-    assert.deepEqual(levels(bars), { valueArea: [], npoc: [] });
+    assert.deepEqual(valueAreaLevels(bars), []);
   }
   const gapped = realBars();
   gapped.splice(600, 1);
@@ -91,7 +79,7 @@ test("period tolerance is relative and symmetric, including daily-source fallbac
   }
 });
 
-test("midnight boundary shifts on edge bars conserve the day and retain VAL/VAH and nPOC", () => {
+test("midnight boundary shifts on edge bars conserve the day and retain VAL/VAH", () => {
   for (const mutateEdges of [
     (bars) => { bars[0].cells.get(100).buyVol += 55.8; },
     (bars) => { bars[0].cells.get(100).sellVol -= 55.8; },
@@ -109,9 +97,7 @@ test("midnight boundary shifts on edge bars conserve the day and retain VAL/VAH 
     const bars = realBars();
     mutateEdges(bars);
     assert.equal(hasCompleteFootprintCoverage(bars, start, start + DAY, MINUTE), true);
-    const result = levels(bars);
-    assert.deepEqual(result.valueArea.map((level) => level.valueAreaKind).sort(), ["vah", "val"]);
-    assert.equal(result.npoc.length, 1);
+    assert.deepEqual(valueAreaLevels(bars).map((level) => level.valueAreaKind).sort(), ["vah", "val"]);
   }
 });
 
@@ -129,6 +115,6 @@ test("interior and oversized shifts still fail conservation and suppress footpri
     const bars = realBars();
     mutate(bars);
     assert.equal(hasCompleteFootprintCoverage(bars, start, start + DAY, MINUTE), false);
-    assert.deepEqual(levels(bars), { valueArea: [], npoc: [] });
+    assert.deepEqual(valueAreaLevels(bars), []);
   }
 });

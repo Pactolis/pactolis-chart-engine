@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { FROZEN_NOW, FUNCTIONAL_WEBGL_ARGS, INTERVAL_MS, openHarness } from "./support/history.js";
 import { chromiumLaunchOptions } from "./support/launch.js";
+import { encodeF32LeBase64 } from "../support/liquidationModelState.mjs";
+
+const MODEL_BUCKETS = 400;
 
 test.use({
   launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS),
@@ -76,24 +79,20 @@ test("Liquidation Profile auto mode renders Hyperliquid badge on BTC and Model b
 
   await openHarness(page, "?fit=60");
 
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async ({ nbk, emptyBuckets }) => {
     const [
       harness,
       { createHarnessServices },
       { createIndicatorInstanceAsync },
       { configureIndicatorDataSource },
-      { encodeF32LeBase64 },
     ] = await Promise.all([
       import("/harness/chart.ts"),
       import("/harness/services.ts"),
       import("/src/features/indicators/registry.ts"),
       import("/src/features/indicators/indicatorDataSource.ts"),
-      import("/src/core/analysis/liquidationModel.ts"),
     ]);
 
     const now = Date.now();
-    const nbk = 400;
-    const zeros = new Array(nbk).fill(0);
     const modelState = {
       schemaVersion: 1,
       modelVersion: 1,
@@ -108,8 +107,8 @@ test("Liquidation Profile auto mode renders Hyperliquid badge on BTC and Model b
       },
       asOf: now - 600_000,
       lastOi: 100_000,
-      longb: encodeF32LeBase64(zeros),
-      shortb: encodeF32LeBase64(zeros),
+      longb: emptyBuckets,
+      shortb: emptyBuckets,
       v1: { passed: true, tested: true, fallingBp: 14, risingBp: 12, bestPlaceboBp: 2, days: 200 },
       seam: [
         { t: now - 600_000, h: 2.51, l: 2.49, c: 2.5, v: 1000, tb: 550, oi: 100_000 },
@@ -246,7 +245,7 @@ test("Liquidation Profile auto mode renders Hyperliquid badge on BTC and Model b
     const btc = await runScenario("BINANCE_FUTURES:btcusdt", 10);
     const wif = await runScenario("BINANCE_FUTURES:wifusdt", 0.01);
     return { btc, wif };
-  });
+  }, { nbk: MODEL_BUCKETS, emptyBuckets: encodeF32LeBase64(new Array(MODEL_BUCKETS).fill(0)) });
 
   console.log(
     `[liquidation-profile-model] historyHits=${historyHits} urls=${JSON.stringify(historyUrls.slice(0, 4))} btcSeries=${result.btc.seriesLen} wifSeries=${result.wif.seriesLen} btcTexts=${JSON.stringify(result.btc.capturedTexts)} wifTexts=${JSON.stringify(result.wif.capturedTexts)} wifAvgPanMs=${result.wif.avgPanMs.toFixed(2)}`,

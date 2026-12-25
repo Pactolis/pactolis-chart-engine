@@ -33,9 +33,7 @@ import {
 } from "../dist/core/gpu/webgpu/webgpuNativeGlyphPipeline.js";
 import { WebGpuSurface } from "../dist/core/gpu/webgpu/webgpuSurface.js";
 import {
-  cellTextCacheKey,
   formatFootprintCellText,
-  getOrCreateBarCellTextEntries,
   parseCssColorToPackedRgba,
 } from "../dist/core/render/overlay/footprintCellText.js";
 import { drawCells } from "../dist/core/render/overlay/annotationRenderer.js";
@@ -338,14 +336,10 @@ test("shared formatFootprintCellText matches drawCells output across all 8 modes
           assert.ok(fillTextCalls.length > 0, `${mode} compact=${compact} notional=${showNotional} draws text`);
 
           const expected = [];
-          const cache = new WeakMap();
-          const key = cellTextCacheKey(mode, compact, showNotional, 10);
           for (let i = 0; i < 3; i++) {
             const bar = series.at(i);
-            const barCache = getOrCreateBarCellTextEntries(cache, bar, key);
             for (const cell of bar.cells.values()) {
               const formatted = formatFootprintCellText(cell, mode, compact, 10, showNotional);
-              barCache?.set(cell.priceBin, formatted);
               if (formatted.centerText !== undefined) {
                 expected.push({ text: formatted.centerText, color: formatted.centerColor, align: "center" });
               } else {

@@ -5,7 +5,6 @@ import {
   ChartChange,
   ChartSurfaceDirty,
   chartChangeForDataUpdate,
-  invalidationScopeForChanges,
   surfaceDirtyForChanges,
   surfaceForStage,
 } from "../dist/core/render/scene/chartScene.js";
@@ -80,7 +79,7 @@ test("each named change has its own bit and keeps the full-surface redraw it had
     "All covers every named change and nothing else",
   );
   for (const [label, change, surfaces] of EXPECTED_SCOPES) {
-    assert.deepEqual(invalidationScopeForChanges(change), { changes: change, surfaces }, label);
+    assert.equal(surfaceDirtyForChanges(change), surfaces, label);
   }
 });
 

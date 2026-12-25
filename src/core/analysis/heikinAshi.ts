@@ -51,27 +51,6 @@ export interface HeikinAshiCacheStats {
   readonly lastRecomputedBars: number;
 }
 
-/** One-shot Heikin Ashi for an array of bars. */
-export function computeHeikinAshi(bars: readonly Omit<HeikinAshiInputBar, "startTime">[]): HeikinAshiOhlc[] {
-  const out: HeikinAshiOhlc[] = [];
-  let prevOpen = Number.NaN;
-  let prevClose = Number.NaN;
-  for (let i = 0; i < bars.length; i++) {
-    const bar = bars[i];
-    const close = (bar.open + bar.high + bar.low + bar.close) / 4;
-    const open = i === 0 ? (bar.open + bar.close) / 2 : (prevOpen + prevClose) / 2;
-    out.push({
-      open,
-      high: Math.max(bar.high, open, close),
-      low: Math.min(bar.low, open, close),
-      close,
-    });
-    prevOpen = open;
-    prevClose = close;
-  }
-  return out;
-}
-
 export class HeikinAshiCache {
   private times: number[] = [];
   private inOpen: number[] = [];

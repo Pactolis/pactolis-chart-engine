@@ -23,11 +23,6 @@ export function hitTestChartAxis(view: View, x: number, y: number, options: Axis
   return "plot";
 }
 
-export function dragScaleFactor(deltaPx: number, sensitivity = 0.006): number {
-  const factor = Math.exp(deltaPx * sensitivity);
-  return Math.max(0.25, Math.min(4, factor));
-}
-
 function interactionAxisLayout(view: View) {
   const canvasWidth = view.area.left + view.area.width + Math.max(0, view.priceAxisW);
   const canvasHeight = view.area.top
