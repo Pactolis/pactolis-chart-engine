@@ -10,7 +10,7 @@ import {
   isOrderbookHeatmapMarket,
   shouldRecalculateRelativeBucketStep,
 } from "../dist/core/orderbookHeatmap/settings.js";
-import { rebucketHeatmapBars } from "../dist/features/orderbook/heatmapModel.js";
+import { rebucketHeatmapBar } from "../dist/features/orderbook/heatmapModel.js";
 import {
   OrderbookHeatmapOverlay,
   getOrderbookHeatmapBrowserSourceLabel,
@@ -197,13 +197,11 @@ test("re-buckets live tail buffer cleanly when price moves >= +-20% and relative
   assert.equal(shouldRecalculateRelativeBucketStep(100, 120), true);
   assert.equal(shouldRecalculateRelativeBucketStep(100, 80), true);
 
-  const rebucketed = rebucketHeatmapBars(
-    [{ t: 60_000, cells: [[0.000100, 500, 0], [0.000101, 0, 700], [0.000102, 300, 200]] }],
+  const rebucketed = rebucketHeatmapBar(
+    { t: 60_000, cells: [[0.000100, 500, 0], [0.000101, 0, 700], [0.000102, 300, 200]] },
     0.000002,
   );
-  assert.deepEqual(rebucketed, [
-    { t: 60_000, cells: [[0.000100, 500, 700], [0.000102, 300, 200]] },
-  ]);
+  assert.deepEqual(rebucketed, { t: 60_000, cells: [[0.000100, 500, 700], [0.000102, 300, 200]] });
 
   let currentPrice = 3000;
   let currentStep = 0.6;

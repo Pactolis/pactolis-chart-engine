@@ -109,20 +109,6 @@ export function barCellRevision(bar: FootprintBar): number {
   return bar.cellRevision ?? 0;
 }
 
-export function getOrCreateBarCellTextEntries(
-  cache: WeakMap<FootprintBar, BarCellTextCacheEntry>,
-  bar: FootprintBar,
-  cacheKey: string,
-): Map<number, FormattedCellText> | null {
-  const existing = cache.get(bar);
-  if (existing && existing.key === cacheKey && existing.cellRevision === barCellRevision(bar)) {
-    return existing.entries;
-  }
-  const entries = new Map<number, FormattedCellText>();
-  cache.set(bar, { key: cacheKey, cellRevision: barCellRevision(bar), entries });
-  return entries;
-}
-
 export function getOrCreateBarCellTextCache(
   cache: WeakMap<FootprintBar, BarCellTextCacheEntry>,
   bar: FootprintBar,

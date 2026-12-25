@@ -18,7 +18,7 @@ const {
 } = await import("../dist/core/render/scene/chartScene.js");
 const { calculateOrderFlowProfile } = await import("../dist/core/analysis/orderFlowProfile.js");
 const { bollingerBands, seriesOhlcv } = await import("../dist/core/analysis/calc/ta.js");
-const { encodeF32LeBase64 } = await import("../dist/core/analysis/liquidationModel.js");
+const { encodeF32LeBase64 } = await import("./support/liquidationModelState.mjs");
 const { configureChartLocale } = await import("../dist/core/chartLocale.js");
 const {
   getWebGpuHeatmapModuleReservedBytesForTest,

@@ -116,7 +116,7 @@ void main() {
 // max(1, colWidth), height max(1, bucket height)) contains its center and
 // paints the largest value, so overlapping cells no longer depend on draw
 // order (CE #532). Absent buckets hold a negative sentinel (CE #543).
-// heatmapTextureChunks.ts holds the same rule in TypeScript for tests.
+// tests/support/heatmapTextureSampler.mjs holds the same rule in JS.
 export const HEATMAP_GPU_TEXTURE_VERT_SRC = `#version 300 es
 uniform vec2 u_resolution; // canvas size in CSS pixels
 uniform vec4 u_quad;       // x0, y0, x1, y1 in CSS pixels (top-left origin)

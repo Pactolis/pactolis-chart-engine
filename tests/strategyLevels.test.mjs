@@ -1,10 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  applyStrategyPreset,
   calculateStrategyLevels,
   normalizeStrategySettings,
-  saveStrategyPreset,
 } from "../dist/core/analysis/strategyLevels.js";
 
 const DAY = 86_400_000;
@@ -69,15 +67,20 @@ test("strategy settings normalize custom visibility and presets", () => {
   assert.equal(custom.visible["line-025"], false);
   assert.equal(custom.visible["line-050"], true);
 
-  const saved = saveStrategyPreset(definition, custom, "My preset", 1234);
+  // A stored preset keeps its own levels while the current levels differ.
+  const preset = { id: "preset-1", name: " My preset ", groups: custom.groups, levels: custom.levels, labelFormat: custom.labelFormat, createdAt: 1234 };
   const changed = normalizeStrategySettings(definition, {
-    ...saved,
-    activePresetId: undefined,
+    ...custom,
+    presets: [preset],
+    activePresetId: "preset-1",
     levels: [{ id: "line-075", group: "main", kind: "line", ratio: 0.75, name: "Three Quarter", color: "#f59e0b" }],
   });
-  const applied = applyStrategyPreset(definition, changed, saved.presets[0].id);
 
-  assert.equal(saved.presets.length, 1);
-  assert.equal(applied.activePresetId, saved.presets[0].id);
-  assert.deepEqual(applied.levels.map((item) => item.id), ["line-025", "line-050"]);
+  assert.deepEqual(changed.levels.map((item) => item.id), ["line-075"]);
+  assert.equal(changed.activePresetId, "preset-1");
+  assert.equal(changed.presets.length, 1);
+  assert.equal(changed.presets[0].name, "My preset");
+  assert.equal(changed.presets[0].createdAt, 1234);
+  assert.deepEqual(changed.presets[0].levels.map((item) => item.id), ["line-025", "line-050"]);
+  assert.equal(normalizeStrategySettings(definition, { ...changed, activePresetId: "missing" }).activePresetId, undefined);
 });

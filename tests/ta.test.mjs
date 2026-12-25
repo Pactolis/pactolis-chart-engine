@@ -11,7 +11,7 @@ import {
   rsi,
   moneyFlowIndex,
   cci,
-  deltaSeries,
+  deltaValue,
   macd,
   kdj,
   createCompensatedSum,
@@ -130,17 +130,17 @@ test("kdj() smooths RSV with wilderSmooth (alpha = 1/n), not exponentialMovingAv
   assert.notEqual(points[seedIndex + 1].k, emaK[seedIndex + 1]);
 });
 
-// --- (29) cci / deltaSeries: an undefined case must be null, not an indistinguishable 0 ------
+// --- (29) cci / deltaValue: an undefined case must be null, not an indistinguishable 0 ------
 
 test("cci returns null, not 0, when meanDeviation is 0 (a flat window makes CCI undefined)", () => {
   const bars = Array.from({ length: 10 }, (_, i) => bar(i, 100));
   assert.equal(cci(bars, 5).at(-1).value, null);
 });
 
-test("deltaSeries percent mode returns null, not 0, when volume is 0 (raw mode is unaffected)", () => {
-  const bars = [bar(0, 1, { volume: 0, delta: 0 })];
-  assert.equal(deltaSeries(bars, true)[0].value, null);
-  assert.equal(deltaSeries(bars, false)[0].value, 0, "raw delta of 0 with 0 volume is a real reading, not undefined");
+test("deltaValue percent mode returns null, not 0, when volume is 0 (raw mode is unaffected)", () => {
+  const empty = bar(0, 1, { volume: 0, delta: 0 });
+  assert.equal(deltaValue(empty, true), null);
+  assert.equal(deltaValue(empty, false), 0, "raw delta of 0 with 0 volume is a real reading, not undefined");
 });
 
 // --- (25) rollingMin/rollingMax: O(n) monotonic deque must match the naive slice+spread ------

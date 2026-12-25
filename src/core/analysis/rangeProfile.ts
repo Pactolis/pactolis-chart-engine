@@ -8,10 +8,7 @@ import {
   type OrderFlowProfileOptions,
   type OrderFlowProfileResult,
 } from "./orderFlowProfile.js";
-import {
-  calculateVolumeProfile,
-  type VolumeProfileResult,
-} from "./volumeProfile.js";
+import type { VolumeProfileResult } from "./volumeProfile.js";
 import {
   computeBarOiDeltas,
   parseOiResolutionMs,
@@ -59,20 +56,6 @@ export interface OiDeltaRangeProfileResult extends OrderFlowRangeProfileResult {
 }
 
 const DAY = 86_400_000;
-
-export function calculateRangeProfile(
-  bars: readonly FootprintBar[],
-  from: number,
-  to: number,
-  valueAreaPercent = 0.7
-): RangeProfileResult {
-  const selection = selectRangeBars(bars, from, to);
-  const profile = calculateVolumeProfile(
-    selection.selected.filter((bar) => bar.cells.size > 0),
-    valueAreaPercent
-  );
-  return { ...profile, ...selection.meta };
-}
 
 export function calculateOrderFlowRangeProfile(
   bars: readonly FootprintBar[],

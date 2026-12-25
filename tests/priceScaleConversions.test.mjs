@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PriceRange } from "../dist/core/model/priceRange.js";
 import {
-  canConvertPriceRangeFromLog,
   convertPriceRangeFromLog,
   convertPriceRangeToLog,
   fromLog,
@@ -28,7 +27,6 @@ test("log conversion converts ranges explicitly", () => {
 
   assert.ok(logicalRange);
   assert.ok(logicalRange.minValue() < logicalRange.maxValue());
-  assert.equal(canConvertPriceRangeFromLog(logicalRange, formula), true);
   const restored = convertPriceRangeFromLog(logicalRange, formula);
   assert.ok(restored);
   assert.ok(Math.abs(restored.minValue() - 100) < 1e-9);

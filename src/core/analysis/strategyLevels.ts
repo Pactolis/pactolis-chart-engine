@@ -190,47 +190,6 @@ export function calculateStrategyLevels<TStrategyId extends string, TLevelId ext
   });
 }
 
-export function saveStrategyPreset<TLevelId extends string, TGroup extends string>(
-  definition: StrategyDefinition<string, TLevelId, TGroup>,
-  settings: Partial<StrategySettings<TLevelId, TGroup>> | null | undefined,
-  name: string,
-  now = Date.now()
-): StrategySettings<TLevelId, TGroup> {
-  const normalized = normalizeStrategySettings(definition, settings);
-  const trimmed = name.trim().slice(0, 60);
-  if (!trimmed) return normalized;
-  const preset: StrategyPreset<TLevelId, TGroup> = {
-    id: `strategy-preset-${now}-${Math.random().toString(36).slice(2, 8)}`,
-    name: trimmed,
-    groups: structuredClone(normalized.groups),
-    levels: structuredClone(normalized.levels),
-    labelFormat: normalized.labelFormat,
-    createdAt: now,
-  };
-  return {
-    ...normalized,
-    activePresetId: preset.id,
-    presets: [preset, ...normalized.presets.filter((item) => item.name !== trimmed)].slice(0, 50),
-  };
-}
-
-export function applyStrategyPreset<TLevelId extends string, TGroup extends string>(
-  definition: StrategyDefinition<string, TLevelId, TGroup>,
-  settings: Partial<StrategySettings<TLevelId, TGroup>> | null | undefined,
-  presetId: string
-): StrategySettings<TLevelId, TGroup> {
-  const normalized = normalizeStrategySettings(definition, settings);
-  const preset = normalized.presets.find((item) => item.id === presetId);
-  if (!preset) return normalized;
-  return {
-    ...normalized,
-    groups: structuredClone(preset.groups),
-    levels: structuredClone(preset.levels),
-    labelFormat: preset.labelFormat ?? normalized.labelFormat,
-    activePresetId: preset.id,
-  };
-}
-
 function resolveSourceCandle(
   source: StrategySourceDefinition,
   bars: readonly FootprintBar[],

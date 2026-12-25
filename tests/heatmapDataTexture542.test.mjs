@@ -5,11 +5,10 @@ import {
   HEATMAP_TEXTURE_CHUNK_BARS,
   heatmapTextureAtlasRows,
   heatmapTextureChunkGeometry,
-  heatmapTextureColumnMax,
   packHeatmapTextureChunk,
   pickHeatmapTextureEvictions,
-  sampleHeatmapTextureMax,
 } from "../dist/features/chart/heatmap/gpu/heatmapTextureChunks.js";
+import { heatmapTextureColumnMax, sampleHeatmapTextureMax } from "./support/heatmapTextureSampler.mjs";
 
 // CE #542: the WebGL2 heatmap keeps one R32F data texture per chunk of bars
 // and the fragment shader takes the max of the cells a pixel covers.

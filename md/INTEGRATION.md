@@ -179,8 +179,8 @@ hiçbir istek değişmez.
   funding, likidasyon, pozisyonlanma, `new-money`, `whale-vs-crowd`, `options-expected-move`,
   `live-trade-bubbles` ve günlük ya da haftalık çizgisi olan `moving-average`. Emir defteri heatmap'i
   de çizilmez. Gösterge listesi `core/tradeBars/tradeBarSupport` içinde (`TRADE_BAR_UNSUPPORTED_INDICATORS`,
-  `tradeBarIndicatorSupport`); host seçicide bunları kapalı gösterebilir. Bu modda kapalı olan katmanlar
-  `TradeBarOverlay` tipinde adlandırılır: seanslar, funding, open interest, emir defteri heatmap'i.
+  `tradeBarIndicatorSupport`); host seçicide bunları kapalı gösterebilir. Bu modda kapalı olan katmanlar:
+  seanslar, funding, open interest, emir defteri heatmap'i.
 - Eksen bar indeksine göredir: etiketler barın açılış zamanıdır, crosshair saniyesiyle gösterir, son
   barın ötesine zaman uydurulmaz.
 - Bar süresi paneli `bar-duration` göstergesidir. Zaman barı kataloğunda yer almaz;

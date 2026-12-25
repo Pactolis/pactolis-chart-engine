@@ -31,15 +31,6 @@ function pivotsAt(bars: readonly SwingBar[], index: number, left: number, right:
   return result;
 }
 
-/** Pure scan: no pivot is returned until all right-hand closed bars are present. */
-export function detectSwings(bars: readonly SwingBar[], left: number, right: number): SwingPivot[] {
-  const l = windowSize(left);
-  const r = windowSize(right);
-  const result: SwingPivot[] = [];
-  for (let index = l; index + r < bars.length; index++) result.push(...pivotsAt(bars, index, l, r));
-  return result;
-}
-
 /**
  * Owns only derived pivots. Append/tail modes require an immutable older prefix;
  * callers must use reset after history corrections, trimming or replay seeking.
@@ -175,13 +166,4 @@ export class IncrementalMarketStructure {
       evaluatedWindows: this.rawDetector.evaluatedWindows,
     };
   }
-}
-
-/** Pure one-shot market structure scan matching incremental updates identically. */
-export function analyzeMarketStructure(
-  bars: readonly StructureBar[],
-  options: MarketStructureOptions,
-  closedLength = bars.length,
-): MarketStructureResult {
-  return new IncrementalMarketStructure().update(bars, options, "reset", closedLength);
 }

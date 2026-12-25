@@ -5,8 +5,8 @@ import {
   checkSeamAndDetectShift,
   createLiquidationModel,
   decodeF32LeBase64,
-  encodeF32LeBase64,
 } from "../dist/core/analysis/liquidationModel.js";
+import { encodeF32LeBase64 } from "./support/liquidationModelState.mjs";
 import {
   drawLiquidationProfileOverlay,
   liquidationProfileIndicatorDefinition,
@@ -123,7 +123,8 @@ function makeEmptyModelState(overrides = {}) {
   };
 }
 
-test("encodeF32LeBase64 and decodeF32LeBase64 roundtrip float32 LE values", () => {
+test("decodeF32LeBase64 reads little-endian float32 values", () => {
+  assert.deepEqual([...decodeF32LeBase64("AADAPwAAIMA=")], [1.5, -2.5]);
   const input = [0, 1.5, 12345.25, 0.000125];
   const encoded = encodeF32LeBase64(input);
   const decoded = decodeF32LeBase64(encoded);

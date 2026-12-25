@@ -1015,18 +1015,6 @@ export function rebucketHeatmapBar(
   return { t: bar.t, cells };
 }
 
-/** Re-buckets a collection of heatmap bars into `bucketStep`. */
-export function rebucketHeatmapBars(
-  bars: Iterable<OrderbookHeatmapBar>,
-  bucketStep: OrderbookHeatmapBucketStep,
-): OrderbookHeatmapBar[] {
-  const result: OrderbookHeatmapBar[] = [];
-  for (const bar of bars) {
-    result.push(rebucketHeatmapBar(bar, bucketStep));
-  }
-  return result;
-}
-
 export interface ProjectCanonicalHeatmapTailOptions {
   source: OrderbookHeatmapSource;
   customSources?: readonly string[];

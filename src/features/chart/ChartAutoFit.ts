@@ -45,8 +45,8 @@ export class ChartAutoFit {
       { from, to },
       [
         {
-          // Reuse the single raw visible-range scan above; recomputing the same
-          // visible OHLC high/low through footprintAutoscaleSource doubles the work.
+          // Reuse the single raw visible-range scan above; scanning the same
+          // visible OHLC high/low again here doubles the work.
           visible: () => series.length > 0,
           autoscaleInfo: () => (dataRange ? { priceRange: dataRange } : null),
         },

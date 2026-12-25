@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildTpoSessionSpans,
   aggregateTpoBrackets,
   buildTpoBracketSpans,
   buildTpoProfileGroups,
@@ -103,7 +102,7 @@ test("session spans merge left through boundary session starts", () => {
     bar(day * 2, 120, 120),
     bar(day * 3, 130, 130),
   ];
-  const spans = buildTpoSessionSpans(bars, 0, bars.length, day);
+  const spans = buildTpoBracketSpans(aggregateTpoBrackets(bars, 0, bars.length, day), "daily");
   assert.deepEqual(spans.map((span) => span.sessionStart), [0, day, day * 2, day * 3]);
 
   const merged = mergeTpoSessionSpans(spans, new Set([day, day * 2]));

@@ -21,8 +21,8 @@ import type { TpoOrderFlowProfileSettings } from "./settings.js";
  *   the bar's cell POC.
  * - `replay`: replay rebuilds bars from their cells.
  * - `analysis-snapshot`: the host asked for an analysis snapshot, which reports cell profiles.
- * - `host-analysis`: the host's own analysis reads the series' cells (for example a client-side
- *   naked POC built with `calculateNakedPocs`); the host reports it through its services.
+ * - `host-analysis`: the host's own analysis reads the series' cells (for example
+ *   naked POC levels it computes itself); the host reports it through its services.
  */
 export type FootprintCellConsumer =
   | "chart-type"

@@ -12,7 +12,7 @@ const { FootprintSeries } = await import("../dist/core/model/footprint.js");
 const { volumeIndicatorDefinition } = await import("../dist/features/indicators/builtins/volume.js");
 const { deltaIndicatorDefinition } = await import("../dist/features/indicators/builtins/delta.js");
 const { tradeCountIndicatorDefinition } = await import("../dist/features/indicators/builtins/tradeCount.js");
-const { volumeSeries, deltaSeries, rollingStdDev, cci, simpleMovingAverage } = await import("../dist/core/analysis/calc/ta.js");
+const { rollingStdDev, cci, simpleMovingAverage } = await import("../dist/core/analysis/calc/ta.js");
 
 const { cellTradeCounts } = await import("../dist/core/model/footprintCellMetrics.js");
 
@@ -49,8 +49,9 @@ function legacyPoints(bars, values, start, end) {
   }
   return out;
 }
-const legacyVolume = (bars) => volumeSeries(bars.map((b) => ({ time: b.startTime, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume })));
-const legacyDelta = (bars, percent) => deltaSeries(bars.map((b) => ({ time: b.startTime, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume, delta: b.delta })), percent);
+const legacyVolume = (bars) => bars.map((b) => ({ value: b.volume }));
+/** Delta of a bar with no volume is undefined in percent mode. */
+const legacyDelta = (bars, percent) => bars.map((b) => ({ value: percent ? (b.volume > 0 ? b.delta / b.volume * 100 : null) : b.delta }));
 
 // Scenarios: initial window, pan (range shifts, data unchanged), append a trade to the
 // tail bar, a new bar, and a history change (loadBars replaces everything).

@@ -1,13 +1,12 @@
-/** Autoscale adapter for FootprintSeries.
+/** Visible price range of a FootprintSeries for price autoscale.
  *
- * The price scale model should not know about footprint bars. This adapter is the
- * narrow bridge that exposes visible OHLC high/low data through the generic
- * AutoscaleSource interface.
+ * The price scale model should not know about footprint bars. The caller passes the
+ * visible OHLC high/low range found here through the generic AutoscaleSource interface.
  */
 
 import type { FootprintSeries } from "./footprint.js";
 import { PriceRange } from "./priceRange.js";
-import type { AutoscaleInfo, AutoscaleSource, LogicalRange } from "./priceScale.js";
+import type { LogicalRange } from "./priceScale.js";
 
 export function footprintVisiblePriceRange(series: FootprintSeries, visibleRange: LogicalRange): PriceRange | null {
   const from = Math.max(0, Math.floor(visibleRange.from));
@@ -25,14 +24,4 @@ export function footprintVisiblePriceRange(series: FootprintSeries, visibleRange
 
   if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
   return new PriceRange(min, max);
-}
-
-export function footprintAutoscaleSource(series: FootprintSeries): AutoscaleSource {
-  return {
-    visible: () => series.length > 0,
-    autoscaleInfo: (visibleRange: LogicalRange): AutoscaleInfo | null => {
-      const priceRange = footprintVisiblePriceRange(series, visibleRange);
-      return priceRange ? { priceRange } : null;
-    },
-  };
 }

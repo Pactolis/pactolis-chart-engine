@@ -1,11 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  analyzeMarketStructure,
-  detectSwings,
   IncrementalMarketStructure,
   IncrementalSwingDetector,
-  resolveStructuralSwings,
+  StructuralSwingResolver,
 } from "../dist/core/analysis/swings.js";
 import { swingMapIndicatorDefinition as definition } from "../dist/features/indicators/builtins/swingMap.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
@@ -34,7 +32,28 @@ function context(data = bars, settings = {}) {
   return { ctx: {}, view: {}, rect: { top: 0, height: 300 }, range: [0, data.length], series, instance, settings: instance.settings, requestRefresh() {} };
 }
 
-test("pure swing detector matches hand-authored pivots and confirmation indices", () => {
+/** One reset pass of the production detector. */
+const detectSwings = (data, left, right) => new IncrementalSwingDetector().update(data, left, right);
+/** One reset pass of the production analyzer; the append and tail tests compare against it. */
+const analyzeMarketStructure = (data, options, closedLength = data.length) =>
+  new IncrementalMarketStructure().update(data, options, "reset", closedLength);
+
+/** Full scan of the pivot rule: strictly beyond every bar to the left, at least equal to every bar to the right. */
+function fullScanSwings(data, left, right) {
+  const out = [];
+  for (let index = left; index + right < data.length; index++) {
+    const before = data.slice(index - left, index);
+    const after = data.slice(index + 1, index + right + 1);
+    const { high, low } = data[index];
+    const confirmedAtIndex = index + right;
+    if (before.every((b) => b.high < high) && after.every((b) => b.high <= high)) out.push({ index, price: high, kind: "high", confirmedAtIndex });
+    if (before.every((b) => b.low > low) && after.every((b) => b.low >= low)) out.push({ index, price: low, kind: "low", confirmedAtIndex });
+  }
+  return out;
+}
+
+test("swing detector and the full scan match hand-authored pivots and confirmation indices", () => {
+  assert.deepEqual(fullScanSwings(bars, 1, 1), expected);
   assert.deepEqual(detectSwings(bars, 1, 1), expected);
   assert.deepEqual(detectSwings([], 5, 5), []);
   assert.deepEqual(detectSwings([{ high: 10, low: 5 }], 1, 1), []);
@@ -58,14 +77,14 @@ test("incremental append and mutable-tail results exactly equal full scan with b
   const stream = [];
   for (const bar of bars) {
     stream.push({ ...bar });
-    assert.deepEqual(detector.update(stream, 1, 1, "append"), detectSwings(stream, 1, 1));
+    assert.deepEqual(detector.update(stream, 1, 1, "append"), fullScanSwings(stream, 1, 1));
     const before = detector.evaluatedWindows;
     const saved = stream.at(-1).high;
     stream.at(-1).high += 2;
-    assert.deepEqual(detector.update(stream, 1, 1, "tail"), detectSwings(stream, 1, 1));
+    assert.deepEqual(detector.update(stream, 1, 1, "tail"), fullScanSwings(stream, 1, 1));
     assert.ok(detector.evaluatedWindows - before <= 1, "one final left+right window per tail tick");
     stream.at(-1).high = saved;
-    assert.deepEqual(detector.update(stream, 1, 1, "tail"), detectSwings(stream, 1, 1));
+    assert.deepEqual(detector.update(stream, 1, 1, "tail"), fullScanSwings(stream, 1, 1));
   }
 });
 
@@ -227,7 +246,9 @@ test("equal-price tolerance tie-break deterministically keeps first-formed swing
     { index: 10, price: 90, kind: "low", confirmedAtIndex: 12 },
     { index: 14, price: 100.2, kind: "high", confirmedAtIndex: 16 },
   ];
-  const { swings } = resolveStructuralSwings(raw, 1);
+  const resolver = new StructuralSwingResolver(1);
+  for (const pivot of raw) resolver.pushConfirmedAt([pivot]);
+  const swings = resolver.getSwings();
   assert.equal(swings.length, 3);
   assert.equal(swings[0].pivotIndex, 2);
   assert.equal(swings[0].price, 100);

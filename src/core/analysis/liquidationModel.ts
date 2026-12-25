@@ -96,20 +96,6 @@ export function decodeF32LeBase64(encoded: string): Float64Array {
   return out;
 }
 
-export function encodeF32LeBase64(values: ArrayLike<number>): string {
-  const bytes = new Uint8Array(values.length * 4);
-  const view = new DataView(bytes.buffer);
-  for (let i = 0; i < values.length; i += 1) {
-    view.setFloat32(i * 4, values[i] ?? 0, true);
-  }
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
-  }
-  return btoa(binary);
-}
-
 function decodeBuckets(raw: string | number[], expectedLen: number): Float64Array {
   const decoded = typeof raw === "string" ? decodeF32LeBase64(raw) : Float64Array.from(raw);
   if (expectedLen > 0 && decoded.length !== expectedLen) {

@@ -78,11 +78,6 @@ export interface StructuralSwingUpdate {
   ambiguousDualPivot: AmbiguousDualPivot | null;
 }
 
-export interface StructuralSwingResolution {
-  swings: StructuralSwing[];
-  ambiguousDualPivots: AmbiguousDualPivot[];
-}
-
 export interface MarketStructureOptions {
   left: number;
   right: number;
@@ -270,29 +265,6 @@ export class StructuralSwingResolver {
       ambiguousDualPivot: null,
     };
   }
-}
-
-/** Pure one-shot structural swing resolution from confirmed raw pivots. */
-export function resolveStructuralSwings(
-  pivots: readonly SwingPivot[],
-  equalityTolerance = 0,
-): StructuralSwingResolution {
-  const resolver = new StructuralSwingResolver(equalityTolerance);
-  let i = 0;
-  while (i < pivots.length) {
-    const confirmedAt = pivots[i].confirmedAtIndex;
-    const pivotIndex = pivots[i].index;
-    let end = i + 1;
-    while (end < pivots.length && pivots[end].confirmedAtIndex === confirmedAt && pivots[end].index === pivotIndex) {
-      end++;
-    }
-    resolver.pushConfirmedAt(pivots.slice(i, end));
-    i = end;
-  }
-  return {
-    swings: [...resolver.getSwings()],
-    ambiguousDualPivots: [...resolver.getAmbiguousDualPivots()],
-  };
 }
 
 function barClose(bar: StructureBar): number {

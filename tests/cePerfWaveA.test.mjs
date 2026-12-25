@@ -8,7 +8,6 @@ import { settings } from "../dist/core/settings.js";
 import { resolveChartDisplayOptions } from "../dist/core/model/chartDisplayOptions.js";
 import { calculateVolumeProfile } from "../dist/core/analysis/volumeProfile.js";
 import { aggregateTpoBrackets } from "../dist/core/analysis/tpoProfile.js";
-import { calculateNakedPocs } from "../dist/core/analysis/nakedPoc.js";
 import { drawVolumeProfile } from "../dist/core/render/overlay/annotationRenderer.js";
 import { drawHud } from "../dist/core/render/overlay/hudRenderer.js";
 import { drawCrosshairPriceLabel } from "../dist/core/render/priceAxisRenderer.js";
@@ -422,15 +421,12 @@ test("#410: priceAxisRenderer and timeAxisRenderer cache measureText widths per 
   assert.equal(t.counts.measureText, tAfterFirst, "cached time text width should avoid repeated measureText");
 });
 
-test("#410: tpoProfile source dedup, nakedPoc calculation, and pass-key construction without per-frame JSON.stringify", async () => {
+test("#410: tpoProfile source dedup and pass-key construction without per-frame JSON.stringify", async () => {
   const series = makeRichSeries(6);
   const bars = series.listReadonly();
   const brackets = aggregateTpoBrackets(bars, 0, bars.length, 300_000);
   assert.ok(brackets.length >= 2);
   assert.deepEqual(brackets[0].bar.sources, ["live", "history"]);
-
-  const naked = calculateNakedPocs(bars, "BINANCE_FUTURES:btcusdt", "D", BASE_TIME + 10 * 86_400_000, INTERVAL);
-  assert.ok(Array.isArray(naked));
 
   const overlaySrc = await readFile(new URL("../src/core/render/overlay.ts", import.meta.url), "utf8");
   const tpoPaintSrc = await readFile(new URL("../src/core/render/overlay/tpoPaintHelpers.ts", import.meta.url), "utf8");

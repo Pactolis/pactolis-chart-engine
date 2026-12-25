@@ -45,7 +45,7 @@ Fonksiyonel iş birimleri `src/core/` altında tutulur.
 - `interaction` — Canvas2D crosshair and pointer controls; fixed-viewport tail updates keep it clean unless the active crosshair selects the changing tail bar.
 
 Render stage → surface eşlemesi `surfaceForStage`, veri güncellemesi → `ChartChange` eşlemesi
-`chartChangeForDataUpdate`, değişim kümesi → dirty scope `invalidationScopeForChanges`/
+`chartChangeForDataUpdate`, değişim kümesi → dirty surface eşlemesi
 `surfaceDirtyForChanges` ile yapılır. Rendering demand-driven'dır: idle'da sürekli RAF dönmez;
 `ChartSession` invalidation bayraklarına göre ilgili surface'leri yeniden çizilir
 ([tests/chartScene.test.mjs](../tests/chartScene.test.mjs),

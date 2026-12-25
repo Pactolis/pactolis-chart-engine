@@ -31,7 +31,7 @@ Testler: `tests/chartAxisInteraction.test.mjs`, `tests/chartInteractionPolicy.te
 | Plot | Alt + wheel | Manuel Y/price zoom; auto-scale kapanır |
 | Plot | Double click | Y reset + visible data auto-fit; X viewport korunur (çizim seçimi varsa seçim davranışı) |
 | Plot | Sağ tık | Context menu (`chartcontextmenu` event) |
-| Price axis | Sol-drag | Y scale genişletme/daraltma (`dragScaleFactor`) |
+| Price axis | Sol-drag | Y scale genişletme/daraltma (`View.scalePriceAxisTo`) |
 | Price axis | Wheel / Alt + wheel | Y/price zoom |
 | Çizim yerleştirme | Tıklama veya dokunma | Nokta, sütunu imlecin altında olan bara yazılır; HUD ve zaman ekseni aynı barı gösterir. Son mumun sağındaki boş sütunlar gelecekteki barlardır. Mıknatıs yalnız bu barın OHLC ve POC seviyelerine, hacim profili seviyelerine ve başka çizimlerin noktalarına oturur; yandaki mumun fitiline atlamaz. Mıknatıs kapalıyken fırça, bar içindeki yerini korur |
 | Çizim yerleştirme | Sol tık, sonra mouse move | Konan her nokta hemen tutamaç noktasıyla görünür. Sonraki nokta seçilene kadar çizimin önizlemesi imleci izler, üç noktalı araçların üçüncü noktası ve polyline dahil. `Escape` taslağı siler |

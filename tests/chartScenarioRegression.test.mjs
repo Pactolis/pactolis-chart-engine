@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { View } from "../dist/core/engine/view.js";
 import { TimeScaleModel } from "../dist/core/model/timeScale.js";
-import { footprintAutoscaleSource } from "../dist/core/model/footprintAutoscale.js";
+import { ChartAutoFit } from "../dist/features/chart/ChartAutoFit.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { alignLabelCenter, axisLayoutForView } from "../dist/core/model/axisLayout.js";
 import { DEFAULT_CHART_LAYOUT_OPTIONS } from "../dist/core/model/chartLayoutOptions.js";
@@ -38,13 +38,13 @@ function makeSeries(bars, { intervalMs = 60_000, priceStep = 1 } = {}) {
 }
 
 function applyAutoscale(view, series, visibleRange = { from: 0, to: series.length }) {
-  const range = view.priceScale.autoscaleRange(
-    visibleRange,
-    [footprintAutoscaleSource(series)],
-    { minMove: series.config.priceStep },
-  );
-  if (range !== null) view.setScaleRange(range);
-  return range;
+  const before = [view.priceTop, view.pricePerPx];
+  new ChartAutoFit({
+    view,
+    pipeline: { series },
+    renderer: { autoscaleRange: () => [visibleRange.from, visibleRange.to] },
+  }).fitToData();
+  return view.priceTop !== before[0] || view.pricePerPx !== before[1];
 }
 
 test("scenario: auto-scale contains a large live candle spike with margins", () => {
@@ -55,9 +55,9 @@ test("scenario: auto-scale contains a large live candle spike with margins", () 
     emptyBar(120_000, 1010, 2500, 995, 2300),
   ], { intervalMs: 60_000, priceStep: 1 });
 
-  const range = applyAutoscale(view, series);
+  const fitted = applyAutoscale(view, series);
 
-  assert.ok(range);
+  assert.equal(fitted, true);
   assert.equal(view.isPriceAutoScale(), true);
   assert.ok(view.priceOfY(view.area.top) > 2500, "top edge should leave margin above the spike high");
   assert.ok(view.priceOfY(view.area.top + view.area.height) < 990, "bottom edge should leave margin below the visible low");
@@ -76,9 +76,9 @@ test("scenario: manual price scale does not auto-fit a later spike", () => {
     emptyBar(120_000, 1010, 2500, 995, 2300),
   ], { intervalMs: 60_000, priceStep: 1 });
 
-  const range = applyAutoscale(view, series);
+  const fitted = applyAutoscale(view, series);
 
-  assert.equal(range, null);
+  assert.equal(fitted, false);
   assert.equal(view.priceTop, before.priceTop);
   assert.equal(view.pricePerPx, before.pricePerPx);
 });
@@ -91,9 +91,10 @@ test("scenario: auto-scale ignores off-screen extreme bars", () => {
     emptyBar(120_000, 1005, 1020, 1000, 1010),
   ], { intervalMs: 60_000, priceStep: 1 });
 
-  const range = applyAutoscale(view, series, { from: 1, to: 3 });
+  const fitted = applyAutoscale(view, series, { from: 1, to: 3 });
 
-  assert.ok(range);
+  assert.equal(fitted, true);
+  assert.ok(view.priceOfY(view.area.top) > 1020, "top edge should clear the visible high");
   assert.ok(view.priceOfY(view.area.top) < 1100, "off-screen 5000 high should not drive the visible auto-scale range");
   assert.ok(view.priceOfY(view.area.top + view.area.height) < 995);
 });
@@ -106,9 +107,9 @@ test("scenario: logarithmic auto-scale keeps small positive prices finite", () =
     emptyBar(60_000, 0.0000011, 0.0000025, 0.000001, 0.0000022),
   ], { intervalMs: 60_000, priceStep: 0.0000001 });
 
-  const range = applyAutoscale(view, series);
+  const fitted = applyAutoscale(view, series);
 
-  assert.ok(range);
+  assert.equal(fitted, true);
   assert.equal(view.isLogScale(), true);
   for (const price of [0.0000009, 0.0000012, 0.0000025]) {
     assert.ok(Number.isFinite(view.yOfPrice(price)), `${price} should have a finite y-coordinate`);

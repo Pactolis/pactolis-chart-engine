@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PriceScaleMode, View } from "../dist/core/engine/view.js";
 import { DEFAULT_CHART_LAYOUT_OPTIONS } from "../dist/core/model/chartLayoutOptions.js";
-import { dragScaleFactor, hitTestChartAxis } from "../dist/features/chart/axisInteraction.js";
+import { hitTestChartAxis } from "../dist/features/chart/axisInteraction.js";
 
 function makeView() {
   const view = new View();
@@ -43,11 +43,22 @@ test("a touch may start a time-axis gesture a few pixels above the thin strip", 
   assert.equal(hitTestChartAxis(view, 710, strip - 4, { timeAxisSlop: 8 }), "plot", "the price axis column keeps its own target");
 });
 
-test("dragScaleFactor keeps bounded wheel-style vertical scaling", () => {
-  assert.ok(dragScaleFactor(-80) < 1);
-  assert.ok(dragScaleFactor(80) > 1);
-  assert.equal(dragScaleFactor(-10000), 0.25);
-  assert.equal(dragScaleFactor(10000), 4);
+test("price axis drag stops scaling once the pointer leaves the pane", () => {
+  const pricePerPxAfterDrag = (fromY, toY) => {
+    const view = makeView();
+    view.priceTop = 110;
+    view.pricePerPx = 0.1;
+    view.startPriceAxisScale(fromY);
+    view.scalePriceAxisTo(toY);
+    view.endPriceAxisScale();
+    return view.pricePerPx;
+  };
+  const up = pricePerPxAfterDrag(240, -10_000);
+  const down = pricePerPxAfterDrag(240, 10_000);
+  assert.equal(up, pricePerPxAfterDrag(240, 0));
+  assert.equal(down, pricePerPxAfterDrag(240, 480));
+  assert.ok(up > 0.1 / 4 && up < 0.1, `up drag ${up}`);
+  assert.ok(down > 0.1 && down < 0.1 * 4, `down drag ${down}`);
 });
 
 test("price axis up drag narrows the centered price range without changing X scale", () => {

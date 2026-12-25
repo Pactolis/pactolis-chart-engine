@@ -32,9 +32,6 @@ export const TRADE_BAR_UNSUPPORTED_INDICATORS: Readonly<Record<string, TradeBarU
   "live-trade-bubbles": "time-alignment",
 });
 
-/** Chart overlays that are off in trade-bar mode. */
-export type TradeBarOverlay = "sessions" | "funding" | "open-interest" | "orderbook-heatmap";
-
 /**
  * Whether an indicator runs on trade bars. `settings` lets a setting that needs clock
  * time switch it off: a moving average with a daily or weekly line reads candles of that
