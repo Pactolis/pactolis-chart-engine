@@ -216,6 +216,10 @@ test("phases: E waits for a point after the last LPS, and an unfinished schemati
   assert.deepEqual(pattern.wyckoffPhases({ ...drawing(ACC, ["SC", "AR"]), type: "trend" }), []);
   const manager = makeManager([drawing(ACC, ["PS", "SC", "AR", "ST", "SOS", "LPS"])]);
   assert.ok(rendered(manager).words.includes("B-D"));
+  // The ST at t=25 (x 204, y 390) ends phase A: its border runs above and below the point but not over its label.
+  const border = rendered(manager).lines.filter(([x1, , x2]) => x1 === 204 && x2 === 204).map(([, y1, , y2]) => [y1, y2]);
+  assert.equal(border.length, 2);
+  for (const [from, to] of border) assert.ok(to < 390 - 20 || from > 390 + 20, `${from}-${to}`);
   manager.updateWithHistory(ACC, { showPhases: false });
   assert.ok(!rendered(manager).words.includes("B-D"));
 });

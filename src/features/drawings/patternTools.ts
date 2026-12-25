@@ -380,6 +380,8 @@ const LETTER_GAP_PX = 18;
 const LETTER_CHAR_PX = 7.3;
 /** Phase names sit below the labels of the lowest points. */
 const PHASE_GAP_PX = 42;
+/** Half the gap a phase border leaves around its point: the label and its text height. */
+const EVENT_CLEARANCE_PX = LETTER_GAP_PX + 8;
 const CIRCLE_MIN_RADIUS_PX = 8;
 const TARGET_MIN_WIDTH_PX = 90;
 
@@ -439,7 +441,12 @@ function drawWyckoff(ctx: CanvasRenderingContext2D, drawing: Drawing, points: re
   const y = Math.max(...points.map((point) => point.y)) + PHASE_GAP_PX;
   const phases = wyckoffPhases(drawing);
   phases.forEach(({ name, from, to }, index) => {
-    if (index > 0) drawLine(ctx, points[from]!.x, top, points[from]!.x, y);
+    if (index > 0) {
+      // The border leaves its own point and event readable.
+      const { x, y: pointY } = points[from]!;
+      if (pointY - EVENT_CLEARANCE_PX > top) drawLine(ctx, x, top, x, pointY - EVENT_CLEARANCE_PX);
+      drawLine(ctx, x, pointY + EVENT_CLEARANCE_PX, x, y);
+    }
     centredText(ctx, name, (points[from]!.x + points[to]!.x) / 2, y);
   });
 }
