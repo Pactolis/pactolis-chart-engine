@@ -191,6 +191,7 @@ const CLASSIFICATION = {
     "long-position", "short-position", "gann-grid", "anchored-vwap",
     "fixed-range-volume-profile", "bars-pattern", "harmonic-xabcd", "harmonic-abcd",
     "elliott-impulse", "elliott-correction", "elliott-triangle", "elliott-double", "elliott-triple",
+    "wyckoff-accumulation", "wyckoff-distribution",
   ],
 };
 // Duplicates detected BEFORE Object.fromEntries (fail loudly, never overwritten).
