@@ -17,12 +17,6 @@ const DISTRIBUTION: Pivots = [[4, 60_800], [10, 61_000], [16, 60_300], [23, 60_9
 /** A click lands on a pixel, so a price read back is only this close to the pivot it aimed at. */
 const PIXEL_PRICE = 8;
 
-const shot = async (page: Page, name: string): Promise<void> => {
-  await manager(page, "hasDraft");
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: `test-results/shots-787/${name}.png` });
-};
-
 interface Schematic { labels: Array<string | null>; range: { low: number; high: number } | null; phases: string[] }
 
 function expectRange({ range }: Schematic, low: number, high: number): void {
@@ -63,13 +57,10 @@ test.describe("mouse", () => {
     expect(placed).toMatchObject({ labels, phases: ["A", "B", "C", "D", "E"] });
     expectRange(placed, SC, AR);
 
-    await page.mouse.move(20, 20);
-    await shot(page, "accumulation");
     const id = ((await manager(page, "list")) as Array<{ id: string }>)[0]!.id;
     const renamed = labels.map((label, index) => (index === 1 ? null : label));
     await manager(page, "updateWithHistory", id, { pointLabels: renamed });
     expect(await schematic(page)).toMatchObject({ labels: renamed, range: null });
-    await shot(page, "accumulation-no-ar");
     await manager(page, "undo");
     expect(await schematic(page)).toEqual(placed);
   });
@@ -88,7 +79,6 @@ test.describe("touch", () => {
     expect(await manager(page, "setDraftLabel", "Test")).toBe(true);
     for (const pivot of pivots.slice(6)) await tap(cdp, page, pivot);
     expect(await manager(page, "finishDraft")).toBe(true);
-    await shot(page, "phone-distribution");
     const placed = await schematic(page);
     expect(placed).toMatchObject({ labels: ["PSY", "BC", "AR", "ST", "UT", "UTAD", "Test", "SOW", "LPSY"], phases: ["A", "B", "C", "D"] });
     expectRange(placed, 60_300, 61_000);
