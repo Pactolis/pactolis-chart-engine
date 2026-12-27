@@ -1369,7 +1369,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   subscribeReplayState(cb: (snap: ReplaySnapshot | null) => void): () => void { return this.replayCoordinator.subscribe(cb); }
   applyExternalReplay(snapshot: ReplaySnapshot | null): void {
     this.replayCoordinator.applyExternal(snapshot);
-    this.pipeline.setPaused(snapshot !== null || !this.hostActive);
+    this.pipeline.setPaused(this.replayCoordinator.isActive() || !this.hostActive);
   }
   adoptReplayClock(): void { this.replayCoordinator.adoptClock(); }
   showSyncCrosshair(time: number): void { this.syncController.showCrosshair(time); }
@@ -1847,7 +1847,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   startReplay(): void {
-    this.pipeline.setPaused(true);
+    // The coordinator pauses the live feed itself, and only once it has bars to replay.
     this.replayCoordinator.start();
   }
   replayPlay(): void { this.replayCoordinator.play(); }

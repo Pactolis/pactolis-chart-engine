@@ -413,7 +413,9 @@ export class DrawingGestures extends DrawingSelection {
       // Captured here: another chart on this store may paint, and replace them, during the drag.
       view: this.lastView,
       time: this.lastTime,
-      before: drawings.map((drawing) => ({ drawing, id: drawing.id, points: drawing.points.map((item) => ({ ...item })) })),
+      before: drawings.map((drawing) => ({
+        drawing, id: drawing.id, points: drawing.points.map((item) => ({ ...item })), ladderRangeEnd: drawing.ladder?.rangeEnd,
+      })),
     };
     // Measured from the pressed column, so the drawing changes column after half a column of travel either way.
     if (screen && this.lastView && this.lastTime) {
@@ -449,6 +451,9 @@ export class DrawingGestures extends DrawingSelection {
         const drawing = item.drawing;
         if (!drawing || drawing.locked) continue;
         drawing.points = item.points.map(shift);
+        if (drawing.ladder && item.ladderRangeEnd !== undefined) {
+          drawing.ladder = { ...drawing.ladder, rangeEnd: shift({ time: start.time, price: item.ladderRangeEnd }).price };
+        }
       }
       return true;
     }
@@ -581,7 +586,7 @@ export class DrawingGestures extends DrawingSelection {
 
   /** A drag is one undo step; a click that only selects adds none and keeps the redo stack. */
   protected commitGesture(
-    drag: { start: DrawingPoint; before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[] }> } | null,
+    drag: Pick<DrawingMove, "before"> | null,
     editedDrawing: Drawing | null,
     editedBeforePoints: DrawingPoint[] | null,
   ): boolean {
@@ -597,6 +602,7 @@ export class DrawingGestures extends DrawingSelection {
         const after = structuredClone(drawing);
         const before = structuredClone(after);
         before.points = item.points.map((p) => ({ ...p }));
+        if (before.ladder && item.ladderRangeEnd !== undefined) before.ladder.rangeEnd = item.ladderRangeEnd;
         changes.push({ id: item.id, index, before, after });
       }
     } else if (editedDrawing && editedBeforePoints && !editedDrawing.locked) {

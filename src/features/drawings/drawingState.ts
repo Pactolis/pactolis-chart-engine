@@ -20,7 +20,7 @@ export interface DrawingMove {
   readonly start: DrawingPoint;
   readonly view: View | null;
   readonly time: DrawingContext | null;
-  readonly before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[] }>;
+  readonly before: Array<{ drawing: Drawing; id: string; points: DrawingPoint[]; ladderRangeEnd?: number }>;
 }
 
 export type DrawingHistoryEntry =
@@ -430,8 +430,9 @@ export abstract class DrawingState extends DrawingNotifications {
     const selected = this.selectedInDrawOrder().filter((drawing) => !drawing.locked);
     if (!selected.length) return;
     const copies: Drawing[] = [];
+    const visible = this.lastView?.priceRange();
     for (const drawing of selected) {
-      const copy = duplicateDrawing(drawing, [...this.drawings, ...copies], this.currentMarket);
+      const copy = duplicateDrawing(drawing, [...this.drawings, ...copies], this.currentMarket, visible);
       copies.push(copy);
     }
     const startIndex = this.drawings.length;
@@ -454,8 +455,9 @@ export abstract class DrawingState extends DrawingNotifications {
   pasteClipboardForMarket(market: string): void {
     if (!this.clipboard.length) return;
     const copies: Drawing[] = [];
+    const visible = this.lastView?.priceRange();
     for (const drawing of this.clipboard) {
-      const copy = duplicateDrawing(drawing, [...this.drawings, ...copies], market);
+      const copy = duplicateDrawing(drawing, [...this.drawings, ...copies], market, visible);
       copies.push(copy);
     }
     const startIndex = this.drawings.length;
@@ -469,7 +471,7 @@ export abstract class DrawingState extends DrawingNotifications {
     if (id === this.resumedFrom?.id) this.cancelResume();
     const drawing = this.drawings.find((item) => item.id === id);
     if (!drawing) return;
-    const copy = duplicateDrawing(drawing, this.drawings, market);
+    const copy = duplicateDrawing(drawing, this.drawings, market, this.lastView?.priceRange());
     const startIndex = this.drawings.length;
     this.drawings.push(copy);
     this.recordAppendedCopies([copy], startIndex);
