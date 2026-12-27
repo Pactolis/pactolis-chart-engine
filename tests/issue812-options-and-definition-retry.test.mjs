@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { chartLocale, configureChartLocale } from "../dist/core/chartLocale.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
+import { extractBaseAsset } from "../dist/core/analysis/expectedMove.js";
 import { optionsGexWallIndicatorDefinition as wall } from "../dist/features/indicators/builtins/optionsGexWall.js";
 import { optionsExpectedMoveIndicatorDefinition as expectedMove } from "../dist/features/indicators/builtins/optionsExpectedMove.js";
 import { configureIndicatorDataSource, indicatorDataSource } from "../dist/features/indicators/indicatorDataSource.js";
@@ -68,6 +69,26 @@ test("CE#812 the GEX wall asks only for assets with options, read from the whole
   // An asset the user chose is asked for on any chart.
   assert.equal(wall.prepareData(wallContext("BINANCE_FUTURES:dogeusdt", { base: "HYPE" })).status, "loading");
   assert.deepEqual(asked.at(-1), "HYPE");
+});
+
+test("CE#812 extractBaseAsset resolves exchange suffixes, dated contracts, and XBT aliases", () => {
+  const cases = [
+    ["BYBIT:BTCUSDT-SPOT", "BTC"],
+    ["BITGET:BTCUSDC-SPOT", "BTC"],
+    ["BYBIT:BTCUSDT-26DEC25", "BTC"],
+    ["BITGET:BTCUSDT_UMCBL", "BTC"],
+    ["KUCOIN:ETHUSDTM", "ETH"],
+    ["KUCOIN:XBTUSDTM", "BTC"],
+    ["BITMEX:XBTUSD", "BTC"],
+    ["OKEX:BTC-USDT-SWAP", "BTC"],
+    ["BINANCE_COINM:BTCUSD_PERP", "BTC"],
+    ["BINANCE_FUTURES:BTCUSDT_261225", "BTC"],
+    ["HYPERLIQUID:SOL", "SOL"],
+    ["BINANCE_FUTURES:SOLVUSDT", "SOLV"],
+  ];
+  for (const [market, expected] of cases) {
+    assert.equal(extractBaseAsset(market), expected, market);
+  }
 });
 
 test("CE#812 the wall says there is no data in the chosen language", (t) => {

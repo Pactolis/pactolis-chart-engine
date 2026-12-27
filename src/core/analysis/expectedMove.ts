@@ -1,5 +1,4 @@
 import { DAY_MS } from "../time.js";
-import { parseMarket } from "../domain/market.js";
 
 export const EXPECTED_MOVE_STALE_MS = 3 * 3_600_000;
 
@@ -12,9 +11,15 @@ export const EXPECTED_MOVE_HORIZON_DAYS: Record<ExpectedMoveHorizon, number> = {
 };
 
 const KNOWN_QUOTE_ASSETS = [
-  "FDUSD", "USDT", "USDC", "BUSD", "TUSD", "USDP", "DAI", "USD",
+  "FDUSD", "USDTM", "USDCM", "USDT", "USDC", "BUSD", "TUSD", "USDP", "DAI", "USD",
   "BTC", "ETH", "BNB", "EUR", "TRY", "GBP", "BRL", "JPY",
 ] as const;
+
+const XBT_SINGLE_SYMBOL = /^XBT(USDTM|USDCM|USDT|USDC|USD)?$/;
+
+function normalizeBaseAssetAlias(base: string): string {
+  return base === "XBT" ? "BTC" : base;
+}
 
 export interface OptionsVolTermPoint {
   expiry: string;
@@ -73,27 +78,25 @@ export function extractBaseAsset(market: string | null | undefined): string | nu
   const colonIdx = trimmed.indexOf(":");
   const pair = (colonIdx >= 0 ? trimmed.slice(colonIdx + 1) : trimmed).toUpperCase();
   const cleaned = pair
-    .replace(/_PERP.*$/, "")
-    .replace(/-SWAP$/, "")
+    .replace(/[-_](SPOT|SWAP|PERP.*|UMCBL|DMCBL|CMCBL|QUARTERLY|BIQUARTERLY|\d{2}[A-Z]{3}\d{2}|\d{6,8})$/, "")
     .replace(/[-_]?PERP.*$/, "");
 
   const parts = cleaned.split(/[-_/]/).filter(Boolean);
   if (parts.length >= 2) {
     // A dated contract (`BTCUSDT_261225`) still has its quote on the first part.
-    return /^\d+$/.test(parts[1]) ? extractBaseAsset(parts[0]) : parts[0];
+    return /^\d+$/.test(parts[1]) ? extractBaseAsset(parts[0]) : normalizeBaseAssetAlias(parts[0]);
   }
 
-  const parsed = parseMarket(trimmed);
-  if (parsed.base) {
-    return parsed.base;
+  if (XBT_SINGLE_SYMBOL.test(cleaned)) {
+    return "BTC";
   }
 
   for (const quote of KNOWN_QUOTE_ASSETS) {
     if (cleaned.endsWith(quote) && cleaned.length > quote.length) {
-      return cleaned.slice(0, -quote.length);
+      return normalizeBaseAssetAlias(cleaned.slice(0, -quote.length));
     }
   }
-  return cleaned || null;
+  return cleaned ? normalizeBaseAssetAlias(cleaned) : null;
 }
 
 /**
