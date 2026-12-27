@@ -4,6 +4,7 @@ import type {
   ProfileAvailability,
   ProfileUnavailableReason,
 } from "./analysis/orderFlowProfile.js";
+import type { ElliottWaveDegree, HarmonicPatternId } from "./drawingTypes.js";
 
 export type AnalysisDataStatus = "ok" | "loading" | "no-data" | "error" | "hidden" | "unsupported";
 export type AnalysisScope = "closed-bars" | "visible-range" | "source-period" | "drawing";
@@ -129,6 +130,25 @@ export interface AnalysisTpoOrderFlowLevelsSnapshot {
   status: "complete" | "missing" | "estimated";
 }
 
+/** The rule an Elliott impulse breaks, named after the wave that breaks it. */
+export type AnalysisPatternRuleBreak = "wave-2-past-wave-1-start" | "wave-3-shortest" | "wave-4-past-wave-1-end";
+
+/** What a harmonic, Elliott or Wyckoff drawing says on the chart: the same labels, ratios and rule breaks. */
+export interface AnalysisDrawingPatternSnapshot {
+  /** `harmonic-xabcd` only: the pattern the user chose or the points match; null when they match none. */
+  harmonicPattern?: HarmonicPatternId | null;
+  /** Elliott tools only. */
+  waveDegree?: ElliottWaveDegree;
+  /**
+   * Leg ratios with the three decimals the chart writes, named "measured leg/reference leg" (`AB/XA`) or
+   * "wave/reference wave" (`3/1`). `outsideRange` marks one that does not fit the pattern the user chose.
+   */
+  ratios: Array<{ name: string; value: number; outsideRange?: true }>;
+  ruleBreaks: AnalysisPatternRuleBreak[];
+  /** Every point in drawing order; the label is null where the chart writes none. */
+  points: Array<{ label: string | null; time: number; price: number }>;
+}
+
 export interface AnalysisDrawingSnapshot {
   id: string;
   type: string;
@@ -144,6 +164,8 @@ export interface AnalysisDrawingSnapshot {
   levels?: AnalysisDrawingLevelSnapshot[];
   series?: AnalysisIndicatorSeries[];
   profile?: AnalysisOrderFlowProfileSnapshot;
+  /** Harmonic, Elliott and Wyckoff drawings only; missing, with a warning, until their module has loaded. */
+  pattern?: AnalysisDrawingPatternSnapshot;
   summary?: Record<string, number | string | boolean | null>;
   warnings?: string[];
   numericallySupported: boolean;
