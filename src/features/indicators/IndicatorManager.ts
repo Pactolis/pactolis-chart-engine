@@ -60,7 +60,34 @@ const MIN_PANE_H = 60;
 const MIN_MAIN_CHART_H = 80;
 const LEGACY_CROSSHAIR_PANE_TYPES = new Set<string>();
 const builtinIndicatorTypes = new Set([...listIndicatorDefinitions(), ...listTradeBarIndicatorDefinitions()].map(({ type }) => type));
-const failedDefinitionLoads = new Set<string>();
+/** Waits before each automatic retry of a definition that failed to load. */
+const DEFINITION_RETRY_DELAYS_MS = [2_000, 10_000, 30_000, 120_000] as const;
+/** After those retries only a later restore loads the definition again, at most once per cooldown. */
+const DEFINITION_COOLDOWN_MS = 300_000;
+const failedDefinitionLoads = new Map<string, { attempts: number; retryAt: number }>();
+const definitionLoads = new Map<string, Promise<IndicatorDefinition | undefined>>();
+
+/** One load per type at a time for all charts, so a failure counts and warns once however many charts wait. */
+function loadDefinition(type: string): Promise<IndicatorDefinition | undefined> {
+  const running = definitionLoads.get(type);
+  if (running) return running;
+  const load = preloadIndicatorDefinition(type).then(
+    (definition) => {
+      definitionLoads.delete(type);
+      failedDefinitionLoads.delete(type);
+      return definition;
+    },
+    (error: unknown) => {
+      definitionLoads.delete(type);
+      const attempts = (failedDefinitionLoads.get(type)?.attempts ?? 0) + 1;
+      failedDefinitionLoads.set(type, { attempts, retryAt: Date.now() + (DEFINITION_RETRY_DELAYS_MS[attempts - 1] ?? DEFINITION_COOLDOWN_MS) });
+      if (attempts === 1) console.warn(`Could not load indicator definition: ${type}`, error);
+      throw error;
+    },
+  );
+  definitionLoads.set(type, load);
+  return load;
+}
 
 interface IndicatorManagerOptions {
   ownerDocument?: Document;
@@ -358,6 +385,7 @@ export class IndicatorManager {
   private instances: IndicatorInstance[];
   private disposed = false;
   private readonly pendingDefinitions = new Map<string, Promise<void>>();
+  private readonly definitionRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private latestView: View | null = null;
   private lastVisibilityTimeframe = "";
   private maximizedPane: "chart" | string | null = null;
@@ -434,13 +462,22 @@ export class IndicatorManager {
       beginResize: (event, id) => this.beginPaneResize(event, id),
     };
     this.renderHeaders();
-    this.unsubscribeHeaderLocale = chartLocale().onLocaleChange(() => this.renderHeaders());
+    this.unsubscribeHeaderLocale = chartLocale().onLocaleChange(() => {
+      // Prepared data can hold labels in the previous language.
+      this.preparedDataCache.clear();
+      this.lastPreparedByInstance.clear();
+      this.renderRevision++;
+      this.renderHeaders();
+      this.onInvalidate();
+    });
     void this.loadMissingDefinitions();
   }
 
   dispose(): void {
     this.disposed = true;
     this.pendingDefinitions.clear();
+    for (const timer of this.definitionRetryTimers.values()) clearTimeout(timer);
+    this.definitionRetryTimers.clear();
     this.managerGeneration++;
     this.prepareScheduler.dispose();
     this.instanceSettingsRevisions.clear();
@@ -513,26 +550,43 @@ export class IndicatorManager {
         pending.add(existing);
         continue;
       }
-      if (!builtinIndicatorTypes.has(type) || failedDefinitionLoads.has(type) || getIndicatorDefinition(type)) continue;
-      const loading = preloadIndicatorDefinition(type).then(
+      if (!builtinIndicatorTypes.has(type) || getIndicatorDefinition(type)) continue;
+      if ((failedDefinitionLoads.get(type)?.retryAt ?? 0) > Date.now()) {
+        this.scheduleDefinitionRetry(type);
+        continue;
+      }
+      const loading = loadDefinition(type).then(
         (definition) => {
           this.pendingDefinitions.delete(type);
-          if (this.disposed || !definition || !this.instances.some((item) => item.type === type)) return;
-          // Use current instances so an intervening restore, edit or removal wins.
-          this.instances = this.instances.map((item) => item.type === type ? normalizeInstance(item) : item);
-          this.refreshRestoredLayout();
+          if (definition) this.applyLoadedDefinition(type);
         },
-        (error: unknown) => {
+        () => {
           this.pendingDefinitions.delete(type);
-          if (failedDefinitionLoads.has(type)) return;
-          failedDefinitionLoads.add(type);
-          console.warn(`Could not load indicator definition: ${type}`, error);
+          this.scheduleDefinitionRetry(type);
         },
       );
       this.pendingDefinitions.set(type, loading);
       pending.add(loading);
     }
     return pending.size > 0 ? Promise.all(pending).then(() => undefined) : undefined;
+  }
+
+  private applyLoadedDefinition(type: string): void {
+    if (this.disposed || !this.instances.some((item) => item.type === type)) return;
+    // Use current instances so an intervening restore, edit or removal wins.
+    this.instances = this.instances.map((item) => item.type === type ? normalizeInstance(item) : item);
+    this.refreshRestoredLayout();
+  }
+
+  private scheduleDefinitionRetry(type: string): void {
+    const failed = failedDefinitionLoads.get(type);
+    if (this.disposed || !failed || failed.attempts > DEFINITION_RETRY_DELAYS_MS.length || this.definitionRetryTimers.has(type)) return;
+    this.definitionRetryTimers.set(type, setTimeout(() => {
+      this.definitionRetryTimers.delete(type);
+      // Another chart or the indicator menu may have loaded it meanwhile.
+      if (getIndicatorDefinition(type)) this.applyLoadedDefinition(type);
+      else void this.loadMissingDefinitions();
+    }, Math.max(0, failed.retryAt - Date.now())));
   }
 
   private refreshRestoredLayout(): void {

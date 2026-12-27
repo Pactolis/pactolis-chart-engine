@@ -581,6 +581,18 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Aktif periyotta bar yok",
     en: "No bars in current period",
   },
+  "indicator.optionsExpectedMove.estimated": {
+    tr: "Tahmini",
+    en: "Estimated",
+  },
+  "indicator.optionsExpectedMove.stale": {
+    tr: "eski veri",
+    en: "stale data",
+  },
+  "indicator.optionsGexWall.noData": {
+    tr: "veri yok",
+    en: "no data",
+  },
 };
 
 function formatParams(template: string, params?: Record<string, string | number>): string {

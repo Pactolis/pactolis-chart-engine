@@ -65,7 +65,8 @@ export interface ExpectedMoveBand {
   readonly movePctScaled: number;
 }
 
-function extractBaseAsset(market: string | null | undefined): string | null {
+/** Base asset of a chart market from its whole symbol: `SOLVUSDT` is SOLV, not SOL. Null without a market. */
+export function extractBaseAsset(market: string | null | undefined): string | null {
   if (!market) return null;
   const trimmed = market.trim();
   if (!trimmed) return null;
@@ -78,7 +79,8 @@ function extractBaseAsset(market: string | null | undefined): string | null {
 
   const parts = cleaned.split(/[-_/]/).filter(Boolean);
   if (parts.length >= 2) {
-    return parts[0];
+    // A dated contract (`BTCUSDT_261225`) still has its quote on the first part.
+    return /^\d+$/.test(parts[1]) ? extractBaseAsset(parts[0]) : parts[0];
   }
 
   const parsed = parseMarket(trimmed);

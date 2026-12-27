@@ -164,6 +164,15 @@ Kaynak: [src/core/analysis/positionLadder.ts](../src/core/analysis/positionLadde
 - `normalizePositionEntryLadderPreset` şablonların fiyattan bağımsız kalması için `rangeEnd` olmadan kopyalar; `normalizePositionEntryLadder` doğrulamanın yakalayabilmesi için geçersiz sayısal alanları sessizce kırpmaz.
 - `formatLadderOrders(result, options)` borsa tick/lot yuvarlaması yapmayan salt görüntüleme amaçlı pano biçimlendiricisidir.
 
+## GEX duvarı ve gösterge yükleme sözleşmesi
+
+- `options-gex-wall` "auto" ayarında varlığı sembolün tamamından bulur (`SOLVUSDT` SOLV'dur, SOL değil). Opsiyonu
+  olmayan varlıkta (BTC, ETH, SOL, HYPE ve XRP dışında) istek atmaz, `no-data` döner ve başlıkta "veri yok" yazar.
+  Kullanıcının elle seçtiği varlık her grafikte istenir. Seviye etiketi 1.000'in altında dört anlamlı basamak gösterir.
+- Yüklenemeyen gösterge tanımı ([IndicatorManager.ts](../src/features/indicators/IndicatorManager.ts)) 2 sn, 10 sn,
+  30 sn ve 2 dk sonra kendiliğinden yeniden denenir. Dördü de düşerse yalnız sonraki `restore` çağrısı, en çok
+  5 dakikada bir dener. Bekleyen bütün grafikler tek yüklemeyi paylaşır.
+
 ## Expected Move sözleşmesi
 
 Kaynak: [src/core/analysis/expectedMove.ts](../src/core/analysis/expectedMove.ts).
