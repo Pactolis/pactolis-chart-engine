@@ -118,7 +118,7 @@ export class HostFootprintFeed {
    * has to give. An open bar is left out where live trades could not continue it.
    */
   gaps(now: number): number[] {
-    if (!this.active) return [];
+    if (!this.active || !this.series.hostProvidesCells) return [];
     const { intervalMs } = this.series.config;
     const missing: number[] = [];
     for (let i = this.series.length - 1; i >= 0; i--) {

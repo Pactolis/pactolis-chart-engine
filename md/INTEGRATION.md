@@ -292,7 +292,8 @@ const { rejected, stale } = runtime.applyHostFootprintCells({
 - **Trade numarası:** birleştirme, birer birer artan numara ister; bu Binance spot ve vadeli toplu trade
   numaralarında vardır. Diğer borsalarda açık bar mum kalır, bar kapanınca hücreleri verilir.
 - **Ne zaman yeniden sorulur:** geçmiş yüklemesi, zaman dilimi ya da fiyat adımı değişimi ve bağlantı
-  kesintisinden sonra `getHostFootprintGaps()` okunur. Zaman dilimi ve fiyat adımı değişince eski hücreler
+  kesintisinden sonra `getHostFootprintGaps()` okunur. Trade bar modunda (tick, hacim, range)
+  `getHostFootprintGaps()` boş liste döner ve host hücreleri veri durumunu etkilemez. Zaman dilimi ve fiyat adımı değişince eski hücreler
   bırakılır; başka market, dilim ya da adım için hazırlanmış parça `stale: true` döner ve bir şey değiştirmez.
 - **Bozuk veri** (sonlu olmayan fiyat, negatif hacim, bar ızgarasına uymayan zaman) `DataContractError`
   fırlatır ve parçanın hiçbir barı uygulanmaz.

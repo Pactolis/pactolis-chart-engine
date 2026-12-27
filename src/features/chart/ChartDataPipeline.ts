@@ -393,7 +393,7 @@ export class ChartDataPipeline {
       recentFootprintRepairActive: this.recentRepairCoordinator.state !== null,
       footprintDeferred: this.historyCoordinator.footprintCellsDeferred,
       lastTradeTime: Number.isFinite(this.lastAppliedTradeTime) ? this.lastAppliedTradeTime : null,
-      ...(this.hostFootprint.isActive ? this.hostFootprintDataState() : {}),
+      ...(this.hostFootprint.isActive && this.series.hostProvidesCells ? this.hostFootprintDataState() : {}),
     };
   }
 

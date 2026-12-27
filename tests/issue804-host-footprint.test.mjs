@@ -461,3 +461,32 @@ test("#804: replay shows host cells, also those that come while it runs", async 
   assert.equal(runtime.pipeline.series.get(bars[150].startTime).cells.size, 1);
   assert.equal(runtime.getBarCount(), shown, "no later bar slipped in");
 });
+
+test("#804: trade bar mode reports no host footprint gaps and leaves data state unaffected", async (t) => {
+  resetFootprintSupport();
+  setHostFootprintSupport(MARKET, true);
+  const { runtime, bars } = await mountChart(t, { chartType: "footprint" });
+  const now = Date.now();
+  runtime.applyHostFootprintCells({
+    market: MARKET,
+    intervalMs: M,
+    priceStep: 1,
+    bars: [{ startTime: bars[0].startTime, cells: [cell(100, 2, 1)] }],
+  });
+  assert.equal(runtime.getHostFootprintGaps().length, bars.length - 1);
+  assert.equal(runtime.getDataState(now, false).footprint.state, "partial");
+  assert.match(runtime.getDataState(now, false).footprint.detail, /wait for the host's cells/);
+
+  // Switch to tick bar mode: series.hostProvidesCells becomes false.
+  runtime.pipeline.series.setTradeBarType({ kind: "tick", count: 100 });
+  assert.equal(runtime.pipeline.series.hostProvidesCells, false);
+  assert.deepEqual(runtime.getHostFootprintGaps(), []);
+  assert.doesNotMatch(runtime.getDataState(now, false).footprint.detail, /wait for the host's cells/);
+
+  // Switch back to time bars: missing bars are listed again.
+  runtime.pipeline.series.setTradeBarType(null);
+  assert.equal(runtime.pipeline.series.hostProvidesCells, true);
+  runtime.pipeline.series.loadBars(bars);
+  assert.equal(runtime.getHostFootprintGaps().length, bars.length - 1);
+  assert.match(runtime.getDataState(now, false).footprint.detail, /wait for the host's cells/);
+});
