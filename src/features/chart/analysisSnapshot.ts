@@ -26,6 +26,8 @@ import type { FootprintSeries } from "../../core/model/footprint.js";
 import { normalizeFixedRangeOrderFlowProfileSettings } from "../../core/orderFlowProfileSettings.js";
 import { bucketEnd } from "../../core/time.js";
 import type { FootprintBar, FootprintCell } from "../../core/types.js";
+import { isPatternTool } from "../drawings/drawingPrimitives.js";
+import { extendedDrawingTools, requestExtendedDrawingTools } from "../drawings/extendedDrawingToolsLoader.js";
 
 const DEFAULT_MAX_OBJECTS = 50;
 
@@ -300,6 +302,12 @@ function drawingSnapshot(
         ],
       } : {}),
     };
+  }
+  if (isPatternTool(drawing.type)) {
+    const tools = extendedDrawingTools();
+    if (tools) return { ...base, numericallySupported: true, pattern: tools.patternSnapshot(drawing) };
+    requestExtendedDrawingTools();
+    return { ...base, warnings: ["Chart pattern ratios and labels are not loaded yet"] };
   }
   return base;
 }

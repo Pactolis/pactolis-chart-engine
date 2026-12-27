@@ -6,6 +6,9 @@ import type {
   ChartAnalysisSnapshot,
   AnalysisSnapshotOptions,
 } from "../../core/analysisSnapshot.js";
+import type { Drawing } from "../../core/drawingTypes.js";
+import { isPatternTool } from "../drawings/drawingPrimitives.js";
+import { extendedDrawingTools } from "../drawings/extendedDrawingToolsLoader.js";
 import type { ChartRuntimeServices } from "./ChartServicePorts.js";
 import type { ChartDataPipeline } from "./ChartDataPipeline.js";
 import type { View } from "../../core/engine/view.js";
@@ -23,6 +26,13 @@ import { buildTpoProfileGroups, effectiveTpoBracketMs } from "../../core/analysi
 import { calculateTpoSessionOrderFlowProfile } from "../../core/analysis/tpoOrderFlowProfile.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { ChartFootprintCellDemand } from "./ChartFootprintCellDemand.js";
+
+/** What a pattern drawing's snapshot reads besides its points, the module that fills it included. */
+function patternSignature(drawing: Drawing): string {
+  if (!isPatternTool(drawing.type)) return "";
+  const { harmonicPattern, ratioTolerance, waveDegree, waveDiagonal, pointLabels } = drawing;
+  return `:${JSON.stringify([extendedDrawingTools() !== null, harmonicPattern, ratioTolerance, waveDegree, waveDiagonal, pointLabels])}`;
+}
 
 /** What the analysis snapshot reads from its chart. */
 export interface ChartAnalysisSnapshotsHost {
@@ -108,7 +118,7 @@ export class ChartAnalysisSnapshots {
     const rawDrawings = analysisCtx.drawings?.listForMarket ? analysisCtx.drawings.listForMarket(this.host.state.market) : [];
     const drawingsSignature = rawDrawings.length === 0
       ? "0"
-      : rawDrawings.map((d) => `${d.id}:${d.type}:${d.visible ?? true}:${d.points?.map((p) => `${p.time},${p.price}`).join(",") ?? ""}`).join(";");
+      : rawDrawings.map((d) => `${d.id}:${d.type}:${d.visible ?? true}:${d.points?.map((p) => `${p.time},${p.price}`).join(",") ?? ""}${patternSignature(d)}`).join(";");
 
     const indicatorInstances = this.host.indicatorController.listInstances();
     const indicatorsSignature = indicatorInstances.length === 0

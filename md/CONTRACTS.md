@@ -44,6 +44,11 @@ Kaynak: [src/features/chart/historyContracts.ts](../src/features/chart/historyCo
   (`tests/issue661-aggregated-partial-coverage-guard.test.mjs`,
   `tests/issue766-aggregated-open-candle-cells.test.mjs`,
   `tests/issue775-kept-cells-replayed-trade.test.mjs`).
+- **Host'un verdiği hücreler (CE #804):** `setHostFootprintSupport` ile beyan edilen markette zaman barlarının
+  hücreleri yalnız host parçalarından ve onların devamı olan canlı trade'lerden gelir; geçmiş yanıtındaki ya da
+  beyandan önce sayılmış hücreler kullanılmaz. Bir barın hücreleri ya tamdır ya da yoktur (mum çizilir); her
+  trade numarası bir kez sayılır. Kullanım: [INTEGRATION.md](INTEGRATION.md)
+  (`tests/issue804-host-footprint.test.mjs`).
 - **Live trade stream:** `TradeStreamSession` (`generation`, `epoch`, `session`, `boundaryAt`) canlı
   akış oturumlarını tanımlar; open bar seed `fetchLiveOhlc`/`fetchSharedLiveOhlc` ile yapılır ve
   aynı bar seed'i fiyat değişimlerini izler (`tests/chartHistoryLiveSeed.test.mjs`,
@@ -95,6 +100,34 @@ Kaynak: [rangeProfile.ts](../src/core/analysis/rangeProfile.ts),
   `Tahmini (OHLCV)` kaynağını aktif chart locale'iyle görünür kılar; tamamen exact sonuçların snapshot
   alanları değişmez.
 
+## Formasyon okuması
+
+Kaynak: [src/core/analysisSnapshot.ts](../src/core/analysisSnapshot.ts) (`AnalysisDrawingPatternSnapshot`).
+
+`ChartAnalysisSnapshot.drawings` içinde dokuz formasyon aracı (`harmonic-*`, `elliott-*`, `wyckoff-*`)
+grafiğin çizdiğini taşıyan isteğe bağlı bir `pattern` nesnesiyle gelir:
+
+```json
+{
+  "harmonicPattern": "gartley",
+  "waveDegree": "minor",
+  "ratios": [{ "name": "AB/XA", "value": 0.618 }, { "name": "AD/XA", "value": 0.95, "outsideRange": true }],
+  "ruleBreaks": ["wave-3-shortest"],
+  "points": [{ "label": "X", "time": 1796366700000, "price": 51240.6 }]
+}
+```
+
+- `harmonicPattern` yalnız `harmonic-xabcd`'de vardır: kullanıcının seçtiği ya da noktaların uyduğu
+  formasyon, uyan yoksa `null`. `waveDegree` yalnız Elliott araçlarında vardır.
+- `ratios` grafikte yazan üç ondalıklı değerlerdir. Harmonikte ad "ölçülen bacak/kıyas bacağı", Elliott'ta
+  "dalga/kıyas dalgası"dır (`3/1`). `outsideRange` yalnız kullanıcı formasyonu kendisi seçtiyse ve oran ona uymuyorsa gelir.
+- `ruleBreaks` Elliott itkisinin bozduğu kuralların adıdır: `wave-2-past-wave-1-start`, `wave-3-shortest`,
+  `wave-4-past-wave-1-end`. Kural bozulmadıysa boş dizidir.
+- `points` çizim sırasındadır. `label` grafikteki etikettir (Elliott'ta dereceye göre yazılır, Wyckoff'ta
+  olay adıdır), etiketsiz noktada `null`.
+- Formasyon modülü henüz yüklenmediyse nesne gelmez, çizimin `warnings` listesine uyarı eklenir ve yükleme
+  başlar; sonraki okuma nesneyi taşır.
+
 ## TPO history coverage
 
 Daily, weekly and monthly TPO groups use all bars already loaded for the selected session, even
@@ -135,6 +168,15 @@ Kaynak: [src/core/analysis/positionLadder.ts](../src/core/analysis/positionLadde
 - `calculatePositionEntryLadder(drawing, settings)` yalnız `long-position` ve `short-position` çizimleri için çalışır; geçerli girişlerde `orders` (emir başına `price`, `usd`, `qty`, `entryFee`, `stopFee`, `targetFee`, `stopLoss`, `grossReward`, `netReward`), `cumulativeFills` ve özet metrikleri (`avgEntry`, `totalUsd`, `totalQty`, `totalStopLoss`, `riskReward`, `netRiskReward`, `riskBudget`, `scaleFactor`), geçersiz girişlerde ise açık `PositionLadderErrorCode` ile `{ valid: false, errorCode, errorMessage }` döner.
 - `normalizePositionEntryLadderPreset` şablonların fiyattan bağımsız kalması için `rangeEnd` olmadan kopyalar; `normalizePositionEntryLadder` doğrulamanın yakalayabilmesi için geçersiz sayısal alanları sessizce kırpmaz.
 - `formatLadderOrders(result, options)` borsa tick/lot yuvarlaması yapmayan salt görüntüleme amaçlı pano biçimlendiricisidir.
+
+## GEX duvarı ve gösterge yükleme sözleşmesi
+
+- `options-gex-wall` "auto" ayarında varlığı sembolün tamamından bulur (`SOLVUSDT` SOLV'dur, SOL değil). Opsiyonu
+  olmayan varlıkta (BTC, ETH, SOL, HYPE ve XRP dışında) istek atmaz, `no-data` döner ve başlıkta "veri yok" yazar.
+  Kullanıcının elle seçtiği varlık her grafikte istenir. Seviye etiketi 1.000'in altında dört anlamlı basamak gösterir.
+- Yüklenemeyen gösterge tanımı ([IndicatorManager.ts](../src/features/indicators/IndicatorManager.ts)) 2 sn, 10 sn,
+  30 sn ve 2 dk sonra kendiliğinden yeniden denenir. Dördü de düşerse yalnız sonraki `restore` çağrısı, en çok
+  5 dakikada bir dener. Bekleyen bütün grafikler tek yüklemeyi paylaşır.
 
 ## Expected Move sözleşmesi
 

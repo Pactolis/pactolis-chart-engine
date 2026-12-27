@@ -12,6 +12,7 @@ import {
   type ChartDataUpdateEvent,
 } from "../../core/dataUpdateEvent.js";
 import { logLoadTrace } from "../../core/loadTrace.js";
+import { isHostFootprintMarket } from "../../core/syncAllowlist.js";
 import { sameBarType, type TradeBarType } from "../../core/tradeBars/barType.js";
 import type { TradeBarBuilderKit } from "../../core/tradeBars/tradeBarBuilder.js";
 import type { ChartDataPipelineServices, PipelineIntegrityReporter, TradeMarketReadiness } from "./ChartDataPipelinePorts.js";
@@ -22,6 +23,7 @@ import {
   type ExplicitHistoryReconcileState,
   type LoadHistoryOpts,
 } from "./pipeline/historyLoad.js";
+import { HostFootprintFeed, type HostFootprintPart, type HostFootprintResult } from "./pipeline/hostFootprint.js";
 import {
   LiveTradeQueueCoordinator,
   defaultTradeFlushScheduler,
@@ -39,7 +41,7 @@ import {
 } from "./pipeline/recentCoverageRepair.js";
 
 export { PRICE_STEP_RESOLVE_TIMEOUT_MS, SELECTION_PRICE_STEP_RETRY_DELAYS_MS };
-export type { RecentFootprintRepairOutcome, TradeFlushScheduler, LoadHistoryOpts };
+export type { RecentFootprintRepairOutcome, TradeFlushScheduler, LoadHistoryOpts, HostFootprintPart, HostFootprintResult };
 
 export interface PipelineOptions {
   market: string;
@@ -98,6 +100,8 @@ export class ChartDataPipeline {
   private readonly tradeQueueCoordinator: LiveTradeQueueCoordinator;
   private readonly historyCoordinator: HistoryLoadCoordinator;
   private readonly recentRepairCoordinator: RecentCoverageRepairCoordinator;
+  /** Footprint cells the host supplies for this market (CE #804); idle on every other market. */
+  private readonly hostFootprint: HostFootprintFeed;
   /** Tick, volume or range bars (CE #533); null for time bars. */
   private tradeBarType: TradeBarType | null = null;
   /** The trade-bar gap already reported, and the newest live trade a full queue dropped (CE #731). */
@@ -141,6 +145,9 @@ export class ChartDataPipeline {
     });
     this.series = new FootprintSeries({ intervalMs: opts.intervalMs, priceStep: opts.priceStep, referenceMarket: opts.market });
     if (opts.pricePrecision !== undefined) this.series.setPricePrecision(opts.pricePrecision);
+
+    this.hostFootprint = new HostFootprintFeed(this.series);
+    this.hostFootprint.configure(this._market, isHostFootprintMarket(this._market));
 
     this.priceStepCoordinator = new PriceStepResolutionCoordinator({
       series: this.series,
@@ -223,6 +230,7 @@ export class ChartDataPipeline {
       isBlockingMaintenance: () => this.repair.isBlockingMaintenance() || this.reportedTradeBarGap !== null,
       isTradeBarMode: () => this.tradeBarType !== null,
       recordRecentRepairTrade: (trade) => {
+        this.hostFootprint.record(trade);
         this.historyCoordinator.holdDeferredTrade(trade);
         return this.recentRepairCoordinator.recordIncomingTrade(trade);
       },
@@ -385,7 +393,55 @@ export class ChartDataPipeline {
       recentFootprintRepairActive: this.recentRepairCoordinator.state !== null,
       footprintDeferred: this.historyCoordinator.footprintCellsDeferred,
       lastTradeTime: Number.isFinite(this.lastAppliedTradeTime) ? this.lastAppliedTradeTime : null,
+      ...(this.hostFootprint.isActive && this.series.hostProvidesCells ? this.hostFootprintDataState() : {}),
     };
+  }
+
+  /** With host cells (CE #804) the answers about the server's footprint do not apply. */
+  private hostFootprintDataState(): Partial<PipelineDataStateInputs> {
+    const missing = this.hostFootprintGaps().length;
+    return {
+      footprintReceived: this.hostFootprint.hasCells,
+      footprintCoverageReported: true,
+      footprintCoverageComplete: missing === 0,
+      footprintHistoryDegraded: false,
+      footprintDetail: missing > 0 ? `${missing} bar(s) wait for the host's cells` : "",
+      recentFootprintRepairActive: false,
+      footprintDeferred: false,
+    };
+  }
+
+  /**
+   * Puts one part of the host's cells on the chart (CE #804). Only the bars of the part change;
+   * candles, view and price scale stay as they are.
+   */
+  applyHostFootprintCells(part: HostFootprintPart): HostFootprintResult {
+    if (this.disposed) return { applied: 0, rejected: [], stale: true };
+    const { result, changed } = this.hostFootprint.apply(part, Date.now());
+    this.syncHostFootprintBars(changed);
+    return result;
+  }
+
+  /** Loaded bars that still wait for the host's cells, newest first (CE #804). */
+  hostFootprintGaps(): number[] { return this.disposed ? [] : this.hostFootprint.gaps(Date.now()); }
+
+  private syncHostFootprintBars(starts: readonly number[]): void {
+    if (!starts.some((start) => this.series.get(start) !== undefined)) return;
+    const previous = snapshotFromSeries(this.series);
+    this.onBeforeUpdate?.("history-patched");
+    if (this.series.syncHostCells(starts) > 0) {
+      this._emitUpdate("history-patched", "history", previous, { priceChanged: false });
+    }
+  }
+
+  /** The owner calls this when the host took over or gave back this market, or the server's answer about it changed (CE #804). */
+  syncHostFootprintSupport(): void {
+    if (this.disposed) return;
+    const previous = snapshotFromSeries(this.series);
+    if (!this.hostFootprint.configure(this._market, isHostFootprintMarket(this._market))) return;
+    if (this.series.length === 0) return;
+    this.onBeforeUpdate?.("history-patched");
+    this._emitUpdate("history-patched", "history", previous, { priceChanged: false });
   }
 
   cancelHistoryLoad(): void { this.historyCoordinator.cancelHistoryLoad(); }
@@ -600,6 +656,7 @@ export class ChartDataPipeline {
       if (marketChanged) this.tradeQueueCoordinator.clearSubscription();
       if (tfChanged) this.series.setInterval(this._intervalMs);
       else if (marketChanged) this.series.clear();
+      if (marketChanged) this.hostFootprint.configure(this._market, isHostFootprintMarket(this._market));
     }
     if (marketChanged || (tfChanged && this.priceStepCoordinator.pendingMarketMetadata)) {
       const generation = this.generation;

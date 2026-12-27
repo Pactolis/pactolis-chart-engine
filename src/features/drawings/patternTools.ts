@@ -8,6 +8,7 @@
 import { clampLabelY, placeVerticalLabels } from "../../core/axisLabelUtils.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { ChartMessageKey } from "../../core/chartLocale.js";
+import type { AnalysisDrawingPatternSnapshot, AnalysisPatternRuleBreak } from "../../core/analysisSnapshot.js";
 import type { Drawing, DrawingContext, DrawingPoint, DrawingType, ElliottWaveDegree, HarmonicPatternId } from "../../core/drawingTypes.js";
 import type { View } from "../../core/engine/view.js";
 import { drawingLabelPillBg, uiColor } from "../../core/ui/seriesPalette.js";
@@ -316,6 +317,10 @@ export interface PatternRatioLabel {
   readonly from: number;
   readonly to: number;
   readonly text: string;
+  /** "Measured leg/reference leg" or "wave/reference wave", also where the text leaves it out. */
+  readonly name: string;
+  /** The value as the text writes it. */
+  readonly value: number;
   /** The user chose the pattern and this ratio is outside its tolerance. */
   readonly warning: boolean;
 }
@@ -327,7 +332,8 @@ function waveRatioLabels(points: readonly DrawingPoint[], shape: PatternShape): 
     const to = Number(wave);
     const value = to < points.length ? length(to) / length(reference) : Number.NaN;
     if (!Number.isFinite(value)) return [];
-    return [{ from: to - 1, to, text: `${shape.labels[to]}/${shape.labels[reference]} ${value.toFixed(3)}`, warning: false }];
+    const name = `${shape.labels[to]}/${shape.labels[reference]}`;
+    return [{ from: to - 1, to, text: `${name} ${value.toFixed(3)}`, name, value: Number(value.toFixed(3)), warning: false }];
   });
 }
 
@@ -353,9 +359,29 @@ export function patternRatioLabels(drawing: Drawing): PatternRatioLabel[] {
       from,
       to,
       text: ratio === usual ? text : `${ratio} ${text}`,
+      name: ratio,
+      value: Number(text),
       warning: range !== null && !Number.isFinite(rangeDeviation(value, range, tolerance)),
     }];
   });
+}
+
+/** Name of the rule behind each point `elliottRuleBreaks` returns. */
+const RULE_BREAK_NAMES: Readonly<Record<number, AnalysisPatternRuleBreak>> = {
+  2: "wave-2-past-wave-1-start",
+  3: "wave-3-shortest",
+  4: "wave-4-past-wave-1-end",
+};
+
+/** What a pattern drawing shows, for the analysis snapshot: read from the same helpers the renderer uses. */
+export function patternSnapshot(drawing: Drawing): AnalysisDrawingPatternSnapshot {
+  return {
+    ...(drawing.type === "harmonic-xabcd" ? { harmonicPattern: drawingHarmonicPattern(drawing)?.id ?? null } : {}),
+    ...(PATTERN_SHAPES[drawing.type]?.waves ? { waveDegree: drawing.waveDegree ?? "minor" } : {}),
+    ratios: patternRatioLabels(drawing).map(({ name, value, warning }) => ({ name, value, ...(warning ? { outsideRange: true as const } : {}) })),
+    ruleBreaks: elliottRuleBreaks(drawing).map((point) => RULE_BREAK_NAMES[point]!),
+    points: drawing.points.map(({ time, price }, index) => ({ label: patternPointLabel(drawing, index), time, price })),
+  };
 }
 
 /** The thin lines of a pattern, for drawing and hit testing: connectors between points and extended sides. */

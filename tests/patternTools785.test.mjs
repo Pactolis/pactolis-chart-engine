@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PriceRange } from "../dist/core/model/priceRange.js";
 import { DrawingManager, HARMONIC_PATTERN_IDS, extendedDrawingTools, isResumableDrawing, loadExtendedDrawingTools } from "../dist/features/drawings/drawingManager.js";
 import { drawingStylePresetFromDrawing, normalizeDrawing, vertexLimits } from "../dist/features/drawings/drawingPrimitives.js";
 import { DRAWING_TOOL_GROUPS, getDrawingTool } from "../dist/features/drawings/toolRegistry.js";
@@ -20,6 +21,7 @@ const view = {
   xOfIndex(index) { return index * 8; },
   indexOfX(x) { return x / 8; },
   yOfPrice(price) { return 600 - price; },
+  priceRange() { return new PriceRange(0, 600); },
 };
 const timeCtx = { indexForTime: (t) => t, timeForIndex: (i) => i };
 const screenOf = (p) => ({ x: 8 * p.time + 4, y: 600 - p.price });

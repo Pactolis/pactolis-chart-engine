@@ -389,6 +389,9 @@ interface ResolvedHorizonAnchor {
   readonly hasPeriodBar: boolean;
 }
 
+const estimatedText = (): string => trText("indicator.optionsExpectedMove.estimated", "Estimated");
+const staleText = (): string => trText("indicator.optionsExpectedMove.stale", "stale data");
+
 function buildPreparedRenderCaches(
   data: OptionsExpectedMovePreparedData,
   base: "BTC" | "ETH",
@@ -401,8 +404,8 @@ function buildPreparedRenderCaches(
 
   for (const band of data.meta.bands) {
     const expiryText = formatUsedExpiries(band.expectedMove);
-    const staleSuffix = band.stale ? " · eski veri" : "";
-    const bandStale = band.stale ? ", eski veri" : "";
+    const staleSuffix = band.stale ? ` · ${staleText()}` : "";
+    const bandStale = band.stale ? `, ${staleText()}` : "";
 
     // Pre-sort descending so drawOptionsExpectedMove paints outer 2σ before inner 1σ with zero per-frame sort.
     const drawSigmas: PreparedSigmaRenderCache[] = [...band.sigmas]
@@ -410,9 +413,9 @@ function buildPreparedRenderCaches(
       .map((sigmaLevel) => ({
         sigmaLevel,
         priority: (band.horizon === "1d" ? 66 : band.horizon === "1w" ? 63 : 60) - (sigmaLevel.sigma - 1) * 4,
-        upperPriceLabel: `${band.horizonLabel} +${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.upper)} · Tahmini${staleSuffix}`,
-        lowerPriceLabel: `${band.horizonLabel} -${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.lower)} · Tahmini${staleSuffix}`,
-        plotLabel: `${band.horizonLabel} ±${sigmaLevel.sigma}σ (±${sigmaLevel.movePctScaled.toFixed(2)}%) · Tahmini · ${expiryText} · IV ${ivTimeText}${staleSuffix}`,
+        upperPriceLabel: `${band.horizonLabel} +${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.upper)} · ${estimatedText()}${staleSuffix}`,
+        lowerPriceLabel: `${band.horizonLabel} -${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.lower)} · ${estimatedText()}${staleSuffix}`,
+        plotLabel: `${band.horizonLabel} ±${sigmaLevel.sigma}σ (±${sigmaLevel.movePctScaled.toFixed(2)}%) · ${estimatedText()} · ${expiryText} · IV ${ivTimeText}${staleSuffix}`,
       }));
 
     const readoutValue = band.sigmas
@@ -420,7 +423,7 @@ function buildPreparedRenderCaches(
       .join(" | ");
     const bandCache: PreparedBandRenderCache = {
       drawSigmas,
-      readoutLabel: `${band.horizonLabel} Tahmini (${expiryText}${bandStale})`,
+      readoutLabel: `${band.horizonLabel} ${estimatedText()} (${expiryText}${bandStale})`,
       readoutValue,
     };
     bandRenderCaches.set(band, bandCache);
@@ -430,17 +433,17 @@ function buildPreparedRenderCaches(
   let headerText: string | null = null;
   if (data.meta.bands.length > 0) {
     const horizonPart = data.meta.bands.map((band) => band.horizonLabel).join("/") || formatHorizonTag("1d", localeTag);
-    const stalePart = stale ? " · eski veri" : "";
+    const stalePart = stale ? ` · ${staleText()}` : "";
     const ivPart = updatedAtMs ? ` · IV ${ivTimeText}` : "";
     const statusPart = data.status && data.status !== "ok" ? ` · ${data.status}` : "";
-    headerText = `Options Expected Move · ${base} · ${horizonPart} · Tahmini${ivPart}${stalePart}${statusPart}`;
+    headerText = `Options Expected Move · ${base} · ${horizonPart} · ${estimatedText()}${ivPart}${stalePart}${statusPart}`;
   }
 
-  const staleTitle = stale ? " · eski veri" : "";
+  const staleTitle = stale ? ` · ${staleText()}` : "";
   preparedRenderCaches.set(data, {
     headerText,
     readoutTime: updatedAtMs ? `IV: ${ivTimeText}` : undefined,
-    readoutTitle: `Options Expected Move · ${base} · Tahmini${staleTitle}`,
+    readoutTitle: `Options Expected Move · ${base} · ${estimatedText()}${staleTitle}`,
     bandCaches,
   });
 }
@@ -917,7 +920,7 @@ function drawOptionsExpectedMove(
 
     const expiryText = formatUsedExpiries(band.expectedMove);
     const ivTimeText = formatUtcTimestamp(band.updatedAtMs);
-    const staleSuffix = band.stale ? " · eski veri" : "";
+    const staleSuffix = band.stale ? ` · ${staleText()}` : "";
     // Draw outer sigma first so inner 1σ shading remains visually crisp.
     const sortedSigmas = [...band.sigmas].sort((a, b) => b.sigma - a.sigma);
     for (const sigmaLevel of sortedSigmas) {
@@ -931,9 +934,9 @@ function drawOptionsExpectedMove(
         areaBottom,
         areaRight,
         priority,
-        `${band.horizonLabel} +${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.upper)} · Tahmini${staleSuffix}`,
-        `${band.horizonLabel} -${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.lower)} · Tahmini${staleSuffix}`,
-        `${band.horizonLabel} ±${sigmaLevel.sigma}σ (±${sigmaLevel.movePctScaled.toFixed(2)}%) · Tahmini · ${expiryText} · IV ${ivTimeText}${staleSuffix}`,
+        `${band.horizonLabel} +${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.upper)} · ${estimatedText()}${staleSuffix}`,
+        `${band.horizonLabel} -${sigmaLevel.sigma}σ ${formatPrice(sigmaLevel.lower)} · ${estimatedText()}${staleSuffix}`,
+        `${band.horizonLabel} ±${sigmaLevel.sigma}σ (±${sigmaLevel.movePctScaled.toFixed(2)}%) · ${estimatedText()} · ${expiryText} · IV ${ivTimeText}${staleSuffix}`,
       );
     }
   }
@@ -966,13 +969,13 @@ function headerLabel(ctx: IndicatorHeaderContext<OptionsExpectedMoveSettings>): 
     return `Options Expected Move · ${base} · ${detail}`;
   }
 
-  const stalePart = data?.meta.stale ? " · eski veri" : "";
+  const stalePart = data?.meta.stale ? ` · ${staleText()}` : "";
   const ivPart = data?.meta.updatedAtMs ? ` · IV ${formatUtcTimestamp(data.meta.updatedAtMs)}` : "";
   const statusPart = ctx.prepared?.status && ctx.prepared.status !== "ok"
     ? ` · ${ctx.prepared.status}`
     : "";
 
-  return `Options Expected Move · ${base} · ${horizonPart} · Tahmini${ivPart}${stalePart}${statusPart}`;
+  return `Options Expected Move · ${base} · ${horizonPart} · ${estimatedText()}${ivPart}${stalePart}${statusPart}`;
 }
 
 function buildExpectedMoveReadout(
@@ -998,16 +1001,16 @@ function buildExpectedMoveReadout(
     };
   }
 
-  const staleTitle = data.meta.stale ? " · eski veri" : "";
+  const staleTitle = data.meta.stale ? ` · ${staleText()}` : "";
   const items: IndicatorLegendItem[] = [];
   for (const band of data.meta.bands) {
     const expiryText = formatUsedExpiries(band.expectedMove);
-    const bandStale = band.stale ? ", eski veri" : "";
+    const bandStale = band.stale ? `, ${staleText()}` : "";
     const sigmaText = band.sigmas
       .map((s) => `±${s.sigma}σ ${formatPrice(s.lower)}–${formatPrice(s.upper)} (±${s.movePctScaled.toFixed(2)}%)`)
       .join(" | ");
     items.push({
-      label: `${band.horizonLabel} Tahmini (${expiryText}${bandStale})`,
+      label: `${band.horizonLabel} ${estimatedText()} (${expiryText}${bandStale})`,
       value: sigmaText,
       color: band.color,
       muted: band.stale,
@@ -1015,7 +1018,7 @@ function buildExpectedMoveReadout(
   }
 
   return {
-    title: `Options Expected Move · ${data.meta.base ?? ""} · Tahmini${staleTitle}`,
+    title: `Options Expected Move · ${data.meta.base ?? ""} · ${estimatedText()}${staleTitle}`,
     time: data.meta.updatedAtMs ? `IV: ${formatUtcTimestamp(data.meta.updatedAtMs)}` : undefined,
     items,
   };
@@ -1040,13 +1043,13 @@ function exportExpectedMoveAnalysis(
     band.sigmas.flatMap((sigmaLevel) => [
       {
         key: `${band.horizon}_sigma${sigmaLevel.sigma}_upper`,
-        label: `${band.horizonLabel} +${sigmaLevel.sigma}σ Tahmini`,
+        label: `${band.horizonLabel} +${sigmaLevel.sigma}σ ${estimatedText()}`,
         unit: "price",
         samples: [{ time: band.periodStart, value: sigmaLevel.upper }],
       },
       {
         key: `${band.horizon}_sigma${sigmaLevel.sigma}_lower`,
-        label: `${band.horizonLabel} -${sigmaLevel.sigma}σ Tahmini`,
+        label: `${band.horizonLabel} -${sigmaLevel.sigma}σ ${estimatedText()}`,
         unit: "price",
         samples: [{ time: band.periodStart, value: sigmaLevel.lower }],
       },

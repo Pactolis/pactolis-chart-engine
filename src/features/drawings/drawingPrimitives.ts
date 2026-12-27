@@ -1,4 +1,4 @@
-import type { View } from "../../core/engine/view.js";
+import type { PriceRange, View } from "../../core/engine/view.js";
 import { t } from "../../core/chartLocale.js";
 import { tOr, trText } from "../../core/chartLocaleFallbacks.js";
 import { placeVerticalLabels } from "../../core/axisLabelUtils.js";
@@ -300,10 +300,29 @@ export function drawingDisplayName(drawing: Drawing, drawings: readonly Drawing[
   return `${base} ${same.findIndex((item) => item.id === drawing.id) + 1}`;
 }
 
-export function duplicateDrawing(drawing: Drawing, drawings: readonly Drawing[], market?: string): Drawing {
+/** Largest share of the visible price range a copy moves away from its original. */
+const DUPLICATE_VISIBLE_OFFSET = 0.05;
+
+/**
+ * Price distance of a copy: 0.2% of the price, so it works at every price level. A drawing on screen gets a copy
+ * on screen: the distance is capped by the visible range and turns downwards when the copy would leave the top.
+ */
+function duplicatePriceOffset(points: readonly DrawingPoint[], visible: PriceRange | null | undefined): number {
+  const prices = points.map((point) => point.price);
+  const offset = Math.abs(prices[0] ?? 0) * 0.002;
+  if (!visible || !prices.length) return offset;
+  const minValue = visible.minValue();
+  const maxValue = visible.maxValue();
+  const low = Math.min(...prices);
+  const high = Math.max(...prices);
+  if (!(maxValue > minValue) || high < minValue || low > maxValue) return offset;
+  const capped = Math.min(offset, (maxValue - minValue) * DUPLICATE_VISIBLE_OFFSET);
+  return high + capped > maxValue && low - capped >= minValue ? -capped : capped;
+}
+
+export function duplicateDrawing(drawing: Drawing, drawings: readonly Drawing[], market?: string, visible?: PriceRange | null): Drawing {
   const timeOffset = Math.max(1, Math.round(Math.max(1, Math.abs((drawing.points[1]?.time ?? drawing.points[0]?.time ?? 0) - (drawing.points[0]?.time ?? 0))) * 0.08));
-  const priceBasis = drawing.points[0]?.price ?? 1;
-  const priceOffset = Math.max(Math.abs(priceBasis) * 0.002, 1);
+  const priceOffset = duplicatePriceOffset(drawing.points, visible);
   const copy = normalizeDrawing({
     ...structuredClone(drawing),
     id: crypto.randomUUID(),
@@ -568,9 +587,14 @@ export function normalizeDrawing(drawing: Drawing): Drawing {
   return normalized;
 }
 
+/** Painting and hit tests read an anchor pair, so a one-anchor drawing saved or added with one point gets the pair a click places. */
+function completeSinglePoint(type: DrawingType, points: DrawingPoint[]): void {
+  if (points.length === 1 && isSinglePointTool(type)) points.push({ ...points[0] });
+}
 
 function normalizeDrawingPoints(drawing: Drawing): DrawingPoint[] {
   const points = drawing.points.map((point) => ({ ...point }));
+  completeSinglePoint(drawing.type, points);
   if (drawing.type === "partial-price-line" && points.length >= 2) {
     points[1] = { ...points[1], price: points[0].price };
   }
@@ -597,6 +621,7 @@ function normalizeDrawingPoints(drawing: Drawing): DrawingPoint[] {
 }
 
 export function normalizeDrawingPointsInPlace(drawing: Drawing, editedPointIndex: number): void {
+  completeSinglePoint(drawing.type, drawing.points);
   if (drawing.points.length < 2) return;
   if (drawing.type === "partial-price-line" || drawing.type === "session-box" || drawing.type === "date-range" || drawing.type === "bars-pattern") {
     if (editedPointIndex === 0 || editedPointIndex === 1) {

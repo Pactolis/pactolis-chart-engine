@@ -143,6 +143,9 @@ function reachesPastGap(bars: readonly FootprintBar[], gap: TradeBarGap): boolea
   return previousId !== null && previousId >= gap.beforeId - 1;
 }
 
+/** Cells by bar start; the owner changes them in place and reports it to the series (CE #804). */
+export type HostCellSource = ReadonlyMap<number, { readonly cells: Map<number, FootprintCell> }>;
+
 /** Tick, volume or range bar state of a series (CE #533). */
 interface TradeBarMode {
   readonly barType: TradeBarType;
@@ -400,6 +403,9 @@ export class FootprintSeries {
   private readonly tradeOrderScratch: RefTradeOrder = { time: 0, sequence: null, id: null };
   /** Non-null while the series holds tick, volume or range bars (CE #533). */
   private tradeBarMode: TradeBarMode | null = null;
+  /** Cells the host supplies, by bar (CE #804). While set, time bars take their cells from here only. */
+  private hostCells: HostCellSource | null = null;
+  private onHostGridChange: (() => void) | null = null;
 
   constructor(private readonly cfg: FootprintConfig) {
     assertPriceStep(cfg.priceStep, "FootprintSeries priceStep");
@@ -435,9 +441,11 @@ export class FootprintSeries {
   }
 
   setInterval(ms: number): void {
+    const changed = this.cfg.intervalMs !== ms;
     this.cfg.intervalMs = ms;
     // Trade bars do not depend on the timeframe; keep them (CE #533).
     if (this.tradeBarMode === null) this.clear();
+    if (changed) this.onHostGridChange?.();
   }
 
   setPricePrecision(precision: number): void {
@@ -456,8 +464,10 @@ export class FootprintSeries {
 
   setPriceStep(step: number): void {
     assertPriceStep(step, "FootprintSeries priceStep");
+    const changed = this.cfg.priceStep !== step;
     this.cfg.priceStep = step;
     this.clear();
+    if (changed) this.onHostGridChange?.();
   }
 
   loadBars(bars: FootprintBar[]): void {
@@ -465,7 +475,7 @@ export class FootprintSeries {
     if (this.tradeBarMode !== null) return;
     const validated: FootprintBar[] = [];
     for (const b of bars) {
-      const safeBar = normalizeBarCellsToPriceStep(enforceFootprintPolicy(b), this.cfg.priceStep);
+      const safeBar = this.storedBar(b);
       validateBar(safeBar, this.cfg.intervalMs);
       validated.push(safeBar);
     }
@@ -486,6 +496,85 @@ export class FootprintSeries {
     this.prevTailMutationStartTimeValue = Number.NaN;
   }
 
+  /** True while the host supplies the cells of this series' time bars (CE #804). */
+  get hostProvidesCells(): boolean { return this.hostCells !== null && this.tradeBarMode === null; }
+
+  /**
+   * Starts reading cells from the host's `source`, or (`null`) drops the host's cells again (CE #804).
+   * `onGridChange` runs when the interval or the price step changes, before any bar is stored on the new grid.
+   */
+  setHostCells(source: HostCellSource | null, onGridChange: (() => void) | null = null): void {
+    this.onHostGridChange = source === null ? null : onGridChange;
+    if (this.hostCells === source) return;
+    this.hostCells = source;
+    if (this.tradeBarMode === null) this.syncHostCells(this.order);
+  }
+
+  /**
+   * Brings the cells of the given bars in line with the host's source (CE #804). Only these bars
+   * are touched; their candles stay. Returns how many of them changed.
+   */
+  syncHostCells(starts: readonly number[]): number {
+    if (this.tradeBarMode !== null) return 0;
+    const last = this.order[this.order.length - 1];
+    let changed = 0;
+    let historical = false;
+    for (const start of starts) {
+      const bar = this.bars.get(start);
+      if (!bar || !this.attachHostCells(bar)) continue;
+      changed++;
+      if (start !== last) historical = true;
+    }
+    if (changed === 0) return 0;
+    this.revisionValue++;
+    this.nonTailRevisionValue++;
+    if (historical) this.historicalMutationRevisionValue++;
+    return changed;
+  }
+
+  /** The host's source counted a live trade into `cell` of the bar at `start`; `created` for a new level (CE #804). */
+  noteHostTrade(start: number, cell: FootprintCell, created: boolean): void {
+    if (this.tradeBarMode !== null) return;
+    bumpFootprintCellRevision(cell);
+    const bar = this.bars.get(start);
+    if (!bar) return;
+    if (!this.attachHostCells(bar)) {
+      if (created) bumpFootprintBarKeysRevision(bar);
+      else ensureFootprintBarKeysRevision(bar);
+      bar.cellRevision = (bar.cellRevision ?? 0) + 1;
+    }
+    this.revisionValue++;
+    if (start !== this.order[this.order.length - 1]) {
+      this.nonTailRevisionValue++;
+      this.historicalMutationRevisionValue++;
+    }
+  }
+
+  /** Points a stored bar at the host's cells for it, or at none; false when it already is. */
+  private attachHostCells(bar: FootprintBar): boolean {
+    const cells = this.hostCellsAt(bar.startTime);
+    if (cells ? bar.cells === cells : bar.cells.size === 0) return false;
+    bar.cells = cells ?? new Map();
+    bar.liquidationBuyVol = 0;
+    bar.liquidationSellVol = 0;
+    bar.deltaBySize = undefined;
+    bar.cellRevision = (bar.cellRevision ?? 0) + 1;
+    bumpFootprintBarKeysRevision(bar);
+    return true;
+  }
+
+  private hostCellsAt(start: number): Map<number, FootprintCell> | undefined {
+    return footprintEnabledAt(start) ? this.hostCells?.get(start)?.cells : undefined;
+  }
+
+  /** An incoming bar as the series stores it: on the price grid, or with the host's cells (CE #804). */
+  private storedBar(bar: FootprintBar): FootprintBar {
+    if (this.hostCells === null) return normalizeBarCellsToPriceStep(enforceFootprintPolicy(bar), this.cfg.priceStep);
+    const cells = this.hostCellsAt(bar.startTime);
+    if (cells ? bar.cells === cells : bar.cells.size === 0) return bar;
+    return { ...bar, cells: cells ?? new Map(), liquidationBuyVol: 0, liquidationSellVol: 0, deltaBySize: undefined };
+  }
+
   /** Bulk upsert sorted/chunked bars with one merge and one overlap pass. */
   upsertBars(bars: readonly FootprintBar[]): number {
     if (!bars.length || this.tradeBarMode !== null) return 0;
@@ -497,7 +586,7 @@ export class FootprintSeries {
     // bar mid-batch never leaves partial updates behind.
     const validated: FootprintBar[] = [];
     for (const b of bars) {
-      const safeBar = normalizeBarCellsToPriceStep(enforceFootprintPolicy(b), this.cfg.priceStep);
+      const safeBar = this.storedBar(b);
       validateBar(safeBar, this.cfg.intervalMs);
       validated.push(safeBar);
     }
@@ -735,7 +824,7 @@ export class FootprintSeries {
    */
   upsertBar(bar: FootprintBar): boolean {
     if (this.tradeBarMode !== null) return false;
-    const safeBar = enforceFootprintPolicy(bar);
+    const safeBar = this.storedBar(bar);
     validateBar(safeBar, this.cfg.intervalMs);
     if (this.repairOwnership.has(safeBar.startTime) || this.repairFences.has(safeBar.startTime)) return false;
     const lastStartBefore = this.order[this.order.length - 1];
@@ -789,12 +878,14 @@ export class FootprintSeries {
     // Validate and normalize every incoming bar before mutating any series-owned state.
     // This keeps Map/order/revision/repair metadata atomic when one later bar is invalid.
     const preparedBars: FootprintBar[] = [];
+    // Host cells (CE #804) give a new candle the stored `cells` map, which below stands for a kept one.
+    const foreignCells = new Set<number>();
     for (const bar of bars) {
       if (protectedLiveBar && bar.startTime === liveStart) continue;
-      const safeBar = normalizeBarCellsToPriceStep(
-        enforceFootprintPolicy(carried ? carryCells(bar, carried) : bar),
-        this.cfg.priceStep,
-      );
+      const incoming = carried ? carryCells(bar, carried) : bar;
+      if (incoming.cells === this.bars.get(bar.startTime)?.cells) foreignCells.delete(bar.startTime);
+      else foreignCells.add(bar.startTime);
+      const safeBar = this.storedBar(incoming);
       validateBar(safeBar, this.cfg.intervalMs);
       preparedBars.push(safeBar);
     }
@@ -891,7 +982,8 @@ export class FootprintSeries {
       // Only restore ownership where the exact current stored cells are still
       // on the FINAL winner after inserts and prunes; a removed, pruned or
       // refilled bucket keeps the existing reset semantics.
-      if (this.bars.get(retained.start)?.cells === retained.cells) {
+      if (this.bars.get(retained.start)?.cells === retained.cells
+        && (this.hostCells === null || !foreignCells.has(retained.start))) {
         this.repairOwnership.set(retained.start, retained.ownership);
       }
     }
@@ -1061,7 +1153,7 @@ export class FootprintSeries {
     }
 
     const isLiq = trade.liquidation === true;
-    const footprintSupported = !this.referenceMarket || getFootprintSupport(this.referenceMarket) !== false;
+    const footprintSupported = this.hostCells === null && (!this.referenceMarket || getFootprintSupport(this.referenceMarket) !== false);
     const includeCells = includeFootprint
       && footprintSupported
       && (isLiq || !this.repairBarriers.has(start));
@@ -1098,7 +1190,7 @@ export class FootprintSeries {
         count: 0,
         liquidationBuyVol: 0,
         liquidationSellVol: 0,
-        cells: new Map<number, FootprintCell>(),
+        cells: this.hostCellsAt(start) ?? new Map<number, FootprintCell>(),
         hasRef: false,
         completeness: "provisional",
         sources: [trade.source ?? "live"],

@@ -1,3 +1,4 @@
+import { chartLocale, configureChartLocale } from "../dist/core/chartLocale.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
@@ -211,7 +212,15 @@ function makeWorkerMockCanvas(recorder, width = 800, height = 400) {
   return mockCanvas;
 }
 
-test("#476: ChartWorkerPanelRuntime preloads heavy options-expected-move and renders overlay parity with main thread", async () => {
+/** The labels follow the chart language, so tests that read Turkish ones choose it for themselves. */
+function useTurkish(t) {
+  const previous = chartLocale();
+  t.after(() => configureChartLocale(previous));
+  configureChartLocale({ ...previous, locale: () => "tr-TR", translate: (key) => key });
+}
+
+test("#476: ChartWorkerPanelRuntime preloads heavy options-expected-move and renders overlay parity with main thread", async (t) => {
+  useTurkish(t);
   // Ensure definition is NOT preloaded beforehand so worker preload path is tested.
   const prevDef = indicatorRegistry["options-expected-move"];
   delete indicatorRegistry["options-expected-move"];
@@ -805,7 +814,8 @@ test("#476: 1h chart today anchors 1D to Date.now() 00:00 UTC open and data lag 
   }
 });
 
-test("#476: stale (>3h) and fetch error fallback dim bands and include eski veri, Tahmini, expiry and IV timestamp", async () => {
+test("#476: stale (>3h) and fetch error fallback dim bands and include eski veri, Tahmini, expiry and IV timestamp", async (t) => {
+  useTurkish(t);
   const mod = await loadOptionsExpectedMoveModule();
   assert.ok(mod?.optionsExpectedMoveIndicatorDefinition, "optionsExpectedMoveIndicatorDefinition must exist");
   const def = mod.optionsExpectedMoveIndicatorDefinition;

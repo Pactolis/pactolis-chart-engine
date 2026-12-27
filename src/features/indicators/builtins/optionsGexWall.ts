@@ -1,5 +1,7 @@
 import { buildGexWallRows, type GexWallSurface } from "../gexWall.js";
+import { extractBaseAsset } from "../../../core/analysis/expectedMove.js";
 import { placeVerticalLabels } from "../../../core/axisLabelUtils.js";
+import { trText } from "../../../core/chartLocaleFallbacks.js";
 import { indicatorDataSource, tryIndicatorDataSource, type IndicatorDataSource } from "../indicatorDataSource.js";
 import { createSharedRequestWaiters, waiterOwner } from "./sharedRequestWaiters.js";
 import type {
@@ -10,7 +12,8 @@ import type {
 } from "../types.js";
 import { uiColor, gexFlipColorDefault, gexMaxPainColorDefault, gexWallTagTextColor } from "../../../core/ui/seriesPalette.js";
 
-type OptionsGexBase = "BTC" | "ETH" | "SOL" | "HYPE" | "XRP";
+const OPTIONS_GEX_BASES = ["BTC", "ETH", "SOL", "HYPE", "XRP"] as const;
+type OptionsGexBase = (typeof OPTIONS_GEX_BASES)[number];
 
 export interface OptionsGexWallSettings extends IndicatorSettings {
   base: "auto" | OptionsGexBase;
@@ -80,13 +83,11 @@ function setCacheEntry(key: string, entry: CacheEntry, now = entry.requestedAt):
   }
 }
 
-function inferBase(settings: OptionsGexWallSettings, market: string | undefined): OptionsGexBase {
+/** The asset whose options the wall shows; null when the chart's asset has none and the user chose no other. */
+function inferBase(settings: OptionsGexWallSettings, market: string | undefined): OptionsGexBase | null {
   if (settings.base !== "auto") return settings.base;
-  const symbol = (market ?? "").toUpperCase().split(":").pop()?.replace(/[^A-Z0-9]/g, "") ?? "";
-  for (const base of ["HYPE", "XRP", "SOL", "ETH", "BTC"] as const) {
-    if (symbol.startsWith(base)) return base;
-  }
-  return "BTC";
+  const asset = extractBaseAsset(market);
+  return OPTIONS_GEX_BASES.find((base) => base === asset) ?? null;
 }
 
 function cacheKey(base: string, maxExpiryDays: number): string {
@@ -169,6 +170,15 @@ function prepareOptionsGexWall(ctx: IndicatorDrawContext<OptionsGexWallSettings>
     return { status: "hidden", points: [], meta: { base: "" }, message: "hidden" };
   }
   const base = inferBase(ctx.settings, ctx.chart?.market);
+  if (base === null) {
+    surfaceWaiters.release(owner);
+    return {
+      status: "no-data",
+      points: [],
+      meta: { base: extractBaseAsset(ctx.chart?.market) ?? "" },
+      message: noDataText(),
+    };
+  }
   if (ctx.chart?.asOfTime !== undefined) {
     surfaceWaiters.release(owner);
     return {
@@ -242,11 +252,20 @@ function drawZone(
   canvas.restore();
 }
 
+const noDataText = (): string => trText("indicator.optionsGexWall.noData", "no data");
+
+/** Whole numbers from 1,000 up, four significant digits below, so nearby strikes of a cheap asset stay apart. */
+function levelPriceText(price: number): string {
+  const magnitude = Math.floor(Math.log10(Math.abs(price)));
+  if (!Number.isFinite(magnitude) || magnitude >= 3) return price.toFixed(0);
+  return String(Number(price.toFixed(Math.min(10, 3 - magnitude))));
+}
+
 function axisLevelText(base: string, name: string, price: number, confidence?: number | null): string {
   const confidenceText = confidence == null || !Number.isFinite(confidence)
     ? ""
     : ` ${(Math.max(0, Math.min(1, confidence)) * 100).toFixed(0)}%`;
-  return `${base} ${name}${confidenceText} ${price.toFixed(0)}`;
+  return `${base} ${name}${confidenceText} ${levelPriceText(price)}`;
 }
 
 function drawAxisLevelTags(ctx: IndicatorDrawContext<OptionsGexWallSettings>, tags: AxisLevelTag[]): void {
@@ -332,7 +351,9 @@ function drawOptionsGexWall(ctx: IndicatorDrawContext<OptionsGexWallSettings>, p
 function headerLabel(ctx: { settings: OptionsGexWallSettings; chart?: { market: string }; prepared?: IndicatorPreparedData }): string {
   if (ctx.settings.showPlotLabel === false) return "";
   const data = ctx.prepared as OptionsGexPreparedData | undefined;
-  const base = data?.meta?.base || inferBase(ctx.settings, ctx.chart?.market);
+  const inferred = inferBase(ctx.settings, ctx.chart?.market);
+  if (inferred === null) return ["Options GEX Wall", extractBaseAsset(ctx.chart?.market), noDataText()].filter(Boolean).join(" · ");
+  const base = data?.meta?.base || inferred;
   const status = data?.status && data.status !== "ok" ? ` · ${data.status}` : "";
   return `Options GEX Wall · ${base} · ${ctx.settings.maxExpiryDays}d${status}`;
 }
