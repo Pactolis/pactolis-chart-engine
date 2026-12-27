@@ -12,7 +12,7 @@ import {
   type ChartDataUpdateEvent,
 } from "../../core/dataUpdateEvent.js";
 import { logLoadTrace } from "../../core/loadTrace.js";
-import { isHostFootprintMarket, normalizeMarket, subscribeFootprintSupport } from "../../core/syncAllowlist.js";
+import { isHostFootprintMarket } from "../../core/syncAllowlist.js";
 import { sameBarType, type TradeBarType } from "../../core/tradeBars/barType.js";
 import type { TradeBarBuilderKit } from "../../core/tradeBars/tradeBarBuilder.js";
 import type { ChartDataPipelineServices, PipelineIntegrityReporter, TradeMarketReadiness } from "./ChartDataPipelinePorts.js";
@@ -102,7 +102,6 @@ export class ChartDataPipeline {
   private readonly recentRepairCoordinator: RecentCoverageRepairCoordinator;
   /** Footprint cells the host supplies for this market (CE #804); idle on every other market. */
   private readonly hostFootprint: HostFootprintFeed;
-  private readonly footprintSupportUnsubscribe: () => void;
   /** Tick, volume or range bars (CE #533); null for time bars. */
   private tradeBarType: TradeBarType | null = null;
   /** The trade-bar gap already reported, and the newest live trade a full queue dropped (CE #731). */
@@ -149,9 +148,6 @@ export class ChartDataPipeline {
 
     this.hostFootprint = new HostFootprintFeed(this.series);
     this.hostFootprint.configure(this._market, isHostFootprintMarket(this._market));
-    this.footprintSupportUnsubscribe = subscribeFootprintSupport((market) => {
-      if (market === normalizeMarket(this._market)) this.syncHostFootprintSupport();
-    });
 
     this.priceStepCoordinator = new PriceStepResolutionCoordinator({
       series: this.series,
@@ -438,8 +434,8 @@ export class ChartDataPipeline {
     }
   }
 
-  /** The host took over or gave back this market, or the server's answer about it changed. */
-  private syncHostFootprintSupport(): void {
+  /** The owner calls this when the host took over or gave back this market, or the server's answer about it changed (CE #804). */
+  syncHostFootprintSupport(): void {
     if (this.disposed) return;
     const previous = snapshotFromSeries(this.series);
     if (!this.hostFootprint.configure(this._market, isHostFootprintMarket(this._market))) return;
@@ -831,7 +827,6 @@ export class ChartDataPipeline {
     if (this.disposed) return;
     this.disposed = true;
     this.disposal.abort();
-    this.footprintSupportUnsubscribe();
     this.recentRepairCoordinator.dispose();
     this.repair.dispose();
     this.generation++;

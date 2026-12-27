@@ -358,6 +358,7 @@ test("#804: live trades go on from the host's cells through the real queue", (t)
   assert.deepEqual(pipeline.hostFootprintGaps(), []);
 
   setHostFootprintSupport(MARKET, false);
+  pipeline.syncHostFootprintSupport();
   assert.deepEqual(pipeline.series.listReadonly().map((bar) => bar.cells.size), [0, 0, 0, 0]);
 });
 

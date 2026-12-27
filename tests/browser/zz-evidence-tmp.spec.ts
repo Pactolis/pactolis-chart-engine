@@ -8,7 +8,7 @@ test.use({ launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS), viewport
 let base: ChildProcess | undefined;
 test.beforeAll(async () => {
   test.setTimeout(120_000);
-  execSync("git fetch --depth 1 origin main && git worktree add --force /tmp/ce-base FETCH_HEAD && ln -s \"$PWD/node_modules\" /tmp/ce-base/node_modules", { stdio: "inherit" });
+  execSync("test -d /tmp/ce-base/node_modules || (git fetch --depth 1 origin main && git worktree add --force /tmp/ce-base FETCH_HEAD && ln -s \"$PWD/node_modules\" /tmp/ce-base/node_modules)", { stdio: "inherit" });
   base = spawn("node", ["./node_modules/vite/bin/vite.js", "--configLoader", "native", "--port", "4174", "--strictPort"], { cwd: "/tmp/ce-base", stdio: "inherit" });
   for (let i = 0; i < 60; i++) {
     if (await fetch("http://127.0.0.1:4174/harness/").then((r) => r.ok, () => false)) return;
@@ -25,7 +25,7 @@ async function shoot(page: Page, name: string): Promise<void> {
 async function open(page: Page, port: number, search: string): Promise<void> {
   await page.goto(`http://127.0.0.1:${port}/harness/${search}`);
   await page.waitForFunction(() => (window as any).__chartHarnessReady === true);
-  await page.waitForFunction(() => Number(document.querySelector('[data-testid="chart-hook"]')?.getAttribute("data-series-len")) > 0, undefined, { timeout: 30_000 });
+  await page.waitForFunction(() => Number(document.querySelector('[data-testid="chart-hook"]:not([data-ft-synthetic="1"])')?.getAttribute("data-series-len")) > 0, undefined, { timeout: 30_000 });
 }
 async function columns(page: Page, count: number): Promise<void> {
   await page.evaluate(async (n) => {

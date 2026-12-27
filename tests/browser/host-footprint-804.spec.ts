@@ -61,13 +61,10 @@ test("host cells arrive in parts, and the bars still waiting stay normal candles
   await support(true);
   expect(await chartType(), "the chart's own choice comes back").toBe("footprint");
 
-  await page.evaluate(async (count) => {
+  await page.evaluate(async (range) => {
     const { getChartRuntime } = await import("/harness/chart.ts");
-    const { view, session } = getChartRuntime("harness-chart")! as any;
-    view.colWidth = view.area.width / count;
-    view.offsetX = 0;
-    session.invalidate();
-  }, BARS);
+    getChartRuntime("harness-chart")!.setVisibleTimeRange(range);
+  }, { from: bars[0]!.t, to: bars[BARS - 1]!.t });
   await painted(page);
 
   const requests = historyRequests.length;

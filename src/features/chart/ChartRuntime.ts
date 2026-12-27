@@ -420,6 +420,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.ownedElements = [hook, gpuCanvas, annotationCanvas, interactionCanvas];
     this.disposeFootprintSupport = subscribeFootprintSupport((market) => {
       if (market !== normalizeMarket(this.state.market)) return;
+      this.pipeline.syncHostFootprintSupport();
       this.enforceChartTypePolicy();
       // The server allowlisted a market whose history was read candle-only from Binance
       // (the /markets catalog can land after the first load starts): load its footprint.
@@ -427,6 +428,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         void this.refreshHistory(false, { preserveViewport: true }).catch(() => undefined);
       }
     });
+    // The host may have spoken between the pipeline's creation and this subscription.
+    this.pipeline.syncHostFootprintSupport();
 
     const crosshair: Crosshair = { x: 0, y: 0, visible: false };
     this.interactionCanvas = interactionCanvas;
