@@ -199,5 +199,6 @@
   "features/orderbook/heatmapRunColumns",
   "features/orderbook/heatmapPixelPeaks",
   "features/orderbook/heatmapScreenRaster",
-  "features/orderbook/heatmapVisibility"
+  "features/orderbook/heatmapVisibility",
+  "features/chart/pipeline/hostFootprint"
 ]

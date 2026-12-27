@@ -33,9 +33,10 @@ export function recordFootprintSupport(market: string, allowed: boolean | undefi
   const normalized = normalizeMarket(market);
   if (serverReported.get(normalized) === allowed) return;
   serverReported.set(normalized, allowed);
-  for (const listener of supportListeners) listener(normalized, allowed);
+  for (const listener of supportListeners) listener(normalized, isFootprintAvailable(normalized));
 }
 
+/** Dinleyici, marketin footprint gösterip gösteremeyeceğini (`isFootprintAvailable`) alır. */
 export function subscribeFootprintSupport(listener: FootprintSupportListener): () => void {
   supportListeners.add(listener);
   return () => supportListeners.delete(listener);
@@ -50,9 +51,45 @@ export function getFootprintSupport(market: string): boolean | undefined {
   return serverReported.get(normalizeMarket(market));
 }
 
-/** Yalnızca testler için: sunucudan öğrenilenleri sıfırlar. */
+/**
+ * Hücrelerini host uygulamanın verdiği marketler (CE #804). Sunucunun bildirdiği destekten
+ * ayrı tutulur: biri diğerini değiştirmez ve sunucu izin verdiğinde hücreler sunucudan gelir.
+ */
+const hostProvided = new Set<string>();
+
+/**
+ * Host "bu marketin footprint hücrelerini ben sağlıyorum" der (`true`) ya da bunu geri çeker
+ * (`false`). Hücreleri `ChartRuntime.applyHostFootprintCells` ile verir. Kayıtlı bir
+ * footprint seçiminin korunması için grafik takılmadan önce çağrılır; geri çekilince grafik mum
+ * grafiğine döner.
+ */
+export function setHostFootprintSupport(market: string, provided: boolean): void {
+  const normalized = normalizeMarket(market);
+  if (hostProvided.has(normalized) === provided) return;
+  if (provided) hostProvided.add(normalized);
+  else hostProvided.delete(normalized);
+  const available = isFootprintAvailable(normalized);
+  for (const listener of supportListeners) listener(normalized, available);
+}
+
+/** Bu markette hücreler host'tan mı gelir? Sunucunun izin verdiği market her zaman sunucudan okur. */
+export function isHostFootprintMarket(market: string): boolean {
+  return hostProvided.size > 0 && hostProvided.has(normalizeMarket(market)) && !isFootprintSyncAllowed(market);
+}
+
+/**
+ * Bu markette footprint gösterilebilir mi? Kararın tek yeri burasıdır: hücreler ya sunucudan
+ * (`isFootprintSyncAllowed`) ya da host'tan gelir. Sunucuya istek açan yollar bunu değil
+ * `isFootprintSyncAllowed` değerini okur.
+ */
+export function isFootprintAvailable(market: string): boolean {
+  return isFootprintSyncAllowed(market) || isHostFootprintMarket(market);
+}
+
+/** Yalnızca testler için: sunucudan öğrenilenleri ve host beyanlarını sıfırlar. */
 export function resetFootprintSupport(): void {
   serverReported.clear();
+  hostProvided.clear();
 }
 
 // A footprint series asks for its market's support on every live trade, always with the same
@@ -114,14 +151,14 @@ function requiresFootprintCells(type: ChartType): boolean {
 }
 
 /**
- * Footprint allowlist dışında kalan bir markette trade hücrelerine bağımlı grafik
+ * Footprint gösterilemeyen (`isFootprintAvailable`) bir markette trade hücrelerine bağımlı grafik
  * tipleri (`footprint`, `footprintProfile`) mum grafiğine kilitlenir; yalnızca OHLC
  * okuyan tipler (`tpo`, `candlestick`) olduğu gibi kalır. Bu kontrol UI seçicisinden
  * bağımsızdır; persisted state, link-group veya elle dispatch edilen değişiklikler de
  * aynı kurala tabidir.
  */
 export function constrainChartTypeForMarket(market: string, requested: ChartType): ChartType {
-  return !requiresFootprintCells(requested) || isFootprintSyncAllowed(market) ? requested : "candlestick";
+  return !requiresFootprintCells(requested) || isFootprintAvailable(market) ? requested : "candlestick";
 }
 
 /**
@@ -132,8 +169,11 @@ export function constrainChartTypeForMarket(market: string, requested: ChartType
  * tipleri geçici olarak mum grafiğine kilitler (`tpo` ise OHLC-only markette kalıcı
  * olarak seçilebilir). O geçici kilit kullanıcının seçimi değildir; kaydedilirse sayfa
  * yenilendiğinde footprint seçimi kaybolur. Bu yüzden yalnızca sunucu bu market için
- * footprint'i açıkça kapattığında `footprint`/`footprintProfile` mum grafiğine indirilir.
+ * footprint'i açıkça kapattığında ve hücreleri host da sağlamadığında
+ * `footprint`/`footprintProfile` mum grafiğine indirilir.
  */
 export function persistableChartTypeForMarket(market: string, requested: ChartType): ChartType {
-  return requiresFootprintCells(requested) && getFootprintSupport(market) === false ? "candlestick" : requested;
+  return requiresFootprintCells(requested) && getFootprintSupport(market) === false && !isHostFootprintMarket(market)
+    ? "candlestick"
+    : requested;
 }

@@ -17,6 +17,7 @@ import type { ChartAnalysisSnapshot, AnalysisSnapshotOptions } from "../../core/
 import { createBarCloseNotifier, type ChartRuntimeServices } from "./ChartServicePorts.js";
 import {
   constrainChartTypeForMarket,
+  isFootprintAvailable,
   isFootprintSyncAllowed,
   normalizeMarket,
   persistableChartTypeForMarket,
@@ -125,6 +126,7 @@ import {
   type ChartHorizontalViews,
   type HorizontalViewMode,
 } from "../../core/engine/horizontalViewModes.js";
+import type { HostFootprintPart, HostFootprintResult } from "./pipeline/hostFootprint.js";
 import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook/heatmapOverlay.js";
 import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../orderbook/bookProfileContracts.js";
@@ -174,6 +176,9 @@ export type {
   ChartInteractionQualityOption,
   ChartMountHandle,
   ChartRuntime,
+  HostFootprintBar,
+  HostFootprintPart,
+  HostFootprintResult,
   MountChartRuntimeOptions,
 } from "./chartRuntimeContract.js";
 
@@ -413,12 +418,12 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.panelId = panelId;
     this._hook = hook;
     this.ownedElements = [hook, gpuCanvas, annotationCanvas, interactionCanvas];
-    this.disposeFootprintSupport = subscribeFootprintSupport((market, allowed) => {
+    this.disposeFootprintSupport = subscribeFootprintSupport((market) => {
       if (market !== normalizeMarket(this.state.market)) return;
       this.enforceChartTypePolicy();
       // The server allowlisted a market whose history was read candle-only from Binance
       // (the /markets catalog can land after the first load starts): load its footprint.
-      if (allowed && this.pipeline.activeHistoryCandlesOnly && !this.disposed) {
+      if (isFootprintSyncAllowed(market) && this.pipeline.activeHistoryCandlesOnly && !this.disposed) {
         void this.refreshHistory(false, { preserveViewport: true }).catch(() => undefined);
       }
     });
@@ -1139,6 +1144,17 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   needsFootprintCells(): boolean { return this.cellDemand.needsCells(); }
 
+  applyHostFootprintCells(part: HostFootprintPart): HostFootprintResult {
+    const result = this.pipeline.applyHostFootprintCells(part);
+    // As with deferred cells (CE #549): no candle changed, so only a host analysis that reads cells runs again.
+    if (result.applied > 0 && !this.disposed && this.svc.analysisReadsFootprintCells?.(this.state.market) === true) {
+      this.svc.updateAnalysisFromSeries(this.state.market, this.pipeline.series, this.getPriceStep());
+    }
+    return result;
+  }
+
+  getHostFootprintGaps(): number[] { return this.pipeline.hostFootprintGaps(); }
+
   setDeferFootprintCells(enabled: boolean): void { this.cellDemand.setDeferEnabled(enabled); }
 
   getDeferFootprintCells(): boolean { return this.cellDemand.deferEnabled; }
@@ -1547,7 +1563,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   /** Only a type the pair can actually show is saved; a forced candlestick is not a choice. */
   private rememberPairChartType(market: string, type: ChartType): void {
     const host = chartHost();
-    if (isFootprintSyncAllowed(market) || type === "tpo") {
+    if (isFootprintAvailable(market) || type === "tpo") {
       host.setPairChartType(market, type);
       return;
     }
@@ -1981,7 +1997,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       ...pipeline,
       recentFootprintRepairActive: pipeline.recentFootprintRepairActive || this.historyController.recentCoverageRetryPending,
       historyStatus: this.captureCoordinator.getHistoryStatus(),
-      footprintSupported: isFootprintSyncAllowed(this.state.market),
+      footprintSupported: isFootprintAvailable(this.state.market),
       transportOffline,
     }, now);
   }

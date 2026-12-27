@@ -172,6 +172,11 @@ interface CachedPixelBuckets {
   mergedMax: number;
 }
 
+function hasBarWithoutCells(series: FootprintSeries, from: number, to: number): boolean {
+  for (let i = from; i < to; i++) if (series.at(i)?.cells.size === 0) return true;
+  return false;
+}
+
 export class FootprintRenderer {
   private batch: QuadSink = { rect: () => {} };
   private surface: GpuSurface;
@@ -413,12 +418,16 @@ export class FootprintRenderer {
           for (const bucket of buckets) this.drawPixelBucketCandle(view, bucket);
         } else {
           const candleStyle = candleStyleFor(lod, chartType, cfg.candles);
-          for (let i = from; candleStyle !== "none" && i < to; i++) {
+          // A bar whose host cells have not arrived (CE #804) is a normal candle, not an empty footprint.
+          const missingAsCandles = candleStyle !== "full" && series.hostProvidesCells;
+          for (let i = from; (candleStyle !== "none" || missingAsCandles) && i < to; i++) {
             const bar: OhlcBarLike | undefined = heikinAshi ? heikinAshi.at(i) : series.at(i);
             if (!bar) continue;
+            const waiting = missingAsCandles && series.at(i)!.cells.size === 0;
+            if (candleStyle === "none" && !waiting) continue;
             const xLeft = view.xOfIndex(i);
             const colW = view.colWidth;
-            if (candleStyle === "full") {
+            if (candleStyle === "full" || waiting) {
               this.drawFullCandle(view, bar, xLeft, colW);
             } else {
               this.drawCandle(view, bar, xLeft, candleW);
@@ -525,6 +534,8 @@ export class FootprintRenderer {
     const drawCandles = activeLayers.has("candles") && (lod === "pixel-bucket" || candleStyle !== "none");
     const drawFootprint = isFootprintCells && activeLayers.has("footprint");
     const { from, to } = this.computeVisibleRange(view, series.length);
+    // The native scene has one candle style per frame; bars waiting for host cells need another (CE #804).
+    if (candleStyle !== "full" && series.hostProvidesCells && hasBarWithoutCells(series, from, to)) return false;
     const w = (this.surface.canvas.width ?? 0) / dpr || (view.area.left + view.area.width);
     const h = (this.surface.canvas.height ?? 0) / dpr || (view.area.top + view.area.height);
     if (clearStartedAt !== null) {

@@ -44,6 +44,11 @@ Kaynak: [src/features/chart/historyContracts.ts](../src/features/chart/historyCo
   (`tests/issue661-aggregated-partial-coverage-guard.test.mjs`,
   `tests/issue766-aggregated-open-candle-cells.test.mjs`,
   `tests/issue775-kept-cells-replayed-trade.test.mjs`).
+- **Host'un verdiği hücreler (CE #804):** `setHostFootprintSupport` ile beyan edilen markette zaman barlarının
+  hücreleri yalnız host parçalarından ve onların devamı olan canlı trade'lerden gelir; geçmiş yanıtındaki ya da
+  beyandan önce sayılmış hücreler kullanılmaz. Bir barın hücreleri ya tamdır ya da yoktur (mum çizilir); her
+  trade numarası bir kez sayılır. Kullanım: [INTEGRATION.md](INTEGRATION.md)
+  (`tests/issue804-host-footprint.test.mjs`).
 - **Live trade stream:** `TradeStreamSession` (`generation`, `epoch`, `session`, `boundaryAt`) canlı
   akış oturumlarını tanımlar; open bar seed `fetchLiveOhlc`/`fetchSharedLiveOhlc` ile yapılır ve
   aynı bar seed'i fiyat değişimlerini izler (`tests/chartHistoryLiveSeed.test.mjs`,

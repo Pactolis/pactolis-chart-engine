@@ -13,6 +13,7 @@ mount'tan **önce** configure edilmelidir.
 | `configureIndicatorDataSource` | [src/features/indicators/indicatorDataSource.ts](../src/features/indicators/indicatorDataSource.ts) | İndikatörler ek veri istiyorsa zorunlu |
 | `configureOrderbookHeatmapSettingsSource` | [src/features/orderbook/heatmapSettingsSource.ts](../src/features/orderbook/heatmapSettingsSource.ts) | Orderbook heatmap kullanılıyorsa zorunlu |
 | `configureFootprintBootstrapMarkets` | [src/core/syncAllowlist.ts](../src/core/syncAllowlist.ts) | İsteğe bağlı; footprint varsayımı |
+| `setHostFootprintSupport` | [src/core/syncAllowlist.ts](../src/core/syncAllowlist.ts) | İsteğe bağlı; footprint hücrelerini host'un sağladığı market ([Hücreleri host'un verdiği footprint](#hücreleri-hostun-verdiği-footprint-ce-804)) |
 | `configurePerformanceTelemetry` | [src/core/performanceTelemetry.ts](../src/core/performanceTelemetry.ts) | İsteğe bağlı opt-in telemetri: `{ enabled: boolean }` ile açılır, ölçümler in-memory tutulur ve `snapshotPerformanceTelemetry()` ile snapshot olarak okunur; callback/sink API'si yoktur |
 | `configureGpuSettingsSource` | [src/core/gpu/gpuSettings.ts](../src/core/gpu/gpuSettings.ts) | İsteğe bağlı; GPU arka uç tercihi (`auto`/`webgpu`/`webgl2`/`canvas2d`), `residentHeatmap`, `asyncCapture`, `nativeWebGpu`, `nativeWebGpuText`, `webgpuRollout` ve `webgpuKillSwitch` yönetimi |
 
@@ -249,3 +250,51 @@ açık bara hücre yazmaya devam eder.
 - Worker'da geçmişi host yükler. Worker aynı kuralı uygular ve sonuç değişince
   `main:diagnostic` ile `{ type: "footprint-cell-demand", needed, consumers, deferCells }` bildirir;
   `WorkerChartStatePatch.deferFootprintCells` ayarı köprüler. Bildirime göre hücre yüklemek hostun işidir.
+
+## Hücreleri host'un verdiği footprint (CE #804)
+
+Sunucunun footprint vermediği bir markette hücreleri host uygulama sağlayabilir. Mumlar her zamanki geçmiş
+yolundan gelir; host yalnız hücreleri verir. Paket ağ isteği yapmaz, veri saklamaz ve hücrelerin kaynağını
+bilmez. Sözleşme isteğe bağlıdır: `setHostFootprintSupport` çağrılmayan markette hiçbir şey değişmez.
+
+```ts
+import { setHostFootprintSupport } from "@pactolis/chart-engine/core/syncAllowlist";
+
+const market = "BINANCE_FUTURES:ondousdt";
+setHostFootprintSupport(market, true);        // grafik takılmadan önce; `false` geri çeker
+
+// Geçmiş yüklendikten sonra: eksik barları en yeniden eskiye, parça parça ver.
+const missing = runtime.getHostFootprintGaps(); // bar açılış zamanları, en yeni önce
+const { bars, lastTradeId } = await hostCells(missing.slice(0, 100)); // host'un kendi kaynağı
+const { rejected, stale } = runtime.applyHostFootprintCells({
+  market,
+  intervalMs: 60_000,
+  priceStep: runtime.getPriceStep(),
+  bars,                                       // [{ startTime, cells: [{ priceBin, buyVol, sellVol, count }] }]
+  throughTradeId: lastTradeId,                // yalnız parçanın en yeni barı hâlâ açıksa
+});
+```
+
+- **Karar yeri:** footprint'in seçilip seçilemeyeceğini `isFootprintAvailable(market)` söyler: ya sunucu
+  izin vermiştir ya da host sağlıyordur. `isFootprintSyncAllowed` yalnız sunucuyu anlatmaya devam eder.
+  Sunucunun desteklediği markette host'un beyanı etkisizdir, hücreler sunucudan gelir.
+- **Kayıtlı seçim:** beyan mount'tan önce yapılırsa kayıtlı `footprint` seçimi sunucu "yok" dese de korunur.
+  Beyan geri çekilince grafik mum grafiğine döner ve host'un hücreleri kalkar.
+- **Hücresi gelmemiş bar** normal mum olarak çizilir. Parça gelince yalnız o parçanın barları değişir;
+  mumlar, görünüm ve fiyat ölçeği yerinde kalır. Mumu henüz yüklenmemiş barın hücreleri tutulur, mum gelince takılır.
+- **Geçmişle canlının birleştiği yer:** açık bar için `throughTradeId`, hücrelerin saydığı son trade
+  numarasıdır. Motor canlı akıştan yalnız sonraki numaraları ekler; iki taraf çakışırsa trade iki kez sayılmaz.
+  Hücreler, canlı akışın bilinen ilk trade'inden önce bitiyorsa bar `rejected` içinde döner: daha yeni
+  hücrelerle yeniden verilmelidir. Kapanmış barda numara gerekmez, bar tam sayılır; numara verilmişse yalnız
+  parçanın en yeni barını sınırlar.
+- **Canlı barlar:** hücreler bir kez birleşince yeni barları motor kendisi sayar. Akışta trade kaybolursa
+  (numara atlarsa) etkilenen barlar yeniden mum olur ve `getHostFootprintGaps()` içinde görünür.
+- **Trade numarası:** birleştirme, birer birer artan numara ister; bu Binance spot ve vadeli toplu trade
+  numaralarında vardır. Diğer borsalarda açık bar mum kalır, bar kapanınca hücreleri verilir.
+- **Ne zaman yeniden sorulur:** geçmiş yüklemesi, zaman dilimi ya da fiyat adımı değişimi ve bağlantı
+  kesintisinden sonra `getHostFootprintGaps()` okunur. Zaman dilimi ve fiyat adımı değişince eski hücreler
+  bırakılır; başka market, dilim ya da adım için hazırlanmış parça `stale: true` döner ve bir şey değiştirmez.
+- **Bozuk veri** (sonlu olmayan fiyat, negatif hacim, bar ızgarasına uymayan zaman) `DataContractError`
+  fırlatır ve parçanın hiçbir barı uygulanmaz.
+- **Worker:** worker'da geçmişi ve trade'leri host yükler; hücreli barları oradan verir. Bu iki metot yalnız ana
+  iş parçacığındaki `ChartRuntime` üzerindedir.

@@ -22,6 +22,9 @@ import type { BookProfileSettings, BookProfileSnapshot } from "../orderbook/book
 import type { HeatmapPaletteInput } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type { FootprintCellConsumer } from "../../core/footprintCellDemand.js";
 import type { TradeBarStatus } from "./ChartTradeBarController.js";
+import type { HostFootprintPart, HostFootprintResult } from "./pipeline/hostFootprint.js";
+
+export type { HostFootprintBar, HostFootprintPart, HostFootprintResult } from "./pipeline/hostFootprint.js";
 
 export interface ChartRuntime {
   /**
@@ -78,6 +81,18 @@ export interface ChartRuntime {
    */
   setDeferFootprintCells?(enabled: boolean): void;
   getDeferFootprintCells?(): boolean;
+  /**
+   * Footprint cells the host supplies for a market it announced with `setHostFootprintSupport`
+   * (CE #804). Call it once per part, newest part first; only the bars of the part change and the
+   * view does not move. A part for another market, timeframe or price step is reported `stale`.
+   * Throws `DataContractError` on malformed cells, before anything changes.
+   */
+  applyHostFootprintCells?(part: HostFootprintPart): HostFootprintResult;
+  /**
+   * Open times of the loaded bars that still wait for the host's cells, newest first (CE #804).
+   * Read it after a load, a timeframe or price step change and a stream interruption.
+   */
+  getHostFootprintGaps?(): number[];
   /**
    * Bars the chart holds now, the open bar included. During replay this is the replayed part.
    * Unlike `getAnalysisSnapshot()` it reads no footprint cells and works during replay.
