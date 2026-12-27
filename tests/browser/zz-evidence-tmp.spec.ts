@@ -37,7 +37,7 @@ async function columns(page: Page, count: number): Promise<void> {
 
 for (const [side, port] of [["once", 4174], ["sonra", 4173]] as const) {
   test(`814 ${side}`, async ({ page }) => {
-    const bars = buildBars(24).map((bar, i) => ({ ...bar, o: 60_000 + (i % 7) * 40, h: 60_260 + (i % 7) * 40, l: 59_840 + (i % 7) * 40, c: 60_120 + (i % 5) * 40 }));
+    const bars = buildBars(24).map((bar, i) => ({ ...bar, o: 60_000 + (i % 7) * 40, h: 60_460 + (i % 7) * 40, l: 59_840 + (i % 7) * 40, c: 60_120 + (i % 5) * 40 }));
     await installHistory(page, { bars });
     await open(page, port, "?chart=BINANCE_FUTURES:btcusdt&timeframe=15m&type=candlestick");
     await columns(page, 30);
