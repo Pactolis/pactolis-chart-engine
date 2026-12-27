@@ -735,7 +735,7 @@ export class FootprintSeries {
    */
   upsertBar(bar: FootprintBar): boolean {
     if (this.tradeBarMode !== null) return false;
-    const safeBar = enforceFootprintPolicy(bar);
+    const safeBar = normalizeBarCellsToPriceStep(enforceFootprintPolicy(bar), this.cfg.priceStep);
     validateBar(safeBar, this.cfg.intervalMs);
     if (this.repairOwnership.has(safeBar.startTime) || this.repairFences.has(safeBar.startTime)) return false;
     const lastStartBefore = this.order[this.order.length - 1];
