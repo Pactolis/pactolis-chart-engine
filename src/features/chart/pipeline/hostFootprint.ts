@@ -14,6 +14,7 @@ import { DataContractError } from "../../../core/dataContracts.js";
 import { footprintEnabledAt } from "../../../core/footprintPolicy.js";
 import { MAX_SERIES_BARS, type FootprintSeries } from "../../../core/model/footprint.js";
 import { quantizeToStep } from "../../../core/priceStep.js";
+import { normalizeMarket } from "../../../core/syncAllowlist.js";
 import { bucketEnd, bucketStart } from "../../../core/time.js";
 import type { AggTrade, FootprintCell } from "../../../core/types.js";
 
@@ -182,7 +183,7 @@ export class HostFootprintFeed {
   /** Takes one part. Throws on malformed input before anything changes. */
   apply(part: HostFootprintPart, now: number): { result: HostFootprintResult; changed: number[] } {
     const { intervalMs, priceStep } = this.series.config;
-    if (!this.active || part.market !== this.market || part.intervalMs !== intervalMs || part.priceStep !== priceStep) {
+    if (!this.active || normalizeMarket(part.market) !== normalizeMarket(this.market) || part.intervalMs !== intervalMs || part.priceStep !== priceStep) {
       return { result: { applied: 0, rejected: [], stale: true }, changed: [] };
     }
     const through = part.throughTradeId === undefined ? null : plainTradeId(part.throughTradeId);

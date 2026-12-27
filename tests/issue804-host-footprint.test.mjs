@@ -236,6 +236,7 @@ test("#804: parts are checked before anything changes, and put on the chart's pr
   assert.throws(() => give(now, [T0], () => [cell(100, 1, 1)], "12x"), { code: "INVALID_TRADE_ID" });
   assert.equal(series.revision, revision);
 
+  assert.equal(feed.apply({ ...part, market: "binance_futures:ONDOUSDT" }, now).result.applied, 1, "the market is compared as the engine writes it");
   const own = cell(100.2, 1, 1);
   give(now, [T0], () => [own, cell(100.7, 2, 3)]);
   assert.deepEqual(plain(series.get(T0).cells), [{ priceBin: 100, buyVol: 3, sellVol: 4, count: 4, buyCount: 2, sellCount: 2 }]);
