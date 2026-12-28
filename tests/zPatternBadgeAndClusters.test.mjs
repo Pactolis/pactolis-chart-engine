@@ -193,6 +193,10 @@ test("time-cluster highlight: disabled by default and draws nothing", async () =
   assert.equal(offRec.fillRects.some((r) => r.h === 600 && r.globalAlpha < 1), false);
   assert.equal(offRec.texts.some((t) => /^\d+x$/.test(t.text)), false);
 
+  const noIntervalRec = renderList([fibA, fibB], { showTimeClusters: true, intervalMs: undefined });
+  assert.equal(noIntervalRec.fillRects.some((r) => r.h === 600 && r.globalAlpha < 1), false);
+  assert.equal(noIntervalRec.texts.some((t) => /^\d+x$/.test(t.text)), false);
+
   assert.deepEqual([fibA, fibB], snapshot);
 });
 
