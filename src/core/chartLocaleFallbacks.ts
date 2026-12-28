@@ -101,6 +101,10 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Üç İtki",
     en: "Three Drives",
   },
+  "draw.powerOfThree": {
+    tr: "Üçlü Güç (PO3)",
+    en: "Power of Three (PO3)",
+  },
   "analysis.tpo.partial": {
     tr: "Kısmi",
     en: "Partial",

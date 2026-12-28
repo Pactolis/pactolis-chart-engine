@@ -124,6 +124,7 @@ const PATTERN_SHAPES: Partial<Record<DrawingType, PatternShape>> = {
   "elliott-triple": { labels: [null, "W", "X", "Y", "X", "Z"], waves: { 2: 1, 3: 2, 4: 3, 5: 4 } },
   "wyckoff-accumulation": { labels: [], wyckoff: { range: ["SC", "AR"], phaseC: "Spring", lastPoint: "LPS" } },
   "wyckoff-distribution": { labels: [], wyckoff: { range: ["BC", "AR"], phaseC: "UTAD", lastPoint: "LPSY" } },
+  "power-of-three": { labels: ["A0", "A1", "M", "D"] },
 };
 
 /** How each degree writes a count. Roman numerals go with lower-case letters, Arabic numbers with capitals. */
@@ -860,7 +861,83 @@ export function patternValidation(drawing: Drawing): AnalysisPatternValidation {
     return { warnings };
   }
 
+  if (drawing.type === "power-of-three") {
+    checkTimeMonotonic(placed, warnings);
+    if (placed.length >= 3) {
+      const accLow = Math.min(placed[0]!.price, placed[1]!.price);
+      const accHigh = Math.max(placed[0]!.price, placed[1]!.price);
+      const mPrice = placed[2]!.price;
+      if (mPrice >= accLow && mPrice <= accHigh) {
+        warnings.push({
+          code: "po3-manipulation-inside-range",
+          category: "price",
+          pointIndex: 2,
+          actual: mPrice,
+          expected: [accLow, accHigh],
+        });
+      } else {
+        invalidationPrice = mPrice;
+        if (placed.length >= 4) {
+          const dPrice = placed[3]!.price;
+          const dirUp = mPrice < accLow;
+          if ((dirUp && dPrice <= mPrice) || (!dirUp && dPrice >= mPrice)) {
+            warnings.push({
+              code: "po3-distribution-wrong-direction",
+              category: "price",
+              pointIndex: 3,
+              actual: dPrice,
+              expected: dirUp ? `> ${mPrice}` : `< ${mPrice}`,
+            });
+          }
+        }
+      }
+    }
+    return { warnings, ...(invalidationPrice !== null ? { invalidationPrice } : {}) };
+  }
+
   return { warnings };
+}
+
+export interface Po3RangeLevel {
+  readonly multiplier: -1 | -2 | -2.5 | -4;
+  readonly label: string;
+  readonly price: number;
+}
+
+export interface Po3LevelsResult {
+  readonly accLow: number;
+  readonly accHigh: number;
+  readonly rangeHeight: number;
+  /** Direction of distribution expansion after the manipulation sweep, or null if manipulation stayed inside the box. */
+  readonly direction: "up" | "down" | null;
+  readonly levels: readonly Po3RangeLevel[];
+}
+
+const PO3_MULTIPLIERS: readonly (-1 | -2 | -2.5 | -4)[] = [-1, -2, -2.5, -4];
+
+/**
+ * Accumulation box bounds and `-1, -2, -2.5, -4` range-multiple projection levels for a `power-of-three` drawing.
+ * Downside manipulation sweeps project upward from `accHigh`; upside sweeps project downward from `accLow`.
+ */
+export function po3Levels(drawing: Pick<Drawing, "type" | "points" | "dataState">): Po3LevelsResult | null {
+  if (drawing.type !== "power-of-three") return null;
+  const placed = drawing.dataState === "placing" ? drawing.points.slice(0, -1) : drawing.points;
+  if (placed.length < 2) return null;
+  const accLow = Math.min(placed[0]!.price, placed[1]!.price);
+  const accHigh = Math.max(placed[0]!.price, placed[1]!.price);
+  const rangeHeight = accHigh - accLow;
+  const m = placed[2];
+  if (!m || !(rangeHeight > 0)) return { accLow, accHigh, rangeHeight, direction: null, levels: [] };
+  const direction = m.price < accLow ? "up" : m.price > accHigh ? "down" : null;
+  if (direction === null) return { accLow, accHigh, rangeHeight, direction: null, levels: [] };
+  const levels: Po3RangeLevel[] = PO3_MULTIPLIERS.map((multiplier) => ({
+    multiplier,
+    label: `${multiplier} SD`,
+    price: direction === "up"
+      ? accHigh + Math.abs(multiplier) * rangeHeight
+      : accLow - Math.abs(multiplier) * rangeHeight,
+  }));
+  return { accLow, accHigh, rangeHeight, direction, levels };
 }
 
 /** What a pattern drawing shows, for the analysis snapshot: read from the same helpers the renderer uses. */
@@ -969,8 +1046,98 @@ function drawWyckoff(ctx: CanvasRenderingContext2D, drawing: Drawing, points: re
   });
 }
 
+function renderPo3(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, time: DrawingContext, displayName: string): void {
+  const points = drawing.points.map((point) => screenPoint(point, view, time));
+  if (points.length < 2) return;
+  const left = Math.min(points[0]!.x, points[1]!.x);
+  const right = Math.max(points[0]!.x, points[1]!.x);
+  const top = Math.min(points[0]!.y, points[1]!.y);
+  const bottom = Math.max(points[0]!.y, points[1]!.y);
+  const validation = patternValidation(drawing);
+  const manipInvalid = validation.warnings.some((w) => w.code === "po3-manipulation-inside-range");
+
+  ctx.save();
+  // Accumulation box
+  if (drawing.showRange !== false) {
+    ctx.save();
+    ctx.globalAlpha *= clamp01(drawing.fillOpacity ?? 0.12);
+    ctx.fillRect(left, top, right - left, bottom - top);
+    ctx.restore();
+    ctx.strokeRect(left, top, right - left, bottom - top);
+    ctx.font = TEXT_FONT;
+    centredText(ctx, "A", (left + right) / 2, top + Math.min(10, Math.max(0, (bottom - top) / 2)));
+  }
+
+  // Optional UTC daily open reference line
+  if (typeof drawing.openPrice === "number" && Number.isFinite(drawing.openPrice)) {
+    const openY = view.yOfPrice(drawing.openPrice);
+    const maxRight = Math.max(...points.map((p) => p.x));
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1;
+    drawLine(ctx, left, openY, maxRight, openY);
+    ctx.restore();
+  }
+
+  // Manipulation leg & marker
+  if (points[2]) {
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    drawLine(ctx, points[1]!.x, points[1]!.y, points[2]!.x, points[2]!.y);
+    ctx.restore();
+    ctx.fillStyle = manipInvalid ? uiColor.warn : drawing.color;
+    ctx.beginPath();
+    ctx.arc(points[2]!.x, points[2]!.y, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.font = LETTER_FONT;
+    centredText(ctx, "M", points[2]!.x, points[2]!.y + outwardSide(points, 2) * LETTER_GAP_PX);
+  }
+
+  // Distribution leg
+  if (points[3]) {
+    ctx.fillStyle = drawing.color;
+    drawLine(ctx, points[2]!.x, points[2]!.y, points[3]!.x, points[3]!.y);
+    ctx.font = LETTER_FONT;
+    centredText(ctx, "D", points[3]!.x, points[3]!.y + outwardSide(points, 3) * LETTER_GAP_PX);
+  }
+
+  if (drawing.showLabel !== false) {
+    const last = points[points.length - 1]!;
+    ctx.font = TEXT_FONT;
+    ctx.fillStyle = drawing.color;
+    centredText(ctx, displayName, last.x, clampLabelY(view, last.y - LETTER_GAP_PX - TEXT_BOX_PX, TEXT_BOX_PX));
+  }
+  ctx.restore();
+}
+
+function po3HitTest(drawing: Drawing, p: ScreenPoint, view: View, time: DrawingContext, tolerance: number): boolean {
+  const points = drawing.points.map((point) => screenPoint(point, view, time));
+  if (points.length < 2) return false;
+  const left = Math.min(points[0]!.x, points[1]!.x);
+  const right = Math.max(points[0]!.x, points[1]!.x);
+  const top = Math.min(points[0]!.y, points[1]!.y);
+  const bottom = Math.max(points[0]!.y, points[1]!.y);
+  const segments: [ScreenPoint, ScreenPoint][] = [
+    [{ x: left, y: top }, { x: right, y: top }],
+    [{ x: right, y: top }, { x: right, y: bottom }],
+    [{ x: right, y: bottom }, { x: left, y: bottom }],
+    [{ x: left, y: bottom }, { x: left, y: top }],
+  ];
+  if (points[2]) segments.push([points[1]!, points[2]!]);
+  if (points[3]) segments.push([points[2]!, points[3]!]);
+  if (typeof drawing.openPrice === "number" && Number.isFinite(drawing.openPrice)) {
+    const openY = view.yOfPrice(drawing.openPrice);
+    segments.push([{ x: left, y: openY }, { x: Math.max(...points.map((pt) => pt.x)), y: openY }]);
+  }
+  return segments.some(([from, to]) => segmentDistance(p, from, to) <= tolerance);
+}
+
 /** Draws a pattern tool from its anchors. `displayName` is the drawing's text or, without one, its numbered type name. */
 export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, time: DrawingContext, displayName: string): void {
+  if (drawing.type === "power-of-three") {
+    renderPo3(ctx, drawing, view, time, displayName);
+    return;
+  }
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return;
   const points = drawing.points.map((point) => screenPoint(point, view, time));
@@ -1048,6 +1215,7 @@ export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, v
 
 /** True when the pointer is on one of the pattern's legs or thin lines, within `tolerance` pixels. */
 export function patternHitTest(drawing: Drawing, p: ScreenPoint, view: View, time: DrawingContext, tolerance: number): boolean {
+  if (drawing.type === "power-of-three") return po3HitTest(drawing, p, view, time, tolerance);
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return false;
   const points = drawing.points.map((point) => screenPoint(point, view, time));

@@ -446,6 +446,7 @@ const PATTERN_VERTEX_LIMITS: Partial<Record<DrawingType, VertexLimits>> = {
   "elliott-triple": { min: 2, max: 6 },
   "wyckoff-accumulation": { min: 3, max: 40 },
   "wyckoff-distribution": { min: 3, max: 40 },
+  "power-of-three": { min: 3, max: 4 },
 };
 const POLYLINE_VERTEX_LIMITS: VertexLimits = { min: 2, max: POLYLINE_MAX_VERTICES };
 
@@ -530,7 +531,7 @@ function normalizePointLabelsInPlace(drawing: Drawing): void {
 }
 
 /** Repairs the pattern fields an object carries and adds none, so saved drawings keep their exact shape. */
-function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" | "ratioTolerance" | "showRatios" | "waveDegree" | "waveDiagonal" | "showRange" | "showPhases">): void {
+function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" | "ratioTolerance" | "showRatios" | "waveDegree" | "waveDiagonal" | "showRange" | "showPhases" | "openPrice">): void {
   if (target.harmonicPattern !== undefined && !HARMONIC_PATTERN_IDS.includes(target.harmonicPattern as HarmonicPatternId)) target.harmonicPattern = "auto";
   if (target.ratioTolerance !== undefined) target.ratioTolerance = normalizeRatioTolerance(target.ratioTolerance);
   if (target.showRatios !== undefined) target.showRatios = target.showRatios !== false;
@@ -538,6 +539,9 @@ function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" |
   if (target.waveDiagonal !== undefined) target.waveDiagonal = target.waveDiagonal === true;
   if (target.showRange !== undefined) target.showRange = target.showRange !== false;
   if (target.showPhases !== undefined) target.showPhases = target.showPhases !== false;
+  if (target.openPrice !== undefined && !(typeof target.openPrice === "number" && Number.isFinite(target.openPrice))) {
+    delete target.openPrice;
+  }
 }
 
 export function hasThreeAnchors(type: DrawingType): boolean {

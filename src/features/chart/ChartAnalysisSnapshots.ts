@@ -30,8 +30,8 @@ import type { ChartFootprintCellDemand } from "./ChartFootprintCellDemand.js";
 /** What a pattern drawing's snapshot reads besides its points, the module that fills it included. */
 function patternSignature(drawing: Drawing): string {
   if (!isPatternTool(drawing.type)) return "";
-  const { harmonicPattern, ratioTolerance, waveDegree, waveDiagonal, pointLabels } = drawing;
-  return `:${JSON.stringify([extendedDrawingTools() !== null, harmonicPattern, ratioTolerance, waveDegree, waveDiagonal, pointLabels])}`;
+  const { harmonicPattern, ratioTolerance, waveDegree, waveDiagonal, pointLabels, openPrice } = drawing;
+  return `:${JSON.stringify([extendedDrawingTools() !== null, harmonicPattern, ratioTolerance, waveDegree, waveDiagonal, pointLabels, openPrice])}`;
 }
 
 /** What the analysis snapshot reads from its chart. */

@@ -71,6 +71,7 @@ export type ChartMessageKey =
   | "draw.partialPriceLine"
   | "draw.pitchfork"
   | "draw.polyline"
+  | "draw.powerOfThree"
   | "draw.priceRange"
   | "draw.rectangle"
   | "draw.regressionChannel"

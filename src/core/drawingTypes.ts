@@ -12,6 +12,7 @@ export type DrawingType =
   | "harmonic-xabcd" | "harmonic-abcd" | "three-drives"
   | "elliott-impulse" | "elliott-correction" | "elliott-triangle" | "elliott-double" | "elliott-triple"
   | "wyckoff-accumulation" | "wyckoff-distribution"
+  | "power-of-three"
   | "text" | "callout-note" | "arrow-marker" | "arrow-line" | "date-marker" | "event-marker"
   | "anchored-vwap" | "fixed-range-volume-profile";
 
@@ -287,6 +288,8 @@ export interface Drawing {
   showRange?: boolean;
   /** Wyckoff tools only: the phases A to E. Absent means shown. */
   showPhases?: boolean;
+  /** PO3 only: optional UTC daily open reference price. */
+  openPrice?: number;
 }
 
 export interface DrawingContext {
