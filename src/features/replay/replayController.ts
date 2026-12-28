@@ -56,7 +56,7 @@ const MAX_BARS_PER_TICK = 20;
 export class ReplayController {
   private bars: FootprintBar[] = [];
   private cursor = 0;
-  private timer: number | null = null;
+  private timer: ReturnType<typeof globalThis.setInterval> | null = null;
   private lastTick = 0;
   private state: ReplayState = "idle";
   /** Completed bars released per real second. */
@@ -155,7 +155,7 @@ export class ReplayController {
     this.state = "playing";
     this.lastTick = performance.now();
     this.stopTimer();
-    this.timer = window.setInterval(() => this.tick(), 50);
+    this.timer = globalThis.setInterval(() => this.tick(), 50);
     this.emit();
   }
 
@@ -297,7 +297,7 @@ export class ReplayController {
   }
 
   private stopTimer(): void {
-    if (this.timer !== null) window.clearInterval(this.timer);
+    if (this.timer !== null) globalThis.clearInterval(this.timer);
     this.timer = null;
     this.pendingBars = 0;
   }

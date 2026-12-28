@@ -59,9 +59,9 @@ const IS_CHROMIUM_WINDOWS = typeof navigator !== "undefined"
   && /Chrome\//.test(navigator.userAgent);
 
 /** Chromium on Windows scales wheel pixel deltas by devicePixelRatio; undo that. */
-function wheelDeltaScale(): number {
-  if (!IS_CHROMIUM_WINDOWS || typeof window === "undefined") return 1;
-  return 1 / (window.devicePixelRatio || 1);
+function wheelDeltaScale(ownerWin: Window | null): number {
+  if (!IS_CHROMIUM_WINDOWS || !ownerWin) return 1;
+  return 1 / (ownerWin.devicePixelRatio || 1);
 }
 
 function prefersCoarsePointer(win: Window | null): boolean {
@@ -464,7 +464,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       altKey: e.altKey,
       shiftKey: e.shiftKey,
       deltaMode: e.deltaMode,
-      deltaScale: wheelDeltaScale(),
+      deltaScale: wheelDeltaScale(ownerWindow),
       target,
       dualAxis,
     }, interactionPolicy);
@@ -1204,11 +1204,16 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     const target = e.target;
     if (target instanceof Node && canvas.parentElement?.contains(target)) return true;
     if (target instanceof Element && target.closest(".chart-interaction-canvas")) return false;
-    const owner = host.svc.getKeyboardTargetChartId?.();
-    return owner === undefined || owner === host.panelId;
+    const getKeyboardTarget = host.svc.getKeyboardTargetChartId;
+    if (getKeyboardTarget) {
+      const owner = getKeyboardTarget();
+      return owner !== undefined && owner === host.panelId;
+    }
+    return true;
   };
 
   const onDrawingKeyDown = (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
     syncTransientMagnet(e);
     const target = e.target;
     if (target instanceof HTMLElement

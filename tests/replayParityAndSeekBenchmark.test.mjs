@@ -249,13 +249,13 @@ function withMockedIndicatorSource(mock, fn) {
 }
 
 function withFakeClock(run) {
-  const origSetInterval = globalThis.window.setInterval;
-  const origClearInterval = globalThis.window.clearInterval;
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
   const origNow = performance.now.bind(performance);
   let now = 0;
   let cb = null;
-  globalThis.window.setInterval = (fn) => { cb = fn; return 77; };
-  globalThis.window.clearInterval = () => { cb = null; };
+  globalThis.setInterval = (fn) => { cb = fn; return 77; };
+  globalThis.clearInterval = () => { cb = null; };
   performance.now = () => now;
   try {
     return run({
@@ -266,8 +266,8 @@ function withFakeClock(run) {
     });
   } finally {
     performance.now = origNow;
-    globalThis.window.setInterval = origSetInterval;
-    globalThis.window.clearInterval = origClearInterval;
+    globalThis.setInterval = origSetInterval;
+    globalThis.clearInterval = origClearInterval;
   }
 }
 

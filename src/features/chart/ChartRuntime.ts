@@ -876,6 +876,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       timeViewport: this.timeViewport,
       svc: this.svc,
       isDisposed: () => this.disposed,
+      isHostActive: () => this.hostActive,
       getMarket: () => this.state.market,
       autoFit: () => this.autoFitter.fit(),
       updateHook: () => this.testHook.update(),

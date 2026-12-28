@@ -84,13 +84,13 @@ function canonical(snapshot, visibleBars, intervalMs, version = REPLAY_CANONICAL
 
 /** Replaces the interval timer and monotonic clock so a test controls wall time exactly. */
 function withFakeClock(run) {
-  const originalSetInterval = globalThis.window.setInterval;
-  const originalClearInterval = globalThis.window.clearInterval;
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
   const originalNow = performance.now.bind(performance);
   let now = 0;
   let tick = null;
-  globalThis.window.setInterval = (fn) => { tick = fn; return 1; };
-  globalThis.window.clearInterval = () => { tick = null; };
+  globalThis.setInterval = (fn) => { tick = fn; return 1; };
+  globalThis.clearInterval = () => { tick = null; };
   performance.now = () => now;
   try {
     return run({
@@ -102,8 +102,8 @@ function withFakeClock(run) {
     });
   } finally {
     performance.now = originalNow;
-    globalThis.window.setInterval = originalSetInterval;
-    globalThis.window.clearInterval = originalClearInterval;
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
   }
 }
 
