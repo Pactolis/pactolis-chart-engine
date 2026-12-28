@@ -1256,14 +1256,20 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       e.preventDefault();
       return;
     }
-    if (matchesChartCanvasShortcut("escape", e) && drawings.activeTool !== null) {
-      drawings.setTool(null);
-      session.invalidate();
-      e.preventDefault();
-    }
-    if (matchesChartCanvasShortcut("escape", e) && !e.defaultPrevented && requestChartPanelMaximize(canvas, "query").maximized) {
-      requestChartPanelMaximize(canvas, "exit");
-      e.preventDefault();
+    if (matchesChartCanvasShortcut("escape", e)) {
+      if (drawings.activeTool !== null) {
+        drawings.setTool(null);
+        session.invalidate();
+        e.preventDefault();
+      } else if (drawings.getSelectedIds().length > 0) {
+        drawings.clearSelection();
+        session.invalidate();
+        e.preventDefault();
+      } else if (requestChartPanelMaximize(canvas, "query").maximized) {
+        requestChartPanelMaximize(canvas, "exit");
+        e.preventDefault();
+      }
+      return;
     }
     if (matchesChartCanvasShortcut("reset-time-scale", e)) {
       host.resetTimeScale();
