@@ -931,3 +931,68 @@ test("normalizeDrawing clamps both stop and target on externally loaded position
   assert.equal(normalizedShort.points[1].price, 40_000);
   assert.equal(normalizedShort.points[2].price, 40_000);
 });
+
+test("positionRiskMetrics clamps reversed and non-finite targets for raw ladderless drawings", () => {
+  const rawLongReversed = makeLongDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 50_000 },
+      { time: 200_000, price: 45_000 },
+      { time: 200_000, price: 40_000 },
+    ],
+  });
+  const longReversedMetrics = positionRiskMetrics(rawLongReversed, DEFAULT_POSITION_RISK_SETTINGS);
+  assert.equal(longReversedMetrics.risk, 5_000);
+  assert.equal(longReversedMetrics.reward, 0);
+  assert.equal(longReversedMetrics.riskReward, 0);
+  assert.equal(longReversedMetrics.rewardPerUnitGross, 0);
+
+  const rawShortReversed = makeShortDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 40_000 },
+      { time: 200_000, price: 45_000 },
+      { time: 200_000, price: 50_000 },
+    ],
+  });
+  const shortReversedMetrics = positionRiskMetrics(rawShortReversed, DEFAULT_POSITION_RISK_SETTINGS);
+  assert.equal(shortReversedMetrics.risk, 5_000);
+  assert.equal(shortReversedMetrics.reward, 0);
+  assert.equal(shortReversedMetrics.riskReward, 0);
+  assert.equal(shortReversedMetrics.rewardPerUnitGross, 0);
+
+  const rawLongValid = makeLongDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 50_000 },
+      { time: 200_000, price: 45_000 },
+      { time: 200_000, price: 65_000 },
+    ],
+  });
+  const longValidMetrics = positionRiskMetrics(rawLongValid, DEFAULT_POSITION_RISK_SETTINGS);
+  assert.equal(longValidMetrics.reward, 15_000);
+  assert.equal(longValidMetrics.riskReward, 3);
+
+  const rawShortValid = makeShortDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 40_000 },
+      { time: 200_000, price: 45_000 },
+      { time: 200_000, price: 25_000 },
+    ],
+  });
+  const shortValidMetrics = positionRiskMetrics(rawShortValid, DEFAULT_POSITION_RISK_SETTINGS);
+  assert.equal(shortValidMetrics.reward, 15_000);
+  assert.equal(shortValidMetrics.riskReward, 3);
+
+  for (const badTarget of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const m = positionRiskMetrics(
+      makeLongDrawing(undefined, {
+        points: [
+          { time: 100_000, price: 50_000 },
+          { time: 200_000, price: 45_000 },
+          { time: 200_000, price: badTarget },
+        ],
+      }),
+      DEFAULT_POSITION_RISK_SETTINGS,
+    );
+    assert.equal(m.reward, 0);
+    assert.equal(m.riskReward, 0);
+  }
+});

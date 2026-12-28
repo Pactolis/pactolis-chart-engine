@@ -1931,8 +1931,9 @@ export function positionRiskMetrics(drawing: Drawing, settings: PositionRiskSett
   const direction = drawing.type === "short-position" ? -1 : 1;
   const fallbackTarget = entry + direction * risk * 2;
   const target = drawing.points[2]?.price ?? fallbackTarget;
-  const reward = Math.abs(target - entry);
-  const riskReward = risk > 0 ? reward / risk : 0;
+  const rawReward = direction * (target - entry);
+  const reward = Number.isFinite(rawReward) ? Math.max(0, rawReward) : 0;
+  const riskReward = Number.isFinite(risk) && risk > 0 ? reward / risk : 0;
   const normalizedSettings = normalizePositionRiskSettings(settings);
   const accountBalance = normalizedSettings.accountBalance;
   const riskPercent = normalizePositionRiskPercent(drawing.riskPercent, normalizedSettings.riskPercent, 100);
