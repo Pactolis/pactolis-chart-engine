@@ -179,3 +179,52 @@ test("CE#820: detectTimeClusters requires >= 2 distinct drawings within < 1 bar 
   const withCycle = tools.detectTimeClusters([d1, longCycle], { intervalMs: BAR, visibleFrom: T0, visibleTo: T0 + 60 * BAR });
   assert.ok(withCycle.some((c) => c.drawingIds.includes("d1") && c.drawingIds.includes("c-long")));
 });
+
+test("CE#820: detectTimeClusters does not skip intermediate same-drawing lines when forming cross-drawing clusters", async () => {
+  const tools = await loadExtendedDrawingTools();
+  const fibDrawing = {
+    schemaVersion: 2,
+    id: "fib-a",
+    type: "trend-fib-time",
+    points: [
+      { time: T0, price: 100 },
+      { time: T0 + 5.5 * BAR, price: 110 },
+      { time: T0 + 10 * BAR, price: 105 },
+    ],
+    // Produces 13.399h, 14.323h, 15.500h (14.323h is within < 1 bar of 13.399h,
+    // while 14.450h is >= 1 bar past 13.399h yet only 0.127 bars past 14.323h).
+    fibLevels: [{ value: 0.618 }, { value: 0.786 }, { value: 1.0 }],
+    color: "#fff",
+    lineWidth: 1,
+    locked: false,
+    visible: true,
+    market: MARKET,
+  };
+  const cycleDrawing = {
+    schemaVersion: 2,
+    id: "cycle-b",
+    type: "cycle-lines",
+    points: [
+      { time: T0, price: 100 },
+      { time: T0 + 14.45 * BAR, price: 100 },
+    ],
+    color: "#fff",
+    lineWidth: 1,
+    locked: false,
+    visible: true,
+    market: MARKET,
+  };
+
+  const clusters = tools.detectTimeClusters([fibDrawing, cycleDrawing], {
+    intervalMs: BAR,
+    visibleFrom: T0 + 10 * BAR,
+    visibleTo: T0 + 20 * BAR,
+  });
+
+  const fibTime = T0 + 51_562_800; // 14.323h
+  const cycleTime = T0 + 52_020_000; // 14.450h
+  assert.equal(clusters.length, 1);
+  assert.deepEqual([...clusters[0].drawingIds].sort(), ["cycle-b", "fib-a"]);
+  assert.deepEqual(clusters[0].lines.map((l) => l.time), [fibTime, cycleTime]);
+  assert.equal(clusters[0].time, Math.round((fibTime + cycleTime) / 2));
+});

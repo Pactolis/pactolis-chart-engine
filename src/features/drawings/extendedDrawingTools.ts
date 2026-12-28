@@ -204,7 +204,7 @@ export function detectTimeClusters(
         lines: group,
       });
     }
-    i = j;
+    i = distinctIds.size >= 2 ? j : i + 1;
   }
   return clusters;
 }
