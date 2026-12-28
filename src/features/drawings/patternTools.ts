@@ -8,7 +8,12 @@
 import { clampLabelY, placeVerticalLabels } from "../../core/axisLabelUtils.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { ChartMessageKey } from "../../core/chartLocale.js";
-import type { AnalysisDrawingPatternSnapshot, AnalysisPatternRuleBreak } from "../../core/analysisSnapshot.js";
+import type {
+  AnalysisDrawingPatternSnapshot,
+  AnalysisPatternRuleBreak,
+  AnalysisPatternValidation,
+  AnalysisPatternWarning,
+} from "../../core/analysisSnapshot.js";
 import type { Drawing, DrawingContext, DrawingPoint, DrawingType, ElliottWaveDegree, HarmonicPatternId } from "../../core/drawingTypes.js";
 import type { View } from "../../core/engine/view.js";
 import { drawingLabelPillBg, uiColor } from "../../core/ui/seriesPalette.js";
@@ -373,13 +378,386 @@ const RULE_BREAK_NAMES: Readonly<Record<number, AnalysisPatternRuleBreak>> = {
   4: "wave-4-past-wave-1-end",
 };
 
+/** Warning-only CD/BC reference ranges per harmonic pattern; never changes auto-mode matching or existing ratio warning flags. */
+export const HARMONIC_CD_BC_RANGES: Partial<Record<HarmonicPatternId, Range>> = {
+  gartley: [1.272, 1.618],
+  bat: [1.618, 2.618],
+  "alt-bat": [2.0, 3.618],
+  butterfly: [1.618, 2.618],
+  crab: [2.24, 3.618],
+  "deep-crab": [2.0, 3.618],
+  shark: [1.618, 2.24],
+  cypher: [1.13, 2.24],
+};
+
+const round3 = (value: number): number => Number(value.toFixed(3));
+
+function checkTimeAndAlternation(points: readonly DrawingPoint[], warnings: AnalysisPatternWarning[]): void {
+  let previous = 0;
+  for (let i = 1; i < points.length; i++) {
+    const curr = points[i]!;
+    const prev = points[i - 1]!;
+    if (curr.time < prev.time) {
+      warnings.push({
+        code: "time-not-monotonic",
+        category: "time",
+        pointIndex: i,
+        actual: curr.time,
+        expected: `>= ${prev.time}`,
+      });
+    }
+    const leg = Math.sign(curr.price - prev.price);
+    if (leg === 0) {
+      warnings.push({
+        code: "leg-flat",
+        category: "structure",
+        pointIndex: i,
+        actual: curr.price,
+        expected: `!= ${prev.price}`,
+      });
+    } else if (previous !== 0 && leg === previous) {
+      warnings.push({
+        code: "non-alternating-leg",
+        category: "structure",
+        pointIndex: i,
+        actual: curr.price,
+        expected: previous > 0 ? `< ${prev.price}` : `> ${prev.price}`,
+      });
+    }
+    if (leg !== 0) previous = leg;
+  }
+}
+
+function checkTimeMonotonic(points: readonly DrawingPoint[], warnings: AnalysisPatternWarning[]): void {
+  for (let i = 1; i < points.length; i++) {
+    if (points[i]!.time < points[i - 1]!.time) {
+      warnings.push({
+        code: "time-not-monotonic",
+        category: "time",
+        pointIndex: i,
+        actual: points[i]!.time,
+        expected: `>= ${points[i - 1]!.time}`,
+      });
+    }
+  }
+}
+
+function harmonicInvalidationPrice(pattern: HarmonicPattern, points: readonly DrawingPoint[], tolerance: number): number | null {
+  if (points.length < 2) return null;
+  const x = points[0]!.price;
+  const a = points[1]!.price;
+  if (!Number.isFinite(x) || !Number.isFinite(a)) return null;
+  if (pattern.d.ratio === "AD/XA" && pattern.d.range[1] > 1) {
+    return a - pattern.d.range[1] * (1 + tolerance) * (a - x);
+  }
+  return x;
+}
+
+/**
+ * Structured validation for pattern drawings. For in-progress drawings (`dataState === "placing"`),
+ * only already-placed points are checked; unplaced trailing cursor points produce no warnings.
+ */
+export function patternValidation(drawing: Drawing): AnalysisPatternValidation {
+  const placed = placedPoints(drawing);
+  const warnings: AnalysisPatternWarning[] = [];
+  let invalidationPrice: number | null = null;
+  let timeRatio: number | null = null;
+  let unmatched: boolean | undefined;
+
+  if (drawing.type === "harmonic-xabcd") {
+    checkTimeAndAlternation(placed, warnings);
+    const chosen = drawing.harmonicPattern;
+    const isAuto = chosen === undefined || chosen === "auto";
+    const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
+    const matchedId = isAuto
+      ? (placed.length === 5 ? matchHarmonicPattern(placed, tolerance) : null)
+      : chosen;
+    const pattern = HARMONIC_PATTERNS.find((item) => item.id === matchedId) ?? null;
+
+    if (placed.length >= 3) {
+      const abXa = patternRatio("AB/XA", placed, 1);
+      if (Number.isFinite(abXa) && abXa > 1) {
+        warnings.push({
+          code: "b-past-x",
+          category: "price",
+          pointIndex: 2,
+          actual: round3(abXa),
+          expected: [0, 1],
+        });
+      }
+      if (!isAuto && pattern?.b && !Number.isFinite(rangeDeviation(abXa, pattern.b, tolerance))) {
+        warnings.push({
+          code: "ratio-outside-range",
+          category: "ratio",
+          pointIndex: 2,
+          actual: Number.isFinite(abXa) ? round3(abXa) : null,
+          expected: pattern.b,
+        });
+      }
+    }
+
+    if (placed.length >= 4) {
+      const bcAb = patternRatio("BC/AB", placed, 1);
+      const isRetracementC = pattern === null || (pattern.c.ratio === "BC/AB" && pattern.c.range[1] <= 1);
+      if (isRetracementC && Number.isFinite(bcAb) && bcAb > 1) {
+        warnings.push({
+          code: "c-past-a",
+          category: "price",
+          pointIndex: 3,
+          actual: round3(bcAb),
+          expected: pattern?.c.range ?? [0.382, 0.886],
+        });
+      }
+      if (!isAuto && pattern) {
+        const cVal = patternRatio(pattern.c.ratio, placed, 1);
+        if (!Number.isFinite(rangeDeviation(cVal, pattern.c.range, tolerance))) {
+          warnings.push({
+            code: "ratio-outside-range",
+            category: "ratio",
+            pointIndex: 3,
+            actual: Number.isFinite(cVal) ? round3(cVal) : null,
+            expected: pattern.c.range,
+          });
+        }
+      }
+    }
+
+    if (pattern && placed.length >= 2) {
+      invalidationPrice = harmonicInvalidationPrice(pattern, placed, tolerance);
+    }
+
+    if (placed.length >= 5) {
+      const dtAB = placed[2]!.time - placed[1]!.time;
+      const dtCD = placed[4]!.time - placed[3]!.time;
+      if (dtAB > 0) timeRatio = round3(dtCD / dtAB);
+
+      if (pattern) {
+        if (!isAuto) {
+          const dVal = patternRatio(pattern.d.ratio, placed, 1);
+          if (!Number.isFinite(rangeDeviation(dVal, pattern.d.range, tolerance))) {
+            warnings.push({
+              code: "ratio-outside-range",
+              category: "ratio",
+              pointIndex: 4,
+              actual: Number.isFinite(dVal) ? round3(dVal) : null,
+              expected: pattern.d.range,
+            });
+          }
+        }
+        const cdBcRange = HARMONIC_CD_BC_RANGES[pattern.id];
+        if (cdBcRange) {
+          const cdBc = patternRatio("CD/BC", placed, 1);
+          if (!Number.isFinite(rangeDeviation(cdBc, cdBcRange, tolerance))) {
+            warnings.push({
+              code: "cd-bc-outside-range",
+              category: "ratio",
+              pointIndex: 4,
+              actual: Number.isFinite(cdBc) ? round3(cdBc) : null,
+              expected: cdBcRange,
+            });
+          }
+        }
+        if (invalidationPrice !== null) {
+          const direction = Math.sign(placed[1]!.price - placed[0]!.price);
+          if (direction !== 0 && direction * (placed[4]!.price - invalidationPrice) < 0) {
+            warnings.push({
+              code: "d-past-invalidation",
+              category: "price",
+              pointIndex: 4,
+              actual: placed[4]!.price,
+              expected: direction > 0 ? `>= ${invalidationPrice}` : `<= ${invalidationPrice}`,
+            });
+          }
+        }
+      } else if (isAuto) {
+        unmatched = true;
+        warnings.push({
+          code: "harmonic-unmatched",
+          category: "structure",
+          pointIndex: 4,
+          actual: "none",
+          expected: "matching-harmonic-pattern",
+        });
+      }
+    }
+
+    return {
+      warnings,
+      ...(invalidationPrice !== null ? { invalidationPrice } : {}),
+      ...(timeRatio !== null ? { timeRatio } : {}),
+      ...(unmatched ? { unmatched: true } : {}),
+    };
+  }
+
+  if (drawing.type === "harmonic-abcd") {
+    checkTimeAndAlternation(placed, warnings);
+    const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
+    if (placed.length >= 3) {
+      const bcAb = patternRatio("BC/AB", placed, 0);
+      const expected: Range = [0.382, 0.886];
+      if (!Number.isFinite(rangeDeviation(bcAb, expected, tolerance))) {
+        warnings.push({
+          code: "bc-ab-outside-range",
+          category: "ratio",
+          pointIndex: 2,
+          actual: Number.isFinite(bcAb) ? round3(bcAb) : null,
+          expected,
+        });
+      }
+    }
+    if (placed.length >= 4) {
+      const cdBc = patternRatio("CD/BC", placed, 0);
+      const expected: Range = [1.13, 2.618];
+      if (!Number.isFinite(rangeDeviation(cdBc, expected, tolerance))) {
+        warnings.push({
+          code: "cd-bc-outside-range",
+          category: "ratio",
+          pointIndex: 3,
+          actual: Number.isFinite(cdBc) ? round3(cdBc) : null,
+          expected,
+        });
+      }
+      const dtAB = placed[1]!.time - placed[0]!.time;
+      const dtCD = placed[3]!.time - placed[2]!.time;
+      if (dtAB > 0) timeRatio = round3(dtCD / dtAB);
+    }
+    return { warnings, ...(timeRatio !== null ? { timeRatio } : {}) };
+  }
+
+  if (drawing.type === "elliott-impulse") {
+    checkTimeAndAlternation(placed, warnings);
+    const prices = placed.map((point) => point.price);
+    const dir = prices.length >= 2 ? Math.sign(prices[1]! - prices[0]!) : 0;
+    const len = (wave: number): number => Math.abs(prices[wave]! - prices[wave - 1]!);
+    if (prices.length >= 3 && dir !== 0 && dir * (prices[2]! - prices[0]!) < 0) {
+      warnings.push({
+        code: "wave-2-past-wave-1-start",
+        category: "price",
+        pointIndex: 2,
+        actual: prices[2]!,
+        expected: dir > 0 ? `>= ${prices[0]!}` : `<= ${prices[0]!}`,
+      });
+    }
+    if (prices.length >= 4 && dir !== 0 && dir * (prices[3]! - prices[1]!) <= 0) {
+      warnings.push({
+        code: "wave-3-below-wave-1",
+        category: "price",
+        pointIndex: 3,
+        actual: prices[3]!,
+        expected: dir > 0 ? `> ${prices[1]!}` : `< ${prices[1]!}`,
+      });
+    }
+    if (prices.length >= 6 && len(3) < len(1) && len(3) < len(5)) {
+      warnings.push({
+        code: "wave-3-shortest",
+        category: "price",
+        pointIndex: 3,
+        actual: round3(len(3)),
+        expected: `>= ${round3(Math.min(len(1), len(5)))}`,
+      });
+    }
+    if (prices.length >= 5 && dir !== 0) {
+      if (drawing.waveDiagonal !== true && dir * (prices[4]! - prices[1]!) < 0) {
+        warnings.push({
+          code: "wave-4-past-wave-1-end",
+          category: "price",
+          pointIndex: 4,
+          actual: prices[4]!,
+          expected: dir > 0 ? `>= ${prices[1]!}` : `<= ${prices[1]!}`,
+        });
+      }
+      if (drawing.waveDiagonal === true && dir * (prices[4]! - prices[2]!) < 0) {
+        warnings.push({
+          code: "diagonal-wave-4-past-wave-2",
+          category: "price",
+          pointIndex: 4,
+          actual: prices[4]!,
+          expected: dir > 0 ? `>= ${prices[2]!}` : `<= ${prices[2]!}`,
+        });
+      }
+      const dtW2 = placed[2]!.time - placed[1]!.time;
+      const dtW4 = placed[4]!.time - placed[3]!.time;
+      if (dtW2 > 0) timeRatio = round3(dtW4 / dtW2);
+    }
+    return { warnings, ...(timeRatio !== null ? { timeRatio } : {}) };
+  }
+
+  if (drawing.type === "elliott-correction" || drawing.type === "elliott-triangle" || drawing.type === "elliott-double" || drawing.type === "elliott-triple") {
+    checkTimeAndAlternation(placed, warnings);
+    if (drawing.type === "elliott-triangle" && placed.length >= 4) {
+      for (let i = 3; i < placed.length; i++) {
+        const prevLen = Math.abs(placed[i - 1]!.price - placed[i - 2]!.price);
+        const currLen = Math.abs(placed[i]!.price - placed[i - 1]!.price);
+        if (prevLen > 0 && currLen > prevLen) {
+          warnings.push({
+            code: "triangle-leg-expanding",
+            category: "structure",
+            pointIndex: i,
+            actual: round3(currLen),
+            expected: `<= ${round3(prevLen)}`,
+          });
+        }
+      }
+    }
+    return { warnings };
+  }
+
+  if (drawing.type === "wyckoff-accumulation" || drawing.type === "wyckoff-distribution") {
+    checkTimeMonotonic(placed, warnings);
+    const labels = (drawing.pointLabels ?? []).slice(0, placed.length);
+    const idxOf = (event: string): number => labels.indexOf(event);
+    if (drawing.type === "wyckoff-accumulation") {
+      const ps = idxOf("PS");
+      const sc = idxOf("SC");
+      const ar = idxOf("AR");
+      const spring = idxOf("Spring");
+      const sos = idxOf("SOS");
+      if (ps >= 0 && sc >= 0 && placed[sc]!.price > placed[ps]!.price) {
+        warnings.push({ code: "wyckoff-sc-above-ps", category: "price", pointIndex: sc, actual: placed[sc]!.price, expected: `<= ${placed[ps]!.price}` });
+      }
+      if (sc >= 0 && ar >= 0 && placed[ar]!.price <= placed[sc]!.price) {
+        warnings.push({ code: "wyckoff-ar-not-above-sc", category: "price", pointIndex: ar, actual: placed[ar]!.price, expected: `> ${placed[sc]!.price}` });
+      }
+      if (spring >= 0 && sc >= 0 && placed[spring]!.price >= placed[sc]!.price) {
+        warnings.push({ code: "wyckoff-spring-not-below-sc", category: "price", pointIndex: spring, actual: placed[spring]!.price, expected: `< ${placed[sc]!.price}` });
+      }
+      if (sos >= 0 && ar >= 0 && placed[sos]!.price <= placed[ar]!.price) {
+        warnings.push({ code: "wyckoff-sos-not-above-ar", category: "price", pointIndex: sos, actual: placed[sos]!.price, expected: `> ${placed[ar]!.price}` });
+      }
+    } else {
+      const psy = idxOf("PSY");
+      const bc = idxOf("BC");
+      const ar = idxOf("AR");
+      const utad = idxOf("UTAD");
+      const sow = idxOf("SOW");
+      if (psy >= 0 && bc >= 0 && placed[bc]!.price < placed[psy]!.price) {
+        warnings.push({ code: "wyckoff-bc-below-psy", category: "price", pointIndex: bc, actual: placed[bc]!.price, expected: `>= ${placed[psy]!.price}` });
+      }
+      if (bc >= 0 && ar >= 0 && placed[ar]!.price >= placed[bc]!.price) {
+        warnings.push({ code: "wyckoff-ar-not-below-bc", category: "price", pointIndex: ar, actual: placed[ar]!.price, expected: `< ${placed[bc]!.price}` });
+      }
+      if (utad >= 0 && bc >= 0 && placed[utad]!.price <= placed[bc]!.price) {
+        warnings.push({ code: "wyckoff-utad-not-above-bc", category: "price", pointIndex: utad, actual: placed[utad]!.price, expected: `> ${placed[bc]!.price}` });
+      }
+      if (sow >= 0 && ar >= 0 && placed[sow]!.price >= placed[ar]!.price) {
+        warnings.push({ code: "wyckoff-sow-not-below-ar", category: "price", pointIndex: sow, actual: placed[sow]!.price, expected: `< ${placed[ar]!.price}` });
+      }
+    }
+    return { warnings };
+  }
+
+  return { warnings };
+}
+
 /** What a pattern drawing shows, for the analysis snapshot: read from the same helpers the renderer uses. */
 export function patternSnapshot(drawing: Drawing): AnalysisDrawingPatternSnapshot {
+  const validation = patternValidation(drawing);
   return {
     ...(drawing.type === "harmonic-xabcd" ? { harmonicPattern: drawingHarmonicPattern(drawing)?.id ?? null } : {}),
     ...(PATTERN_SHAPES[drawing.type]?.waves ? { waveDegree: drawing.waveDegree ?? "minor" } : {}),
     ratios: patternRatioLabels(drawing).map(({ name, value, warning }) => ({ name, value, ...(warning ? { outsideRange: true as const } : {}) })),
     ruleBreaks: elliottRuleBreaks(drawing).map((point) => RULE_BREAK_NAMES[point]!),
+    validation,
     points: drawing.points.map(({ time, price }, index) => ({ label: patternPointLabel(drawing, index), time, price })),
   };
 }

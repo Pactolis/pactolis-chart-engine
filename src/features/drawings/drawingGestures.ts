@@ -82,6 +82,13 @@ export class DrawingGestures extends DrawingSelection {
       const { min } = vertexLimits(this.tool)!;
       return { state: "placing", remainingAnchors: min, requiredAnchors: min, placedAnchors: 0, nextLabel: this.firstLabel, labelChoices: wyckoffLabelChoices(this.tool, []), resumed: false };
     }
+    if (!this.draft && (this.tool === "harmonic-xabcd" || this.tool === "elliott-impulse")) {
+      const { min } = vertexLimits(this.tool)!;
+      const initialLabel = this.tool === "elliott-impulse"
+        ? "0"
+        : (extendedDrawingTools()?.patternPointLabel({ type: this.tool }, 0) ?? "X");
+      return { state: "placing", remainingAnchors: min, requiredAnchors: min, placedAnchors: 0, nextLabel: initialLabel, resumed: false };
+    }
     if (!this.draft || this.draft.type === "brush") return null;
     const limits = vertexLimits(this.draft.type);
     if (limits) {
