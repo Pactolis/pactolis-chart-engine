@@ -17,7 +17,7 @@ export interface MagnetSnapTarget {
 
 export const MAGNET_SNAP_THRESHOLD_CSS_PX = 14;
 /** Maximum pixel radius Strong Magnet snaps onto existing drawing anchors so whitespace clicks never collapse onto distant anchors. */
-export const STRONG_MAGNET_ANCHOR_MAX_PX = 28;
+export const STRONG_MAGNET_ANCHOR_MAX_PX = 64;
 
 export interface ChartMagnetHost {
   readonly view: View;

@@ -181,7 +181,7 @@ const CLASSIFICATION = {
     "extended-rectangle", "session-box", "liquidity-zone", "imbalance-zone",
     "fibonacci-retracement", "fibonacci-extension", "parallel-channel",
     "regression-channel", "pitchfork", "gann-fan",
-    "fibonacci-time-zones", "fibonacci-channel",
+    "fibonacci-time-zones", "fibonacci-channel", "trend-fib-time", "cycle-lines",
   ],
   // Special/unknown geometry (labels, fans, channels, profiles, and unverified
   // primitives such as ellipse/triangle/measure/positions): conservative fallback.
@@ -192,6 +192,7 @@ const CLASSIFICATION = {
     "fixed-range-volume-profile", "bars-pattern", "harmonic-xabcd", "harmonic-abcd",
     "elliott-impulse", "elliott-correction", "elliott-triangle", "elliott-double", "elliott-triple",
     "wyckoff-accumulation", "wyckoff-distribution",
+    "three-drives", "power-of-three", "swing-failure-pattern",
   ],
 };
 // Duplicates detected BEFORE Object.fromEntries (fail loudly, never overwritten).

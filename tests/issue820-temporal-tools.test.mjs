@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { PriceRange } from "../dist/core/model/priceRange.js";
 import { DrawingManager, loadExtendedDrawingTools } from "../dist/features/drawings/drawingManager.js";
 import { normalizeDrawing } from "../dist/features/drawings/drawingPrimitives.js";
 import { getDrawingTool } from "../dist/features/drawings/toolRegistry.js";
 
-const tools = await loadExtendedDrawingTools();
 const MARKET = "BINANCE_FUTURES:btcusdt";
 const BAR = 3_600_000; // 1h
 const T0 = Date.UTC(2026, 0, 1, 0, 0, 0);
@@ -15,6 +15,7 @@ const view = {
   xOfIndex: (index) => index * 8,
   indexOfX: (x) => x / 8,
   yOfPrice: (price) => 600 - price,
+  priceRange() { return new PriceRange(0, 600); },
 };
 const timeCtx = {
   indexForTime: (t) => (t - T0) / BAR,
@@ -30,7 +31,8 @@ function makeCtx() {
   return { ctx, calls };
 }
 
-test("CE#820: trend-fib-time projects accurately into empty future space and validates t(B) > t(A)", () => {
+test("CE#820: trend-fib-time projects accurately into empty future space and validates t(B) > t(A)", async () => {
+  const tools = await loadExtendedDrawingTools();
   assert.equal(getDrawingTool("trend-fib-time").pointsRequired, 3);
   const d = normalizeDrawing({
     schemaVersion: 2,
@@ -78,14 +80,16 @@ test("CE#820: trend-fib-time projects accurately into empty future space and val
   assert.equal(manager.list().length, 1);
 });
 
-test("CE#820: cycle-lines caps rendered lines to viewport bound and guards deltaT <= 0", () => {
+test("CE#820: cycle-lines caps rendered lines to viewport bound and guards deltaT <= 0", async () => {
+  const tools = await loadExtendedDrawingTools();
   assert.equal(tools.cycleLineTimes(T0, T0, T0, T0 + 100 * BAR).length, 0);
   assert.equal(tools.cycleLineTimes(T0 + BAR, T0, T0, T0 + 100 * BAR).length, 0);
   const capped = tools.cycleLineTimes(T0, T0 + BAR, T0, T0 + 10_000 * BAR);
   assert.equal(capped.length, tools.CYCLE_LINES_MAX_VISIBLE);
 });
 
-test("CE#820: fibonacci-time-zones optional ratio labels default OFF", () => {
+test("CE#820: fibonacci-time-zones optional ratio labels default OFF", async () => {
+  await loadExtendedDrawingTools();
   const fz = {
     schemaVersion: 2,
     id: "fz",
@@ -110,7 +114,8 @@ test("CE#820: fibonacci-time-zones optional ratio labels default OFF", () => {
   assert.equal(on.calls.some(([op, text]) => op === "fillText" && text === "5"), true);
 });
 
-test("CE#820: detectTimeClusters requires >= 2 distinct drawings within < 1 bar and excludes cycle-lines < 10 bars", () => {
+test("CE#820: detectTimeClusters requires >= 2 distinct drawings within < 1 bar and excludes cycle-lines < 10 bars", async () => {
+  const tools = await loadExtendedDrawingTools();
   const d1 = {
     schemaVersion: 2,
     id: "d1",

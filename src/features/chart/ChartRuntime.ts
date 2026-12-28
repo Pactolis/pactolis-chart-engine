@@ -211,6 +211,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   displayOptions: ResolvedChartDisplayOptions;
   private disposeInput: () => void = () => undefined;
   private disposeExtendedDrawingsListener: () => void = () => undefined;
+  private disposeReplayDrawingsListener: () => void = () => undefined;
   private disposeDebugGlobals: (() => void) | null = null;
   private focusStyleDocument: Document | null = null;
   private releaseFocusStyle: () => void = () => undefined;
@@ -882,7 +883,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       loadHistory: () => this.historyController.loadHistory(),
       onReplaySettled: () => this.historyController.flushDeferredDayRefreshes(),
     });
-    this.replayCoordinator.subscribe((snapshot) => {
+    this.disposeReplayDrawingsListener = this.replayCoordinator.subscribe((snapshot) => {
       if (snapshot === null) {
         this.analysisContextForChart().drawings?.clearReplayCreatedIds?.();
       }
@@ -1848,6 +1849,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.captureCoordinator.dispose();
     this.disposeInput();
     this.disposeExtendedDrawingsListener();
+    this.disposeReplayDrawingsListener();
     this.releaseFocusStyle();
     this.releaseFocusStyle = () => undefined;
     this.focusStyleDocument = null;

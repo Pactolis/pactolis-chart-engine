@@ -3,13 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadExtendedDrawingTools } from "../dist/features/drawings/drawingManager.js";
 
-const tools = await loadExtendedDrawingTools();
 // Source: real 15m BTCUSDT footprint bars from tests/fixtures/issue473-btc-real-bars.json
 const FIXTURE = JSON.parse(readFileSync(new URL("./fixtures/issue473-btc-real-bars.json", import.meta.url), "utf8"));
 const INTERVAL = 900_000;
 const MARKET = "BINANCE_FUTURES:btcusdt";
 
-function realBars(count = 30) {
+function realBars(count = 16) {
   return FIXTURE.bars15m.slice(0, count).map((bar) => ({
     startTime: bar.t,
     open: bar.o,
@@ -31,7 +30,8 @@ function ohlcvOnlyBars(bars) {
   return bars.map((bar) => ({ ...bar, delta: 0, cells: new Map(), tradeBar: undefined }));
 }
 
-test("CE#819: missing delta is reported unavailable while genuine balanced footprint delta=0 is available", () => {
+test("CE#819: missing delta is reported unavailable while genuine balanced footprint delta=0 is available", async () => {
+  const tools = await loadExtendedDrawingTools();
   const real = realBars(1)[0];
   assert.equal(tools.hasMeasuredDelta(real), true);
 
@@ -50,11 +50,12 @@ test("CE#819: missing delta is reported unavailable while genuine balanced footp
   assert.equal(tools.hasMeasuredDelta({ ...plainOhlcv, hasDelta: true }), true);
 });
 
-test("CE#819: Wyckoff Effort vs Result uses closed bars only, reports timeframe, and handles missing volume/delta", () => {
-  const bars = realBars(30);
-  const scBar = bars[21];
-  const stBar = bars[23];
-  const sosBar = bars[25];
+test("CE#819: Wyckoff Effort vs Result uses closed bars only, reports timeframe, and handles missing volume/delta", async () => {
+  const tools = await loadExtendedDrawingTools();
+  const bars = realBars(16);
+  const scBar = bars[4];
+  const stBar = bars[6];
+  const sosBar = bars[14];
   const drawing = {
     schemaVersion: 2,
     id: "wyckoff-of",
@@ -96,9 +97,10 @@ test("CE#819: Wyckoff Effort vs Result uses closed bars only, reports timeframe,
   assert.equal(noDelta.events.find((e) => e.label === "SC").metrics.delta.value, null);
 });
 
-test("CE#819: Harmonic PRZ summary detects delta divergence and degrades missing delta", () => {
-  const base = realBars(25);
-  // Modify bar 22 to touch PRZ with positive close & negative measured delta (absorption/divergence)
+test("CE#819: Harmonic PRZ summary detects delta divergence and degrades missing delta", async () => {
+  const tools = await loadExtendedDrawingTools();
+  const base = realBars(16);
+  // Modify bar 12 to touch PRZ with positive close & negative measured delta (absorption/divergence)
   const targetLow = 100;
   const targetHigh = 200;
   const targetB = 155;
@@ -106,11 +108,11 @@ test("CE#819: Harmonic PRZ summary detects delta divergence and degrades missing
   // Bat D target zone sits around [107, 116]
   const bars = base.map((b, i) => ({
     ...b,
-    open: i === 22 ? 110 : 120,
-    high: i === 22 ? 118 : 125,
-    low: i === 22 ? 109 : 117,
-    close: i === 22 ? 115 : 122,
-    delta: i === 22 ? -25 : b.delta,
+    open: i === 12 ? 110 : 120,
+    high: i === 12 ? 118 : 125,
+    low: i === 12 ? 109 : 117,
+    close: i === 12 ? 115 : 122,
+    delta: i === 12 ? -25 : b.delta,
   }));
   const drawing = {
     schemaVersion: 2,
@@ -118,10 +120,10 @@ test("CE#819: Harmonic PRZ summary detects delta divergence and degrades missing
     type: "harmonic-xabcd",
     harmonicPattern: "bat",
     points: [
-      { time: bars[20].startTime, price: targetLow },
-      { time: bars[20].startTime + 10, price: targetHigh },
-      { time: bars[20].startTime + 20, price: targetB },
-      { time: bars[21].startTime, price: targetC },
+      { time: bars[10].startTime, price: targetLow },
+      { time: bars[10].startTime + 10, price: targetHigh },
+      { time: bars[10].startTime + 20, price: targetB },
+      { time: bars[11].startTime, price: targetC },
     ],
     color: "#fff",
     lineWidth: 1,
@@ -144,20 +146,21 @@ test("CE#819: Harmonic PRZ summary detects delta divergence and degrades missing
   assert.equal(noDelta.deltaDivergenceObserved, null);
 });
 
-test("CE#819: PO3 summary projects -1/-2/-2.5/-4 SD levels and detects sweep-extreme close invalidation", () => {
-  const bars = realBars(25).map((b, i) => ({
+test("CE#819: PO3 summary projects -1/-2/-2.5/-4 SD levels and detects sweep-extreme close invalidation", async () => {
+  const tools = await loadExtendedDrawingTools();
+  const bars = realBars(16).map((b, i) => ({
     ...b,
-    close: i === 23 ? 180 : 210, // bar 23 closes below sweep extreme (185)
+    close: i === 13 ? 180 : 210, // bar 13 closes below sweep extreme (185)
   }));
   const drawing = {
     schemaVersion: 2,
     id: "po3-of",
     type: "power-of-three",
     points: [
-      { time: bars[20].startTime, price: 200 },
-      { time: bars[21].startTime, price: 220 },
-      { time: bars[22].startTime, price: 185 }, // downside manipulation sweep
-      { time: bars[24].startTime, price: 260 },
+      { time: bars[10].startTime, price: 200 },
+      { time: bars[11].startTime, price: 220 },
+      { time: bars[12].startTime, price: 185 }, // downside manipulation sweep
+      { time: bars[14].startTime, price: 260 },
     ],
     color: "#fff",
     lineWidth: 1,
@@ -174,5 +177,5 @@ test("CE#819: PO3 summary projects -1/-2/-2.5/-4 SD levels and detects sweep-ext
   );
   assert.equal(res.sweepMetrics.delta.status, "available");
   assert.equal(res.invalidated, true);
-  assert.equal(res.invalidationBarTime, bars[23].startTime);
+  assert.equal(res.invalidationBarTime, bars[13].startTime);
 });

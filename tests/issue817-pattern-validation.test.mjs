@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DrawingManager, loadExtendedDrawingTools } from "../dist/features/drawings/drawingManager.js";
 
-const pattern = await loadExtendedDrawingTools();
 const MARKET = "BINANCE_FUTURES:btcusdt";
 const at = (prices) => prices.map((price, index) => ({ time: 10 + index * 10, price }));
 const drawing = (type, points, extra = {}) => ({
@@ -44,7 +43,8 @@ test("CE#817: placement status exposes X and 0 before the first click", () => {
   });
 });
 
-test("CE#817: harmonic-xabcd structured validation flags unmatched auto, b-past-x, c-past-a, time-not-monotonic, cd-bc-outside-range, d-past-invalidation", () => {
+test("CE#817: harmonic-xabcd structured validation flags unmatched auto, b-past-x, c-past-a, time-not-monotonic, cd-bc-outside-range, d-past-invalidation", async () => {
+  const pattern = await loadExtendedDrawingTools();
   // Unmatched auto mode with B past X (AB/XA = 1.529)
   const bPastX = drawing("harmonic-xabcd", at([100, 200, 47.1, 180, 121.4]));
   const resB = pattern.patternValidation(bPastX);
@@ -82,7 +82,8 @@ test("CE#817: harmonic-xabcd structured validation flags unmatched auto, b-past-
   assert.ok(codes(pattern.patternValidation(batAsGartley)).includes("cd-bc-outside-range"));
 });
 
-test("CE#817: in-progress drawings validate only placed points", () => {
+test("CE#817: in-progress drawings validate only placed points", async () => {
+  const pattern = await loadExtendedDrawingTools();
   const placing = drawing("harmonic-xabcd", at([100, 200, 50]), { dataState: "placing" });
   // Third point (index 2, B past X) still follows the pointer and is NOT placed yet
   const res = pattern.patternValidation(placing);
@@ -93,7 +94,8 @@ test("CE#817: in-progress drawings validate only placed points", () => {
   assert.ok(codes(pattern.patternValidation(placed)).includes("b-past-x"));
 });
 
-test("CE#817: harmonic-abcd validates alternation, monotonic time, BC/AB, CD/BC and exposes timeRatio", () => {
+test("CE#817: harmonic-abcd validates alternation, monotonic time, BC/AB, CD/BC and exposes timeRatio", async () => {
+  const pattern = await loadExtendedDrawingTools();
   const valid = drawing("harmonic-abcd", at([200, 150, 180, 130]));
   const resValid = pattern.patternValidation(valid);
   assert.deepEqual(resValid.warnings, []);
@@ -111,7 +113,8 @@ test("CE#817: harmonic-abcd validates alternation, monotonic time, BC/AB, CD/BC 
   assert.ok(badCodes.includes("cd-bc-outside-range"));
 });
 
-test("CE#817: Elliott impulse & secondary wave checks", () => {
+test("CE#817: Elliott impulse & secondary wave checks", async () => {
+  const pattern = await loadExtendedDrawingTools();
   const clean = drawing("elliott-impulse", at([100, 200, 150, 350, 250, 400]));
   const resClean = pattern.patternValidation(clean);
   assert.deepEqual(resClean.warnings, []);
@@ -129,7 +132,8 @@ test("CE#817: Elliott impulse & secondary wave checks", () => {
   assert.ok(codes(pattern.patternValidation(expanding)).includes("triangle-leg-expanding"));
 });
 
-test("CE#817: Wyckoff accumulation and distribution flag inverted event prices", () => {
+test("CE#817: Wyckoff accumulation and distribution flag inverted event prices", async () => {
+  const pattern = await loadExtendedDrawingTools();
   const badAcc = drawing(
     "wyckoff-accumulation",
     at([200, 220, 190, 195, 250, 180]),

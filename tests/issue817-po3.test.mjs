@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { PriceRange } from "../dist/core/model/priceRange.js";
 import { DrawingManager, loadExtendedDrawingTools } from "../dist/features/drawings/drawingManager.js";
 import { normalizeDrawing, vertexLimits } from "../dist/features/drawings/drawingPrimitives.js";
 import { getDrawingTool } from "../dist/features/drawings/toolRegistry.js";
 
-const pattern = await loadExtendedDrawingTools();
 const MARKET = "BINANCE_FUTURES:btcusdt";
 const view = {
   area: { left: 0, top: 0, width: 800, height: 600 },
@@ -12,6 +12,7 @@ const view = {
   xOfIndex: (index) => index * 8,
   indexOfX: (x) => x / 8,
   yOfPrice: (price) => 600 - price,
+  priceRange() { return new PriceRange(0, 600); },
 };
 const timeCtx = { indexForTime: (t) => t, timeForIndex: (i) => i };
 const screenOf = (p) => ({ x: 8 * p.time + 4, y: 600 - p.price });
@@ -25,7 +26,8 @@ function makeCtx() {
   return { ctx, calls };
 }
 
-test("CE#817: power-of-three supports placement, handles, selection, duplicate, undo/redo, serialize and snapshot", () => {
+test("CE#817: power-of-three supports placement, handles, selection, duplicate, undo/redo, serialize and snapshot", async () => {
+  const pattern = await loadExtendedDrawingTools();
   assert.equal(getDrawingTool("power-of-three").group, "patterns");
   assert.deepEqual(vertexLimits("power-of-three"), { min: 3, max: 4 });
 
@@ -94,7 +96,8 @@ test("CE#817: power-of-three supports placement, handles, selection, duplicate, 
   assert.equal(JSON.stringify(restored.list()), json);
 });
 
-test("CE#817: power-of-three warns when Manipulation stays inside Accumulation box or Distribution goes wrong way", () => {
+test("CE#817: power-of-three warns when Manipulation stays inside Accumulation box or Distribution goes wrong way", async () => {
+  const pattern = await loadExtendedDrawingTools();
   const inside = {
     schemaVersion: 2,
     id: "po3-inside",

@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { PriceRange } from "../dist/core/model/priceRange.js";
 import { DrawingManager, HARMONIC_PATTERN_IDS, loadExtendedDrawingTools } from "../dist/features/drawings/drawingManager.js";
 import { normalizeDrawing, vertexLimits } from "../dist/features/drawings/drawingPrimitives.js";
 import { getDrawingTool } from "../dist/features/drawings/toolRegistry.js";
 
-const pattern = await loadExtendedDrawingTools();
 const MARKET = "BINANCE_FUTURES:btcusdt";
 const view = {
   area: { left: 0, top: 0, width: 800, height: 600 },
@@ -12,6 +12,7 @@ const view = {
   xOfIndex: (index) => index * 8,
   indexOfX: (x) => x / 8,
   yOfPrice: (price) => 600 - price,
+  priceRange() { return new PriceRange(0, 600); },
 };
 const timeCtx = { indexForTime: (t) => t, timeForIndex: (i) => i };
 const screenOf = (p) => ({ x: 8 * p.time + 4, y: 600 - p.price });
@@ -35,7 +36,8 @@ const NEN_STAR = [100, 200, 150, 280, 51.04]; // AB/XA=0.5, XC/XA=1.8, CD/XC=1.2
 const FIVE_ZERO = [150, 100, 161.8, 61.8, 111.8]; // AB/XA=1.236 (B past X), BC/AB=1.618, CD/BC=0.5
 const THREE_DRIVES = [100, 200, 138.2, 216.8, 168.2, 230.0]; // A/1=0.618, 2/A=1.272, B/2=0.618, 3/B=1.272
 
-test("CE#817: only nen-star and 5-0 are added to HARMONIC_PATTERN_IDS (no anti-* patterns)", () => {
+test("CE#817: only nen-star and 5-0 are added to HARMONIC_PATTERN_IDS (no anti-* patterns)", async () => {
+  const pattern = await loadExtendedDrawingTools();
   assert.deepEqual(
     [...HARMONIC_PATTERN_IDS],
     ["gartley", "bat", "alt-bat", "butterfly", "crab", "deep-crab", "shark", "cypher", "nen-star", "5-0"],
@@ -44,7 +46,8 @@ test("CE#817: only nen-star and 5-0 are added to HARMONIC_PATTERN_IDS (no anti-*
   assert.deepEqual(pattern.HARMONIC_PATTERNS.map((p) => p.id), HARMONIC_PATTERN_IDS);
 });
 
-test("CE#817: nen-star matches rising and falling, respects boundary tolerance, auto checks base 8 first", () => {
+test("CE#817: nen-star matches rising and falling, respects boundary tolerance, auto checks base 8 first", async () => {
+  const pattern = await loadExtendedDrawingTools();
   assert.equal(pattern.matchHarmonicPattern(at(NEN_STAR)), "nen-star");
   assert.equal(pattern.matchHarmonicPattern(at(mirrored(NEN_STAR))), "nen-star");
 
@@ -59,7 +62,8 @@ test("CE#817: nen-star matches rising and falling, respects boundary tolerance, 
   assert.ok(invalidated.warnings.some((w) => w.code === "d-past-invalidation"));
 });
 
-test("CE#817: 5-0 allows B past X without rejecting shape or emitting b-past-x", () => {
+test("CE#817: 5-0 allows B past X without rejecting shape or emitting b-past-x", async () => {
+  const pattern = await loadExtendedDrawingTools();
   assert.equal(pattern.matchHarmonicPattern(at(FIVE_ZERO)), "5-0");
   assert.equal(pattern.matchHarmonicPattern(at(mirrored(FIVE_ZERO))), "5-0");
 
@@ -82,7 +86,8 @@ test("CE#817: 5-0 allows B past X without rejecting shape or emitting b-past-x",
   assert.ok(FIVE_ZERO[4] >= zone.low && FIVE_ZERO[4] <= zone.high);
 });
 
-test("CE#817: three-drives supports placement, handles, selection, duplicate, undo/redo, serialize and snapshot", () => {
+test("CE#817: three-drives supports placement, handles, selection, duplicate, undo/redo, serialize and snapshot", async () => {
+  const pattern = await loadExtendedDrawingTools();
   assert.equal(getDrawingTool("three-drives").group, "patterns");
   assert.deepEqual(vertexLimits("three-drives"), { min: 4, max: 6 });
 

@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { PriceRange } from "../dist/core/model/priceRange.js";
 import { DrawingManager, loadExtendedDrawingTools } from "../dist/features/drawings/drawingManager.js";
 import { normalizeDrawing, vertexLimits } from "../dist/features/drawings/drawingPrimitives.js";
 import { getDrawingTool } from "../dist/features/drawings/toolRegistry.js";
 
-const pattern = await loadExtendedDrawingTools();
 const MARKET = "BINANCE_FUTURES:btcusdt";
 const view = {
   area: { left: 0, top: 0, width: 800, height: 600 },
@@ -12,12 +12,14 @@ const view = {
   xOfIndex: (index) => index * 8,
   indexOfX: (x) => x / 8,
   yOfPrice: (price) => 600 - price,
+  priceRange() { return new PriceRange(0, 600); },
 };
 const timeCtx = { indexForTime: (t) => t, timeForIndex: (i) => i };
 const screenOf = (p) => ({ x: 8 * p.time + 4, y: 600 - p.price });
-const codes = (drawing) => pattern.patternValidation(drawing).warnings.map((w) => w.code);
+const codes = (pattern, drawing) => pattern.patternValidation(drawing).warnings.map((w) => w.code);
 
-test("CE#818: swing-failure-pattern supports placement, handles, selection, duplicate, undo/redo, serialize and snapshot", () => {
+test("CE#818: swing-failure-pattern supports placement, handles, selection, duplicate, undo/redo, serialize and snapshot", async () => {
+  const pattern = await loadExtendedDrawingTools();
   assert.equal(getDrawingTool("swing-failure-pattern").group, "patterns");
   assert.deepEqual(vertexLimits("swing-failure-pattern"), { min: 3, max: 3 });
 
@@ -64,7 +66,8 @@ test("CE#818: swing-failure-pattern supports placement, handles, selection, dupl
   assert.equal(JSON.stringify(restored.list()), json);
 });
 
-test("CE#818: SFP validation handles bullish valid, no-sweep, no-reclaim, invalidated and non-monotonic time", () => {
+test("CE#818: SFP validation handles bullish valid, no-sweep, no-reclaim, invalidated and non-monotonic time", async () => {
+  const pattern = await loadExtendedDrawingTools();
   const base = (points) => ({
     schemaVersion: 2,
     id: "sfp",
@@ -78,15 +81,15 @@ test("CE#818: SFP validation handles bullish valid, no-sweep, no-reclaim, invali
   });
 
   // Bullish low-sweep valid
-  assert.deepEqual(codes(base([{ time: 10, price: 200 }, { time: 20, price: 180 }, { time: 30, price: 205 }])), []);
+  assert.deepEqual(codes(pattern, base([{ time: 10, price: 200 }, { time: 20, price: 180 }, { time: 30, price: 205 }])), []);
   // No sweep (equal to reference)
-  assert.deepEqual(codes(base([{ time: 10, price: 200 }, { time: 20, price: 200 }, { time: 30, price: 190 }])), ["sfp-no-sweep"]);
+  assert.deepEqual(codes(pattern, base([{ time: 10, price: 200 }, { time: 20, price: 200 }, { time: 30, price: 190 }])), ["sfp-no-sweep"]);
   // High sweep, close failed to reclaim below swing
-  assert.deepEqual(codes(base([{ time: 10, price: 200 }, { time: 20, price: 220 }, { time: 30, price: 210 }])), ["sfp-no-reclaim"]);
+  assert.deepEqual(codes(pattern, base([{ time: 10, price: 200 }, { time: 20, price: 220 }, { time: 30, price: 210 }])), ["sfp-no-reclaim"]);
   // High sweep invalidated (close beyond sweep extreme)
-  assert.deepEqual(codes(base([{ time: 10, price: 200 }, { time: 20, price: 220 }, { time: 30, price: 225 }])), ["sfp-invalidated"]);
+  assert.deepEqual(codes(pattern, base([{ time: 10, price: 200 }, { time: 20, price: 220 }, { time: 30, price: 225 }])), ["sfp-invalidated"]);
   // Low sweep invalidated
-  assert.deepEqual(codes(base([{ time: 10, price: 200 }, { time: 20, price: 180 }, { time: 30, price: 175 }])), ["sfp-invalidated"]);
+  assert.deepEqual(codes(pattern, base([{ time: 10, price: 200 }, { time: 20, price: 180 }, { time: 30, price: 175 }])), ["sfp-invalidated"]);
   // Non-monotonic time
-  assert.ok(codes(base([{ time: 20, price: 200 }, { time: 10, price: 220 }, { time: 30, price: 190 }])).includes("time-not-monotonic"));
+  assert.ok(codes(pattern, base([{ time: 20, price: 200 }, { time: 10, price: 220 }, { time: 30, price: 190 }])).includes("time-not-monotonic"));
 });
