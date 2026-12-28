@@ -138,6 +138,7 @@
   "features/drawings/drawingState",
   "features/drawings/extendedDrawingTools",
   "features/drawings/extendedDrawingToolsLoader",
+  "features/drawings/patternOrderflow",
   "features/drawings/patternTools",
   "features/indicators/IndicatorManager",
   "features/indicators/analysisSnapshot",

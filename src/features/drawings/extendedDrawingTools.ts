@@ -28,6 +28,7 @@ import {
 import { patternHitTest, renderPattern } from "./patternTools.js";
 
 export * from "./patternTools.js";
+export * from "./patternOrderflow.js";
 
 type ScreenPoint = { x: number; y: number };
 type ScreenLine = { a: ScreenPoint; b: ScreenPoint };
