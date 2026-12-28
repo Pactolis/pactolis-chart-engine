@@ -206,7 +206,7 @@ function normalizeDrawingStylePreset(type: DrawingType, preset: DrawingStylePres
   if (isWyckoffTool(type)) {
     if (preset.showRange !== undefined) next.showRange = preset.showRange;
     if (preset.showPhases !== undefined) next.showPhases = preset.showPhases;
-  } else if (isPatternTool(type) && preset.showRatios !== undefined) next.showRatios = preset.showRatios;
+  } else if ((isPatternTool(type) || type === "fibonacci-time-zones" || type === "trend-fib-time") && preset.showRatios !== undefined) next.showRatios = preset.showRatios;
   if (isElliottTool(type) && preset.waveDegree !== undefined) next.waveDegree = preset.waveDegree;
   if (type === "elliott-impulse" && preset.waveDiagonal !== undefined) next.waveDiagonal = preset.waveDiagonal;
   normalizePatternFieldsInPlace(next);
@@ -425,7 +425,8 @@ export function isThreePointTool(type: DrawingType): boolean {
     || type === "regression-channel"
     || type === "pitchfork"
     || type === "fibonacci-channel"
-    || type === "bars-pattern";
+    || type === "bars-pattern"
+    || type === "trend-fib-time";
 }
 
 /** Most vertices one polyline keeps; placement finishes on its own at this count. */
@@ -498,12 +499,18 @@ export function isResumableDrawing(drawing: Drawing): boolean {
 
 /** Tools whose drawing and hit testing load on first use (see extendedDrawingToolsLoader). */
 export function isExtendedDrawingTool(type: DrawingType): boolean {
-  return isPatternTool(type) || type === "polyline" || type === "fibonacci-time-zones" || type === "fibonacci-channel" || type === "bars-pattern";
+  return isPatternTool(type)
+    || type === "polyline"
+    || type === "fibonacci-time-zones"
+    || type === "fibonacci-channel"
+    || type === "bars-pattern"
+    || type === "trend-fib-time"
+    || type === "cycle-lines";
 }
 
 /** Tools that carry editable fibonacci levels. */
 export function usesFibonacciLevels(type: DrawingType): boolean {
-  return isFibonacciTool(type) || type === "fibonacci-channel";
+  return isFibonacciTool(type) || type === "fibonacci-channel" || type === "trend-fib-time";
 }
 
 export function normalizePitchforkVariant(value: unknown): PitchforkVariant {

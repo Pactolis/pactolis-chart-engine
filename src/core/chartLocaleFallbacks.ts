@@ -109,6 +109,14 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Swing Failure (SFP)",
     en: "Swing Failure Pattern (SFP)",
   },
+  "draw.trendFibTime": {
+    tr: "Trend Bazlı Fib Zamanı",
+    en: "Trend-Based Fib Time",
+  },
+  "draw.cycleLines": {
+    tr: "Döngü Çizgileri",
+    en: "Cycle Lines",
+  },
   "analysis.tpo.partial": {
     tr: "Kısmi",
     en: "Partial",

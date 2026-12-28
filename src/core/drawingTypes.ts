@@ -9,6 +9,7 @@ export type DrawingType =
   | "measure" | "price-range" | "date-range" | "long-position" | "short-position"
   | "fibonacci-retracement" | "fibonacci-extension" | "parallel-channel" | "regression-channel" | "pitchfork" | "gann-fan" | "gann-grid"
   | "fibonacci-time-zones" | "fibonacci-channel" | "bars-pattern"
+  | "trend-fib-time" | "cycle-lines"
   | "harmonic-xabcd" | "harmonic-abcd" | "three-drives"
   | "elliott-impulse" | "elliott-correction" | "elliott-triangle" | "elliott-double" | "elliott-triple"
   | "wyckoff-accumulation" | "wyckoff-distribution"

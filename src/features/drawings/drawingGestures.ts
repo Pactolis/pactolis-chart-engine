@@ -53,6 +53,7 @@ function seedThirdPoint(draft: Drawing): void {
   if (draft.type === "pitchfork") draft.points[2] = defaultPitchforkPoint(a, b);
   if (draft.type === "fibonacci-extension") draft.points[2] = defaultFibonacciExtensionPoint(a, b);
   if (draft.type === "bars-pattern") draft.points[2] = defaultBarsPatternPoint(a, b);
+  if (draft.type === "trend-fib-time") draft.points[2] = { time: b.time + (b.time - a.time), price: a.price };
 }
 
 export class DrawingGestures extends DrawingSelection {
