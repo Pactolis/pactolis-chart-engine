@@ -61,10 +61,70 @@ export const ORDERED_SURFACE_ROLES: readonly WorkerSurfaceRole[] = [
   "interaction",
 ];
 
+interface CachedOffscreenContextProbe {
+  readonly ctor: typeof OffscreenCanvas | null;
+  readonly hasWebGPU: boolean;
+  readonly hasWebGL2: boolean;
+  readonly has2D: boolean;
+}
+
+let cachedContextProbe: CachedOffscreenContextProbe | null = null;
+
+export function resetOffscreenCanvasCapabilitiesCacheForTest(): void {
+  cachedContextProbe = null;
+}
+
+function probeOffscreenContexts(
+  hasOffscreenCanvas: boolean,
+  hasWebGPU: boolean,
+): { hasWebGL2: boolean; has2D: boolean } {
+  const ctor = hasOffscreenCanvas ? OffscreenCanvas : null;
+  if (cachedContextProbe && cachedContextProbe.ctor === ctor && cachedContextProbe.hasWebGPU === hasWebGPU) {
+    return {
+      hasWebGL2: cachedContextProbe.hasWebGL2,
+      has2D: cachedContextProbe.has2D,
+    };
+  }
+
+  let hasWebGL2 = false;
+  let has2D = false;
+  if (hasOffscreenCanvas) {
+    try {
+      const probe = new OffscreenCanvas(1, 1);
+      const gl = probe.getContext("webgl2");
+      hasWebGL2 = gl !== null;
+      if (gl && typeof (gl as WebGL2RenderingContext).getExtension === "function") {
+        try {
+          (gl as WebGL2RenderingContext).getExtension("WEBGL_lose_context")?.loseContext?.();
+        } catch {
+          // ignore restricted or mock WebGL implementations
+        }
+      }
+      probe.width = 0;
+      probe.height = 0;
+    } catch {
+      hasWebGL2 = false;
+    }
+    try {
+      const probe = new OffscreenCanvas(1, 1);
+      has2D = probe.getContext("2d") !== null;
+      probe.width = 0;
+      probe.height = 0;
+    } catch {
+      has2D = false;
+    }
+  }
+
+  cachedContextProbe = { ctor, hasWebGPU, hasWebGL2, has2D };
+  return { hasWebGL2, has2D };
+}
+
 /**
  * Probes runtime support for OffscreenCanvas, transferControlToOffscreen,
  * and rendering contexts (WebGPU / WebGL2 / 2D), returning a deterministic
  * fallback recommendation when worker offscreen rendering is unavailable.
+ * Context probe results are cached and probe WebGL2 contexts are released
+ * via `WEBGL_lose_context` to prevent active context leaks.
  */
 export function probeOffscreenCanvasCapabilities(
   sampleCanvas?: TransferableCanvasLike | null,
@@ -82,22 +142,7 @@ export function probeOffscreenCanvasCapabilities(
   const nav = typeof navigator !== "undefined" ? (navigator as { gpu?: unknown }) : undefined;
   const hasWebGPU = Boolean(nav && typeof nav.gpu !== "undefined" && nav.gpu !== null);
 
-  let hasWebGL2 = false;
-  let has2D = false;
-  if (hasOffscreenCanvas) {
-    try {
-      const probe = new OffscreenCanvas(1, 1);
-      hasWebGL2 = probe.getContext("webgl2") !== null;
-    } catch {
-      hasWebGL2 = false;
-    }
-    try {
-      const probe = new OffscreenCanvas(1, 1);
-      has2D = probe.getContext("2d") !== null;
-    } catch {
-      has2D = false;
-    }
-  }
+  const { hasWebGL2, has2D } = probeOffscreenContexts(hasOffscreenCanvas, hasWebGPU);
 
   const hasAnyContext = hasWebGPU || hasWebGL2 || has2D;
   const supported = hasOffscreenCanvas && hasTransferControlToOffscreen && hasAnyContext;

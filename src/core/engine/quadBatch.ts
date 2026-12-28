@@ -183,7 +183,7 @@ export class QuadBatch implements QuadSink {
     gl.uniform2f(this.uResolution, canvasWidth, canvasHeight);
 
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.count);
 
     gl.bindVertexArray(null);

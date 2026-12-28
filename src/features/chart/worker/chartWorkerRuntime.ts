@@ -132,6 +132,7 @@ import {
   type MessagePortLike,
   type WorkerEndpointStats,
 } from "./workerRuntimeAdapter.js";
+import { ORDERED_SURFACE_ROLES } from "./offscreenSurfaceAdapter.js";
 
 const NO_DEDUPE_ADD_OPTIONS = { dedupe: false } as const;
 const PACKED_BAR_STRIDE = HISTORY_PACKED_V1_BAR_STRIDE; // [time, open, high, low, close, volume]
@@ -417,6 +418,7 @@ export class ChartWorkerPanelRuntime {
   private annotationCtx: Canvas2dContext | null = null;
   private interactionCtx: Canvas2dContext | null = null;
   private gpuSurface: GpuSurface | null = null;
+  private surfaceLostUnsubscribe: (() => void) | null = null;
   private renderer: FootprintRenderer | null = null;
   private overlay: Overlay | null = null;
   private indicatorManager: IndicatorManager | null = null;
@@ -1015,6 +1017,8 @@ export class ChartWorkerPanelRuntime {
     this.overlay = null;
     this.renderer?.dispose();
     this.renderer = null;
+    this.surfaceLostUnsubscribe?.();
+    this.surfaceLostUnsubscribe = null;
     this.gpuSurface?.dispose();
     this.gpuSurface = null;
     this.annotationCanvas = null;
@@ -1160,13 +1164,27 @@ export class ChartWorkerPanelRuntime {
     const nextAnnotationCanvas = makeCanvas("annotation");
     const nextInteractionCanvas = makeCanvas("interaction");
 
-    const nextSurface = await createGpuSurfaceAsync(
-      nextGpuCanvas,
-      this.requestedBackend,
-      undefined,
-      this.getWebGl2Context,
-      { createCanvas: this.createScratchCanvas },
-    );
+    let nextSurface: GpuSurface;
+    try {
+      nextSurface = await createGpuSurfaceAsync(
+        nextGpuCanvas,
+        this.requestedBackend,
+        undefined,
+        this.getWebGl2Context,
+        { createCanvas: this.createScratchCanvas },
+      );
+    } catch (err) {
+      if (offscreenCanvases?.["gpu-scene"] && !this.disposed && setupId === this.surfaceSetupId) {
+        this.endpoint.emitDiagnostic({
+          type: "surface-lost",
+          reason: "context-locked-fallback",
+          backend: this.gpuSurface?.kind ?? "webgl2",
+          roles: ORDERED_SURFACE_ROLES,
+        });
+        return;
+      }
+      throw err;
+    }
 
     if (this.disposed || setupId !== this.surfaceSetupId) {
       nextSurface.dispose();
@@ -1175,10 +1193,23 @@ export class ChartWorkerPanelRuntime {
 
     nextSurface.resize(bitmapW, bitmapH, safeDpr);
 
+    this.surfaceLostUnsubscribe?.();
+    this.surfaceLostUnsubscribe = null;
     this.gpuSurface?.dispose();
     this.annotationCanvas = nextAnnotationCanvas;
     this.interactionCanvas = nextInteractionCanvas;
     this.gpuSurface = nextSurface;
+    this.surfaceLostUnsubscribe = nextSurface.onLost((reason) => {
+      if (this.disposed || this.gpuSurface !== nextSurface) return;
+      this.scheduledFrame?.cancel();
+      this.scheduledFrame = null;
+      this.endpoint.emitDiagnostic({
+        type: "surface-lost",
+        reason,
+        backend: nextSurface.kind,
+        roles: ORDERED_SURFACE_ROLES,
+      });
+    });
 
     if (!this.renderer) {
       this.renderer = new FootprintRenderer(nextSurface);
@@ -1498,7 +1529,21 @@ export class ChartWorkerPanelRuntime {
     if (this.disposed) return;
     if (backendPreference !== undefined && backendPreference !== this.requestedBackend) {
       this.requestedBackend = backendPreference;
-      await this.setupSurfaces(this.width, this.height, this.dpr, this.offscreenCanvases);
+      if (
+        this.offscreenCanvases?.["gpu-scene"]
+        && this.gpuSurface
+        && backendPreference !== "auto"
+        && this.gpuSurface.kind !== backendPreference
+      ) {
+        this.endpoint.emitDiagnostic({
+          type: "surface-lost",
+          reason: "backend-switch",
+          backend: this.gpuSurface.kind,
+          roles: ORDERED_SURFACE_ROLES,
+        });
+      } else {
+        await this.setupSurfaces(this.width, this.height, this.dpr, this.offscreenCanvases);
+      }
     }
     if (!this.disposed) this.invalidate(ChartChange.Style | ChartChange.All);
   }
@@ -2245,6 +2290,7 @@ export class ChartWorkerPanelRuntime {
           this.lastPointerX = event.x;
           if (dx !== 0) {
             this.view.panX(dx);
+            this.view.clampOffsetX(this.series.length);
             if (this.view.isPriceAutoScale()) {
               this.autoFitVisiblePrices();
             }
@@ -2274,13 +2320,19 @@ export class ChartWorkerPanelRuntime {
         break;
       }
       case "wheel": {
-        if (event.deltaY !== 0) this.view.zoomX(event.deltaY < 0 ? 1.12 : 0.89, event.x);
-        // The sideways part pans, as on the main thread.
-        const sideways = resolveChartWheelAction({
-          deltaX: event.deltaX, deltaY: 0, altKey: false, shiftKey: false, deltaMode: event.deltaMode,
+        const wheelAction = resolveChartWheelAction({
+          deltaX: event.deltaX,
+          deltaY: event.deltaY,
+          altKey: false,
+          shiftKey: false,
+          deltaMode: event.deltaMode,
         });
-        if (sideways.kind === "pan-x") {
-          this.view.panX(-sideways.deltaPx);
+        if (wheelAction.kind === "zoom-x" || wheelAction.kind === "zoom-pan-x") {
+          this.view.zoomX(wheelAction.factor, event.x);
+          this.view.clampOffsetX(this.series.length);
+        }
+        if (wheelAction.kind === "pan-x" || wheelAction.kind === "zoom-pan-x") {
+          this.view.panX(-wheelAction.deltaPx);
           this.view.clampOffsetX(this.series.length);
         }
         if (this.view.isPriceAutoScale()) {
