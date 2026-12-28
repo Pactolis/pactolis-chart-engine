@@ -813,8 +813,9 @@ export function trendRenderLine(
   const extendRight = drawing.type === "extended-trend" || drawing.type === "trend-ray"
     ? drawing.extendRight !== false
     : drawing.extendRight === true;
+  const directionalRay = drawing.type === "trend-ray" || drawing.type === "gann-fan";
   if (extendLeft && extendRight) return extendedLine(a, b, view);
-  if (extendRight) return { a, b: rayEnd(a, b, view) };
+  if (extendRight) return { a, b: rayEnd(a, b, view, directionalRay) };
   if (extendLeft) return { a: rayLeftEnd(a, b, view), b };
   return { a, b };
 }
@@ -835,12 +836,15 @@ function rayEnd(
   a: { x: number; y: number },
   b: { x: number; y: number },
   view: View,
+  followDirection = false,
 ): { x: number; y: number } {
+  const left = view.area.left;
   const right = view.area.left + view.area.width;
   const bottom = view.area.top + view.area.height;
   if (a.x === b.x) return { x: a.x, y: b.y >= a.y ? bottom : view.area.top };
   const slope = (b.y - a.y) / (b.x - a.x);
-  return { x: right, y: a.y + (right - a.x) * slope };
+  const targetX = followDirection && b.x < a.x ? left : right;
+  return { x: targetX, y: a.y + (targetX - a.x) * slope };
 }
 
 function extendedLine(
@@ -1151,12 +1155,9 @@ export function channelOffset(
   c: { x: number; y: number },
 ): { x: number; y: number } {
   const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const len2 = dx * dx + dy * dy;
-  if (len2 === 0) return { x: 0, y: c.y - b.y };
-  const t = ((c.x - a.x) * dx + (c.y - a.y) * dy) / len2;
-  const projected = { x: a.x + t * dx, y: a.y + t * dy };
-  return { x: c.x - projected.x, y: c.y - projected.y };
+  if (dx === 0) return b.y === a.y ? { x: 0, y: c.y - b.y } : { x: c.x - a.x, y: 0 };
+  const baseYAtC = a.y + ((b.y - a.y) * (c.x - a.x)) / dx;
+  return { x: 0, y: c.y - baseYAtC };
 }
 
 function parallelChannelLines(
@@ -1506,9 +1507,8 @@ export function renderGannFan(ctx: CanvasRenderingContext2D, drawing: Drawing, a
 }
 
 function gannFanLines(drawing: Drawing, a: { x: number; y: number }, b: { x: number; y: number }, view: View): { a: { x: number; y: number }; b: { x: number; y: number } }[] {
-  const dx = Math.max(1, b.x - a.x);
-  const slope = (b.y - a.y) / dx;
-  return [0.125, 0.25, 0.333, 0.5, 1, 2, 3, 4, 8].map((ratio) => trendRenderLine(drawing, a, { x: b.x, y: a.y + slope * ratio * dx }, view));
+  const dy = b.y - a.y;
+  return [0.125, 0.25, 0.333, 0.5, 1, 2, 3, 4, 8].map((ratio) => trendRenderLine(drawing, a, { x: b.x, y: a.y + dy * ratio }, view));
 }
 
 export function gannFanHitTest(drawing: Drawing, a: { x: number; y: number }, b: { x: number; y: number }, p: { x: number; y: number }, view: View, tolerance: number): boolean {
