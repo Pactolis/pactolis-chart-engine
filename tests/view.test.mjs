@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { View } from "../dist/core/engine/view.js";
+import { PriceRange, View } from "../dist/core/engine/view.js";
 
 function makeView({ width = 600, colWidth = 50 } = {}) {
   const view = new View();
@@ -79,6 +79,59 @@ test("fitPriceRange contains the selected range in linear and log modes", () => 
   view.fitPriceRange(1_000, 4_000);
   assert.ok(view.priceOfY(view.area.top) > 4_000);
   assert.ok(view.priceOfY(view.area.top + view.area.height) < 1_000);
+});
+
+test("log scale adapts coordOffset for micro-priced ranges in fitPriceRange and setPriceRange", () => {
+  const view = makeView();
+  view.setScaleMode("log");
+  const initialFormula = view.priceScale.getLogFormula();
+  assert.equal(initialFormula.coordOffset, 1e-4);
+
+  view.fitPriceRange(1e-8, 2e-8);
+  const microFormula = view.priceScale.getLogFormula();
+  assert.equal(microFormula.logicalOffset, 12);
+  assert.equal(microFormula.coordOffset, 1e-12);
+  assert.ok(microFormula.coordOffset < initialFormula.coordOffset);
+
+  // Geometric midpoint sits near the vertical center in log mode.
+  const geomMid = Math.sqrt(1e-8 * 2e-8);
+  const yLow = view.yOfPrice(1e-8);
+  const yMid = view.yOfPrice(geomMid);
+  const yHigh = view.yOfPrice(2e-8);
+  assert.ok(Math.abs(((yLow - yMid) / (yLow - yHigh)) - 0.5) < 1e-3);
+
+  view.setPriceRange(new PriceRange(1e-5, 2e-5));
+  const updatedFormula = view.priceScale.getLogFormula();
+  assert.equal(updatedFormula.logicalOffset, 9);
+  assert.equal(updatedFormula.coordOffset, 1e-9);
+  assert.ok(Math.abs(view.yOfPrice(2e-5) - view.area.top) < 1e-6);
+  assert.ok(Math.abs(view.yOfPrice(1e-5) - (view.area.top + view.area.height)) < 1e-6);
+});
+
+test("main-thread autoscaleRange and worker-path fitPriceRange share log Y coordinates for micro prices", () => {
+  const min = 1e-8;
+  const max = 4e-8;
+  const margin = 0.1 / 1.2;
+
+  const mainView = makeView();
+  mainView.setScaleMode("log");
+  mainView.setScaleMargins(margin, margin);
+  const mainRange = mainView.priceScale.autoscaleRange(
+    { from: 0, to: 10 },
+    [{ visible: () => true, autoscaleInfo: () => ({ priceRange: new PriceRange(min, max) }) }],
+    { minMove: 1e-9 },
+  );
+  assert.ok(mainRange);
+  mainView.setScaleRange(mainRange);
+
+  const workerView = makeView();
+  workerView.setScaleMode("log");
+  workerView.fitPriceRange(min, max, 0.1);
+
+  assert.deepEqual(workerView.priceScale.getLogFormula(), mainView.priceScale.getLogFormula());
+  for (const price of [1e-8, 1.5e-8, 2e-8, 3e-8, 4e-8]) {
+    assert.ok(Math.abs(workerView.yOfPrice(price) - mainView.yOfPrice(price)) < 1e-6);
+  }
 });
 
 for (const width of [333, 997, 1441]) {
