@@ -574,4 +574,32 @@ test("CE#805: computeHeatmapSizeDistribution log-bins USD and base-unit cells wi
     totalCells: 1,
     bins: [{ min: 1_000_000, max: 1_000_000, count: 1 }],
   });
+
+  // Distinct values so close that log10(maxValue) === log10(minValue) fall back to one bin.
+  const almostEqualMin = 10;
+  const almostEqualMax = 10 + 8 * Number.EPSILON;
+  assert.notEqual(almostEqualMin, almostEqualMax);
+  assert.equal(Math.log10(almostEqualMax) - Math.log10(almostEqualMin), 0);
+  const collapsed = computeHeatmapSizeDistribution({
+    bars: [{
+      t: 100,
+      cells: [
+        [100, almostEqualMin, 0],
+        [100, almostEqualMax, 0],
+      ],
+    }],
+    timeFrom: 0,
+    timeTo: 200,
+    priceFrom: 0,
+    priceTo: 200,
+    bucketStep: 50,
+    unit: "usd",
+    binCount: 4,
+  });
+  assert.deepEqual(collapsed, {
+    minValue: almostEqualMin,
+    maxValue: almostEqualMax,
+    totalCells: 2,
+    bins: [{ min: almostEqualMin, max: almostEqualMax, count: 2 }],
+  });
 });

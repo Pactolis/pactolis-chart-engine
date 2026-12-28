@@ -1178,7 +1178,10 @@ export function computeHeatmapSizeDistribution(input: HeatmapSizeDistributionInp
 
   const totalCells = values.length;
   if (totalCells === 0) return empty;
-  if (minValue === maxValue) {
+  const logMin = Math.log10(minValue);
+  const logMax = Math.log10(maxValue);
+  const logSpan = logMax - logMin;
+  if (minValue === maxValue || !(logSpan > 0)) {
     return {
       minValue,
       maxValue,
@@ -1187,9 +1190,6 @@ export function computeHeatmapSizeDistribution(input: HeatmapSizeDistributionInp
     };
   }
 
-  const logMin = Math.log10(minValue);
-  const logMax = Math.log10(maxValue);
-  const logSpan = logMax - logMin;
   const counts = new Uint32Array(binCount);
   for (let i = 0; i < totalCells; i++) {
     const rawIdx = Math.floor(((Math.log10(values[i]) - logMin) / logSpan) * binCount);
