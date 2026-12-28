@@ -1086,6 +1086,44 @@ function drawWyckoff(ctx: CanvasRenderingContext2D, drawing: Drawing, points: re
   });
 }
 
+const BADGE_HEIGHT_PX = 14;
+const BADGE_PAD_X_PX = 4;
+const BADGE_OFFSET_X_PX = 6;
+
+function drawPatternWarningBadge(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  labelX: number,
+  labelY: number,
+  labelHalf: number,
+  validation: AnalysisPatternValidation,
+): void {
+  const count = validation.warnings.length;
+  if (count === 0 && validation.unmatched !== true) return;
+  const text = count > 0 ? `! ${count}` : "!";
+  const width = Math.max(BADGE_HEIGHT_PX, text.length * TEXT_CHAR_PX + BADGE_PAD_X_PX * 2);
+  const minLeft = view.area.left + 1;
+  const maxLeft = Math.max(minLeft, view.area.left + view.area.width - width - 1);
+  const rightCandidate = labelX + labelHalf + BADGE_OFFSET_X_PX;
+  const leftCandidate = labelX - labelHalf - BADGE_OFFSET_X_PX - width;
+  const preferredLeft = rightCandidate <= maxLeft ? rightCandidate : leftCandidate;
+  const left = Math.max(minLeft, Math.min(maxLeft, preferredLeft));
+  const centerY = clampLabelY(view, labelY, BADGE_HEIGHT_PX);
+  const top = centerY - BADGE_HEIGHT_PX / 2;
+
+  ctx.save();
+  ctx.setLineDash?.([]);
+  ctx.lineWidth = 1;
+  ctx.fillStyle = drawingLabelPillBg;
+  ctx.fillRect(left, top, width, BADGE_HEIGHT_PX);
+  ctx.strokeStyle = uiColor.warn;
+  ctx.strokeRect(left, top, width, BADGE_HEIGHT_PX);
+  ctx.font = TEXT_FONT;
+  ctx.fillStyle = uiColor.warn;
+  centredText(ctx, text, left + width / 2, centerY);
+  ctx.restore();
+}
+
 function renderPo3(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, time: DrawingContext, displayName: string): void {
   const points = drawing.points.map((point) => screenPoint(point, view, time));
   if (points.length < 2) return;
@@ -1143,9 +1181,11 @@ function renderPo3(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, 
 
   if (drawing.showLabel !== false) {
     const last = points[points.length - 1]!;
+    const labelY = clampLabelY(view, last.y - LETTER_GAP_PX - TEXT_BOX_PX, TEXT_BOX_PX);
     ctx.font = TEXT_FONT;
     ctx.fillStyle = drawing.color;
-    centredText(ctx, displayName, last.x, clampLabelY(view, last.y - LETTER_GAP_PX - TEXT_BOX_PX, TEXT_BOX_PX));
+    centredText(ctx, displayName, last.x, labelY);
+    drawPatternWarningBadge(ctx, view, last.x, labelY, (displayName.length * TEXT_CHAR_PX) / 2, validation);
   }
   ctx.restore();
 }
@@ -1210,7 +1250,9 @@ function renderSfp(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, 
 
   if (drawing.showLabel !== false) {
     const last = points[points.length - 1]!;
-    centredText(ctx, displayName, last.x, clampLabelY(view, last.y - LETTER_GAP_PX - TEXT_BOX_PX, TEXT_BOX_PX));
+    const labelY = clampLabelY(view, last.y - LETTER_GAP_PX - TEXT_BOX_PX, TEXT_BOX_PX);
+    centredText(ctx, displayName, last.x, labelY);
+    drawPatternWarningBadge(ctx, view, last.x, labelY, (displayName.length * TEXT_CHAR_PX) / 2, validation);
   }
   ctx.restore();
 }
@@ -1302,13 +1344,11 @@ export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, v
     const last = points.length - 1;
     const half = (name.length * TEXT_CHAR_PX) / 2 + 2;
     const { left, width } = view.area;
+    const labelX = Math.max(left + half, Math.min(left + width - half, points[last]!.x));
+    const labelY = clampLabelY(view, points[last]!.y + outwardSide(points, last) * (LETTER_GAP_PX + TEXT_BOX_PX), TEXT_BOX_PX);
     ctx.font = TEXT_FONT;
-    centredText(
-      ctx,
-      name,
-      Math.max(left + half, Math.min(left + width - half, points[last]!.x)),
-      clampLabelY(view, points[last]!.y + outwardSide(points, last) * (LETTER_GAP_PX + TEXT_BOX_PX), TEXT_BOX_PX),
-    );
+    centredText(ctx, name, labelX, labelY);
+    drawPatternWarningBadge(ctx, view, labelX, labelY, half, patternValidation(drawing));
   }
   ctx.restore();
 }

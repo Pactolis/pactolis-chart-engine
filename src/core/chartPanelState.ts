@@ -118,6 +118,8 @@ export interface ChartPanelState {
   footprintWheelZoomMode?: FootprintWheelZoomMode;
   /** Per-panel orderbook heatmap mode (frontend #1123). */
   orderbookHeatmapMode?: OrderbookHeatmapMode;
+  /** Opt-in highlight bands where projected time tools converge within a bar. Absent means off. */
+  showTimeClusters?: boolean;
   /** Per-chart automatic-object visibility. Added in workspace schema v14. */
   previousWeekStrategyVisibility?: Partial<Record<PreviousWeekStrategyId, boolean>>;
   mondayRangeVisibility?: Partial<Record<MondayRangeId, boolean>>;

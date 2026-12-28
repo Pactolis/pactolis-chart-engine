@@ -139,8 +139,16 @@ export class DrawingManager extends DrawingGestures {
     ctx.save();
     ctx.font = "12px ui-monospace, monospace";
     const replayCreatedIds = time.asOfTime !== undefined ? (time.replayCreatedIds ?? this.replayCreatedIds) : undefined;
+    const showTimeClusters = time.showTimeClusters === true;
+    let timeToolDrawings: Drawing[] | null = null;
     for (const drawing of this.drawings) {
       if (!drawing.visible || drawing.points.length < 2 || drawing.market !== renderMarket || !drawingIsAvailableAsOf(drawing, time.asOfTime, replayCreatedIds)) continue;
+      if (
+        showTimeClusters
+        && (drawing.type === "trend-fib-time" || drawing.type === "cycle-lines" || drawing.type === "fibonacci-time-zones")
+      ) {
+        (timeToolDrawings ??= []).push(drawing);
+      }
       const a = screenPoint(drawing.points[0], view, time);
       const b = screenPoint(drawing.points[1], view, time);
       ctx.strokeStyle = drawing.color;
@@ -221,6 +229,14 @@ export class DrawingManager extends DrawingGestures {
         if (drawing.showLabel !== false) ctx.fillText(drawing.text || t("draw.text"), a.x + 4, a.y - 4);
       }
       ctx.globalAlpha = 1;
+    }
+    if (timeToolDrawings && timeToolDrawings.length >= 2) {
+      const intervalMs = time.intervalMs;
+      if (typeof intervalMs === "number" && Number.isFinite(intervalMs) && intervalMs > 0) {
+        const extended = extendedDrawingTools();
+        if (extended) extended.renderTimeClusters(ctx, timeToolDrawings, view, time, intervalMs);
+        else requestExtendedDrawingTools();
+      }
     }
     ctx.restore();
   }

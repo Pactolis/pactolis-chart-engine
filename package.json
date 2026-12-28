@@ -1,6 +1,6 @@
 {
   "name": "@pactolis/chart-engine",
-  "version": "0.20.0",
+  "version": "0.20.1",
   "description": "Canvas chart engine behind Pactolis: footprint and candlestick rendering, scales, indicators, order book heatmaps and drawing tools.",
   "license": "Apache-2.0",
   "author": "Pactolis",
@@ -34,6 +34,10 @@
     "./core/analysis/expectedMove": {
       "types": "./dist/core/analysis/expectedMove.d.ts",
       "default": "./dist/core/analysis/expectedMove.js"
+    },
+    "./core/analysis/intradaySeasonality": {
+      "types": "./dist/core/analysis/intradaySeasonality.d.ts",
+      "default": "./dist/core/analysis/intradaySeasonality.js"
     },
     "./core/analysis/mondayRange": {
       "types": "./dist/core/analysis/mondayRange.d.ts",
@@ -318,6 +322,10 @@
     "./features/drawings/drawingPrimitives": {
       "types": "./dist/features/drawings/drawingPrimitives.d.ts",
       "default": "./dist/features/drawings/drawingPrimitives.js"
+    },
+    "./features/drawings/extendedDrawingTools": {
+      "types": "./dist/features/drawings/extendedDrawingTools.d.ts",
+      "default": "./dist/features/drawings/extendedDrawingTools.js"
     },
     "./features/drawings/toolRegistry": {
       "types": "./dist/features/drawings/toolRegistry.d.ts",
