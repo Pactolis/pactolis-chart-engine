@@ -22,7 +22,7 @@ import type { Canvas2dContext, CanvasTarget } from "../../../core/gpu/canvasTarg
 import type { GpuBackendKind, GpuSurface } from "../../../core/gpu/gpuBackend.js";
 import { getGpuDiagnostics, type GpuDiagnosticsSnapshot } from "../../../core/gpu/gpuDiagnostics.js";
 import { normalizeHeatmapStorage, readGpuSettings, type GpuBackendPreference, type HeatmapStorageMode } from "../../../core/gpu/gpuSettings.js";
-import { createGpuSurfaceAsync } from "../../../core/gpu/selectBackend.js";
+import { createGpuSurfaceAsync, isWebGpuSessionFallbackLatched } from "../../../core/gpu/selectBackend.js";
 import { FootprintSeries, type TradeBarGap } from "../../../core/model/footprint.js";
 import { dedupeAndAggregateFootprintBars, shouldReplaceDedupedBar } from "../../../core/model/aggregateFootprintBars.js";
 import { bucketStart } from "../../../core/time.js";
@@ -132,6 +132,7 @@ import {
   type MessagePortLike,
   type WorkerEndpointStats,
 } from "./workerRuntimeAdapter.js";
+import { ORDERED_SURFACE_ROLES } from "./offscreenSurfaceAdapter.js";
 
 const NO_DEDUPE_ADD_OPTIONS = { dedupe: false } as const;
 const PACKED_BAR_STRIDE = HISTORY_PACKED_V1_BAR_STRIDE; // [time, open, high, low, close, volume]
@@ -200,6 +201,8 @@ export interface ChartWorkerPanelOptions {
   createScratchCanvas?: () => CanvasTarget;
   getWebGl2Context?: (canvas: CanvasTarget) => WebGL2RenderingContext | null;
   fetchOrderbookHeatmap?: (req: OrderbookHeatmapRequest, signal?: AbortSignal) => Promise<OrderbookHeatmapResponse>;
+  /** Optional callback invoked once after the panel completes disposal. */
+  onDispose?: () => void;
 }
 
 export interface ChartWorkerDiagnostics {
@@ -405,15 +408,18 @@ export class ChartWorkerPanelRuntime {
   readonly series: FootprintSeries;
 
   private requestedBackend: GpuBackendPreference;
+  private fallbackBackendOverride: "webgl2" | "canvas2d" | null = null;
   private timeframe: string;
   private readonly createScratchCanvas?: () => CanvasTarget;
   private readonly getWebGl2Context?: (canvas: CanvasTarget) => WebGL2RenderingContext | null;
+  private readonly onDisposeCallback?: () => void;
 
   private annotationCanvas: CanvasTarget | null = null;
   private interactionCanvas: CanvasTarget | null = null;
   private annotationCtx: Canvas2dContext | null = null;
   private interactionCtx: Canvas2dContext | null = null;
   private gpuSurface: GpuSurface | null = null;
+  private surfaceLostUnsubscribe: (() => void) | null = null;
   private renderer: FootprintRenderer | null = null;
   private overlay: Overlay | null = null;
   private indicatorManager: IndicatorManager | null = null;
@@ -570,6 +576,7 @@ export class ChartWorkerPanelRuntime {
     this.requestedBackend = options.backendPreference ?? "auto";
     this.createScratchCanvas = options.createScratchCanvas;
     this.getWebGl2Context = options.getWebGl2Context;
+    this.onDisposeCallback = options.onDispose;
 
     ensureWorkerHeatmapSettingsSource();
 
@@ -998,6 +1005,7 @@ export class ChartWorkerPanelRuntime {
     this.pendingHeatmapChunks.length = 0;
     this.pendingHeatmapTails.length = 0;
     this.aggregatedHistoryBuckets.clear();
+    this.series.clear();
     this.orderbookHeatmap?.dispose();
     this.orderbookHeatmap = null;
     this.bookProfile?.dispose();
@@ -1010,6 +1018,8 @@ export class ChartWorkerPanelRuntime {
     this.overlay = null;
     this.renderer?.dispose();
     this.renderer = null;
+    this.surfaceLostUnsubscribe?.();
+    this.surfaceLostUnsubscribe = null;
     this.gpuSurface?.dispose();
     this.gpuSurface = null;
     this.annotationCanvas = null;
@@ -1018,6 +1028,7 @@ export class ChartWorkerPanelRuntime {
     this.interactionCtx = null;
     this.offscreenCanvases = undefined;
     this.endpoint.dispose();
+    this.onDisposeCallback?.();
   }
 
   private chartViewConfig(): ChartViewConfig {
@@ -1059,6 +1070,7 @@ export class ChartWorkerPanelRuntime {
 
   private async handleInit(payload: WorkerChartInit): Promise<void> {
     if (this.disposed) return;
+    this.fallbackBackendOverride = null;
     if (payload.backendPreference) {
       this.requestedBackend = payload.backendPreference;
     }
@@ -1154,13 +1166,42 @@ export class ChartWorkerPanelRuntime {
     const nextAnnotationCanvas = makeCanvas("annotation");
     const nextInteractionCanvas = makeCanvas("interaction");
 
-    const nextSurface = await createGpuSurfaceAsync(
-      nextGpuCanvas,
-      this.requestedBackend,
-      undefined,
-      this.getWebGl2Context,
-      { createCanvas: this.createScratchCanvas },
-    );
+    const effectiveBackend = this.fallbackBackendOverride ?? this.requestedBackend;
+    const webGpuLatchedBefore = isWebGpuSessionFallbackLatched();
+    let nextSurface: GpuSurface;
+    try {
+      nextSurface = await createGpuSurfaceAsync(
+        nextGpuCanvas,
+        effectiveBackend,
+        undefined,
+        this.getWebGl2Context,
+        { createCanvas: this.createScratchCanvas },
+      );
+    } catch (err) {
+      if (offscreenCanvases?.["gpu-scene"] && !this.disposed && setupId === this.surfaceSetupId) {
+        const webGpuJustLatched =
+          effectiveBackend === "auto"
+          && !webGpuLatchedBefore
+          && isWebGpuSessionFallbackLatched();
+        let nextFallback: "webgl2" | "canvas2d" | null = null;
+        if (effectiveBackend === "webgpu" || webGpuJustLatched) {
+          nextFallback = "webgl2";
+        } else if (effectiveBackend === "webgl2" || effectiveBackend === "auto") {
+          nextFallback = "canvas2d";
+        }
+        if (nextFallback !== null) {
+          this.fallbackBackendOverride = nextFallback;
+          this.endpoint.emitDiagnostic({
+            type: "surface-lost",
+            reason: "context-locked-fallback",
+            backend: this.gpuSurface?.kind ?? (effectiveBackend === "webgpu" || webGpuJustLatched ? "webgpu" : "webgl2"),
+            roles: ORDERED_SURFACE_ROLES,
+          });
+          return;
+        }
+      }
+      throw err;
+    }
 
     if (this.disposed || setupId !== this.surfaceSetupId) {
       nextSurface.dispose();
@@ -1169,10 +1210,23 @@ export class ChartWorkerPanelRuntime {
 
     nextSurface.resize(bitmapW, bitmapH, safeDpr);
 
+    this.surfaceLostUnsubscribe?.();
+    this.surfaceLostUnsubscribe = null;
     this.gpuSurface?.dispose();
     this.annotationCanvas = nextAnnotationCanvas;
     this.interactionCanvas = nextInteractionCanvas;
     this.gpuSurface = nextSurface;
+    this.surfaceLostUnsubscribe = nextSurface.onLost((reason) => {
+      if (this.disposed || this.gpuSurface !== nextSurface) return;
+      this.scheduledFrame?.cancel();
+      this.scheduledFrame = null;
+      this.endpoint.emitDiagnostic({
+        type: "surface-lost",
+        reason,
+        backend: nextSurface.kind,
+        roles: ORDERED_SURFACE_ROLES,
+      });
+    });
 
     if (!this.renderer) {
       this.renderer = new FootprintRenderer(nextSurface);
@@ -1492,7 +1546,26 @@ export class ChartWorkerPanelRuntime {
     if (this.disposed) return;
     if (backendPreference !== undefined && backendPreference !== this.requestedBackend) {
       this.requestedBackend = backendPreference;
-      await this.setupSurfaces(this.width, this.height, this.dpr, this.offscreenCanvases);
+      this.fallbackBackendOverride = null;
+      if (this.offscreenCanvases?.["gpu-scene"] && this.gpuSurface) {
+        const nav = typeof navigator !== "undefined" ? (navigator as { gpu?: unknown }) : undefined;
+        const hasWebGpuApi = Boolean(nav && typeof nav.gpu !== "undefined" && nav.gpu !== null);
+        const autoNeedsFreshCanvas = backendPreference === "auto" && (
+          this.gpuSurface.kind === "canvas2d"
+          || (this.gpuSurface.kind === "webgl2" && !isWebGpuSessionFallbackLatched() && hasWebGpuApi)
+        );
+        const explicitMismatch = backendPreference !== "auto" && this.gpuSurface.kind !== backendPreference;
+        if (explicitMismatch || autoNeedsFreshCanvas) {
+          this.endpoint.emitDiagnostic({
+            type: "surface-lost",
+            reason: "backend-switch",
+            backend: this.gpuSurface.kind,
+            roles: ORDERED_SURFACE_ROLES,
+          });
+        }
+      } else {
+        await this.setupSurfaces(this.width, this.height, this.dpr, this.offscreenCanvases);
+      }
     }
     if (!this.disposed) this.invalidate(ChartChange.Style | ChartChange.All);
   }
@@ -2239,6 +2312,7 @@ export class ChartWorkerPanelRuntime {
           this.lastPointerX = event.x;
           if (dx !== 0) {
             this.view.panX(dx);
+            this.view.clampOffsetX(this.series.length);
             if (this.view.isPriceAutoScale()) {
               this.autoFitVisiblePrices();
             }
@@ -2268,13 +2342,19 @@ export class ChartWorkerPanelRuntime {
         break;
       }
       case "wheel": {
-        if (event.deltaY !== 0) this.view.zoomX(event.deltaY < 0 ? 1.12 : 0.89, event.x);
-        // The sideways part pans, as on the main thread.
-        const sideways = resolveChartWheelAction({
-          deltaX: event.deltaX, deltaY: 0, altKey: false, shiftKey: false, deltaMode: event.deltaMode,
+        const wheelAction = resolveChartWheelAction({
+          deltaX: event.deltaX,
+          deltaY: event.deltaY,
+          altKey: false,
+          shiftKey: false,
+          deltaMode: event.deltaMode,
         });
-        if (sideways.kind === "pan-x") {
-          this.view.panX(-sideways.deltaPx);
+        if (wheelAction.kind === "zoom-x" || wheelAction.kind === "zoom-pan-x") {
+          this.view.zoomX(wheelAction.factor, event.x);
+          this.view.clampOffsetX(this.series.length);
+        }
+        if (wheelAction.kind === "pan-x" || wheelAction.kind === "zoom-pan-x") {
+          this.view.panX(-wheelAction.deltaPx);
           this.view.clampOffsetX(this.series.length);
         }
         if (this.view.isPriceAutoScale()) {
@@ -2600,7 +2680,17 @@ export class ChartWorkerHostPool {
     if (existing) {
       existing.dispose();
     }
-    const runtime = new ChartWorkerPanelRuntime(options);
+    const userOnDispose = options.onDispose;
+    let runtime: ChartWorkerPanelRuntime | undefined;
+    runtime = new ChartWorkerPanelRuntime({
+      ...options,
+      onDispose: () => {
+        if (runtime && this.panels.get(options.panelId) === runtime) {
+          this.panels.delete(options.panelId);
+        }
+        userOnDispose?.();
+      },
+    });
     this.panels.set(options.panelId, runtime);
     return runtime;
   }

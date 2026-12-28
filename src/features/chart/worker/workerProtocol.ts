@@ -540,6 +540,16 @@ export type MainWorkerMessage =
         from: number | null;
         to: number | null;
       }
+      | {
+        /**
+         * Emitted when a worker GPU surface loses context or requires fresh
+         * OffscreenCanvases from the host (e.g. backend switch on a locked canvas).
+         */
+        type: "surface-lost";
+        reason: string;
+        backend: "webgpu" | "webgl2" | "canvas2d";
+        roles: ReadonlyArray<WorkerSurfaceRole>;
+      }
     >
   | WorkerEnvelopeBase<
       "main",

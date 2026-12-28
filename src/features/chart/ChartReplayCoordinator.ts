@@ -16,6 +16,7 @@ export interface ChartReplayCoordinatorHost {
   readonly timeViewport: TimeScaleViewportController;
   readonly svc: ChartReplayServices;
   isDisposed(): boolean;
+  isHostActive?(): boolean;
   getMarket(): string;
   autoFit(): void;
   updateHook(): void;
@@ -168,7 +169,7 @@ export class ChartReplayCoordinator {
     this.host.pipeline.clearDeferredCells?.();
     this.emit(null);
     this.host.updateHook();
-    this.host.pipeline.setPaused(false);
+    this.host.pipeline.setPaused(this.host.isHostActive ? !this.host.isHostActive() : false);
     this.host.session.invalidate(ChartChange.DataNonTail | ChartChange.Viewport);
     if (options.reloadHistory !== false) {
       void this.host.loadHistory()
