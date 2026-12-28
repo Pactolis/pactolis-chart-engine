@@ -299,10 +299,19 @@ test("CE#811: backend fallback and backendPreference switch do not allocate deta
   // Worker runtime backendPreference switch with transferred OffscreenCanvas emits surface-lost instead of orphan allocation.
   const [hostMain, workerMain] = createPortPair();
   const diagnostics = [];
+  let resolveBackendSwitch;
+  const backendSwitchReceived = new Promise((resolve) => {
+    resolveBackendSwitch = resolve;
+  });
   const bridge = new WorkerChartHostBridge({
     panelId: "p-811-switch",
     marketId: "BTCUSDT",
-    onDiagnostic: (payload) => diagnostics.push(payload),
+    onDiagnostic: (payload) => {
+      diagnostics.push(payload);
+      if (payload.type === "surface-lost" && payload.reason === "backend-switch") {
+        resolveBackendSwitch();
+      }
+    },
   });
   const runtime = new ChartWorkerPanelRuntime({
     panelId: "p-811-switch",
@@ -362,13 +371,129 @@ test("CE#811: backend fallback and backendPreference switch do not allocate deta
   const allocationsBeforeSwitch = orphanAllocations;
 
   bridge.sendStateUpdate({ backendPreference: "canvas2d" });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await backendSwitchReceived;
 
   assert.equal(orphanAllocations, allocationsBeforeSwitch, "worker backend switch must not allocate orphan OffscreenCanvas");
   assert.equal(
     diagnostics.some((d) => d.type === "surface-lost" && d.reason === "backend-switch"),
     true,
     "worker backend switch must request host canvas recreation",
+  );
+});
+
+test("CE#811: context-locked fallback steps down webgpu -> webgl2 -> canvas2d and stops without looping", async (t) => {
+  const [hostMain, workerMain] = createPortPair();
+  const diagnostics = [];
+  const runtime = new ChartWorkerPanelRuntime({
+    panelId: "p-811-fallback-chain",
+    marketId: "BTCUSDT",
+    backendPreference: "webgpu",
+  });
+  const bridge = new WorkerChartHostBridge({
+    panelId: "p-811-fallback-chain",
+    marketId: "BTCUSDT",
+    onDiagnostic: (payload) => diagnostics.push(payload),
+  });
+  t.after(() => {
+    runtime.dispose();
+    bridge.dispose();
+  });
+  runtime.attachPorts({ mainPort: workerMain });
+  bridge.attachPorts({ mainPort: hostMain });
+
+  const makeFailingOffscreen = () => ({
+    width: 640,
+    height: 360,
+    convertToBlob: async () => new Blob(),
+    getContext: () => null,
+  });
+  const surfaces = {
+    "gpu-scene": makeFailingOffscreen(),
+    annotation: makeFailingOffscreen(),
+    interaction: makeFailingOffscreen(),
+  };
+
+  // Attempt 1 (webgpu) -> emits surface-lost and sets fallbackBackendOverride = "webgl2".
+  await runtime.setupSurfaces(640, 360, 1, surfaces);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].type, "surface-lost");
+  assert.equal(diagnostics[0].reason, "context-locked-fallback");
+  assert.equal(diagnostics[0].backend, "webgpu");
+
+  // Attempt 2 (webgl2) -> emits surface-lost and sets fallbackBackendOverride = "canvas2d".
+  await runtime.setupSurfaces(640, 360, 1, surfaces);
+  assert.equal(diagnostics.length, 2);
+  assert.equal(diagnostics[1].type, "surface-lost");
+  assert.equal(diagnostics[1].reason, "context-locked-fallback");
+  assert.equal(diagnostics[1].backend, "webgl2");
+
+  // Attempt 3 (canvas2d) -> must reject without emitting another surface-lost event.
+  await assert.rejects(() => runtime.setupSurfaces(640, 360, 1, surfaces));
+  assert.equal(diagnostics.length, 2, "must stop emitting surface-lost once fallback reaches canvas2d");
+});
+
+test("CE#811: switching backendPreference from canvas2d to auto requests a fresh canvas via surface-lost", async (t) => {
+  const [hostMain, workerMain] = createPortPair();
+  const diagnostics = [];
+  let resolveBackendSwitch;
+  const backendSwitchReceived = new Promise((resolve) => {
+    resolveBackendSwitch = resolve;
+  });
+  const bridge = new WorkerChartHostBridge({
+    panelId: "p-811-c2d-auto",
+    marketId: "BTCUSDT",
+    onDiagnostic: (payload) => {
+      diagnostics.push(payload);
+      if (payload.type === "surface-lost" && payload.reason === "backend-switch") {
+        resolveBackendSwitch();
+      }
+    },
+  });
+  const runtime = new ChartWorkerPanelRuntime({
+    panelId: "p-811-c2d-auto",
+    marketId: "BTCUSDT",
+    backendPreference: "canvas2d",
+  });
+  t.after(() => {
+    runtime.dispose();
+    bridge.dispose();
+  });
+
+  const make2dOffscreen = () => ({
+    width: 640,
+    height: 360,
+    convertToBlob: async () => new Blob(),
+    addEventListener() {},
+    removeEventListener() {},
+    getContext: (kind) => (kind === "2d" ? makeFake2dCtx() : null),
+  });
+
+  runtime.attachPorts({ mainPort: workerMain });
+  bridge.attachPorts({ mainPort: hostMain });
+  bridge.sendInit(
+    [
+      { role: "gpu-scene", zIndex: 0, width: 640, height: 360, dpr: 1 },
+      { role: "annotation", zIndex: 1, width: 640, height: 360, dpr: 1 },
+      { role: "interaction", zIndex: 2, width: 640, height: 360, dpr: 1 },
+    ],
+    { width: 640, height: 360, dpr: 1 },
+    {
+      backendPreference: "canvas2d",
+      offscreenCanvases: {
+        "gpu-scene": make2dOffscreen(),
+        annotation: make2dOffscreen(),
+        interaction: make2dOffscreen(),
+      },
+    },
+  );
+  await runtime.waitUntilReady();
+
+  bridge.sendStateUpdate({ backendPreference: "auto" });
+  await backendSwitchReceived;
+
+  assert.equal(
+    diagnostics.some((d) => d.type === "surface-lost" && d.reason === "backend-switch" && d.backend === "canvas2d"),
+    true,
   );
 });
 

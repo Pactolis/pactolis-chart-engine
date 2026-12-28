@@ -159,6 +159,10 @@ export function latchWebGpuSessionFallback(reason: string): void {
   });
 }
 
+export function isWebGpuSessionFallbackLatched(): boolean {
+  return sessionWebGpuDecision?.kind === "fallback";
+}
+
 export function resetWebGpuSessionDecisionForTest(): void {
   sessionWebGpuDecision = null;
   clearWebGpuFatalReasonFn?.();

@@ -22,7 +22,7 @@ import type { Canvas2dContext, CanvasTarget } from "../../../core/gpu/canvasTarg
 import type { GpuBackendKind, GpuSurface } from "../../../core/gpu/gpuBackend.js";
 import { getGpuDiagnostics, type GpuDiagnosticsSnapshot } from "../../../core/gpu/gpuDiagnostics.js";
 import { normalizeHeatmapStorage, readGpuSettings, type GpuBackendPreference, type HeatmapStorageMode } from "../../../core/gpu/gpuSettings.js";
-import { createGpuSurfaceAsync } from "../../../core/gpu/selectBackend.js";
+import { createGpuSurfaceAsync, isWebGpuSessionFallbackLatched } from "../../../core/gpu/selectBackend.js";
 import { FootprintSeries, type TradeBarGap } from "../../../core/model/footprint.js";
 import { dedupeAndAggregateFootprintBars, shouldReplaceDedupedBar } from "../../../core/model/aggregateFootprintBars.js";
 import { bucketStart } from "../../../core/time.js";
@@ -408,6 +408,7 @@ export class ChartWorkerPanelRuntime {
   readonly series: FootprintSeries;
 
   private requestedBackend: GpuBackendPreference;
+  private fallbackBackendOverride: "webgl2" | "canvas2d" | null = null;
   private timeframe: string;
   private readonly createScratchCanvas?: () => CanvasTarget;
   private readonly getWebGl2Context?: (canvas: CanvasTarget) => WebGL2RenderingContext | null;
@@ -1069,6 +1070,7 @@ export class ChartWorkerPanelRuntime {
 
   private async handleInit(payload: WorkerChartInit): Promise<void> {
     if (this.disposed) return;
+    this.fallbackBackendOverride = null;
     if (payload.backendPreference) {
       this.requestedBackend = payload.backendPreference;
     }
@@ -1164,24 +1166,34 @@ export class ChartWorkerPanelRuntime {
     const nextAnnotationCanvas = makeCanvas("annotation");
     const nextInteractionCanvas = makeCanvas("interaction");
 
+    const effectiveBackend = this.fallbackBackendOverride ?? this.requestedBackend;
     let nextSurface: GpuSurface;
     try {
       nextSurface = await createGpuSurfaceAsync(
         nextGpuCanvas,
-        this.requestedBackend,
+        effectiveBackend,
         undefined,
         this.getWebGl2Context,
         { createCanvas: this.createScratchCanvas },
       );
     } catch (err) {
       if (offscreenCanvases?.["gpu-scene"] && !this.disposed && setupId === this.surfaceSetupId) {
-        this.endpoint.emitDiagnostic({
-          type: "surface-lost",
-          reason: "context-locked-fallback",
-          backend: this.gpuSurface?.kind ?? "webgl2",
-          roles: ORDERED_SURFACE_ROLES,
-        });
-        return;
+        let nextFallback: "webgl2" | "canvas2d" | null = null;
+        if (effectiveBackend === "webgpu") {
+          nextFallback = "webgl2";
+        } else if (effectiveBackend === "webgl2" || effectiveBackend === "auto") {
+          nextFallback = "canvas2d";
+        }
+        if (nextFallback !== null) {
+          this.fallbackBackendOverride = nextFallback;
+          this.endpoint.emitDiagnostic({
+            type: "surface-lost",
+            reason: "context-locked-fallback",
+            backend: this.gpuSurface?.kind ?? (effectiveBackend === "webgpu" ? "webgpu" : "webgl2"),
+            roles: ORDERED_SURFACE_ROLES,
+          });
+          return;
+        }
       }
       throw err;
     }
@@ -1529,18 +1541,23 @@ export class ChartWorkerPanelRuntime {
     if (this.disposed) return;
     if (backendPreference !== undefined && backendPreference !== this.requestedBackend) {
       this.requestedBackend = backendPreference;
-      if (
-        this.offscreenCanvases?.["gpu-scene"]
-        && this.gpuSurface
-        && backendPreference !== "auto"
-        && this.gpuSurface.kind !== backendPreference
-      ) {
-        this.endpoint.emitDiagnostic({
-          type: "surface-lost",
-          reason: "backend-switch",
-          backend: this.gpuSurface.kind,
-          roles: ORDERED_SURFACE_ROLES,
-        });
+      this.fallbackBackendOverride = null;
+      if (this.offscreenCanvases?.["gpu-scene"] && this.gpuSurface) {
+        const nav = typeof navigator !== "undefined" ? (navigator as { gpu?: unknown }) : undefined;
+        const hasWebGpuApi = Boolean(nav && typeof nav.gpu !== "undefined" && nav.gpu !== null);
+        const autoNeedsFreshCanvas = backendPreference === "auto" && (
+          this.gpuSurface.kind === "canvas2d"
+          || (this.gpuSurface.kind === "webgl2" && !isWebGpuSessionFallbackLatched() && hasWebGpuApi)
+        );
+        const explicitMismatch = backendPreference !== "auto" && this.gpuSurface.kind !== backendPreference;
+        if (explicitMismatch || autoNeedsFreshCanvas) {
+          this.endpoint.emitDiagnostic({
+            type: "surface-lost",
+            reason: "backend-switch",
+            backend: this.gpuSurface.kind,
+            roles: ORDERED_SURFACE_ROLES,
+          });
+        }
       } else {
         await this.setupSurfaces(this.width, this.height, this.dpr, this.offscreenCanvases);
       }
