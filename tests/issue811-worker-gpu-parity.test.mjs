@@ -6,7 +6,14 @@ import {
   DEFAULT_WEBGL2_CONTEXT_ATTRIBUTES,
   createGpuSurface,
   createGpuSurfaceAsync,
+  resetWebGpuSessionDecisionForTest,
 } from "../dist/core/gpu/selectBackend.js";
+import {
+  DEFAULT_GPU_SETTINGS,
+  configureGpuSettingsSource,
+  resetGpuSettingsForTest,
+} from "../dist/core/gpu/gpuSettings.js";
+import { resetSharedWebGpuDevice } from "../dist/core/gpu/webgpu/webgpuDevice.js";
 import { resolveChartWheelAction } from "../dist/features/chart/wheelPolicy.js";
 import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
 import {
@@ -495,6 +502,112 @@ test("CE#811: switching backendPreference from canvas2d to auto requests a fresh
     diagnostics.some((d) => d.type === "surface-lost" && d.reason === "backend-switch" && d.backend === "canvas2d"),
     true,
   );
+});
+
+test("CE#811: auto mode locking and failing WebGPU steps down to webgl2 first, then canvas2d", async (t) => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const [hostMain, workerMain] = createPortPair();
+  const diagnostics = [];
+
+  resetWebGpuSessionDecisionForTest();
+  resetSharedWebGpuDevice();
+  configureGpuSettingsSource({
+    read: () => ({
+      ...DEFAULT_GPU_SETTINGS,
+      backend: "auto",
+      webgpuRollout: "auto",
+      webgpuKillSwitch: false,
+    }),
+    onChange: () => () => {},
+  });
+
+  const fakeDevice = {
+    limits: { maxBufferSize: 256 * 1024 * 1024, maxTextureDimension2D: 8192 },
+    lost: new Promise(() => {}),
+    addEventListener() {},
+    removeEventListener() {},
+    destroy() {},
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    writable: true,
+    value: {
+      gpu: {
+        getPreferredCanvasFormat: () => "rgba8unorm",
+        requestAdapter: async () => ({
+          info: { vendor: "test", architecture: "test", description: "Hardware GPU", isFallbackAdapter: false },
+          limits: fakeDevice.limits,
+          requestDevice: async () => fakeDevice,
+        }),
+      },
+    },
+  });
+
+  const runtime = new ChartWorkerPanelRuntime({
+    panelId: "p-811-auto-latch",
+    marketId: "BTCUSDT",
+    backendPreference: "auto",
+  });
+  const bridge = new WorkerChartHostBridge({
+    panelId: "p-811-auto-latch",
+    marketId: "BTCUSDT",
+    onDiagnostic: (payload) => diagnostics.push(payload),
+  });
+  t.after(() => {
+    runtime.dispose();
+    bridge.dispose();
+    if (originalNavigator) {
+      Object.defineProperty(globalThis, "navigator", originalNavigator);
+    } else {
+      delete globalThis.navigator;
+    }
+    resetGpuSettingsForTest();
+    resetWebGpuSessionDecisionForTest();
+    resetSharedWebGpuDevice();
+  });
+
+  runtime.attachPorts({ mainPort: workerMain });
+  bridge.attachPorts({ mainPort: hostMain });
+
+  const makeWebGpuFailingOffscreen = () => ({
+    width: 640,
+    height: 360,
+    convertToBlob: async () => new Blob(),
+    getContext(kind) {
+      if (kind === "webgpu") {
+        return {
+          configure() {
+            throw new Error("mock webgpu configure failure");
+          },
+          unconfigure() {},
+        };
+      }
+      return null;
+    },
+  });
+  const surfaces = {
+    "gpu-scene": makeWebGpuFailingOffscreen(),
+    annotation: makeWebGpuFailingOffscreen(),
+    interaction: makeWebGpuFailingOffscreen(),
+  };
+
+  // Attempt 1 (auto) locks WebGPU, latches fallback in selectBackend, and must step down to webgl2 first.
+  await runtime.setupSurfaces(640, 360, 1, surfaces);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].type, "surface-lost");
+  assert.equal(diagnostics[0].reason, "context-locked-fallback");
+  assert.equal(diagnostics[0].backend, "webgpu");
+
+  // Attempt 2 (webgl2) fails and steps down to canvas2d.
+  await runtime.setupSurfaces(640, 360, 1, surfaces);
+  assert.equal(diagnostics.length, 2);
+  assert.equal(diagnostics[1].type, "surface-lost");
+  assert.equal(diagnostics[1].reason, "context-locked-fallback");
+  assert.equal(diagnostics[1].backend, "webgl2");
+
+  // Attempt 3 (canvas2d) rejects without emitting another surface-lost event.
+  await assert.rejects(() => runtime.setupSurfaces(640, 360, 1, surfaces));
+  assert.equal(diagnostics.length, 2);
 });
 
 test("CE#811: WebGL2 attributes prevent alpha holes, QuadBatch uses blendFuncSeparate, and capability probe caches and releases context", (t) => {

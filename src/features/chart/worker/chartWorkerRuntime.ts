@@ -1167,6 +1167,7 @@ export class ChartWorkerPanelRuntime {
     const nextInteractionCanvas = makeCanvas("interaction");
 
     const effectiveBackend = this.fallbackBackendOverride ?? this.requestedBackend;
+    const webGpuLatchedBefore = isWebGpuSessionFallbackLatched();
     let nextSurface: GpuSurface;
     try {
       nextSurface = await createGpuSurfaceAsync(
@@ -1178,8 +1179,12 @@ export class ChartWorkerPanelRuntime {
       );
     } catch (err) {
       if (offscreenCanvases?.["gpu-scene"] && !this.disposed && setupId === this.surfaceSetupId) {
+        const webGpuJustLatched =
+          effectiveBackend === "auto"
+          && !webGpuLatchedBefore
+          && isWebGpuSessionFallbackLatched();
         let nextFallback: "webgl2" | "canvas2d" | null = null;
-        if (effectiveBackend === "webgpu") {
+        if (effectiveBackend === "webgpu" || webGpuJustLatched) {
           nextFallback = "webgl2";
         } else if (effectiveBackend === "webgl2" || effectiveBackend === "auto") {
           nextFallback = "canvas2d";
@@ -1189,7 +1194,7 @@ export class ChartWorkerPanelRuntime {
           this.endpoint.emitDiagnostic({
             type: "surface-lost",
             reason: "context-locked-fallback",
-            backend: this.gpuSurface?.kind ?? (effectiveBackend === "webgpu" ? "webgpu" : "webgl2"),
+            backend: this.gpuSurface?.kind ?? (effectiveBackend === "webgpu" || webGpuJustLatched ? "webgpu" : "webgl2"),
             roles: ORDERED_SURFACE_ROLES,
           });
           return;
