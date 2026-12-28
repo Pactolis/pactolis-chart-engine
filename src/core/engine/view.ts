@@ -192,6 +192,7 @@ export class View {
 
   /** Apply a real-price range in the current price scale mode. */
   setPriceRange(range: PriceRange): void {
+    this.priceScale.updateLogFormulaForRawRange(range);
     const sMin = this.toScale(range.minValue());
     const sMax = this.toScale(range.maxValue());
     this.setScaleRange(new PriceRange(Math.min(sMin, sMax), Math.max(sMin, sMax)));
@@ -324,8 +325,10 @@ export class View {
    *  Works in the current scale space (linear or log), so log mode gives
    *  proportional padding automatically. */
   fitPriceRange(min: number, max: number, paddingFrac = 0.1): void {
-    const sMin = this.toScale(min);
-    const sMax = this.toScale(max);
+    const rawRange = new PriceRange(Math.min(min, max), Math.max(min, max));
+    this.priceScale.updateLogFormulaForRawRange(rawRange);
+    const sMin = this.toScale(rawRange.minValue());
+    const sMax = this.toScale(rawRange.maxValue());
     const range = new PriceRange(Math.min(sMin, sMax), Math.max(sMin, sMax));
     // 1e-6 prevents degenerate (zero-height) view when all bars are at the same price.
     const span = Math.max(range.length(), 1e-6);

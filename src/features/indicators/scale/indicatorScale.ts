@@ -57,8 +57,10 @@ export function createIndicatorScale(input: IndicatorScaleInput, bounds: Indicat
     baseline,
     displayMode,
     y(value: number): number {
-      if (!(max > min)) return top + height / 2;
-      return top + height * (1 - (transform.forward(value) - transformedMin) / (transformedMax - transformedMin));
+      if (!(max > min) || !(transformedMax > transformedMin)) return top + height / 2;
+      const transformed = transform.forward(value);
+      if (!Number.isFinite(transformed)) return top + height / 2;
+      return top + height * (1 - (transformed - transformedMin) / (transformedMax - transformedMin));
     },
     valueAtY(y: number): number {
       const ratio = 1 - (y - top) / height;
@@ -109,10 +111,17 @@ function createValueTransform(min: number, max: number, mode: IndicatorDisplaySc
   inverse(value: number): number;
 } {
   if (mode === "linear") return { forward: (value) => value, inverse: (value) => value };
-  if (min > 0) return { forward: Math.log, inverse: Math.exp };
-  if (max < 0) {
+  if (min > 0) {
+    const floorLog = Math.log(min);
     return {
-      forward: (value) => -Math.log(-value),
+      forward: (value) => (Number.isFinite(value) && value > 0 ? Math.log(value) : floorLog),
+      inverse: Math.exp,
+    };
+  }
+  if (max < 0) {
+    const ceilLog = -Math.log(-max);
+    return {
+      forward: (value) => (Number.isFinite(value) && value < 0 ? -Math.log(-value) : ceilLog),
       inverse: (value) => -Math.exp(-value),
     };
   }

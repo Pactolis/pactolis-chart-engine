@@ -3,8 +3,6 @@ import type { FuturesPositioningRequestInput, FuturesPositioningSeriesState } fr
 import type {
   LiquidationClustersRequestInput,
   LiquidationClustersState,
-  LiquidationModelRequestInput,
-  LiquidationModelSeriesState,
   LiquidationRequestInput,
   LiquidationSeriesState,
   LiveTradeEventsRequest,
@@ -50,7 +48,6 @@ export interface IndicatorDataSource {
   fetchOptionsGexSurface(request: OptionsGexSurfaceRequest, signal?: AbortSignal): Promise<GexWallSurface>;
   fetchOptionsVolTerm?(request: OptionsVolTermRequest, signal?: AbortSignal): Promise<OptionsVolTermSnapshot>;
   requestLiquidationClusters?(input: LiquidationClustersRequestInput): LiquidationClustersState;
-  requestLiquidationModel?(input: LiquidationModelRequestInput): LiquidationModelSeriesState;
   subscribeLiveTradeEvents?(input: LiveTradeEventsRequest): () => void;
   evaluateLiveTradeThresholds?(request: LiveTradeThresholdRequest): readonly LiveTradeThresholdEvaluation[] | null;
   /**

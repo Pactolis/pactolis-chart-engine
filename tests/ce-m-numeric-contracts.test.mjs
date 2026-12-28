@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createLiquidationModel } from "../dist/core/analysis/liquidationModel.js";
 import { aggregatePeriodCandles } from "../dist/core/analysis/periods.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { TimeScaleModel } from "../dist/core/model/timeScale.js";
@@ -17,47 +16,6 @@ function bar(startTime, close = 100) {
     cells: new Map(), hasRef: true, completeness: "complete", sources: ["history"],
   };
 }
-
-test("CE#682: a snapshot without a seam gives the same amounts and book as one with it", () => {
-  const price = 80_000;
-  const state = (seam) => ({
-    schemaVersion: 1, modelVersion: 1, symbol: "BTCUSDT", asOf: 0, lastOi: 1_000,
-    params: { lev: [10, 25], lw: [0.5, 0.5], mmr: 0.005, bw: 0.01, p0: 60_000, nbk: 60 },
-    longb: Array.from({ length: 60 }, (_, i) => (i < 25 ? 8_000_000 : 0)),
-    shortb: Array.from({ length: 60 }, (_, i) => (i > 35 ? 4_000_000 : 0)),
-    v1: { passed: true, tested: true, fallingBp: 0, risingBp: 0, bestPlaceboBp: 0, days: 0 },
-    seam,
-  });
-  const candle = (t, l, h, c, oi) => ({ t, l, h, c, v: 10, tb: 6, oi });
-  const withSeam = createLiquidationModel(state([candle(0, price, price, price, 1_000)]));
-  const without = createLiquidationModel(state([]));
-
-  const total = (model) => { const book = model.book(); return [...book.longUsd, ...book.shortUsd].reduce((a, b) => a + b, 0); };
-  closeTo(total(without), total(withSeam));
-
-  for (const next of [
-    candle(300_000, 74_000, 80_500, price, 990),
-    candle(600_000, 78_000, 81_000, 80_500, 1_010),
-    candle(900_000, 79_000, 80_600, 80_100, 900),
-  ]) {
-    const expected = withSeam.step(next);
-    const actual = without.step(next);
-    closeTo(actual.liqL, expected.liqL);
-    closeTo(actual.liqS, expected.liqS);
-    closeTo(total(without), total(withSeam));
-  }
-});
-
-test("CE#682: liquidated amounts are in the base asset", () => {
-  const model = createLiquidationModel({
-    schemaVersion: 1, modelVersion: 1, symbol: "BTCUSDT", asOf: 0, lastOi: 1_000,
-    params: { lev: [10], lw: [1], mmr: 0.005, bw: 0.01, p0: 100, nbk: 1 },
-    longb: [5_000], shortb: [0],
-    v1: { passed: true, tested: true, fallingBp: 0, risingBp: 0, bestPlaceboBp: 0, days: 0 },
-    seam: [],
-  });
-  closeTo(model.step({ t: 0, h: 100, l: 100, c: 100, v: 1, tb: 0.5, oi: 1_000 }).liqL, 50);
-});
 
 test("CE#683: coarse source bars never complete a finer period", () => {
   const monday = Date.UTC(2026, 5, 1);
@@ -110,17 +68,4 @@ test("CE#689: every bar amount survives a format and parse round trip", () => {
 test("CE#670: book profile labels keep whole-number zeros", () => {
   const cases = [[250, "250"], [100, "100"], [10, "10"], [1_000, "1K"], [10_000, "10K"], [100_500, "100.5K"], [1_250_000, "1.25M"], [10_000_000, "10M"], [2.5, "2.5"], [0.1, "0.1"], [0, "0"], [-250, "-250"]];
   for (const [value, text] of cases) assert.equal(formatBookProfileValue(value, "base"), text);
-});
-
-test("CE#682: wiping a side after a decay reports only what was left of it", () => {
-  const model = createLiquidationModel({
-    schemaVersion: 1, modelVersion: 1, symbol: "BTCUSDT", asOf: 0, lastOi: 1_000,
-    params: { lev: [10], lw: [1], mmr: 0.005, bw: 0.01, p0: 90, nbk: 1 },
-    longb: [100], shortb: [0],
-    v1: { passed: true, tested: true, fallingBp: 0, risingBp: 0, bestPlaceboBp: 0, days: 0 },
-    seam: [{ t: 0, h: 100, l: 100, c: 100, v: 1, tb: 0, oi: 1_000 }],
-  });
-  // All of the 0.5 decrease in open interest comes from the long side.
-  model.step({ t: 300_000, h: 100, l: 100, c: 100, v: 1, tb: 0, oi: 999.5 });
-  closeTo(model.step({ t: 600_000, h: 100, l: 80, c: 80, v: 1, tb: 0, oi: 999.5 }).liqL, 0.5);
 });

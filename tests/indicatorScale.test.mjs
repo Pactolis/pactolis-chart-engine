@@ -73,6 +73,23 @@ test("indicator log display scale uses an invertible signed transform across zer
   }
 });
 
+test("indicator log display scale stays finite for zero, negative, and non-finite inputs", () => {
+  const positive = createIndicatorScale({ mode: "linear", min: 1, max: 100, displayMode: "log" }, { top: 10, bottom: 210 });
+  for (const value of [-100, -1, 0, 1, 10, 100, NaN, Infinity, -Infinity]) {
+    assert.ok(Number.isFinite(positive.y(value)), `positive log scale y(${value}) must be finite`);
+  }
+  assert.equal(positive.y(0), 210);
+  assert.equal(positive.y(-5), 210);
+
+  const negative = createIndicatorScale({ mode: "linear", min: -100, max: -1, displayMode: "log" }, { top: 10, bottom: 210 });
+  for (const value of [-100, -10, -1, 0, 1, 100, NaN, Infinity, -Infinity]) {
+    assert.ok(Number.isFinite(negative.y(value)), `negative log scale y(${value}) must be finite`);
+  }
+  assert.equal(negative.y(0), 10);
+  assert.equal(negative.y(5), 10);
+  assert.ok(Math.abs(negative.y(-10) - 110) < 1e-9);
+});
+
 test("indicator manual scale range is pane-local and auto scale restores the data range", () => {
   assert.deepEqual(indicatorDisplayRange({}, 0, 100), { min: 0, max: 100 });
   assert.deepEqual(indicatorDisplayRange({ paneScaleAuto: false, paneScaleFactor: 0.5 }, 0, 100), { min: 25, max: 75 });

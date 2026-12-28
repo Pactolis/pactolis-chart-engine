@@ -1,5 +1,4 @@
 import { tOr } from "../../../core/chartLocaleFallbacks.js";
-import { checkSeamAndDetectShift, createLiquidationModel } from "../../../core/analysis/liquidationModel.js";
 import { uiColor } from "../../../core/ui/seriesPalette.js";
 import { indicatorDataSource } from "../indicatorDataSource.js";
 import type {
@@ -7,9 +6,6 @@ import type {
   LiquidationClustersResponse,
   LiquidationClustersState,
   LiquidationClustersStatus,
-  LiquidationModelBar,
-  LiquidationModelSeriesState,
-  LiquidationModelStatus,
 } from "../metricContracts.js";
 import { compactUsd, drawIndicatorBadge } from "../render/indicatorPaneUi.js";
 import type {
@@ -22,7 +18,7 @@ import { boolSetting, numericSetting, stringSetting } from "./taShared.js";
 
 export type LiquidationProfilePlacement = "right" | "left";
 export type LiquidationProfileRangePct = 5 | 15 | 30 | 100;
-export type LiquidationProfileSource = "auto" | "hyperliquid" | "model";
+export type LiquidationProfileSource = "auto" | "hyperliquid";
 
 export interface LiquidationProfileSettings extends IndicatorSettings {
   profilePlacement: LiquidationProfilePlacement;
@@ -36,7 +32,6 @@ export interface LiquidationProfileSettings extends IndicatorSettings {
   showReadout: boolean;
   showPlotLabel: boolean;
   source: LiquidationProfileSource;
-  showUnverifiedModel: boolean;
 }
 
 export interface AlignedLiquidationCluster extends LiquidationClusterLevel {
@@ -62,16 +57,9 @@ export interface LiquidationAlignmentWarnings {
   divergencePct: number | null;
 }
 
-export type LiquidationModelGateStatus = LiquidationModelStatus | "unverified";
-
 export interface LiquidationProfileMeta extends Record<string, unknown> {
-  activeSource: "hyperliquid" | "model";
+  activeSource: "hyperliquid";
   responseStatus: LiquidationClustersStatus;
-  modelStatus?: LiquidationModelGateStatus;
-  modelReason?: string;
-  modelVerified?: boolean;
-  modelAsOf?: number | null;
-  replayedBars?: number;
   response?: LiquidationClustersResponse;
   binanceLast: number | null;
   hlMarkPx: number | null;
@@ -87,7 +75,6 @@ export type LiquidationProfilePreparedData = IndicatorPreparedData<never, Liquid
 
 const HL_MARK_STALE_MS = 60_000;
 const HL_DIVERGENCE_THRESHOLD = 0.01;
-const MODEL_STALE_MS = 30 * 86_400_000;
 
 interface PinnedBinanceRefEntry {
   hlMarkPx: number;
@@ -291,70 +278,18 @@ export function buildLiquidationProfileStatusText(
   return safeTranslate("indicator.liquidationProfile.badgeNow", "Hyperliquid · şimdi · tahmini");
 }
 
-export function buildLiquidationModelStatusText(modelStatus: LiquidationModelGateStatus): string {
-  switch (modelStatus) {
-    case "ready":
-      return safeTranslate("indicator.liquidationProfile.badgeModelSource", "Model · tahmini · Binance");
-    case "warming":
-      return safeTranslate("indicator.liquidationProfile.warming", "Model ısınıyor");
-    case "stale":
-      return safeTranslate("indicator.liquidationProfile.modelStale", "Model verisi eski (>30 gün)");
-    case "seam-mismatch":
-      return safeTranslate("indicator.liquidationProfile.seamMismatch", "Model seam uyuşmazlığı");
-    case "unverified":
-      return safeTranslate("indicator.liquidationProfile.modelUnverified", "Model bu paritede doğrulanmadı");
-    case "unsupported":
-      return safeTranslate("indicator.liquidationProfile.modelUnsupported", "Bu market desteklenmiyor");
-    case "unavailable":
-    default:
-      return safeTranslate("indicator.liquidationProfile.unavailable", "Likidasyon verisi yok");
-  }
-}
-
-export function buildLiquidationModelReasonText(reason: string | undefined): string | null {
-  switch (reason) {
-    case "insufficient_history":
-      return safeTranslate(
-        "indicator.liquidationProfile.reason.insufficient_history",
-        "Model kullanılamıyor: yetersiz geçmiş verisi",
-      );
-    case "missing_oi":
-      return safeTranslate(
-        "indicator.liquidationProfile.reason.missing_oi",
-        "Model kullanılamıyor: açık pozisyon (OI) verisi eksik",
-      );
-    case "missing_pair_params":
-      return safeTranslate(
-        "indicator.liquidationProfile.reason.missing_pair_params",
-        "Model kullanılamıyor: kontrat marjin parametreleri eksik",
-      );
-    case "missing_inputs":
-      return safeTranslate(
-        "indicator.liquidationProfile.reason.missing_inputs",
-        "Model kullanılamıyor: gerekli veriler eksik",
-      );
-    default:
-      return null;
-  }
-}
-
 function emptyPrepared(
   status: IndicatorPreparedData["status"],
   responseStatus: LiquidationClustersStatus,
   message: string,
   binanceLast: number | null = null,
-  activeSource: "hyperliquid" | "model" = "hyperliquid",
-  modelStatus?: LiquidationModelGateStatus,
-  modelReason?: string,
 ): LiquidationProfilePreparedData {
   return {
     status,
     points: [],
     meta: {
-      activeSource,
+      activeSource: "hyperliquid",
       responseStatus,
-      ...(modelStatus ? { modelStatus } : {}),
-      ...(modelReason ? { modelReason } : {}),
       binanceLast,
       hlMarkPx: null,
       hlMarkAt: null,
@@ -364,6 +299,10 @@ function emptyPrepared(
     },
     message,
   };
+}
+
+function normalizeLiquidationProfileSource(value: unknown): LiquidationProfileSource {
+  return value === "hyperliquid" ? "hyperliquid" : "auto";
 }
 
 function queryClustersState(
@@ -388,34 +327,6 @@ function queryClustersState(
   }
 }
 
-function hasModelProvider(): boolean {
-  try {
-    const ds = indicatorDataSource();
-    return typeof ds.requestLiquidationModel === "function";
-  } catch {
-    return false;
-  }
-}
-
-function queryModelState(market: string, onUpdate: () => void): LiquidationModelSeriesState {
-  try {
-    const ds = indicatorDataSource();
-    if (typeof ds.requestLiquidationModel !== "function") {
-      return { status: "unavailable" };
-    }
-    return ds.requestLiquidationModel({ market, onUpdate });
-  } catch {
-    return { status: "unavailable" };
-  }
-}
-
-interface CachedModelSimulation {
-  statusError: "seam-mismatch" | null;
-  replayedBars: number;
-  simLastClose: number;
-  rawClusters: LiquidationClusterLevel[];
-}
-
 interface CachedAlignedResult {
   key: string;
   aligned: AlignedLiquidationCluster[];
@@ -430,194 +341,8 @@ interface CachedMergedPixelRows {
   rows: MergedLiquidationRow[];
 }
 
-const cachedModelSimulations = new WeakMap<object, CachedModelSimulation>();
-const cachedModelAligned = new WeakMap<object, CachedAlignedResult>();
 const cachedHyperliquidAligned = new WeakMap<LiquidationClustersResponse, CachedAlignedResult>();
 const cachedOverlayPixelRows = new WeakMap<readonly AlignedLiquidationCluster[], CachedMergedPixelRows>();
-
-function getOrRunModelSimulation(
-  response: object,
-  modelState: NonNullable<LiquidationModelSeriesState & { status: "ready" }>["data"]["state"] & object,
-  bars: LiquidationModelBar[] | undefined,
-): CachedModelSimulation {
-  const cached = cachedModelSimulations.get(response);
-  if (cached) return cached;
-
-  let replayBars: LiquidationModelBar[] = Array.isArray(bars) ? bars : [];
-  if (replayBars.length > 0 && Array.isArray(modelState.seam) && modelState.seam.length > 0) {
-    const seamCheck = checkSeamAndDetectShift(modelState.seam, replayBars);
-    if (seamCheck.status === "seam-mismatch") {
-      const mismatch: CachedModelSimulation = {
-        statusError: "seam-mismatch",
-        replayedBars: 0,
-        simLastClose: 0,
-        rawClusters: [],
-      };
-      cachedModelSimulations.set(response, mismatch);
-      return mismatch;
-    }
-    replayBars = seamCheck.correctedBars;
-  }
-
-  const sim = createLiquidationModel(modelState);
-  let replayedBars = 0;
-  for (const bar of replayBars) {
-    if (bar.t > modelState.asOf) {
-      sim.step(bar);
-      replayedBars += 1;
-    }
-  }
-
-  const book = sim.book();
-  const rawClusters: LiquidationClusterLevel[] = [];
-  for (let i = 0; i < book.centers.length; i += 1) {
-    const longNotional = book.longUsd[i] ?? 0;
-    const shortNotional = book.shortUsd[i] ?? 0;
-    if (longNotional > 0 || shortNotional > 0) {
-      rawClusters.push({
-        price: book.centers[i],
-        longNotional,
-        shortNotional,
-        longCount: 0,
-        shortCount: 0,
-      });
-    }
-  }
-
-  const result: CachedModelSimulation = {
-    statusError: null,
-    replayedBars,
-    simLastClose: sim.lastClose,
-    rawClusters,
-  };
-  cachedModelSimulations.set(response, result);
-  return result;
-}
-
-function prepareModelProfile(
-  market: string,
-  rangePct: number,
-  minNotionalUsd: number,
-  binanceLast: number | null,
-  showUnverifiedModel: boolean,
-  onUpdate: () => void,
-  nowMs = Date.now(),
-): LiquidationProfilePreparedData {
-  const state = queryModelState(market, onUpdate);
-  if (state.status === "idle" || state.status === "loading") {
-    return emptyPrepared("loading", "unavailable", "loading", binanceLast, "model");
-  }
-  if (state.status === "error") {
-    return emptyPrepared(
-      "error",
-      "unavailable",
-      state.message || buildLiquidationModelStatusText("unavailable"),
-      binanceLast,
-      "model",
-      "unavailable",
-    );
-  }
-  if (
-    state.status === "warming"
-    || state.status === "unsupported"
-    || state.status === "stale"
-    || state.status === "seam-mismatch"
-    || state.status === "unavailable"
-  ) {
-    const prepStatus: IndicatorPreparedData["status"] = state.status === "unsupported" ? "unsupported" : "no-data";
-    const reason = state.status === "unavailable" && typeof state.reason === "string"
-      ? state.reason.trim()
-      : undefined;
-    const reasonText = buildLiquidationModelReasonText(reason);
-    return emptyPrepared(
-      prepStatus,
-      state.status === "unsupported" ? "unsupported" : "unavailable",
-      reasonText ?? buildLiquidationModelStatusText(state.status),
-      binanceLast,
-      "model",
-      state.status,
-      reasonText ? reason : undefined,
-    );
-  }
-
-  const response = state.data;
-  if (response.status !== "ready" || !response.state) {
-    const ms: LiquidationModelGateStatus = response.status === "ready" ? "unavailable" : response.status;
-    return emptyPrepared(
-      ms === "unsupported" ? "unsupported" : "no-data",
-      ms === "unsupported" ? "unsupported" : "unavailable",
-      buildLiquidationModelStatusText(ms),
-      binanceLast,
-      "model",
-      ms,
-    );
-  }
-
-  const modelState = response.state;
-  if (Number.isFinite(modelState.asOf) && nowMs - modelState.asOf > MODEL_STALE_MS) {
-    return emptyPrepared("no-data", "stale", buildLiquidationModelStatusText("stale"), binanceLast, "model", "stale");
-  }
-
-  if (modelState.v1?.passed !== true && !showUnverifiedModel) {
-    return emptyPrepared(
-      "no-data",
-      "unavailable",
-      buildLiquidationModelStatusText("unverified"),
-      binanceLast,
-      "model",
-      "unverified",
-    );
-  }
-
-  const simResult = getOrRunModelSimulation(response, modelState, response.bars);
-  if (simResult.statusError === "seam-mismatch") {
-    return emptyPrepared(
-      "no-data",
-      "unavailable",
-      buildLiquidationModelStatusText("seam-mismatch"),
-      binanceLast,
-      "model",
-      "seam-mismatch",
-    );
-  }
-
-  const refPrice = binanceLast ?? (simResult.simLastClose > 0 ? simResult.simLastClose : null);
-  const alignedKey = `${rangePct}|${minNotionalUsd}|${refPrice ?? "null"}`;
-  let aligned: AlignedLiquidationCluster[];
-  const cachedAligned = cachedModelAligned.get(response);
-  if (cachedAligned && cachedAligned.key === alignedKey) {
-    aligned = cachedAligned.aligned;
-  } else {
-    const filtered = filterLiquidationClusters(simResult.rawClusters, rangePct, minNotionalUsd, refPrice);
-    aligned = filtered.map((cluster) => ({
-      ...cluster,
-      hlPrice: cluster.price,
-      alignedPrice: cluster.price,
-    }));
-    aligned.sort((a, b) => a.alignedPrice - b.alignedPrice);
-    cachedModelAligned.set(response, { key: alignedKey, aligned });
-  }
-
-  return {
-    status: aligned.length > 0 ? "ok" : "no-data",
-    points: [],
-    meta: {
-      activeSource: "model",
-      responseStatus: "ready",
-      modelStatus: "ready",
-      modelVerified: modelState.v1?.passed === true,
-      modelAsOf: modelState.asOf,
-      replayedBars: simResult.replayedBars,
-      binanceLast,
-      hlMarkPx: null,
-      hlMarkAt: null,
-      takenAt: modelState.asOf,
-      clusters: aligned,
-      warnings: { staleMarkPx: false, priceDivergence: false, divergencePct: null },
-    },
-    message: buildLiquidationModelStatusText("ready"),
-  };
-}
 
 export function prepareLiquidationProfile(
   ctx: IndicatorDrawContext<LiquidationProfileSettings>,
@@ -636,29 +361,12 @@ export function prepareLiquidationProfile(
   const rangePct = numericSetting(ctx.settings, "rangePct", 15, 5, 100);
   const minNotionalUsd = numericSetting(ctx.settings, "minNotionalUsd", 0, 0, 1_000_000_000);
   const market = ctx.chart?.market ?? "";
-  const source: LiquidationProfileSource =
-    ctx.settings.source === "hyperliquid" || ctx.settings.source === "model" ? ctx.settings.source : "auto";
-  const showUnverifiedModel = boolSetting(ctx.settings, "showUnverifiedModel", false);
-
-  if (source === "model") {
-    return prepareModelProfile(market, rangePct, minNotionalUsd, binanceLast, showUnverifiedModel, ctx.requestRefresh);
-  }
+  // Saved "model" settings migrate cleanly to "auto".
+  const source = normalizeLiquidationProfileSource(ctx.settings.source);
 
   const state = queryClustersState(market, rangePct, source, ctx.requestRefresh);
   if (state.status === "idle" || state.status === "loading") {
     return emptyPrepared("loading", "unavailable", "loading", binanceLast);
-  }
-
-  const hlUnavailable =
-    state.status === "error"
-    || state.status === "unsupported"
-    || state.status === "disabled"
-    || state.status === "unavailable"
-    || (state.status === "ready"
-      && (state.data.status === "unsupported" || state.data.status === "disabled" || state.data.status === "unavailable"));
-
-  if (source === "auto" && hlUnavailable && hasModelProvider()) {
-    return prepareModelProfile(market, rangePct, minNotionalUsd, binanceLast, showUnverifiedModel, ctx.requestRefresh);
   }
 
   if (state.status === "error") {
@@ -739,14 +447,6 @@ function formatAlignedPrice(price: number): string {
   return price.toFixed(4);
 }
 
-function formatModelAsOf(asOfMs: number): string {
-  if (!Number.isFinite(asOfMs)) return "—";
-  const d = new Date(asOfMs);
-  const hh = String(d.getUTCHours()).padStart(2, "0");
-  const mm = String(d.getUTCMinutes()).padStart(2, "0");
-  return `${d.toISOString().slice(0, 10)} ${hh}:${mm} UTC`;
-}
-
 function drawCumulativeCurves(
   canvas: CanvasRenderingContext2D,
   rows: readonly MergedLiquidationRow[],
@@ -760,7 +460,6 @@ function drawCumulativeCurves(
   yOfPrice: (price: number) => number,
   areaTop: number,
   areaBottom: number,
-  dashed = false,
 ): void {
   if (rows.length === 0 && clusters.length === 0) return;
   const pivot = binanceLast ?? (clusters[Math.floor(clusters.length / 2)]?.alignedPrice ?? 0);
@@ -798,9 +497,6 @@ function drawCumulativeCurves(
     if (pts.length < 2) return;
     canvas.strokeStyle = color;
     canvas.lineWidth = 1.5;
-    if (dashed && typeof canvas.setLineDash === "function") {
-      canvas.setLineDash([4, 3]);
-    }
     canvas.beginPath();
     for (let i = 0; i < pts.length; i += 1) {
       const offset = maxWidth * (pts[i].cum / maxCum);
@@ -809,9 +505,6 @@ function drawCumulativeCurves(
       else canvas.lineTo(x, pts[i].y);
     }
     canvas.stroke();
-    if (dashed && typeof canvas.setLineDash === "function") {
-      canvas.setLineDash([]);
-    }
   };
 
   drawCurve(longPoints, longColor);
@@ -825,12 +518,7 @@ export function drawLiquidationProfileOverlay(
   const data = asLiquidationProfileData(prepared ?? prepareLiquidationProfile(ctx));
   const { view, ctx: canvas, settings } = ctx;
   const {
-    activeSource = "hyperliquid",
     responseStatus,
-    modelStatus,
-    modelReason,
-    modelAsOf,
-    replayedBars,
     clusters,
     warnings,
     takenAt,
@@ -843,29 +531,7 @@ export function drawLiquidationProfileOverlay(
   const badgeX = placement === "left" ? view.area.left + 8 : view.area.left + view.area.width - 8;
   const badgeMaxW = Math.max(180, Math.min(360, view.area.width - 16));
 
-  if (activeSource === "model" && modelStatus !== "ready") {
-    if (showPlotLabel && data.status !== "hidden" && data.status !== "loading") {
-      const statusKey = modelStatus ?? "unavailable";
-      const isWarn = statusKey === "stale" || statusKey === "seam-mismatch" || statusKey === "unverified" || statusKey === "unsupported";
-      // Only show localized known missing-input reasons on canvas; never surface raw error strings.
-      const badgeText = buildLiquidationModelReasonText(modelReason)
-        ?? buildLiquidationModelStatusText(statusKey);
-      drawIndicatorBadge(
-        canvas,
-        badgeText,
-        badgeX,
-        areaTop + 18,
-        {
-          color: isWarn ? uiColor.warn : uiColor.textSecondary,
-          align: placement,
-          maxWidth: badgeMaxW,
-        },
-      );
-    }
-    return;
-  }
-
-  if (activeSource === "hyperliquid" && (responseStatus === "unsupported" || responseStatus === "disabled" || responseStatus === "unavailable")) {
+  if (responseStatus === "unsupported" || responseStatus === "disabled" || responseStatus === "unavailable") {
     if (showPlotLabel && data.status !== "hidden" && data.status !== "loading") {
       drawIndicatorBadge(
         canvas,
@@ -884,7 +550,7 @@ export function drawLiquidationProfileOverlay(
 
   const maxWidth = Math.min(view.area.width * 0.34, numericSetting(settings, "profileWidth", 180, 40, 500));
   const opacity = numericSetting(settings, "opacity", 0.72, 0.1, 1);
-  const drawAlpha = activeSource === "model" ? Math.max(0.08, opacity * 0.55) : opacity;
+  const drawAlpha = opacity;
   const anchorX = placement === "left" ? view.area.left + 4 : view.area.left + view.area.width - 4;
   const longColor = stringSetting(settings, "longColor", uiColor.buy);
   const shortColor = stringSetting(settings, "shortColor", uiColor.sell);
@@ -966,7 +632,6 @@ export function drawLiquidationProfileOverlay(
       (p) => view.yOfPrice(p),
       areaTop,
       areaBottom,
-      activeSource === "model",
     );
   }
   canvas.globalAlpha = 1;
@@ -974,82 +639,52 @@ export function drawLiquidationProfileOverlay(
 
   let nextBadgeY = areaTop + 18;
   if (showPlotLabel) {
-    if (activeSource === "model") {
+    drawIndicatorBadge(
+      canvas,
+      safeTranslate("indicator.liquidationProfile.badgeHyperliquidSource", "Hyperliquid · gerçek pozisyon"),
+      badgeX,
+      nextBadgeY,
+      {
+        color: uiColor.info,
+        align: placement,
+        maxWidth: badgeMaxW,
+      },
+    );
+    nextBadgeY += 24;
+
+    const isWarn = responseStatus === "stale" || responseStatus === "source-changed";
+    drawIndicatorBadge(
+      canvas,
+      buildLiquidationProfileStatusText(responseStatus, takenAt),
+      badgeX,
+      nextBadgeY,
+      {
+        color: isWarn ? uiColor.warn : uiColor.info,
+        align: placement,
+        maxWidth: badgeMaxW,
+      },
+    );
+    nextBadgeY += 24;
+
+    if (warnings.staleMarkPx) {
       drawIndicatorBadge(
         canvas,
-        safeTranslate("indicator.liquidationProfile.badgeModelSource", "Model · tahmini · Binance"),
+        safeTranslate("indicator.liquidationProfile.hlPriceStale", "HL fiyatı eski"),
         badgeX,
         nextBadgeY,
-        {
-          color: uiColor.info,
-          align: placement,
-          maxWidth: badgeMaxW,
-        },
+        { color: uiColor.warn, align: placement, maxWidth: badgeMaxW },
       );
       nextBadgeY += 24;
-
-      if (data.meta.modelVerified === false) {
-        drawIndicatorBadge(
-          canvas,
-          buildLiquidationModelStatusText("unverified"),
-          badgeX,
-          nextBadgeY,
-          {
-            color: uiColor.warn,
-            align: placement,
-            maxWidth: badgeMaxW,
-          },
-        );
-        nextBadgeY += 24;
-      }
-    } else {
+    }
+    if (warnings.priceDivergence) {
       drawIndicatorBadge(
         canvas,
-        safeTranslate("indicator.liquidationProfile.badgeHyperliquidSource", "Hyperliquid · gerçek pozisyon"),
+        safeTranslate("indicator.liquidationProfile.priceDivergence", "HL/Binance fiyat farkı >%1"),
         badgeX,
         nextBadgeY,
-        {
-          color: uiColor.info,
-          align: placement,
-          maxWidth: badgeMaxW,
-        },
+        { color: uiColor.warn, align: placement, maxWidth: badgeMaxW },
       );
       nextBadgeY += 24;
-
-      const isWarn = responseStatus === "stale" || responseStatus === "source-changed";
-      drawIndicatorBadge(
-        canvas,
-        buildLiquidationProfileStatusText(responseStatus, takenAt),
-        badgeX,
-        nextBadgeY,
-        {
-          color: isWarn ? uiColor.warn : uiColor.info,
-          align: placement,
-          maxWidth: badgeMaxW,
-        },
-      );
-      nextBadgeY += 24;
-
-      if (warnings.staleMarkPx) {
-        drawIndicatorBadge(
-          canvas,
-          safeTranslate("indicator.liquidationProfile.hlPriceStale", "HL fiyatı eski"),
-          badgeX,
-          nextBadgeY,
-          { color: uiColor.warn, align: placement, maxWidth: badgeMaxW },
-        );
-        nextBadgeY += 24;
-      }
-      if (warnings.priceDivergence) {
-        drawIndicatorBadge(
-          canvas,
-          safeTranslate("indicator.liquidationProfile.priceDivergence", "HL/Binance fiyat farkı >%1"),
-          badgeX,
-          nextBadgeY,
-          { color: uiColor.warn, align: placement, maxWidth: badgeMaxW },
-        );
-        nextBadgeY += 24;
-      }
     }
   }
 
@@ -1067,17 +702,9 @@ export function drawLiquidationProfileOverlay(
       }
       if (best) {
         const parts: string[] = [];
-        if (activeSource === "model") {
-          parts.push(`Seviye ${formatAlignedPrice(best.alignedPrice)}`);
-          if (best.longNotional > 0) parts.push(`L ~${compactUsd(best.longNotional)}`);
-          if (best.shortNotional > 0) parts.push(`S ~${compactUsd(best.shortNotional)}`);
-          if (modelAsOf != null) parts.push(`asOf ${formatModelAsOf(modelAsOf)}`);
-          parts.push(`+${replayedBars ?? 0} bar`);
-        } else {
-          if (best.longNotional > 0) parts.push(`L ${compactUsd(best.longNotional)} (${best.longCount})`);
-          if (best.shortNotional > 0) parts.push(`S ${compactUsd(best.shortNotional)} (${best.shortCount})`);
-          parts.push(`HL ${formatAlignedPrice(best.hlPrice)} → Binance ≈ ${formatAlignedPrice(best.alignedPrice)}`);
-        }
+        if (best.longNotional > 0) parts.push(`L ${compactUsd(best.longNotional)} (${best.longCount})`);
+        if (best.shortNotional > 0) parts.push(`S ${compactUsd(best.shortNotional)} (${best.shortCount})`);
+        parts.push(`HL ${formatAlignedPrice(best.hlPrice)} → Binance ≈ ${formatAlignedPrice(best.alignedPrice)}`);
         drawIndicatorBadge(
           canvas,
           parts.join(" · "),
@@ -1106,11 +733,9 @@ function headerLabel(ctx: {
     ? safeTranslate("indicator.liquidationProfile.rangeAll", "Tümü")
     : `%${rangePct}`;
   const densityNote = safeTranslate("indicator.liquidationProfile.densityNote", "bekleyen tahmini likidasyon yoğunluğu");
-  const activeSource = data?.meta?.activeSource ?? "hyperliquid";
-  const sourceLabel = activeSource === "model" ? "Model (Binance)" : "Hyperliquid";
-  const status = activeSource === "model" ? data?.meta?.modelStatus : data?.meta?.responseStatus;
+  const status = data?.meta?.responseStatus;
   const statusTag = status && status !== "ready" ? ` · ${status}` : "";
-  return `Liquidation Profile · ${sourceLabel} · ${rangeText} · ${densityNote}${statusTag}`;
+  return `Liquidation Profile · Hyperliquid · ${rangeText} · ${densityNote}${statusTag}`;
 }
 
 export const liquidationProfileIndicatorDefinition: IndicatorDefinition<LiquidationProfileSettings> = {
@@ -1134,7 +759,6 @@ export const liquidationProfileIndicatorDefinition: IndicatorDefinition<Liquidat
     showReadout: true,
     showPlotLabel: true,
     source: "auto",
-    showUnverifiedModel: false,
   }),
   settingsSchema: {
     sections: [
@@ -1150,15 +774,7 @@ export const liquidationProfileIndicatorDefinition: IndicatorDefinition<Liquidat
             options: [
               { label: "Auto", value: "auto", labelKey: "indicator.liquidationProfile.source.auto" },
               { label: "Hyperliquid", value: "hyperliquid", labelKey: "indicator.liquidationProfile.source.hyperliquid" },
-              { label: "Model (Binance)", value: "model", labelKey: "indicator.liquidationProfile.source.model" },
             ],
-            requiresRecalc: true,
-          },
-          {
-            kind: "boolean",
-            key: "showUnverifiedModel",
-            label: "Show unverified model anyway",
-            labelKey: "indicator.liquidationProfile.showUnverifiedModel",
             requiresRecalc: true,
           },
           {

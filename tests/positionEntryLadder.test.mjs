@@ -791,3 +791,260 @@ test("analysisSnapshot and positionRiskMetrics maintain parity under custom Posi
   assert.ok(Math.abs(amountSnap.summary.ladderRiskReward - amountMetrics.riskReward) < 1e-12);
   assert.ok(Math.abs(amountSnap.summary.ladderNetRiskReward - amountMetrics.netRiskReward) < 1e-12);
 });
+
+test("positionLadder: rejects wrong-side and equal-to-entry targets for long and short positions", () => {
+  assert.ok(ladderMod, "positionLadder module must exist");
+
+  for (const badLongTarget of [50_000, 45_000, 38_000]) {
+    const res = ladderMod.calculatePositionEntryLadder(
+      makeLongDrawing(
+        {
+          count: 4,
+          rangeEnd: 42_000,
+          sizeMode: "fixed",
+          firstOrderUsd: 100,
+          stepUsd: 0,
+          multiplier: 1,
+          sizeBasis: "amount",
+        },
+        {
+          points: [
+            { time: 100_000, price: 50_000 },
+            { time: 200_000, price: 38_000 },
+            { time: 200_000, price: badLongTarget },
+          ],
+        },
+      ),
+      DEFAULT_POSITION_RISK_SETTINGS,
+    );
+    assert.equal(res.valid, false, `long target=${badLongTarget} must be rejected`);
+    assert.equal(res.errorCode, "INVALID_TARGET");
+  }
+
+  for (const badShortTarget of [40_000, 45_000, 55_000]) {
+    const res = ladderMod.calculatePositionEntryLadder(
+      makeShortDrawing(
+        {
+          count: 4,
+          rangeEnd: 48_000,
+          sizeMode: "fixed",
+          firstOrderUsd: 100,
+          stepUsd: 0,
+          multiplier: 1,
+          sizeBasis: "amount",
+        },
+        {
+          points: [
+            { time: 100_000, price: 40_000 },
+            { time: 200_000, price: 55_000 },
+            { time: 200_000, price: badShortTarget },
+          ],
+        },
+      ),
+      DEFAULT_POSITION_RISK_SETTINGS,
+    );
+    assert.equal(res.valid, false, `short target=${badShortTarget} must be rejected`);
+    assert.equal(res.errorCode, "INVALID_TARGET");
+  }
+});
+
+test("positionLadder: valid target rewards use signed direction distance", () => {
+  assert.ok(ladderMod, "positionLadder module must exist");
+
+  const longRes = ladderMod.calculatePositionEntryLadder(
+    makeLongDrawing(
+      {
+        count: 3,
+        rangeEnd: 40_000,
+        sizeMode: "fixed",
+        firstOrderUsd: 100,
+        stepUsd: 0,
+        multiplier: 1,
+        sizeBasis: "amount",
+      },
+      {
+        points: [
+          { time: 100_000, price: 50_000 },
+          { time: 200_000, price: 38_000 },
+          { time: 200_000, price: 70_000 },
+        ],
+      },
+    ),
+    DEFAULT_POSITION_RISK_SETTINGS,
+  );
+  assert.equal(longRes.valid, true);
+  assert.ok(Math.abs(longRes.grossReward - longRes.totalQty * (70_000 - longRes.avgEntry)) < 1e-9);
+  for (const order of longRes.orders) {
+    assert.ok(Math.abs(order.grossReward - order.qty * (70_000 - order.price)) < 1e-9);
+  }
+
+  const shortRes = ladderMod.calculatePositionEntryLadder(
+    makeShortDrawing(
+      {
+        count: 3,
+        rangeEnd: 50_000,
+        sizeMode: "fixed",
+        firstOrderUsd: 100,
+        stepUsd: 0,
+        multiplier: 1,
+        sizeBasis: "amount",
+      },
+      {
+        points: [
+          { time: 100_000, price: 40_000 },
+          { time: 200_000, price: 55_000 },
+          { time: 200_000, price: 30_000 },
+        ],
+      },
+    ),
+    DEFAULT_POSITION_RISK_SETTINGS,
+  );
+  assert.equal(shortRes.valid, true);
+  assert.ok(Math.abs(shortRes.grossReward - shortRes.totalQty * (shortRes.avgEntry - 30_000)) < 1e-9);
+  for (const order of shortRes.orders) {
+    assert.ok(Math.abs(order.grossReward - order.qty * (order.price - 30_000)) < 1e-9);
+  }
+});
+
+test("normalizeDrawing clamps both stop and target on externally loaded position drawings", () => {
+  const longInverted = makeLongDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 50_000 },
+      { time: 200_000, price: 60_000 }, // stop wrongly above entry
+      { time: 200_000, price: 40_000 }, // target wrongly below entry
+    ],
+  });
+  const normalizedLong = normalizeDrawing(longInverted);
+  assert.equal(normalizedLong.points[0].price, 50_000);
+  assert.equal(normalizedLong.points[1].price, 50_000);
+  assert.equal(normalizedLong.points[2].price, 50_000);
+
+  const shortInverted = makeShortDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 40_000 },
+      { time: 200_000, price: 35_000 }, // stop wrongly below entry
+      { time: 200_000, price: 50_000 }, // target wrongly above entry
+    ],
+  });
+  const normalizedShort = normalizeDrawing(shortInverted);
+  assert.equal(normalizedShort.points[0].price, 40_000);
+  assert.equal(normalizedShort.points[1].price, 40_000);
+  assert.equal(normalizedShort.points[2].price, 40_000);
+});
+
+test("positionRiskMetrics clamps reversed and non-finite targets for raw ladderless drawings", () => {
+  const rawLongReversed = makeLongDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 50_000 },
+      { time: 200_000, price: 45_000 },
+      { time: 200_000, price: 40_000 },
+    ],
+  });
+  const longReversedMetrics = positionRiskMetrics(rawLongReversed, DEFAULT_POSITION_RISK_SETTINGS);
+  assert.equal(longReversedMetrics.risk, 5_000);
+  assert.equal(longReversedMetrics.reward, 0);
+  assert.equal(longReversedMetrics.riskReward, 0);
+  assert.equal(longReversedMetrics.rewardPerUnitGross, 0);
+
+  const rawShortReversed = makeShortDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 40_000 },
+      { time: 200_000, price: 45_000 },
+      { time: 200_000, price: 50_000 },
+    ],
+  });
+  const shortReversedMetrics = positionRiskMetrics(rawShortReversed, DEFAULT_POSITION_RISK_SETTINGS);
+  assert.equal(shortReversedMetrics.risk, 5_000);
+  assert.equal(shortReversedMetrics.reward, 0);
+  assert.equal(shortReversedMetrics.riskReward, 0);
+  assert.equal(shortReversedMetrics.rewardPerUnitGross, 0);
+
+  const rawLongValid = makeLongDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 50_000 },
+      { time: 200_000, price: 45_000 },
+      { time: 200_000, price: 65_000 },
+    ],
+  });
+  const longValidMetrics = positionRiskMetrics(rawLongValid, DEFAULT_POSITION_RISK_SETTINGS);
+  assert.equal(longValidMetrics.reward, 15_000);
+  assert.equal(longValidMetrics.riskReward, 3);
+
+  const rawShortValid = makeShortDrawing(undefined, {
+    points: [
+      { time: 100_000, price: 40_000 },
+      { time: 200_000, price: 45_000 },
+      { time: 200_000, price: 25_000 },
+    ],
+  });
+  const shortValidMetrics = positionRiskMetrics(rawShortValid, DEFAULT_POSITION_RISK_SETTINGS);
+  assert.equal(shortValidMetrics.reward, 15_000);
+  assert.equal(shortValidMetrics.riskReward, 3);
+
+  for (const badTarget of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -100]) {
+    const m = positionRiskMetrics(
+      makeLongDrawing(undefined, {
+        points: [
+          { time: 100_000, price: 50_000 },
+          { time: 200_000, price: 45_000 },
+          { time: 200_000, price: badTarget },
+        ],
+      }),
+      DEFAULT_POSITION_RISK_SETTINGS,
+    );
+    assert.equal(m.reward, 0);
+    assert.equal(m.riskReward, 0);
+    assert.ok(Number.isFinite(m.targetFee) && m.targetFee >= 0);
+    assert.ok(Number.isFinite(m.rewardPerUnitNet));
+    assert.ok(Number.isFinite(m.netReward));
+    assert.ok(Number.isFinite(m.netRiskReward));
+  }
+
+  for (const badShortTarget of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -100]) {
+    const m = positionRiskMetrics(
+      makeShortDrawing(undefined, {
+        points: [
+          { time: 100_000, price: 40_000 },
+          { time: 200_000, price: 45_000 },
+          { time: 200_000, price: badShortTarget },
+        ],
+      }),
+      DEFAULT_POSITION_RISK_SETTINGS,
+    );
+    assert.ok(Number.isFinite(m.targetFee) && m.targetFee >= 0);
+    assert.ok(Number.isFinite(m.rewardPerUnitNet));
+    assert.ok(Number.isFinite(m.netReward));
+    assert.ok(Number.isFinite(m.netRiskReward));
+  }
+
+  for (const [entryPrice, stopPrice] of [[0, 45_000], [-10, 45_000], [50_000, 0], [50_000, Number.NaN]]) {
+    const m = positionRiskMetrics(
+      makeLongDrawing(undefined, {
+        points: [
+          { time: 100_000, price: entryPrice },
+          { time: 200_000, price: stopPrice },
+          { time: 200_000, price: 60_000 },
+        ],
+      }),
+      DEFAULT_POSITION_RISK_SETTINGS,
+    );
+    assert.equal(m.risk, 0);
+    assert.equal(m.reward, 0);
+    assert.equal(m.riskReward, 0);
+    assert.equal(m.positionSize, 0);
+    assert.equal(m.targetFee, 0);
+    assert.equal(m.rewardPerUnitNet, 0);
+    assert.equal(m.netRisk, 0);
+    assert.equal(m.netReward, 0);
+    assert.equal(m.netRiskReward, 0);
+  }
+
+  assert.ok(Number.isFinite(longReversedMetrics.targetFee) && longReversedMetrics.targetFee >= 0);
+  assert.ok(Number.isFinite(longReversedMetrics.rewardPerUnitNet));
+  assert.ok(Number.isFinite(longReversedMetrics.netReward));
+  assert.ok(Number.isFinite(longReversedMetrics.netRiskReward));
+  assert.ok(Number.isFinite(shortReversedMetrics.targetFee) && shortReversedMetrics.targetFee >= 0);
+  assert.ok(Number.isFinite(shortReversedMetrics.rewardPerUnitNet));
+  assert.ok(Number.isFinite(shortReversedMetrics.netReward));
+  assert.ok(Number.isFinite(shortReversedMetrics.netRiskReward));
+});

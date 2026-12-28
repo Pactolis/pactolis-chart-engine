@@ -18,7 +18,6 @@ const {
 } = await import("../dist/core/render/scene/chartScene.js");
 const { calculateOrderFlowProfile } = await import("../dist/core/analysis/orderFlowProfile.js");
 const { bollingerBands, seriesOhlcv } = await import("../dist/core/analysis/calc/ta.js");
-const { encodeF32LeBase64 } = await import("./support/liquidationModelState.mjs");
 const { configureChartLocale } = await import("../dist/core/chartLocale.js");
 const {
   getWebGpuHeatmapModuleReservedBytesForTest,
@@ -578,88 +577,64 @@ test("#423: WebGPU heatmap lazy immediate pipeline, deduplicated prewarm, zero-a
   }
 });
 
-test("#422: LiquidationProfile caches model decode/replay across series revisions and merges pixel rows once per Y scale", () => {
-  const origAtob = globalThis.atob;
-  let atobCalls = 0;
-  globalThis.atob = (str) => {
-    atobCalls++;
-    return origAtob(str);
+test("#422: LiquidationProfile caches aligned clusters across series revisions and merges pixel rows once per Y scale", () => {
+  const now = Date.now();
+  const response = {
+    status: "ready",
+    source: "hyperliquid",
+    hlCoin: "BTC",
+    takenAt: now - 5_000,
+    hlMarkPx: 74_430,
+    hlMarkAt: now - 1_000,
+    clusters: [
+      { price: 72_000, longNotional: 1_000_000, shortNotional: 0, longCount: 4, shortCount: 0 },
+      { price: 76_000, longNotional: 0, shortNotional: 1_500_000, longCount: 0, shortCount: 5 },
+    ],
   };
 
-  try {
-    const now = Date.now();
-    const nbk = 100;
-    const zeros = new Array(nbk).fill(0);
-    const modelState = {
-      schemaVersion: 1,
-      modelVersion: 1,
-      symbol: "BTCUSDT",
-      params: { lev: [10, 25, 50, 100], lw: [0.25, 0.35, 0.25, 0.15], mmr: 0.004, bw: 0.002, p0: 65_000, nbk },
-      asOf: now - 300_000,
-      lastOi: 1000,
-      longb: encodeF32LeBase64(zeros),
-      shortb: encodeF32LeBase64(zeros),
-      v1: { passed: true, tested: true, fallingBp: 12, risingBp: 11, bestPlaceboBp: 2, days: 190 },
-      seam: [{ t: now - 300_000, h: 74_500, l: 74_300, c: 74_400, v: 1000, tb: 500, oi: 1000 }],
+  configureIndicatorDataSource({
+    requestLiquidationSeries: () => ({ status: "idle" }),
+    requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
+    requestFuturesPositioningSeries: () => ({ status: "idle" }),
+    fetchOptionsGexSurface: async () => { throw new Error("unused"); },
+    requestLiquidationClusters: () => ({ status: "ready", data: response }),
+  });
+
+  const view = new View();
+  view.area = { left: 10, top: 20, width: 600, height: 300 };
+  view.priceTop = 80_000;
+  view.pricePerPx = 10_000 / 300;
+  let yCalls = 0;
+  const origYOfPrice = view.yOfPrice.bind(view);
+  view.yOfPrice = (p) => {
+    yCalls++;
+    return origYOfPrice(p);
+  };
+
+  const canvas = makeMock2dCtx({});
+  let firstPrepared = null;
+  for (let i = 0; i < 100; i++) {
+    const ctx = {
+      ctx: canvas,
+      view,
+      series: { revision: i + 1, listReadonly: () => [{ close: 74_430 }] },
+      rect: { top: 20, height: 300 },
+      range: [i, i + 50],
+      instance: { id: "lp-422", type: "liquidation-profile", title: "LP", visible: true, paneId: "p1", order: 0 },
+      settings: { ...liquidationProfileIndicatorDefinition.defaultSettings(), source: "hyperliquid", rangePct: 100 },
+      chart: { market: "BINANCE_FUTURES:btcusdt", timeframe: "5m", intervalMs: 300_000 },
+      requestRefresh: () => {},
     };
-    const response = {
-      status: "ready",
-      state: modelState,
-      bars: [
-        modelState.seam[0],
-        { t: now - 60_000, h: 74_600, l: 74_200, c: 74_430, v: 1200, tb: 700, oi: 1200 },
-      ],
-    };
+    const prepared = prepareLiquidationProfile(ctx);
+    if (i === 0) firstPrepared = prepared;
+    assert.equal(prepared.meta.clusters, firstPrepared.meta.clusters);
 
-    configureIndicatorDataSource({
-      requestLiquidationSeries: () => ({ status: "idle" }),
-      requestCoinalyzeDerivativeSeries: () => ({ status: "idle" }),
-      requestFuturesPositioningSeries: () => ({ status: "idle" }),
-      fetchOptionsGexSurface: async () => { throw new Error("unused"); },
-      requestLiquidationClusters: () => ({ status: "unsupported" }),
-      requestLiquidationModel: () => ({ status: "ready", data: response }),
-    });
-
-    atobCalls = 0;
-    const view = new View();
-    view.area = { left: 10, top: 20, width: 600, height: 300 };
-    view.priceTop = 80_000;
-    view.pricePerPx = 10_000 / 300;
-    let yCalls = 0;
-    const origYOfPrice = view.yOfPrice.bind(view);
-    view.yOfPrice = (p) => {
-      yCalls++;
-      return origYOfPrice(p);
-    };
-
-    const canvas = makeMock2dCtx({});
-    let firstPrepared = null;
-    for (let i = 0; i < 100; i++) {
-      const ctx = {
-        ctx: canvas,
-        view,
-        series: { revision: i + 1, listReadonly: () => [{ close: 74_430 }] },
-        rect: { top: 20, height: 300 },
-        range: [i, i + 50],
-        instance: { id: "lp-422", type: "liquidation-profile", title: "LP", visible: true, paneId: "p1", order: 0 },
-        settings: { ...liquidationProfileIndicatorDefinition.defaultSettings(), source: "model", rangePct: 100 },
-        chart: { market: "BINANCE_FUTURES:btcusdt", timeframe: "5m", intervalMs: 300_000 },
-        requestRefresh: () => {},
-      };
-      const prepared = prepareLiquidationProfile(ctx);
-      if (i === 0) firstPrepared = prepared;
-      assert.equal(prepared.meta.clusters, firstPrepared.meta.clusters);
-
-      // Horizontal pan changes offsetX without changing vertical scale -> pixel merge must hit cache
-      view.offsetX = -i * 5;
-      drawLiquidationProfileOverlay(ctx, prepared);
-    }
-
-    assert.equal(atobCalls, 2, "longb + shortb decoded only once across 100 revisions (2 atob calls total)");
-    assert.ok(yCalls <= firstPrepared.meta.clusters.length, "yOfPrice pixel-row merge cached across 99 horizontal pan frames");
-  } finally {
-    globalThis.atob = origAtob;
+    // Horizontal pan changes offsetX without changing vertical scale -> pixel merge must hit cache
+    view.offsetX = -i * 5;
+    drawLiquidationProfileOverlay(ctx, prepared);
   }
+
+  assert.ok(yCalls <= firstPrepared.meta.clusters.length, "yOfPrice pixel-row merge cached across 99 horizontal pan frames");
 });
 
 test("#421: ChartIndicatorController shares Annotation cache and avoids re-running prepareData on 100 pointermoves", async () => {
