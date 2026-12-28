@@ -162,7 +162,7 @@ export function detectTimeClusters(
     } else if (d.type === "fibonacci-time-zones" && d.points.length >= 2) {
       const t0 = d.points[0]!.time;
       const unit = d.points[1]!.time - t0;
-      if (unit !== 0) {
+      if (Number.isFinite(t0) && Number.isFinite(unit) && unit !== 0) {
         const cap = options.visibleTo ?? (t0 + Math.abs(unit) * 89);
         for (const step of FIBONACCI_TIME_ZONE_STEPS) {
           const t = t0 + step * unit;

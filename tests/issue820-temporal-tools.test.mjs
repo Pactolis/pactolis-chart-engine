@@ -228,3 +228,56 @@ test("CE#820: detectTimeClusters does not skip intermediate same-drawing lines w
   assert.deepEqual(clusters[0].lines.map((l) => l.time), [fibTime, cycleTime]);
   assert.equal(clusters[0].time, Math.round((fibTime + cycleTime) / 2));
 });
+
+test("CE#820: detectTimeClusters ignores fibonacci-time-zones with non-finite anchor timestamps", async () => {
+  const tools = await loadExtendedDrawingTools();
+  const invalidFz = {
+    schemaVersion: 2,
+    id: "fz-nan",
+    type: "fibonacci-time-zones",
+    points: [
+      { time: Number.NaN, price: 100 },
+      { time: T0 + 2 * BAR, price: 100 },
+    ],
+    color: "#fff",
+    lineWidth: 1,
+    locked: false,
+    visible: true,
+    market: MARKET,
+  };
+  const validA = {
+    schemaVersion: 2,
+    id: "valid-a",
+    type: "trend-fib-time",
+    points: [
+      { time: T0, price: 100 },
+      { time: T0 + 10 * BAR, price: 110 },
+      { time: T0 + 20 * BAR, price: 105 },
+    ],
+    color: "#fff",
+    lineWidth: 1,
+    locked: false,
+    visible: true,
+    market: MARKET,
+  };
+  const validB = {
+    schemaVersion: 2,
+    id: "valid-b",
+    type: "trend-fib-time",
+    points: [
+      { time: T0 + 5 * BAR, price: 100 },
+      { time: T0 + 15 * BAR, price: 110 },
+      { time: T0 + 20.4 * BAR, price: 105 },
+    ],
+    color: "#fff",
+    lineWidth: 1,
+    locked: false,
+    visible: true,
+    market: MARKET,
+  };
+
+  assert.equal(tools.detectTimeClusters([invalidFz, validA], { intervalMs: BAR }).length, 0);
+  const clusters = tools.detectTimeClusters([invalidFz, validA, validB], { intervalMs: BAR });
+  assert.ok(clusters.length >= 1);
+  assert.ok(clusters.every((c) => Number.isFinite(c.time) && !c.drawingIds.includes("fz-nan")));
+});
