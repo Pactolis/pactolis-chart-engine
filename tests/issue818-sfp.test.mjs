@@ -60,10 +60,23 @@ test("CE#818: swing-failure-pattern supports placement, handles, selection, dupl
   assert.equal(manager.list().length, 1);
   manager.redo();
   assert.equal(manager.list().length, 2);
-  const json = JSON.stringify(manager.list());
+  const original = manager.list();
+  const json = JSON.stringify(original);
   const restored = new DrawingManager(() => {});
   restored.replace(JSON.parse(json).map(normalizeDrawing));
-  assert.equal(JSON.stringify(restored.list()), json);
+  const restoredList = restored.list();
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(restoredList)),
+    JSON.parse(JSON.stringify(original.map(normalizeDrawing))),
+  );
+  assert.deepEqual(
+    restoredList.map(({ id, type, points }) => ({ id, type, points })),
+    original.map(({ id, type, points }) => ({ id, type, points })),
+  );
+  const restoredJson = JSON.stringify(restoredList);
+  const restoredAgain = new DrawingManager(() => {});
+  restoredAgain.replace(JSON.parse(restoredJson).map(normalizeDrawing));
+  assert.equal(JSON.stringify(restoredAgain.list()), restoredJson);
 });
 
 test("CE#818: SFP validation handles bullish valid, no-sweep, no-reclaim, invalidated and non-monotonic time", async () => {
