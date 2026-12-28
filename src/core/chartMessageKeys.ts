@@ -77,6 +77,7 @@ export type ChartMessageKey =
   | "draw.regressionChannel"
   | "draw.sessionBox"
   | "draw.shortPosition"
+  | "draw.swingFailurePattern"
   | "draw.textTitle"
   | "draw.threeDrives"
   | "draw.trend"

@@ -125,6 +125,7 @@ const PATTERN_SHAPES: Partial<Record<DrawingType, PatternShape>> = {
   "wyckoff-accumulation": { labels: [], wyckoff: { range: ["SC", "AR"], phaseC: "Spring", lastPoint: "LPS" } },
   "wyckoff-distribution": { labels: [], wyckoff: { range: ["BC", "AR"], phaseC: "UTAD", lastPoint: "LPSY" } },
   "power-of-three": { labels: ["A0", "A1", "M", "D"] },
+  "swing-failure-pattern": { labels: ["Swing", "Sweep", "Close"] },
 };
 
 /** How each degree writes a count. Roman numerals go with lower-case letters, Arabic numbers with capitals. */
@@ -895,6 +896,45 @@ export function patternValidation(drawing: Drawing): AnalysisPatternValidation {
     return { warnings, ...(invalidationPrice !== null ? { invalidationPrice } : {}) };
   }
 
+  if (drawing.type === "swing-failure-pattern") {
+    checkTimeMonotonic(placed, warnings);
+    if (placed.length >= 2) {
+      const swingPrice = placed[0]!.price;
+      const sweepPrice = placed[1]!.price;
+      invalidationPrice = sweepPrice;
+      if (sweepPrice === swingPrice) {
+        warnings.push({
+          code: "sfp-no-sweep",
+          category: "price",
+          pointIndex: 1,
+          actual: sweepPrice,
+          expected: `!= ${swingPrice}`,
+        });
+      } else if (placed.length >= 3) {
+        const closePrice = placed[2]!.price;
+        const highSweep = sweepPrice > swingPrice;
+        if ((highSweep && closePrice > sweepPrice) || (!highSweep && closePrice < sweepPrice)) {
+          warnings.push({
+            code: "sfp-invalidated",
+            category: "price",
+            pointIndex: 2,
+            actual: closePrice,
+            expected: highSweep ? `<= ${sweepPrice}` : `>= ${sweepPrice}`,
+          });
+        } else if ((highSweep && closePrice >= swingPrice) || (!highSweep && closePrice <= swingPrice)) {
+          warnings.push({
+            code: "sfp-no-reclaim",
+            category: "price",
+            pointIndex: 2,
+            actual: closePrice,
+            expected: highSweep ? `< ${swingPrice}` : `> ${swingPrice}`,
+          });
+        }
+      }
+    }
+    return { warnings, ...(invalidationPrice !== null ? { invalidationPrice } : {}) };
+  }
+
   return { warnings };
 }
 
@@ -1132,10 +1172,70 @@ function po3HitTest(drawing: Drawing, p: ScreenPoint, view: View, time: DrawingC
   return segments.some(([from, to]) => segmentDistance(p, from, to) <= tolerance);
 }
 
+function renderSfp(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, time: DrawingContext, displayName: string): void {
+  const points = drawing.points.map((point) => screenPoint(point, view, time));
+  if (points.length < 2) return;
+  const validation = patternValidation(drawing);
+  const hasIssue = validation.warnings.some((w) => w.category === "price");
+  const refY = points[0]!.y;
+  const maxRight = Math.max(...points.map((pt) => pt.x));
+
+  ctx.save();
+  // Reference swing level dashed horizontal line
+  ctx.save();
+  ctx.setLineDash([4, 4]);
+  drawLine(ctx, points[0]!.x, refY, maxRight, refY);
+  ctx.restore();
+
+  // Sweep and reclaim legs
+  ctx.strokeStyle = hasIssue ? uiColor.warn : drawing.color;
+  ctx.fillStyle = hasIssue ? uiColor.warn : drawing.color;
+  ctx.beginPath();
+  ctx.moveTo(points[0]!.x, points[0]!.y);
+  for (const pt of points.slice(1)) ctx.lineTo(pt.x, pt.y);
+  ctx.stroke();
+
+  // Sweep wick extreme marker
+  ctx.beginPath();
+  ctx.arc(points[1]!.x, points[1]!.y, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  const labels = ["Swing", "Sweep", "Close"];
+  ctx.font = TEXT_FONT;
+  points.forEach((pt, index) => {
+    const label = labels[index];
+    if (!label) return;
+    centredText(ctx, label, pt.x, pt.y + outwardSide(points, index) * LETTER_GAP_PX);
+  });
+
+  if (drawing.showLabel !== false) {
+    const last = points[points.length - 1]!;
+    centredText(ctx, displayName, last.x, clampLabelY(view, last.y - LETTER_GAP_PX - TEXT_BOX_PX, TEXT_BOX_PX));
+  }
+  ctx.restore();
+}
+
+function sfpHitTest(drawing: Drawing, p: ScreenPoint, view: View, time: DrawingContext, tolerance: number): boolean {
+  const points = drawing.points.map((point) => screenPoint(point, view, time));
+  if (points.length < 2) return false;
+  const refY = points[0]!.y;
+  const maxRight = Math.max(...points.map((pt) => pt.x));
+  const segments: [ScreenPoint, ScreenPoint][] = [
+    [{ x: points[0]!.x, y: refY }, { x: maxRight, y: refY }],
+    [points[0]!, points[1]!],
+  ];
+  if (points[2]) segments.push([points[1]!, points[2]!]);
+  return segments.some(([from, to]) => segmentDistance(p, from, to) <= tolerance);
+}
+
 /** Draws a pattern tool from its anchors. `displayName` is the drawing's text or, without one, its numbered type name. */
 export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, time: DrawingContext, displayName: string): void {
   if (drawing.type === "power-of-three") {
     renderPo3(ctx, drawing, view, time, displayName);
+    return;
+  }
+  if (drawing.type === "swing-failure-pattern") {
+    renderSfp(ctx, drawing, view, time, displayName);
     return;
   }
   const shape = PATTERN_SHAPES[drawing.type];
@@ -1216,6 +1316,7 @@ export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, v
 /** True when the pointer is on one of the pattern's legs or thin lines, within `tolerance` pixels. */
 export function patternHitTest(drawing: Drawing, p: ScreenPoint, view: View, time: DrawingContext, tolerance: number): boolean {
   if (drawing.type === "power-of-three") return po3HitTest(drawing, p, view, time, tolerance);
+  if (drawing.type === "swing-failure-pattern") return sfpHitTest(drawing, p, view, time, tolerance);
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return false;
   const points = drawing.points.map((point) => screenPoint(point, view, time));

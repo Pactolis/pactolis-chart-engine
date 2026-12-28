@@ -447,6 +447,7 @@ const PATTERN_VERTEX_LIMITS: Partial<Record<DrawingType, VertexLimits>> = {
   "wyckoff-accumulation": { min: 3, max: 40 },
   "wyckoff-distribution": { min: 3, max: 40 },
   "power-of-three": { min: 3, max: 4 },
+  "swing-failure-pattern": { min: 3, max: 3 },
 };
 const POLYLINE_VERTEX_LIMITS: VertexLimits = { min: 2, max: POLYLINE_MAX_VERTICES };
 

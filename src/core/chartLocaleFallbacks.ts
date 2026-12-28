@@ -105,6 +105,10 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Üçlü Güç (PO3)",
     en: "Power of Three (PO3)",
   },
+  "draw.swingFailurePattern": {
+    tr: "Swing Failure (SFP)",
+    en: "Swing Failure Pattern (SFP)",
+  },
   "analysis.tpo.partial": {
     tr: "Kısmi",
     en: "Partial",

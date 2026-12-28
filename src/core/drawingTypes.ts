@@ -13,6 +13,7 @@ export type DrawingType =
   | "elliott-impulse" | "elliott-correction" | "elliott-triangle" | "elliott-double" | "elliott-triple"
   | "wyckoff-accumulation" | "wyckoff-distribution"
   | "power-of-three"
+  | "swing-failure-pattern"
   | "text" | "callout-note" | "arrow-marker" | "arrow-line" | "date-marker" | "event-marker"
   | "anchored-vwap" | "fixed-range-volume-profile";
 
