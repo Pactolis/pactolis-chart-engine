@@ -188,9 +188,20 @@ test("placement: every click takes the next letter, the next point follows the p
   for (const [type, prices, letters] of [["harmonic-xabcd", FULL.gartley, "XABCD"], ["harmonic-abcd", [200, 150, 180, 130], "ABCD"]]) {
     const manager = makeManager();
     manager.setTool(type);
-    assert.equal(manager.getPlacementStatus(), null);
-    const points = at(prices);
     const { min } = vertexLimits(type);
+    if (type === "harmonic-xabcd") {
+      assert.deepEqual(manager.getPlacementStatus(), {
+        state: "placing",
+        remainingAnchors: min,
+        requiredAnchors: min,
+        placedAnchors: 0,
+        nextLabel: "X",
+        resumed: false,
+      });
+    } else {
+      assert.equal(manager.getPlacementStatus(), null);
+    }
+    const points = at(prices);
     points.slice(0, -1).forEach((point, index) => {
       click(manager, point);
       assert.deepEqual(manager.getPlacementStatus(), {

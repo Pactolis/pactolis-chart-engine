@@ -133,6 +133,26 @@ export interface AnalysisTpoOrderFlowLevelsSnapshot {
 /** The rule an Elliott impulse breaks, named after the wave that breaks it. */
 export type AnalysisPatternRuleBreak = "wave-2-past-wave-1-start" | "wave-3-shortest" | "wave-4-past-wave-1-end";
 
+export type AnalysisPatternWarningCategory = "price" | "time" | "ratio" | "structure";
+
+/** Structured rule or ratio validation warning for a pattern drawing. */
+export interface AnalysisPatternWarning {
+  code: string;
+  category: AnalysisPatternWarningCategory;
+  pointIndex: number;
+  actual?: number | string | null;
+  expected?: string | readonly [number, number] | null;
+}
+
+/** Structured validation summary exported alongside a pattern snapshot. */
+export interface AnalysisPatternValidation {
+  warnings: AnalysisPatternWarning[];
+  invalidationPrice?: number | null;
+  timeRatio?: number | null;
+  /** `harmonic-xabcd` auto mode only: true when all 5 placed points match no known pattern. */
+  unmatched?: boolean;
+}
+
 /** What a harmonic, Elliott or Wyckoff drawing says on the chart: the same labels, ratios and rule breaks. */
 export interface AnalysisDrawingPatternSnapshot {
   /** `harmonic-xabcd` only: the pattern the user chose or the points match; null when they match none. */
@@ -145,6 +165,8 @@ export interface AnalysisDrawingPatternSnapshot {
    */
   ratios: Array<{ name: string; value: number; outsideRange?: true }>;
   ruleBreaks: AnalysisPatternRuleBreak[];
+  /** Structured warnings, optional hard invalidation price and time ratio. */
+  validation?: AnalysisPatternValidation;
   /** Every point in drawing order; the label is null where the chart writes none. */
   points: Array<{ label: string | null; time: number; price: number }>;
 }

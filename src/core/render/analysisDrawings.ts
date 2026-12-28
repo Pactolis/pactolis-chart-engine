@@ -87,6 +87,7 @@ interface CachedAnchoredVwapEntry {
   nonTailRevision: number;
   resetEpoch: number;
   anchorTime: number;
+  asOfTime: number | undefined;
   barCount: number;
   lastBarStartTime: number;
   prefixPriceVolume: number;
@@ -97,8 +98,9 @@ interface CachedAnchoredVwapEntry {
 const anchoredVwapCache = new WeakMap<Drawing, CachedAnchoredVwapEntry>();
 const rangeProfileCache = new WeakMap<Drawing, CachedRangeProfileCalculation>();
 
-function cachedAnchoredVwap(series: FootprintSeries, drawing: Drawing, anchor: number): AnchoredVwapResult {
-  const bars = series.listReadonly();
+function cachedAnchoredVwap(series: FootprintSeries, drawing: Drawing, anchor: number, asOfTime: number | undefined): AnchoredVwapResult {
+  const rawBars = series.listReadonly();
+  const bars = asOfTime === undefined ? rawBars : rawBars.slice(0, lowerBoundBarTime(rawBars, asOfTime + 1));
   const cached = anchoredVwapCache.get(drawing);
   const reusable =
     cached &&
@@ -106,10 +108,12 @@ function cachedAnchoredVwap(series: FootprintSeries, drawing: Drawing, anchor: n
     cached.resetEpoch === series.resetEpoch &&
     cached.nonTailRevision === series.nonTailRevision &&
     cached.anchorTime === anchor &&
+    cached.asOfTime === asOfTime &&
     bars.length > 0;
 
   if (reusable && cached.barCount === bars.length && cached.lastBarStartTime === bars[bars.length - 1].startTime) {
     if (cached.revision === series.revision) return cached.result;
+    if (asOfTime !== undefined) return cached.result;
 
     const lastBar = bars[bars.length - 1];
     if (cached.result.points.length > 0 && cached.result.points[cached.result.points.length - 1].time === lastBar.startTime) {
@@ -130,11 +134,13 @@ function cachedAnchoredVwap(series: FootprintSeries, drawing: Drawing, anchor: n
   }
 
   if (
+    asOfTime === undefined &&
     cached &&
     cached.series === series &&
     cached.resetEpoch === series.resetEpoch &&
     cached.nonTailRevision + 1 === series.nonTailRevision &&
     cached.anchorTime === anchor &&
+    cached.asOfTime === undefined &&
     cached.barCount + 1 === bars.length &&
     cached.lastBarStartTime === bars[bars.length - 2].startTime
   ) {
@@ -204,6 +210,7 @@ function cachedAnchoredVwap(series: FootprintSeries, drawing: Drawing, anchor: n
     nonTailRevision: series.nonTailRevision,
     resetEpoch: series.resetEpoch,
     anchorTime: anchor,
+    asOfTime,
     barCount: bars.length,
     lastBarStartTime,
     prefixPriceVolume,
@@ -268,6 +275,7 @@ function cachedRangeProfile(
   drawing: Drawing,
   from: number,
   to: number,
+  asOfTime: number | undefined,
   oiContext?: {
     market: string;
     timeframe: string;
@@ -280,11 +288,13 @@ function cachedRangeProfile(
   const developing = profileSupportsValueArea(settings.profileMetric)
     && [settings.pocMode, settings.vahMode, settings.valMode].some(levelModeHasDeveloping);
   const valueAreaPercent = settings.valueAreaPercent ?? 0.7;
+  const asOfKey = asOfTime ?? "";
   const configKey = oiContext
     ? [
       series.config.priceStep,
       from,
       to,
+      asOfKey,
       "oi-delta",
       oiContext.oiDeltaDisplay,
       oiContext.venues.join(","),
@@ -296,6 +306,7 @@ function cachedRangeProfile(
       series.config.priceStep,
       from,
       to,
+      asOfKey,
       valueAreaPercent,
       settings.profileMetric,
       settings.profileSide,
@@ -340,14 +351,16 @@ function cachedRangeProfile(
   }
 
   const start = Math.min(from, to);
-  const end = Math.max(from, to);
+  const rawEnd = Math.max(from, to);
+  const end = asOfTime === undefined ? rawEnd : Math.min(rawEnd, asOfTime);
   const intervalMs = series.config.intervalMs;
   const resolutionMs = oiContext ? parseOiResolutionMs(oiContext.response.resolution, intervalMs) : intervalMs;
   const expandSlots = oiContext !== undefined && intervalMs < resolutionMs;
   const sliceStart = expandSlots ? bucketStart(start, resolutionMs) : start;
-  const sliceEndExclusive = expandSlots ? bucketEnd(end, resolutionMs) : end + 1;
-  const firstIndex = lowerBoundBarTime(bars, sliceStart);
-  const afterLastIndex = lowerBoundBarTime(bars, sliceEndExclusive);
+  const rawSliceEndExclusive = expandSlots ? bucketEnd(end, resolutionMs) : end + 1;
+  const sliceEndExclusive = asOfTime === undefined ? rawSliceEndExclusive : Math.min(rawSliceEndExclusive, asOfTime + 1);
+  const firstIndex = end < start ? 0 : lowerBoundBarTime(bars, sliceStart);
+  const afterLastIndex = end < start ? 0 : lowerBoundBarTime(bars, sliceEndExclusive);
   if (
     cached
     && cached.series === series
@@ -374,7 +387,7 @@ function cachedRangeProfile(
       calculateOiDeltaRangeProfile(
         selectedBars,
         from,
-        to,
+        end,
         intervalMs,
         oiContext.response,
         oiContext.venues,
@@ -391,7 +404,7 @@ function cachedRangeProfile(
     result = { profile: oiResult, maxMagnitude, oiMeta: oiResult.oiMeta };
   } else {
     const profile = measurePerformance("analysis.drawings.frvp.calculate.ms", () =>
-      calculateOrderFlowRangeProfile(selectedBars, from, to, {
+      calculateOrderFlowRangeProfile(selectedBars, from, end, {
         profileMetric: settings.profileMetric,
         profileSide: settings.profileSide,
         valueAreaPercent,
@@ -453,7 +466,7 @@ function drawAnchoredVwap(
 ): void {
   const anchor = drawing.points[0]?.time;
   if (anchor === undefined) return;
-  const result = cachedAnchoredVwap(series, drawing, anchor);
+  const result = cachedAnchoredVwap(series, drawing, anchor, time.asOfTime);
   const points = result.points;
   const visibleFromIndex = Math.floor(view.indexOfX(view.area.left)) - 1;
   const visibleToIndex = Math.ceil(view.indexOfX(view.area.left + view.area.width)) + 1;
@@ -583,7 +596,7 @@ function drawRangeProfile(
         intervalMs,
         venues,
         from,
-        to: bucketEnd(to, intervalMs),
+        to: time.asOfTime === undefined ? bucketEnd(to, intervalMs) : Math.min(bucketEnd(to, intervalMs), time.asOfTime),
       },
       drawing.id,
       analysisOptions?.createOiUpdateCallback,
@@ -601,7 +614,7 @@ function drawRangeProfile(
       drawStatusBadge(ctx, view, left, right, placement, tOr("indicator.volumeProfile.oiNoData"), uiColor.warn);
       return;
     }
-    cachedResult = cachedRangeProfile(series, drawing, from, to, {
+    cachedResult = cachedRangeProfile(series, drawing, from, to, time.asOfTime, {
       market,
       timeframe,
       response,
@@ -613,7 +626,7 @@ function drawRangeProfile(
       return;
     }
   } else {
-    cachedResult = cachedRangeProfile(series, drawing, from, to);
+    cachedResult = cachedRangeProfile(series, drawing, from, to, time.asOfTime);
   }
 
   const { profile: result, maxMagnitude, oiMeta } = cachedResult;

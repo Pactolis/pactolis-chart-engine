@@ -89,6 +89,34 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Cypher",
     en: "Cypher",
   },
+  "draw.harmonicPattern.nen-star": {
+    tr: "Nen Star",
+    en: "Nen Star",
+  },
+  "draw.harmonicPattern.5-0": {
+    tr: "5-0",
+    en: "5-0",
+  },
+  "draw.threeDrives": {
+    tr: "Üç İtki",
+    en: "Three Drives",
+  },
+  "draw.powerOfThree": {
+    tr: "Üçlü Güç (PO3)",
+    en: "Power of Three (PO3)",
+  },
+  "draw.swingFailurePattern": {
+    tr: "Swing Failure (SFP)",
+    en: "Swing Failure Pattern (SFP)",
+  },
+  "draw.trendFibTime": {
+    tr: "Trend Bazlı Fib Zamanı",
+    en: "Trend-Based Fib Time",
+  },
+  "draw.cycleLines": {
+    tr: "Döngü Çizgileri",
+    en: "Cycle Lines",
+  },
   "analysis.tpo.partial": {
     tr: "Kısmi",
     en: "Partial",

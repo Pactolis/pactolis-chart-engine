@@ -53,6 +53,7 @@ function seedThirdPoint(draft: Drawing): void {
   if (draft.type === "pitchfork") draft.points[2] = defaultPitchforkPoint(a, b);
   if (draft.type === "fibonacci-extension") draft.points[2] = defaultFibonacciExtensionPoint(a, b);
   if (draft.type === "bars-pattern") draft.points[2] = defaultBarsPatternPoint(a, b);
+  if (draft.type === "trend-fib-time") draft.points[2] = { time: b.time + (b.time - a.time), price: a.price };
 }
 
 export class DrawingGestures extends DrawingSelection {
@@ -81,6 +82,13 @@ export class DrawingGestures extends DrawingSelection {
       // The first event can be skipped too, so the hint is there before the first click.
       const { min } = vertexLimits(this.tool)!;
       return { state: "placing", remainingAnchors: min, requiredAnchors: min, placedAnchors: 0, nextLabel: this.firstLabel, labelChoices: wyckoffLabelChoices(this.tool, []), resumed: false };
+    }
+    if (!this.draft && (this.tool === "harmonic-xabcd" || this.tool === "elliott-impulse")) {
+      const { min } = vertexLimits(this.tool)!;
+      const initialLabel = this.tool === "elliott-impulse"
+        ? "0"
+        : (extendedDrawingTools()?.patternPointLabel({ type: this.tool }, 0) ?? "X");
+      return { state: "placing", remainingAnchors: min, requiredAnchors: min, placedAnchors: 0, nextLabel: initialLabel, resumed: false };
     }
     if (!this.draft || this.draft.type === "brush") return null;
     const limits = vertexLimits(this.draft.type);
@@ -561,6 +569,9 @@ export class DrawingGestures extends DrawingSelection {
       this.drawings.push(completedDraft);
     }
     normalizeDrawingPointsInPlace(completedDraft, isThreePointTool(completedType) ? 2 : 1);
+    if (!resumedFrom && this.lastTime?.asOfTime !== undefined) {
+      this.replayCreatedIds.add(completedId);
+    }
     this.pushDeltaHistory([{ id: completedId, index: this.drawings.indexOf(completedDraft), before: resumedFrom, after: structuredClone(completedDraft) }]);
     this.setSelection([completedId], completedId, false);
     this.draft = null;

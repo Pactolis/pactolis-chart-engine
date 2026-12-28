@@ -96,7 +96,8 @@ export class DrawingManager extends DrawingGestures {
     market?: string,
     analysisOptions?: AnalysisDrawingsOptions,
   ): void {
-    const available = time.asOfTime === undefined ? this.drawings : this.drawings.filter((drawing) => drawingIsAvailableAsOf(drawing, time.asOfTime));
+    const replayCreatedIds = time.asOfTime !== undefined ? (time.replayCreatedIds ?? this.replayCreatedIds) : undefined;
+    const available = time.asOfTime === undefined ? this.drawings : this.drawings.filter((drawing) => drawingIsAvailableAsOf(drawing, time.asOfTime, replayCreatedIds));
     const renderMarket = market ?? this.currentMarket;
     drawAnalysisDrawings(
       ctx,
@@ -137,8 +138,9 @@ export class DrawingManager extends DrawingGestures {
     const displayNames = this.getDisplayNames();
     ctx.save();
     ctx.font = "12px ui-monospace, monospace";
+    const replayCreatedIds = time.asOfTime !== undefined ? (time.replayCreatedIds ?? this.replayCreatedIds) : undefined;
     for (const drawing of this.drawings) {
-      if (!drawing.visible || drawing.points.length < 2 || drawing.market !== renderMarket || !drawingIsAvailableAsOf(drawing, time.asOfTime)) continue;
+      if (!drawing.visible || drawing.points.length < 2 || drawing.market !== renderMarket || !drawingIsAvailableAsOf(drawing, time.asOfTime, replayCreatedIds)) continue;
       const a = screenPoint(drawing.points[0], view, time);
       const b = screenPoint(drawing.points[1], view, time);
       ctx.strokeStyle = drawing.color;

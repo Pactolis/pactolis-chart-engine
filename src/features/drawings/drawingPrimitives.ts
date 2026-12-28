@@ -206,7 +206,7 @@ function normalizeDrawingStylePreset(type: DrawingType, preset: DrawingStylePres
   if (isWyckoffTool(type)) {
     if (preset.showRange !== undefined) next.showRange = preset.showRange;
     if (preset.showPhases !== undefined) next.showPhases = preset.showPhases;
-  } else if (isPatternTool(type) && preset.showRatios !== undefined) next.showRatios = preset.showRatios;
+  } else if ((isPatternTool(type) || type === "fibonacci-time-zones" || type === "trend-fib-time") && preset.showRatios !== undefined) next.showRatios = preset.showRatios;
   if (isElliottTool(type) && preset.waveDegree !== undefined) next.waveDegree = preset.waveDegree;
   if (type === "elliott-impulse" && preset.waveDiagonal !== undefined) next.waveDiagonal = preset.waveDiagonal;
   normalizePatternFieldsInPlace(next);
@@ -425,7 +425,8 @@ export function isThreePointTool(type: DrawingType): boolean {
     || type === "regression-channel"
     || type === "pitchfork"
     || type === "fibonacci-channel"
-    || type === "bars-pattern";
+    || type === "bars-pattern"
+    || type === "trend-fib-time";
 }
 
 /** Most vertices one polyline keeps; placement finishes on its own at this count. */
@@ -438,6 +439,7 @@ export interface VertexLimits { readonly min: number; readonly max: number }
 const PATTERN_VERTEX_LIMITS: Partial<Record<DrawingType, VertexLimits>> = {
   "harmonic-xabcd": { min: 4, max: 5 },
   "harmonic-abcd": { min: 3, max: 4 },
+  "three-drives": { min: 4, max: 6 },
   "elliott-impulse": { min: 2, max: 6 },
   "elliott-correction": { min: 2, max: 4 },
   "elliott-triangle": { min: 2, max: 6 },
@@ -445,6 +447,8 @@ const PATTERN_VERTEX_LIMITS: Partial<Record<DrawingType, VertexLimits>> = {
   "elliott-triple": { min: 2, max: 6 },
   "wyckoff-accumulation": { min: 3, max: 40 },
   "wyckoff-distribution": { min: 3, max: 40 },
+  "power-of-three": { min: 3, max: 4 },
+  "swing-failure-pattern": { min: 3, max: 3 },
 };
 const POLYLINE_VERTEX_LIMITS: VertexLimits = { min: 2, max: POLYLINE_MAX_VERTICES };
 
@@ -495,12 +499,18 @@ export function isResumableDrawing(drawing: Drawing): boolean {
 
 /** Tools whose drawing and hit testing load on first use (see extendedDrawingToolsLoader). */
 export function isExtendedDrawingTool(type: DrawingType): boolean {
-  return isPatternTool(type) || type === "polyline" || type === "fibonacci-time-zones" || type === "fibonacci-channel" || type === "bars-pattern";
+  return isPatternTool(type)
+    || type === "polyline"
+    || type === "fibonacci-time-zones"
+    || type === "fibonacci-channel"
+    || type === "bars-pattern"
+    || type === "trend-fib-time"
+    || type === "cycle-lines";
 }
 
 /** Tools that carry editable fibonacci levels. */
 export function usesFibonacciLevels(type: DrawingType): boolean {
-  return isFibonacciTool(type) || type === "fibonacci-channel";
+  return isFibonacciTool(type) || type === "fibonacci-channel" || type === "trend-fib-time";
 }
 
 export function normalizePitchforkVariant(value: unknown): PitchforkVariant {
@@ -529,7 +539,7 @@ function normalizePointLabelsInPlace(drawing: Drawing): void {
 }
 
 /** Repairs the pattern fields an object carries and adds none, so saved drawings keep their exact shape. */
-function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" | "ratioTolerance" | "showRatios" | "waveDegree" | "waveDiagonal" | "showRange" | "showPhases">): void {
+function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" | "ratioTolerance" | "showRatios" | "waveDegree" | "waveDiagonal" | "showRange" | "showPhases" | "openPrice">): void {
   if (target.harmonicPattern !== undefined && !HARMONIC_PATTERN_IDS.includes(target.harmonicPattern as HarmonicPatternId)) target.harmonicPattern = "auto";
   if (target.ratioTolerance !== undefined) target.ratioTolerance = normalizeRatioTolerance(target.ratioTolerance);
   if (target.showRatios !== undefined) target.showRatios = target.showRatios !== false;
@@ -537,6 +547,9 @@ function normalizePatternFieldsInPlace(target: Pick<Drawing, "harmonicPattern" |
   if (target.waveDiagonal !== undefined) target.waveDiagonal = target.waveDiagonal === true;
   if (target.showRange !== undefined) target.showRange = target.showRange !== false;
   if (target.showPhases !== undefined) target.showPhases = target.showPhases !== false;
+  if (target.openPrice !== undefined && !(typeof target.openPrice === "number" && Number.isFinite(target.openPrice))) {
+    delete target.openPrice;
+  }
 }
 
 export function hasThreeAnchors(type: DrawingType): boolean {

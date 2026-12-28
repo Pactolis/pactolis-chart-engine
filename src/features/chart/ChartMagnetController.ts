@@ -1,6 +1,6 @@
 import type { View } from "../../core/engine/view.js";
 import type { FootprintBar } from "../../core/types.js";
-import type { Drawing } from "../../core/drawingTypes.js";
+import { drawingIsAvailableAsOf, type Drawing } from "../../core/drawingTypes.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import { settings } from "../../core/settings.js";
 import { isDrawingMagnetEnabled, snapPriceToOhlc, WEAK_MAGNET_THRESHOLD_PX } from "./ChartInputController.js";
@@ -16,6 +16,8 @@ export interface MagnetSnapTarget {
 }
 
 export const MAGNET_SNAP_THRESHOLD_CSS_PX = 14;
+/** Maximum pixel radius Strong Magnet snaps onto existing drawing anchors so whitespace clicks never collapse onto distant anchors. */
+export const STRONG_MAGNET_ANCHOR_MAX_PX = 64;
 
 export interface ChartMagnetHost {
   readonly view: View;
@@ -43,6 +45,7 @@ export class ChartMagnetController {
     revision: number | null;
     market: string;
     asOfTime: number | undefined;
+    replayCreatedSize: number;
     anchors: Array<{ time: number; price: number; drawingId: string }>;
   } | null = null;
 
@@ -140,6 +143,10 @@ export class ChartMagnetController {
     if (drawings) {
       const panelMarket = this.host.state.market;
       const asOfTime = this.host.replayAsOfTime();
+      const replayCreatedIds = asOfTime !== undefined
+        ? (drawings as { getReplayCreatedIds?: () => ReadonlySet<string> }).getReplayCreatedIds?.()
+        : undefined;
+      const replayCreatedSize = replayCreatedIds?.size ?? 0;
       const currentList = drawings.listCurrentReadonly
         ? drawings.listCurrentReadonly()
         : (drawings.listCurrent?.() ?? []);
@@ -154,12 +161,13 @@ export class ChartMagnetController {
         || anchorCache.revision !== revision
         || anchorCache.market !== panelMarket
         || anchorCache.asOfTime !== asOfTime
+        || anchorCache.replayCreatedSize !== replayCreatedSize
       ) {
         const anchors: Array<{ time: number; price: number; drawingId: string }> = [];
         for (const d of currentList) {
           if (!d.visible) continue;
           if (d.market !== panelMarket) continue;
-          if (asOfTime !== undefined && !d.points.every((pt) => pt.time <= asOfTime)) continue;
+          if (!drawingIsAvailableAsOf(d, asOfTime, replayCreatedIds)) continue;
           for (const pt of d.points) {
             if (typeof pt.price !== "number" || typeof pt.time !== "number") continue;
             anchors.push({ time: pt.time, price: pt.price, drawingId: d.id });
@@ -171,6 +179,7 @@ export class ChartMagnetController {
           revision,
           market: panelMarket,
           asOfTime,
+          replayCreatedSize,
           anchors,
         };
         this.magnetAnchorCache = anchorCache;
@@ -221,7 +230,9 @@ export class ChartMagnetController {
             const ay = this.host.view.yOfPrice(anchor.price);
             if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
             const dist = Math.hypot(ax - cx, ay - cy);
-            considerCandidate(ax, ay, anchor.price, anchor.time, "ANCHOR", dist);
+            if (dist <= STRONG_MAGNET_ANCHOR_MAX_PX) {
+              considerCandidate(ax, ay, anchor.price, anchor.time, "ANCHOR", dist);
+            }
           }
         }
       }

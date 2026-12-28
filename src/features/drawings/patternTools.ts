@@ -8,7 +8,12 @@
 import { clampLabelY, placeVerticalLabels } from "../../core/axisLabelUtils.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import type { ChartMessageKey } from "../../core/chartLocale.js";
-import type { AnalysisDrawingPatternSnapshot, AnalysisPatternRuleBreak } from "../../core/analysisSnapshot.js";
+import type {
+  AnalysisDrawingPatternSnapshot,
+  AnalysisPatternRuleBreak,
+  AnalysisPatternValidation,
+  AnalysisPatternWarning,
+} from "../../core/analysisSnapshot.js";
 import type { Drawing, DrawingContext, DrawingPoint, DrawingType, ElliottWaveDegree, HarmonicPatternId } from "../../core/drawingTypes.js";
 import type { View } from "../../core/engine/view.js";
 import { drawingLabelPillBg, uiColor } from "../../core/ui/seriesPalette.js";
@@ -26,11 +31,16 @@ export interface HarmonicPattern {
   /** Null: point B is not checked. */
   readonly b: Range | null;
   readonly c: { readonly ratio: "BC/AB" | "XC/XA"; readonly range: Range };
-  readonly d: { readonly ratio: "AD/XA" | "CD/XC"; readonly range: Range };
+  readonly d: { readonly ratio: "AD/XA" | "CD/XC" | "CD/BC"; readonly range: Range };
+  /** True when point B legitimately extends past X (only `5-0`). */
+  readonly allowBPastX?: boolean;
 }
 
 const exactly = (value: number): Range => [value, value];
 const RETRACED_C = { ratio: "BC/AB", range: [0.382, 0.886] } as const;
+
+/** Existing 8 patterns checked first in auto mode so matched names for existing drawings never change. */
+const BASE_HARMONIC_COUNT = 8;
 
 /** Every ratio the harmonic names and target zones use. The AB leg is always measured as AB/XA. */
 export const HARMONIC_PATTERNS: readonly HarmonicPattern[] = [
@@ -42,7 +52,17 @@ export const HARMONIC_PATTERNS: readonly HarmonicPattern[] = [
   { id: "deep-crab", labelKey: "draw.harmonicPattern.deep-crab", b: exactly(0.886), c: RETRACED_C, d: { ratio: "AD/XA", range: exactly(1.618) } },
   { id: "shark", labelKey: "draw.harmonicPattern.shark", b: null, c: { ratio: "BC/AB", range: [1.13, 1.618] }, d: { ratio: "CD/XC", range: [0.886, 1.13] } },
   { id: "cypher", labelKey: "draw.harmonicPattern.cypher", b: [0.382, 0.618], c: { ratio: "XC/XA", range: [1.272, 1.414] }, d: { ratio: "CD/XC", range: exactly(0.786) } },
+  { id: "nen-star", labelKey: "draw.harmonicPattern.nen-star", b: [0.382, 0.618], c: { ratio: "XC/XA", range: [1.414, 2.14] }, d: { ratio: "CD/XC", range: exactly(1.272) } },
+  { id: "5-0", labelKey: "draw.harmonicPattern.5-0", b: [1.13, 1.618], c: { ratio: "BC/AB", range: [1.618, 2.24] }, d: { ratio: "CD/BC", range: exactly(0.5) }, allowBPastX: true },
 ];
+
+/** Fibonacci ratio ranges for the 6-point Three Drives reversal pattern (`0 -> 1 -> A -> 2 -> B -> 3`). */
+export const THREE_DRIVES_RATIOS = {
+  "A/1": [0.618, 0.786] as Range,
+  "2/A": [1.272, 1.618] as Range,
+  "B/2": [0.618, 0.786] as Range,
+  "3/B": [1.272, 1.618] as Range,
+} as const;
 
 /** The dashed line between two points and the ratio written on it; `b`, `c` and `d` follow the pattern in force. */
 interface PatternConnector {
@@ -84,6 +104,15 @@ const PATTERN_SHAPES: Partial<Record<DrawingType, PatternShape>> = {
     fills: [],
     connectors: [{ from: 0, to: 2, ratio: "c" }, { from: 1, to: 3, ratio: "CD/BC" }],
   },
+  "three-drives": {
+    labels: ["0", "1", "A", "2", "B", "3"],
+    connectors: [
+      { from: 0, to: 2, ratio: "b" },
+      { from: 1, to: 3, ratio: "c" },
+      { from: 2, to: 4, ratio: "CD/BC" },
+      { from: 3, to: 5, ratio: "d" },
+    ],
+  },
   "elliott-impulse": { labels: [null, "1", "2", "3", "4", "5"], waves: { 2: 1, 3: 1, 4: 3, 5: 1 } },
   "elliott-correction": { labels: [null, "A", "B", "C"], waves: { 2: 1, 3: 2 } },
   "elliott-triangle": {
@@ -95,6 +124,8 @@ const PATTERN_SHAPES: Partial<Record<DrawingType, PatternShape>> = {
   "elliott-triple": { labels: [null, "W", "X", "Y", "X", "Z"], waves: { 2: 1, 3: 2, 4: 3, 5: 4 } },
   "wyckoff-accumulation": { labels: [], wyckoff: { range: ["SC", "AR"], phaseC: "Spring", lastPoint: "LPS" } },
   "wyckoff-distribution": { labels: [], wyckoff: { range: ["BC", "AR"], phaseC: "UTAD", lastPoint: "LPSY" } },
+  "power-of-three": { labels: ["A0", "A1", "M", "D"] },
+  "swing-failure-pattern": { labels: ["Swing", "Sweep", "Close"] },
 };
 
 /** How each degree writes a count. Roman numerals go with lower-case letters, Arabic numbers with capitals. */
@@ -165,8 +196,8 @@ function rangeDeviation(value: number, [low, high]: Range, tolerance: number): n
   return deviation <= tolerance + 1e-9 ? deviation : Number.POSITIVE_INFINITY;
 }
 
-/** Points run forward in time, every leg turns, and B stays on A's side of X. */
-function isHarmonicShape(points: readonly DrawingPoint[]): boolean {
+/** Points run forward in time, every leg turns, and B stays on A's side of X unless `allowBPastX` is set (for `5-0`). */
+function isHarmonicShape(points: readonly DrawingPoint[], allowBPastX = false): boolean {
   let previous = 0;
   for (let index = 1; index < points.length; index++) {
     if (points[index]!.time < points[index - 1]!.time) return false;
@@ -174,7 +205,7 @@ function isHarmonicShape(points: readonly DrawingPoint[]): boolean {
     if (leg === 0 || leg === previous) return false;
     previous = leg;
   }
-  return points.length < 3 || patternRatio("AB/XA", points, 1) <= 1;
+  return allowBPastX || points.length < 3 || patternRatio("AB/XA", points, 1) <= 1;
 }
 
 /** Deviation of B and C together; Infinity when one of them does not fit. */
@@ -183,13 +214,17 @@ function abcDeviation(pattern: HarmonicPattern, points: readonly DrawingPoint[],
   return b + rangeDeviation(patternRatio(pattern.c.ratio, points, 1), pattern.c.range, tolerance);
 }
 
-/** The pattern whose ranges X, A, B, C and D fit best, or null. */
-export function matchHarmonicPattern(points: readonly DrawingPoint[], tolerance?: number): HarmonicPatternId | null {
-  if (points.length !== 5 || !isHarmonicShape(points)) return null;
-  const limit = normalizeRatioTolerance(tolerance);
+function bestHarmonicInList(
+  candidates: readonly HarmonicPattern[],
+  points: readonly DrawingPoint[],
+  limit: number,
+  strictShape: boolean,
+  extendedShape: boolean,
+): HarmonicPatternId | null {
   let best: HarmonicPatternId | null = null;
   let bestDeviation = Number.POSITIVE_INFINITY;
-  for (const pattern of HARMONIC_PATTERNS) {
+  for (const pattern of candidates) {
+    if (pattern.allowBPastX ? !extendedShape : !strictShape) continue;
     const deviation = abcDeviation(pattern, points, limit) + rangeDeviation(patternRatio(pattern.d.ratio, points, 1), pattern.d.range, limit);
     if (deviation < bestDeviation) {
       best = pattern.id;
@@ -197,6 +232,19 @@ export function matchHarmonicPattern(points: readonly DrawingPoint[], tolerance?
     }
   }
   return best;
+}
+
+/** The pattern whose ranges X, A, B, C and D fit best, or null. Existing 8 patterns are always tried first. */
+export function matchHarmonicPattern(points: readonly DrawingPoint[], tolerance?: number): HarmonicPatternId | null {
+  if (points.length !== 5) return null;
+  const strictShape = isHarmonicShape(points, false);
+  const extendedShape = strictShape || isHarmonicShape(points, true);
+  if (!extendedShape) return null;
+  const limit = normalizeRatioTolerance(tolerance);
+  return (
+    bestHarmonicInList(HARMONIC_PATTERNS.slice(0, BASE_HARMONIC_COUNT), points, limit, strictShape, false)
+    ?? bestHarmonicInList(HARMONIC_PATTERNS.slice(BASE_HARMONIC_COUNT), points, limit, strictShape, extendedShape)
+  );
 }
 
 export interface HarmonicTarget {
@@ -211,16 +259,25 @@ export interface HarmonicTarget {
  * for `chosen`. A single ratio is widened by the tolerance; a range is used as it is.
  */
 export function harmonicTargets(points: readonly DrawingPoint[], tolerance?: number, chosen?: Drawing["harmonicPattern"]): HarmonicTarget[] {
-  if (points.length !== 4 || !isHarmonicShape(points)) return [];
-  const [x, a, , c] = points as [DrawingPoint, DrawingPoint, DrawingPoint, DrawingPoint];
+  if (points.length !== 4) return [];
+  const strictShape = isHarmonicShape(points, false);
+  const extendedShape = strictShape || isHarmonicShape(points, true);
+  if (!extendedShape) return [];
+  const [x, a, b, c] = points as [DrawingPoint, DrawingPoint, DrawingPoint, DrawingPoint];
   const limit = normalizeRatioTolerance(tolerance);
   return HARMONIC_PATTERNS
-    .filter((pattern) => (chosen === undefined || chosen === "auto" ? Number.isFinite(abcDeviation(pattern, points, limit)) : pattern.id === chosen))
+    .filter((pattern) => {
+      if (pattern.allowBPastX ? !extendedShape : !strictShape) return false;
+      return chosen === undefined || chosen === "auto"
+        ? Number.isFinite(abcDeviation(pattern, points, limit))
+        : pattern.id === chosen;
+    })
     .map((pattern) => {
       const [low, high] = pattern.d.range;
       const from = pattern.d.ratio === "AD/XA" ? a.price : c.price;
+      const ref = pattern.d.ratio === "CD/BC" ? b.price : x.price;
       const prices = [low === high ? low * (1 - limit) : low, low === high ? high * (1 + limit) : high]
-        .map((ratio) => from - ratio * (from - x.price));
+        .map((ratio) => from - ratio * (from - ref));
       return { pattern: pattern.id, low: Math.min(...prices), high: Math.max(...prices) };
     });
 }
@@ -337,11 +394,43 @@ function waveRatioLabels(points: readonly DrawingPoint[], shape: PatternShape): 
   });
 }
 
+function threeDrivesRatios(points: readonly DrawingPoint[], tolerance: number): PatternRatioLabel[] {
+  const specs: readonly { from: number; to: number; name: keyof typeof THREE_DRIVES_RATIOS; num: [number, number]; den: [number, number] }[] = [
+    { from: 0, to: 2, name: "A/1", num: [1, 2], den: [1, 0] },
+    { from: 1, to: 3, name: "2/A", num: [3, 2], den: [1, 2] },
+    { from: 2, to: 4, name: "B/2", num: [3, 4], den: [3, 2] },
+    { from: 3, to: 5, name: "3/B", num: [5, 4], den: [3, 4] },
+  ];
+  return specs.flatMap(({ from, to, name, num, den }) => {
+    const pNumA = points[num[0]]?.price;
+    const pNumB = points[num[1]]?.price;
+    const pDenA = points[den[0]]?.price;
+    const pDenB = points[den[1]]?.price;
+    if (pNumA === undefined || pNumB === undefined || pDenA === undefined || pDenB === undefined) return [];
+    const reference = pDenA - pDenB;
+    if (reference === 0) return [];
+    const value = (pNumA - pNumB) / reference;
+    if (!Number.isFinite(value)) return [];
+    const text = Math.abs(value).toFixed(3);
+    const range = THREE_DRIVES_RATIOS[name];
+    return [{
+      from,
+      to,
+      text: `${name} ${text}`,
+      name,
+      value: Number(text),
+      warning: !Number.isFinite(rangeDeviation(value, range, tolerance)),
+    }];
+  });
+}
+
 /** The ratios a drawing writes. A harmonic ratio other than the usual one for its point is named. */
 export function patternRatioLabels(drawing: Drawing): PatternRatioLabel[] {
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return [];
   if (shape.waves) return waveRatioLabels(drawing.points, shape);
+  const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
+  if (drawing.type === "three-drives") return threeDrivesRatios(drawing.points, tolerance);
   const pattern = drawingHarmonicPattern(drawing);
   const checks: Record<PatternConnector["ratio"], { ratio: PatternRatio; range: Range | null; usual: PatternRatio }> = {
     b: { ratio: "AB/XA", range: pattern?.b ?? null, usual: "AB/XA" },
@@ -349,7 +438,6 @@ export function patternRatioLabels(drawing: Drawing): PatternRatioLabel[] {
     d: { ratio: pattern?.d.ratio ?? "AD/XA", range: pattern?.d.range ?? null, usual: "AD/XA" },
     "CD/BC": { ratio: "CD/BC", range: null, usual: "CD/BC" },
   };
-  const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
   return (shape.connectors ?? []).flatMap(({ from, to, ratio: key }) => {
     const { ratio, range, usual } = checks[key];
     const value = patternRatio(ratio, drawing.points, shape.a!);
@@ -373,13 +461,534 @@ const RULE_BREAK_NAMES: Readonly<Record<number, AnalysisPatternRuleBreak>> = {
   4: "wave-4-past-wave-1-end",
 };
 
+/** Warning-only CD/BC reference ranges per harmonic pattern; never changes auto-mode matching or existing ratio warning flags. */
+export const HARMONIC_CD_BC_RANGES: Partial<Record<HarmonicPatternId, Range>> = {
+  gartley: [1.272, 1.618],
+  bat: [1.618, 2.618],
+  "alt-bat": [2.0, 3.618],
+  butterfly: [1.618, 2.618],
+  crab: [2.24, 3.618],
+  "deep-crab": [2.0, 3.618],
+  shark: [1.618, 2.24],
+  cypher: [1.13, 2.24],
+  "nen-star": [1.272, 2.0],
+};
+
+const round3 = (value: number): number => Number(value.toFixed(3));
+
+function checkTimeAndAlternation(points: readonly DrawingPoint[], warnings: AnalysisPatternWarning[]): void {
+  let previous = 0;
+  for (let i = 1; i < points.length; i++) {
+    const curr = points[i]!;
+    const prev = points[i - 1]!;
+    if (curr.time < prev.time) {
+      warnings.push({
+        code: "time-not-monotonic",
+        category: "time",
+        pointIndex: i,
+        actual: curr.time,
+        expected: `>= ${prev.time}`,
+      });
+    }
+    const leg = Math.sign(curr.price - prev.price);
+    if (leg === 0) {
+      warnings.push({
+        code: "leg-flat",
+        category: "structure",
+        pointIndex: i,
+        actual: curr.price,
+        expected: `!= ${prev.price}`,
+      });
+    } else if (previous !== 0 && leg === previous) {
+      warnings.push({
+        code: "non-alternating-leg",
+        category: "structure",
+        pointIndex: i,
+        actual: curr.price,
+        expected: previous > 0 ? `< ${prev.price}` : `> ${prev.price}`,
+      });
+    }
+    if (leg !== 0) previous = leg;
+  }
+}
+
+function checkTimeMonotonic(points: readonly DrawingPoint[], warnings: AnalysisPatternWarning[]): void {
+  for (let i = 1; i < points.length; i++) {
+    if (points[i]!.time < points[i - 1]!.time) {
+      warnings.push({
+        code: "time-not-monotonic",
+        category: "time",
+        pointIndex: i,
+        actual: points[i]!.time,
+        expected: `>= ${points[i - 1]!.time}`,
+      });
+    }
+  }
+}
+
+function harmonicInvalidationPrice(pattern: HarmonicPattern, points: readonly DrawingPoint[], tolerance: number): number | null {
+  if (points.length < 2) return null;
+  const x = points[0]!.price;
+  const a = points[1]!.price;
+  if (!Number.isFinite(x) || !Number.isFinite(a)) return null;
+  if (pattern.id === "5-0") {
+    return points.length >= 4 && Number.isFinite(points[3]!.price) ? points[3]!.price : null;
+  }
+  if (pattern.id === "nen-star") {
+    const c = points[3]?.price;
+    return c !== undefined && Number.isFinite(c) ? c - pattern.d.range[1] * (1 + tolerance) * (c - x) : null;
+  }
+  if (pattern.d.ratio === "AD/XA" && pattern.d.range[1] > 1) {
+    return a - pattern.d.range[1] * (1 + tolerance) * (a - x);
+  }
+  return x;
+}
+
+/**
+ * Structured validation for pattern drawings. For in-progress drawings (`dataState === "placing"`),
+ * only already-placed points are checked; unplaced trailing cursor points produce no warnings.
+ */
+export function patternValidation(drawing: Drawing): AnalysisPatternValidation {
+  const placed = placedPoints(drawing);
+  const warnings: AnalysisPatternWarning[] = [];
+  let invalidationPrice: number | null = null;
+  let timeRatio: number | null = null;
+  let unmatched: boolean | undefined;
+
+  if (drawing.type === "harmonic-xabcd") {
+    checkTimeAndAlternation(placed, warnings);
+    const chosen = drawing.harmonicPattern;
+    const isAuto = chosen === undefined || chosen === "auto";
+    const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
+    const matchedId = isAuto
+      ? (placed.length === 5 ? matchHarmonicPattern(placed, tolerance) : null)
+      : chosen;
+    const pattern = HARMONIC_PATTERNS.find((item) => item.id === matchedId) ?? null;
+
+    if (placed.length >= 3) {
+      const abXa = patternRatio("AB/XA", placed, 1);
+      if (pattern?.allowBPastX !== true && Number.isFinite(abXa) && abXa > 1) {
+        warnings.push({
+          code: "b-past-x",
+          category: "price",
+          pointIndex: 2,
+          actual: round3(abXa),
+          expected: [0, 1],
+        });
+      }
+      if (!isAuto && pattern?.b && !Number.isFinite(rangeDeviation(abXa, pattern.b, tolerance))) {
+        warnings.push({
+          code: "ratio-outside-range",
+          category: "ratio",
+          pointIndex: 2,
+          actual: Number.isFinite(abXa) ? round3(abXa) : null,
+          expected: pattern.b,
+        });
+      }
+    }
+
+    if (placed.length >= 4) {
+      const bcAb = patternRatio("BC/AB", placed, 1);
+      const isRetracementC = pattern === null || (pattern.c.ratio === "BC/AB" && pattern.c.range[1] <= 1);
+      if (isRetracementC && Number.isFinite(bcAb) && bcAb > 1) {
+        warnings.push({
+          code: "c-past-a",
+          category: "price",
+          pointIndex: 3,
+          actual: round3(bcAb),
+          expected: pattern?.c.range ?? [0.382, 0.886],
+        });
+      }
+      if (!isAuto && pattern) {
+        const cVal = patternRatio(pattern.c.ratio, placed, 1);
+        if (!Number.isFinite(rangeDeviation(cVal, pattern.c.range, tolerance))) {
+          warnings.push({
+            code: "ratio-outside-range",
+            category: "ratio",
+            pointIndex: 3,
+            actual: Number.isFinite(cVal) ? round3(cVal) : null,
+            expected: pattern.c.range,
+          });
+        }
+      }
+    }
+
+    if (pattern && placed.length >= 2) {
+      invalidationPrice = harmonicInvalidationPrice(pattern, placed, tolerance);
+    }
+
+    if (placed.length >= 5) {
+      const dtAB = placed[2]!.time - placed[1]!.time;
+      const dtCD = placed[4]!.time - placed[3]!.time;
+      if (dtAB > 0) timeRatio = round3(dtCD / dtAB);
+
+      if (pattern) {
+        if (!isAuto) {
+          const dVal = patternRatio(pattern.d.ratio, placed, 1);
+          if (!Number.isFinite(rangeDeviation(dVal, pattern.d.range, tolerance))) {
+            warnings.push({
+              code: "ratio-outside-range",
+              category: "ratio",
+              pointIndex: 4,
+              actual: Number.isFinite(dVal) ? round3(dVal) : null,
+              expected: pattern.d.range,
+            });
+          }
+        }
+        const cdBcRange = HARMONIC_CD_BC_RANGES[pattern.id];
+        if (cdBcRange) {
+          const cdBc = patternRatio("CD/BC", placed, 1);
+          if (!Number.isFinite(rangeDeviation(cdBc, cdBcRange, tolerance))) {
+            warnings.push({
+              code: "cd-bc-outside-range",
+              category: "ratio",
+              pointIndex: 4,
+              actual: Number.isFinite(cdBc) ? round3(cdBc) : null,
+              expected: cdBcRange,
+            });
+          }
+        }
+        if (invalidationPrice !== null) {
+          const direction = pattern.id === "5-0"
+            ? Math.sign(placed[2]!.price - placed[3]!.price)
+            : Math.sign(placed[1]!.price - placed[0]!.price);
+          if (direction !== 0 && direction * (placed[4]!.price - invalidationPrice) < 0) {
+            warnings.push({
+              code: "d-past-invalidation",
+              category: "price",
+              pointIndex: 4,
+              actual: placed[4]!.price,
+              expected: direction > 0 ? `>= ${invalidationPrice}` : `<= ${invalidationPrice}`,
+            });
+          }
+        }
+      } else if (isAuto) {
+        unmatched = true;
+        warnings.push({
+          code: "harmonic-unmatched",
+          category: "structure",
+          pointIndex: 4,
+          actual: "none",
+          expected: "matching-harmonic-pattern",
+        });
+      }
+    }
+
+    return {
+      warnings,
+      ...(invalidationPrice !== null ? { invalidationPrice } : {}),
+      ...(timeRatio !== null ? { timeRatio } : {}),
+      ...(unmatched ? { unmatched: true } : {}),
+    };
+  }
+
+  if (drawing.type === "three-drives") {
+    checkTimeAndAlternation(placed, warnings);
+    const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
+    const labels = threeDrivesRatios(placed, tolerance);
+    for (const item of labels) {
+      if (item.warning) {
+        warnings.push({
+          code: "ratio-outside-range",
+          category: "ratio",
+          pointIndex: item.to,
+          actual: item.value,
+          expected: THREE_DRIVES_RATIOS[item.name as keyof typeof THREE_DRIVES_RATIOS],
+        });
+      }
+    }
+    if (placed.length >= 6) {
+      const dt1 = placed[1]!.time - placed[0]!.time;
+      const dt3 = placed[5]!.time - placed[4]!.time;
+      if (dt1 > 0) timeRatio = round3(dt3 / dt1);
+    }
+    return { warnings, ...(timeRatio !== null ? { timeRatio } : {}) };
+  }
+
+  if (drawing.type === "harmonic-abcd") {
+    checkTimeAndAlternation(placed, warnings);
+    const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
+    if (placed.length >= 3) {
+      const bcAb = patternRatio("BC/AB", placed, 0);
+      const expected: Range = [0.382, 0.886];
+      if (!Number.isFinite(rangeDeviation(bcAb, expected, tolerance))) {
+        warnings.push({
+          code: "bc-ab-outside-range",
+          category: "ratio",
+          pointIndex: 2,
+          actual: Number.isFinite(bcAb) ? round3(bcAb) : null,
+          expected,
+        });
+      }
+    }
+    if (placed.length >= 4) {
+      const cdBc = patternRatio("CD/BC", placed, 0);
+      const expected: Range = [1.13, 2.618];
+      if (!Number.isFinite(rangeDeviation(cdBc, expected, tolerance))) {
+        warnings.push({
+          code: "cd-bc-outside-range",
+          category: "ratio",
+          pointIndex: 3,
+          actual: Number.isFinite(cdBc) ? round3(cdBc) : null,
+          expected,
+        });
+      }
+      const dtAB = placed[1]!.time - placed[0]!.time;
+      const dtCD = placed[3]!.time - placed[2]!.time;
+      if (dtAB > 0) timeRatio = round3(dtCD / dtAB);
+    }
+    return { warnings, ...(timeRatio !== null ? { timeRatio } : {}) };
+  }
+
+  if (drawing.type === "elliott-impulse") {
+    checkTimeAndAlternation(placed, warnings);
+    const prices = placed.map((point) => point.price);
+    const dir = prices.length >= 2 ? Math.sign(prices[1]! - prices[0]!) : 0;
+    const len = (wave: number): number => Math.abs(prices[wave]! - prices[wave - 1]!);
+    if (prices.length >= 3 && dir !== 0 && dir * (prices[2]! - prices[0]!) < 0) {
+      warnings.push({
+        code: "wave-2-past-wave-1-start",
+        category: "price",
+        pointIndex: 2,
+        actual: prices[2]!,
+        expected: dir > 0 ? `>= ${prices[0]!}` : `<= ${prices[0]!}`,
+      });
+    }
+    if (prices.length >= 4 && dir !== 0 && dir * (prices[3]! - prices[1]!) <= 0) {
+      warnings.push({
+        code: "wave-3-below-wave-1",
+        category: "price",
+        pointIndex: 3,
+        actual: prices[3]!,
+        expected: dir > 0 ? `> ${prices[1]!}` : `< ${prices[1]!}`,
+      });
+    }
+    if (prices.length >= 6 && len(3) < len(1) && len(3) < len(5)) {
+      warnings.push({
+        code: "wave-3-shortest",
+        category: "price",
+        pointIndex: 3,
+        actual: round3(len(3)),
+        expected: `>= ${round3(Math.min(len(1), len(5)))}`,
+      });
+    }
+    if (prices.length >= 5 && dir !== 0) {
+      if (drawing.waveDiagonal !== true && dir * (prices[4]! - prices[1]!) < 0) {
+        warnings.push({
+          code: "wave-4-past-wave-1-end",
+          category: "price",
+          pointIndex: 4,
+          actual: prices[4]!,
+          expected: dir > 0 ? `>= ${prices[1]!}` : `<= ${prices[1]!}`,
+        });
+      }
+      if (drawing.waveDiagonal === true && dir * (prices[4]! - prices[2]!) < 0) {
+        warnings.push({
+          code: "diagonal-wave-4-past-wave-2",
+          category: "price",
+          pointIndex: 4,
+          actual: prices[4]!,
+          expected: dir > 0 ? `>= ${prices[2]!}` : `<= ${prices[2]!}`,
+        });
+      }
+      const dtW2 = placed[2]!.time - placed[1]!.time;
+      const dtW4 = placed[4]!.time - placed[3]!.time;
+      if (dtW2 > 0) timeRatio = round3(dtW4 / dtW2);
+    }
+    return { warnings, ...(timeRatio !== null ? { timeRatio } : {}) };
+  }
+
+  if (drawing.type === "elliott-correction" || drawing.type === "elliott-triangle" || drawing.type === "elliott-double" || drawing.type === "elliott-triple") {
+    checkTimeAndAlternation(placed, warnings);
+    if (drawing.type === "elliott-triangle" && placed.length >= 4) {
+      for (let i = 3; i < placed.length; i++) {
+        const prevLen = Math.abs(placed[i - 1]!.price - placed[i - 2]!.price);
+        const currLen = Math.abs(placed[i]!.price - placed[i - 1]!.price);
+        if (prevLen > 0 && currLen > prevLen) {
+          warnings.push({
+            code: "triangle-leg-expanding",
+            category: "structure",
+            pointIndex: i,
+            actual: round3(currLen),
+            expected: `<= ${round3(prevLen)}`,
+          });
+        }
+      }
+    }
+    return { warnings };
+  }
+
+  if (drawing.type === "wyckoff-accumulation" || drawing.type === "wyckoff-distribution") {
+    checkTimeMonotonic(placed, warnings);
+    const labels = (drawing.pointLabels ?? []).slice(0, placed.length);
+    const idxOf = (event: string): number => labels.indexOf(event);
+    if (drawing.type === "wyckoff-accumulation") {
+      const ps = idxOf("PS");
+      const sc = idxOf("SC");
+      const ar = idxOf("AR");
+      const spring = idxOf("Spring");
+      const sos = idxOf("SOS");
+      if (ps >= 0 && sc >= 0 && placed[sc]!.price > placed[ps]!.price) {
+        warnings.push({ code: "wyckoff-sc-above-ps", category: "price", pointIndex: sc, actual: placed[sc]!.price, expected: `<= ${placed[ps]!.price}` });
+      }
+      if (sc >= 0 && ar >= 0 && placed[ar]!.price <= placed[sc]!.price) {
+        warnings.push({ code: "wyckoff-ar-not-above-sc", category: "price", pointIndex: ar, actual: placed[ar]!.price, expected: `> ${placed[sc]!.price}` });
+      }
+      if (spring >= 0 && sc >= 0 && placed[spring]!.price >= placed[sc]!.price) {
+        warnings.push({ code: "wyckoff-spring-not-below-sc", category: "price", pointIndex: spring, actual: placed[spring]!.price, expected: `< ${placed[sc]!.price}` });
+      }
+      if (sos >= 0 && ar >= 0 && placed[sos]!.price <= placed[ar]!.price) {
+        warnings.push({ code: "wyckoff-sos-not-above-ar", category: "price", pointIndex: sos, actual: placed[sos]!.price, expected: `> ${placed[ar]!.price}` });
+      }
+    } else {
+      const psy = idxOf("PSY");
+      const bc = idxOf("BC");
+      const ar = idxOf("AR");
+      const utad = idxOf("UTAD");
+      const sow = idxOf("SOW");
+      if (psy >= 0 && bc >= 0 && placed[bc]!.price < placed[psy]!.price) {
+        warnings.push({ code: "wyckoff-bc-below-psy", category: "price", pointIndex: bc, actual: placed[bc]!.price, expected: `>= ${placed[psy]!.price}` });
+      }
+      if (bc >= 0 && ar >= 0 && placed[ar]!.price >= placed[bc]!.price) {
+        warnings.push({ code: "wyckoff-ar-not-below-bc", category: "price", pointIndex: ar, actual: placed[ar]!.price, expected: `< ${placed[bc]!.price}` });
+      }
+      if (utad >= 0 && bc >= 0 && placed[utad]!.price <= placed[bc]!.price) {
+        warnings.push({ code: "wyckoff-utad-not-above-bc", category: "price", pointIndex: utad, actual: placed[utad]!.price, expected: `> ${placed[bc]!.price}` });
+      }
+      if (sow >= 0 && ar >= 0 && placed[sow]!.price >= placed[ar]!.price) {
+        warnings.push({ code: "wyckoff-sow-not-below-ar", category: "price", pointIndex: sow, actual: placed[sow]!.price, expected: `< ${placed[ar]!.price}` });
+      }
+    }
+    return { warnings };
+  }
+
+  if (drawing.type === "power-of-three") {
+    checkTimeMonotonic(placed, warnings);
+    if (placed.length >= 3) {
+      const accLow = Math.min(placed[0]!.price, placed[1]!.price);
+      const accHigh = Math.max(placed[0]!.price, placed[1]!.price);
+      const mPrice = placed[2]!.price;
+      if (mPrice >= accLow && mPrice <= accHigh) {
+        warnings.push({
+          code: "po3-manipulation-inside-range",
+          category: "price",
+          pointIndex: 2,
+          actual: mPrice,
+          expected: [accLow, accHigh],
+        });
+      } else {
+        invalidationPrice = mPrice;
+        if (placed.length >= 4) {
+          const dPrice = placed[3]!.price;
+          const dirUp = mPrice < accLow;
+          if ((dirUp && dPrice <= mPrice) || (!dirUp && dPrice >= mPrice)) {
+            warnings.push({
+              code: "po3-distribution-wrong-direction",
+              category: "price",
+              pointIndex: 3,
+              actual: dPrice,
+              expected: dirUp ? `> ${mPrice}` : `< ${mPrice}`,
+            });
+          }
+        }
+      }
+    }
+    return { warnings, ...(invalidationPrice !== null ? { invalidationPrice } : {}) };
+  }
+
+  if (drawing.type === "swing-failure-pattern") {
+    checkTimeMonotonic(placed, warnings);
+    if (placed.length >= 2) {
+      const swingPrice = placed[0]!.price;
+      const sweepPrice = placed[1]!.price;
+      invalidationPrice = sweepPrice;
+      if (sweepPrice === swingPrice) {
+        warnings.push({
+          code: "sfp-no-sweep",
+          category: "price",
+          pointIndex: 1,
+          actual: sweepPrice,
+          expected: `!= ${swingPrice}`,
+        });
+      } else if (placed.length >= 3) {
+        const closePrice = placed[2]!.price;
+        const highSweep = sweepPrice > swingPrice;
+        if ((highSweep && closePrice > sweepPrice) || (!highSweep && closePrice < sweepPrice)) {
+          warnings.push({
+            code: "sfp-invalidated",
+            category: "price",
+            pointIndex: 2,
+            actual: closePrice,
+            expected: highSweep ? `<= ${sweepPrice}` : `>= ${sweepPrice}`,
+          });
+        } else if ((highSweep && closePrice >= swingPrice) || (!highSweep && closePrice <= swingPrice)) {
+          warnings.push({
+            code: "sfp-no-reclaim",
+            category: "price",
+            pointIndex: 2,
+            actual: closePrice,
+            expected: highSweep ? `< ${swingPrice}` : `> ${swingPrice}`,
+          });
+        }
+      }
+    }
+    return { warnings, ...(invalidationPrice !== null ? { invalidationPrice } : {}) };
+  }
+
+  return { warnings };
+}
+
+export interface Po3RangeLevel {
+  readonly multiplier: -1 | -2 | -2.5 | -4;
+  readonly label: string;
+  readonly price: number;
+}
+
+export interface Po3LevelsResult {
+  readonly accLow: number;
+  readonly accHigh: number;
+  readonly rangeHeight: number;
+  /** Direction of distribution expansion after the manipulation sweep, or null if manipulation stayed inside the box. */
+  readonly direction: "up" | "down" | null;
+  readonly levels: readonly Po3RangeLevel[];
+}
+
+const PO3_MULTIPLIERS: readonly (-1 | -2 | -2.5 | -4)[] = [-1, -2, -2.5, -4];
+
+/**
+ * Accumulation box bounds and `-1, -2, -2.5, -4` range-multiple projection levels for a `power-of-three` drawing.
+ * Downside manipulation sweeps project upward from `accHigh`; upside sweeps project downward from `accLow`.
+ */
+export function po3Levels(drawing: Pick<Drawing, "type" | "points" | "dataState">): Po3LevelsResult | null {
+  if (drawing.type !== "power-of-three") return null;
+  const placed = drawing.dataState === "placing" ? drawing.points.slice(0, -1) : drawing.points;
+  if (placed.length < 2) return null;
+  const accLow = Math.min(placed[0]!.price, placed[1]!.price);
+  const accHigh = Math.max(placed[0]!.price, placed[1]!.price);
+  const rangeHeight = accHigh - accLow;
+  const m = placed[2];
+  if (!m || !(rangeHeight > 0)) return { accLow, accHigh, rangeHeight, direction: null, levels: [] };
+  const direction = m.price < accLow ? "up" : m.price > accHigh ? "down" : null;
+  if (direction === null) return { accLow, accHigh, rangeHeight, direction: null, levels: [] };
+  const levels: Po3RangeLevel[] = PO3_MULTIPLIERS.map((multiplier) => ({
+    multiplier,
+    label: `${multiplier} SD`,
+    price: direction === "up"
+      ? accHigh + Math.abs(multiplier) * rangeHeight
+      : accLow - Math.abs(multiplier) * rangeHeight,
+  }));
+  return { accLow, accHigh, rangeHeight, direction, levels };
+}
+
 /** What a pattern drawing shows, for the analysis snapshot: read from the same helpers the renderer uses. */
 export function patternSnapshot(drawing: Drawing): AnalysisDrawingPatternSnapshot {
+  const validation = patternValidation(drawing);
   return {
     ...(drawing.type === "harmonic-xabcd" ? { harmonicPattern: drawingHarmonicPattern(drawing)?.id ?? null } : {}),
     ...(PATTERN_SHAPES[drawing.type]?.waves ? { waveDegree: drawing.waveDegree ?? "minor" } : {}),
     ratios: patternRatioLabels(drawing).map(({ name, value, warning }) => ({ name, value, ...(warning ? { outsideRange: true as const } : {}) })),
     ruleBreaks: elliottRuleBreaks(drawing).map((point) => RULE_BREAK_NAMES[point]!),
+    validation,
     points: drawing.points.map(({ time, price }, index) => ({ label: patternPointLabel(drawing, index), time, price })),
   };
 }
@@ -477,8 +1086,158 @@ function drawWyckoff(ctx: CanvasRenderingContext2D, drawing: Drawing, points: re
   });
 }
 
+function renderPo3(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, time: DrawingContext, displayName: string): void {
+  const points = drawing.points.map((point) => screenPoint(point, view, time));
+  if (points.length < 2) return;
+  const left = Math.min(points[0]!.x, points[1]!.x);
+  const right = Math.max(points[0]!.x, points[1]!.x);
+  const top = Math.min(points[0]!.y, points[1]!.y);
+  const bottom = Math.max(points[0]!.y, points[1]!.y);
+  const validation = patternValidation(drawing);
+  const manipInvalid = validation.warnings.some((w) => w.code === "po3-manipulation-inside-range");
+
+  ctx.save();
+  // Accumulation box
+  if (drawing.showRange !== false) {
+    ctx.save();
+    ctx.globalAlpha *= clamp01(drawing.fillOpacity ?? 0.12);
+    ctx.fillRect(left, top, right - left, bottom - top);
+    ctx.restore();
+    ctx.strokeRect(left, top, right - left, bottom - top);
+    ctx.font = TEXT_FONT;
+    centredText(ctx, "A", (left + right) / 2, top + Math.min(10, Math.max(0, (bottom - top) / 2)));
+  }
+
+  // Optional UTC daily open reference line
+  if (typeof drawing.openPrice === "number" && Number.isFinite(drawing.openPrice)) {
+    const openY = view.yOfPrice(drawing.openPrice);
+    const maxRight = Math.max(...points.map((p) => p.x));
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.lineWidth = 1;
+    drawLine(ctx, left, openY, maxRight, openY);
+    ctx.restore();
+  }
+
+  // Manipulation leg & marker
+  if (points[2]) {
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    drawLine(ctx, points[1]!.x, points[1]!.y, points[2]!.x, points[2]!.y);
+    ctx.restore();
+    ctx.fillStyle = manipInvalid ? uiColor.warn : drawing.color;
+    ctx.beginPath();
+    ctx.arc(points[2]!.x, points[2]!.y, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.font = LETTER_FONT;
+    centredText(ctx, "M", points[2]!.x, points[2]!.y + outwardSide(points, 2) * LETTER_GAP_PX);
+  }
+
+  // Distribution leg
+  if (points[3]) {
+    ctx.fillStyle = drawing.color;
+    drawLine(ctx, points[2]!.x, points[2]!.y, points[3]!.x, points[3]!.y);
+    ctx.font = LETTER_FONT;
+    centredText(ctx, "D", points[3]!.x, points[3]!.y + outwardSide(points, 3) * LETTER_GAP_PX);
+  }
+
+  if (drawing.showLabel !== false) {
+    const last = points[points.length - 1]!;
+    ctx.font = TEXT_FONT;
+    ctx.fillStyle = drawing.color;
+    centredText(ctx, displayName, last.x, clampLabelY(view, last.y - LETTER_GAP_PX - TEXT_BOX_PX, TEXT_BOX_PX));
+  }
+  ctx.restore();
+}
+
+function po3HitTest(drawing: Drawing, p: ScreenPoint, view: View, time: DrawingContext, tolerance: number): boolean {
+  const points = drawing.points.map((point) => screenPoint(point, view, time));
+  if (points.length < 2) return false;
+  const left = Math.min(points[0]!.x, points[1]!.x);
+  const right = Math.max(points[0]!.x, points[1]!.x);
+  const top = Math.min(points[0]!.y, points[1]!.y);
+  const bottom = Math.max(points[0]!.y, points[1]!.y);
+  const segments: [ScreenPoint, ScreenPoint][] = [
+    [{ x: left, y: top }, { x: right, y: top }],
+    [{ x: right, y: top }, { x: right, y: bottom }],
+    [{ x: right, y: bottom }, { x: left, y: bottom }],
+    [{ x: left, y: bottom }, { x: left, y: top }],
+  ];
+  if (points[2]) segments.push([points[1]!, points[2]!]);
+  if (points[3]) segments.push([points[2]!, points[3]!]);
+  if (typeof drawing.openPrice === "number" && Number.isFinite(drawing.openPrice)) {
+    const openY = view.yOfPrice(drawing.openPrice);
+    segments.push([{ x: left, y: openY }, { x: Math.max(...points.map((pt) => pt.x)), y: openY }]);
+  }
+  return segments.some(([from, to]) => segmentDistance(p, from, to) <= tolerance);
+}
+
+function renderSfp(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, time: DrawingContext, displayName: string): void {
+  const points = drawing.points.map((point) => screenPoint(point, view, time));
+  if (points.length < 2) return;
+  const validation = patternValidation(drawing);
+  const hasIssue = validation.warnings.some((w) => w.category === "price");
+  const refY = points[0]!.y;
+  const maxRight = Math.max(...points.map((pt) => pt.x));
+
+  ctx.save();
+  // Reference swing level dashed horizontal line
+  ctx.save();
+  ctx.setLineDash([4, 4]);
+  drawLine(ctx, points[0]!.x, refY, maxRight, refY);
+  ctx.restore();
+
+  // Sweep and reclaim legs
+  ctx.strokeStyle = hasIssue ? uiColor.warn : drawing.color;
+  ctx.fillStyle = hasIssue ? uiColor.warn : drawing.color;
+  ctx.beginPath();
+  ctx.moveTo(points[0]!.x, points[0]!.y);
+  for (const pt of points.slice(1)) ctx.lineTo(pt.x, pt.y);
+  ctx.stroke();
+
+  // Sweep wick extreme marker
+  ctx.beginPath();
+  ctx.arc(points[1]!.x, points[1]!.y, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  const labels = ["Swing", "Sweep", "Close"];
+  ctx.font = TEXT_FONT;
+  points.forEach((pt, index) => {
+    const label = labels[index];
+    if (!label) return;
+    centredText(ctx, label, pt.x, pt.y + outwardSide(points, index) * LETTER_GAP_PX);
+  });
+
+  if (drawing.showLabel !== false) {
+    const last = points[points.length - 1]!;
+    centredText(ctx, displayName, last.x, clampLabelY(view, last.y - LETTER_GAP_PX - TEXT_BOX_PX, TEXT_BOX_PX));
+  }
+  ctx.restore();
+}
+
+function sfpHitTest(drawing: Drawing, p: ScreenPoint, view: View, time: DrawingContext, tolerance: number): boolean {
+  const points = drawing.points.map((point) => screenPoint(point, view, time));
+  if (points.length < 2) return false;
+  const refY = points[0]!.y;
+  const maxRight = Math.max(...points.map((pt) => pt.x));
+  const segments: [ScreenPoint, ScreenPoint][] = [
+    [{ x: points[0]!.x, y: refY }, { x: maxRight, y: refY }],
+    [points[0]!, points[1]!],
+  ];
+  if (points[2]) segments.push([points[1]!, points[2]!]);
+  return segments.some(([from, to]) => segmentDistance(p, from, to) <= tolerance);
+}
+
 /** Draws a pattern tool from its anchors. `displayName` is the drawing's text or, without one, its numbered type name. */
 export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, view: View, time: DrawingContext, displayName: string): void {
+  if (drawing.type === "power-of-three") {
+    renderPo3(ctx, drawing, view, time, displayName);
+    return;
+  }
+  if (drawing.type === "swing-failure-pattern") {
+    renderSfp(ctx, drawing, view, time, displayName);
+    return;
+  }
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return;
   const points = drawing.points.map((point) => screenPoint(point, view, time));
@@ -556,6 +1315,8 @@ export function renderPattern(ctx: CanvasRenderingContext2D, drawing: Drawing, v
 
 /** True when the pointer is on one of the pattern's legs or thin lines, within `tolerance` pixels. */
 export function patternHitTest(drawing: Drawing, p: ScreenPoint, view: View, time: DrawingContext, tolerance: number): boolean {
+  if (drawing.type === "power-of-three") return po3HitTest(drawing, p, view, time, tolerance);
+  if (drawing.type === "swing-failure-pattern") return sfpHitTest(drawing, p, view, time, tolerance);
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return false;
   const points = drawing.points.map((point) => screenPoint(point, view, time));

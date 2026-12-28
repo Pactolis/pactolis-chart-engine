@@ -9,9 +9,12 @@ export type DrawingType =
   | "measure" | "price-range" | "date-range" | "long-position" | "short-position"
   | "fibonacci-retracement" | "fibonacci-extension" | "parallel-channel" | "regression-channel" | "pitchfork" | "gann-fan" | "gann-grid"
   | "fibonacci-time-zones" | "fibonacci-channel" | "bars-pattern"
-  | "harmonic-xabcd" | "harmonic-abcd"
+  | "trend-fib-time" | "cycle-lines"
+  | "harmonic-xabcd" | "harmonic-abcd" | "three-drives"
   | "elliott-impulse" | "elliott-correction" | "elliott-triangle" | "elliott-double" | "elliott-triple"
   | "wyckoff-accumulation" | "wyckoff-distribution"
+  | "power-of-three"
+  | "swing-failure-pattern"
   | "text" | "callout-note" | "arrow-marker" | "arrow-line" | "date-marker" | "event-marker"
   | "anchored-vwap" | "fixed-range-volume-profile";
 
@@ -30,8 +33,8 @@ export type BarsPatternScale = "percent" | "absolute";
 export const BARS_PATTERN_SCALES: readonly BarsPatternScale[] = ["percent", "absolute"];
 
 /** Named harmonic patterns; their ratios live in patternTools. */
-export type HarmonicPatternId = "gartley" | "bat" | "alt-bat" | "butterfly" | "crab" | "deep-crab" | "shark" | "cypher";
-export const HARMONIC_PATTERN_IDS: readonly HarmonicPatternId[] = ["gartley", "bat", "alt-bat", "butterfly", "crab", "deep-crab", "shark", "cypher"];
+export type HarmonicPatternId = "gartley" | "bat" | "alt-bat" | "butterfly" | "crab" | "deep-crab" | "shark" | "cypher" | "nen-star" | "5-0";
+export const HARMONIC_PATTERN_IDS: readonly HarmonicPatternId[] = ["gartley", "bat", "alt-bat", "butterfly", "crab", "deep-crab", "shark", "cypher", "nen-star", "5-0"];
 
 /** Relative tolerance of a pattern's ratios: 0.05 accepts 5% below the lowest and above the highest value. */
 export const PATTERN_RATIO_TOLERANCE = { min: 0.01, max: 0.1, default: 0.05 } as const;
@@ -287,18 +290,37 @@ export interface Drawing {
   showRange?: boolean;
   /** Wyckoff tools only: the phases A to E. Absent means shown. */
   showPhases?: boolean;
+  /** PO3 only: optional UTC daily open reference price. */
+  openPrice?: number;
 }
 
 export interface DrawingContext {
   indexForTime(time: number): number;
   timeForIndex(index: number): number;
-  /** When set, drawings with any anchor after this replay time are hidden. */
+  /** When set, drawings unavailable at this replay time are hidden. */
   asOfTime?: number;
+  /** Ids of drawings created during the active replay session; they stay visible even when extending past `asOfTime`. */
+  replayCreatedIds?: ReadonlySet<string>;
 }
 
-/** Partial and wholly future drawings are both unavailable at a replay as-of time. */
-export function drawingIsAvailableAsOf(drawing: Pick<Drawing, "points">, asOfTime: number | undefined): boolean {
-  return asOfTime === undefined || drawing.points.every((point) => point.time <= asOfTime);
+/**
+ * Replay visibility rule shared by rendering, selection hit testing, and magnet snapping.
+ * - Live chart (`asOfTime === undefined`): every drawing is available.
+ * - Drawings created during the active replay session (`replayCreatedIds`): stay available throughout that session.
+ * - Position tools (`long-position`, `short-position`): available when entry anchor (`points[0].time`) is `<= asOfTime`.
+ * - All other pre-existing drawings: available only when every anchor is `<= asOfTime`.
+ */
+export function drawingIsAvailableAsOf(
+  drawing: Pick<Drawing, "type" | "points"> & Partial<Pick<Drawing, "id">>,
+  asOfTime: number | undefined,
+  replayCreatedIds?: ReadonlySet<string>,
+): boolean {
+  if (asOfTime === undefined) return true;
+  if (drawing.id !== undefined && replayCreatedIds?.has(drawing.id)) return true;
+  if (drawing.type === "long-position" || drawing.type === "short-position") {
+    return drawing.points.length === 0 || drawing.points[0]!.time <= asOfTime;
+  }
+  return drawing.points.every((point) => point.time <= asOfTime);
 }
 
 /** True for drawing tools whose geometry/output is recomputed from footprint series bars (including live tail updates). */

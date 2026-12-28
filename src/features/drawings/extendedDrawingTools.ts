@@ -28,12 +28,186 @@ import {
 import { patternHitTest, renderPattern } from "./patternTools.js";
 
 export * from "./patternTools.js";
+export * from "./patternOrderflow.js";
 
 type ScreenPoint = { x: number; y: number };
 type ScreenLine = { a: ScreenPoint; b: ScreenPoint };
 
 /** Fibonacci numbers used as time-zone multipliers (zone 0 is the first anchor itself). */
 export const FIBONACCI_TIME_ZONE_STEPS: readonly number[] = [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377, 610, 987];
+
+/** Default ratios for 3-point Trend-Based Fib Time (`t(C) + ratio * (t(B) - t(A))`). */
+export const DEFAULT_TREND_FIB_TIME_RATIOS: readonly number[] = [0.382, 0.5, 0.618, 1.0, 1.272, 1.618, 2.618];
+
+/** Hard cap on visible cycle lines so extreme zoom-out cannot stall rendering. */
+export const CYCLE_LINES_MAX_VISIBLE = 200;
+
+/** Cycle lines with interval shorter than this many bars are excluded from time cluster overlap detection. */
+export const TIME_CLUSTER_MIN_CYCLE_BARS = 10;
+
+export interface TrendFibTimeProjection {
+  readonly ratio: number;
+  readonly time: number;
+  readonly utcLabel: string;
+}
+
+export interface TimeCluster {
+  /** Representative UTC timestamp (average of clustered lines). */
+  readonly time: number;
+  readonly drawingIds: readonly string[];
+  readonly lines: readonly { readonly drawingId: string; readonly time: number; readonly label: string }[];
+}
+
+export function formatUtcTimeLabel(timestampMs: number): string {
+  const d = new Date(timestampMs);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
+}
+
+function configuredTrendFibRatios(drawing: Pick<Drawing, "fibLevels">, override?: readonly number[]): readonly number[] {
+  if (override && override.length > 0) return override.filter((v) => Number.isFinite(v) && v >= 0);
+  if (Array.isArray(drawing.fibLevels) && drawing.fibLevels.length > 0) {
+    const visible = drawing.fibLevels.filter((l) => l.visible !== false && Number.isFinite(l.value) && l.value >= 0).map((l) => l.value);
+    if (visible.length > 0) return visible;
+  }
+  return DEFAULT_TREND_FIB_TIME_RATIOS;
+}
+
+/** Projects timestamps for a 3-point `trend-fib-time` tool (`t(C) + ratio * (t(B) - t(A))`). */
+export function trendFibTimeProjections(
+  drawing: Pick<Drawing, "points" | "fibLevels">,
+  ratiosOverride?: readonly number[],
+): TrendFibTimeProjection[] {
+  if (drawing.points.length < 3) return [];
+  const tA = drawing.points[0]!.time;
+  const tB = drawing.points[1]!.time;
+  const tC = drawing.points[2]!.time;
+  const dt = tB - tA;
+  if (!Number.isFinite(dt) || dt <= 0 || !Number.isFinite(tC)) return [];
+  return configuredTrendFibRatios(drawing, ratiosOverride).map((ratio) => {
+    const time = Math.round(tC + ratio * dt);
+    return { ratio, time, utcLabel: formatUtcTimeLabel(time) };
+  });
+}
+
+/** Validates anchor monotonicity (`t(B) > t(A)`) for `trend-fib-time`. */
+export function validateTrendFibTime(drawing: Pick<Drawing, "points">): { readonly valid: boolean; readonly warnings: readonly string[] } {
+  if (drawing.points.length < 2) return { valid: true, warnings: [] };
+  if (!(drawing.points[1]!.time > drawing.points[0]!.time)) {
+    return { valid: false, warnings: ["time-not-monotonic"] };
+  }
+  return { valid: true, warnings: [] };
+}
+
+/**
+ * Generates viewport-bounded timestamps for a 2-point `cycle-lines` tool.
+ * Returns empty when `deltaT <= 0`. Caps output at `maxLines` (`CYCLE_LINES_MAX_VISIBLE` by default).
+ */
+export function cycleLineTimes(
+  t1: number,
+  t2: number,
+  minTime: number,
+  maxTime: number,
+  maxLines = CYCLE_LINES_MAX_VISIBLE,
+): number[] {
+  const deltaT = t2 - t1;
+  if (!Number.isFinite(deltaT) || deltaT <= 0 || !Number.isFinite(minTime) || !Number.isFinite(maxTime) || maxTime < minTime) {
+    return [];
+  }
+  const limit = Math.max(0, Math.floor(maxLines));
+  if (limit === 0) return [];
+  const firstStep = Math.max(0, Math.floor((minTime - t1) / deltaT));
+  const out: number[] = [];
+  for (let step = firstStep; out.length < limit; step++) {
+    const t = t1 + step * deltaT;
+    if (t > maxTime) break;
+    if (t >= minTime) out.push(t);
+  }
+  return out;
+}
+
+export interface TimeClusterOptions {
+  readonly intervalMs: number;
+  /** Default: strictly `< 1` bar. */
+  readonly toleranceBars?: number;
+  /** Visible time window for projecting `cycle-lines`. */
+  readonly visibleFrom?: number;
+  readonly visibleTo?: number;
+  /** Highlight defaults OFF. */
+  readonly highlightClusters?: boolean;
+}
+
+/**
+ * Detects time clusters where projected vertical lines from at least TWO DISTINCT drawings
+ * land within `< toleranceBars` (default `< 1` bar) of each other.
+ * Lines from the same drawing never cluster with each other, and `cycle-lines` with interval
+ * `< 10` bars are excluded.
+ */
+export function detectTimeClusters(
+  drawings: readonly Drawing[],
+  options: TimeClusterOptions,
+): TimeCluster[] {
+  const { intervalMs } = options;
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) return [];
+  const maxGapMs = (options.toleranceBars ?? 1) * intervalMs;
+  const minCycleMs = TIME_CLUSTER_MIN_CYCLE_BARS * intervalMs;
+
+  const lines: Array<{ drawingId: string; time: number; label: string }> = [];
+  for (const d of drawings) {
+    if (!d.visible) continue;
+    if (d.type === "trend-fib-time" && d.points.length >= 3) {
+      for (const proj of trendFibTimeProjections(d)) {
+        lines.push({ drawingId: d.id, time: proj.time, label: `${proj.ratio}` });
+      }
+    } else if (d.type === "fibonacci-time-zones" && d.points.length >= 2) {
+      const t0 = d.points[0]!.time;
+      const unit = d.points[1]!.time - t0;
+      if (Number.isFinite(t0) && Number.isFinite(unit) && unit !== 0) {
+        const cap = options.visibleTo ?? (t0 + Math.abs(unit) * 89);
+        for (const step of FIBONACCI_TIME_ZONE_STEPS) {
+          const t = t0 + step * unit;
+          if (unit > 0 && t > cap) break;
+          if (unit < 0 && options.visibleFrom !== undefined && t < options.visibleFrom) break;
+          lines.push({ drawingId: d.id, time: t, label: `${step}` });
+        }
+      }
+    } else if (d.type === "cycle-lines" && d.points.length >= 2) {
+      const t1 = d.points[0]!.time;
+      const t2 = d.points[1]!.time;
+      const deltaT = t2 - t1;
+      if (deltaT < minCycleMs) continue;
+      const from = options.visibleFrom ?? t1;
+      const to = options.visibleTo ?? (t1 + deltaT * 20);
+      for (const t of cycleLineTimes(t1, t2, from, to)) {
+        lines.push({ drawingId: d.id, time: t, label: "C" });
+      }
+    }
+  }
+
+  lines.sort((a, b) => a.time - b.time);
+  const clusters: TimeCluster[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const group = [lines[i]!];
+    const distinctIds = new Set([lines[i]!.drawingId]);
+    let j = i + 1;
+    while (j < lines.length && lines[j]!.time - group[0]!.time < maxGapMs) {
+      group.push(lines[j]!);
+      distinctIds.add(lines[j]!.drawingId);
+      j++;
+    }
+    if (distinctIds.size >= 2) {
+      const avgTime = Math.round(group.reduce((s, item) => s + item.time, 0) / group.length);
+      clusters.push({
+        time: avgTime,
+        drawingIds: [...distinctIds],
+        lines: group,
+      });
+    }
+    i = distinctIds.size >= 2 ? j : i + 1;
+  }
+  return clusters;
+}
 
 /** Most source bars one bars pattern copies; a wider range keeps its first bars. */
 export const BARS_PATTERN_MAX_BARS = 500;
@@ -100,14 +274,39 @@ function polylineScreenPoints(drawing: Drawing, view: View, time: DrawingContext
   return drawing.points.map((point) => screenPoint(point, view, time));
 }
 
-function timeZoneScreenXs(drawing: Drawing, view: View, time: DrawingContext): number[] {
+function timeZoneScreenItems(drawing: Drawing, view: View, time: DrawingContext): { step: number; x: number }[] {
   const start = time.indexForTime(drawing.points[0].time);
   const end = time.indexForTime(drawing.points[1].time);
   const unit = end - start;
   const right = view.area.left + view.area.width;
   const maxIndex = unit >= 0 ? view.indexOfX(right) + 1 : Number.POSITIVE_INFINITY;
-  return fibonacciTimeZoneIndexes(start, unit, maxIndex)
-    .map((index) => view.xOfIndex(index) + view.colWidth / 2)
+  const indexes = fibonacciTimeZoneIndexes(start, unit, maxIndex);
+  const items: { step: number; x: number }[] = [];
+  for (let i = 0; i < indexes.length; i++) {
+    const x = view.xOfIndex(indexes[i]!) + view.colWidth / 2;
+    if (Number.isFinite(x) && x >= view.area.left - 1 && x <= right + 1) {
+      items.push({ step: FIBONACCI_TIME_ZONE_STEPS[i] ?? i, x });
+    }
+  }
+  return items;
+}
+
+function trendFibTimeScreenItems(drawing: Drawing, view: View, time: DrawingContext): (TrendFibTimeProjection & { x: number })[] {
+  const right = view.area.left + view.area.width;
+  return trendFibTimeProjections(drawing)
+    .map((proj) => ({ ...proj, x: view.xOfIndex(time.indexForTime(proj.time)) + view.colWidth / 2 }))
+    .filter((item) => Number.isFinite(item.x) && item.x >= view.area.left - 1 && item.x <= right + 1);
+}
+
+function cycleLineScreenXs(drawing: Drawing, view: View, time: DrawingContext): number[] {
+  const t1 = drawing.points[0].time;
+  const t2 = drawing.points[1].time;
+  if (!(t2 > t1)) return [];
+  const right = view.area.left + view.area.width;
+  const minTime = time.timeForIndex(Math.floor(view.indexOfX(view.area.left)));
+  const maxTime = time.timeForIndex(Math.ceil(view.indexOfX(right)));
+  return cycleLineTimes(t1, t2, minTime, maxTime)
+    .map((t) => view.xOfIndex(time.indexForTime(t)) + view.colWidth / 2)
     .filter((x) => Number.isFinite(x) && x >= view.area.left - 1 && x <= right + 1);
 }
 
@@ -120,12 +319,25 @@ function fibonacciChannelGeometry(drawing: Drawing, view: View, time: DrawingCon
   return fibonacciChannelLines(levels, base, channelOffset(a, b, c));
 }
 
-function barsPatternSourceRange(drawing: Drawing, series: FootprintSeries): { first: number; last: number } | null {
+function barsPatternSourceRange(
+  drawing: Drawing,
+  series: FootprintSeries,
+  asOfTime: number | undefined,
+): { first: number; last: number } | null {
   if (!series.length) return null;
   const from = Math.min(drawing.points[0].time, drawing.points[1].time);
-  const to = Math.max(drawing.points[0].time, drawing.points[1].time);
+  const rawTo = Math.max(drawing.points[0].time, drawing.points[1].time);
+  if (asOfTime !== undefined && from > asOfTime) return null;
+  const to = asOfTime === undefined ? rawTo : Math.min(rawTo, asOfTime);
   const first = Math.max(0, Math.round(series.indexOfTime(from)));
-  const last = Math.min(series.length - 1, Math.round(series.indexOfTime(to)), first + BARS_PATTERN_MAX_BARS - 1);
+  let last = Math.min(series.length - 1, Math.round(series.indexOfTime(to)), first + BARS_PATTERN_MAX_BARS - 1);
+  if (asOfTime !== undefined) {
+    while (last >= first) {
+      const bar = series.at(last);
+      if (!bar || bar.startTime <= asOfTime) break;
+      last--;
+    }
+  }
   if (!Number.isFinite(first) || !Number.isFinite(last) || last < first) return null;
   return { first, last };
 }
@@ -156,9 +368,47 @@ export function renderExtendedDrawing(
   if (drawing.type === "fibonacci-time-zones") {
     const top = view.area.top;
     const bottom = view.area.top + view.area.height;
-    const xs = timeZoneScreenXs(drawing, view, time);
+    const items = timeZoneScreenItems(drawing, view, time);
+    for (const item of items) {
+      drawLine(ctx, item.x, top, item.x, bottom);
+      if (drawing.showRatios === true) {
+        ctx.save();
+        ctx.font = "10px ui-monospace, monospace";
+        ctx.fillStyle = drawing.color;
+        ctx.fillText(String(item.step), item.x + 3, top + 26);
+        ctx.restore();
+      }
+    }
+    if (drawing.showLabel !== false && items.length) drawObjectName(ctx, displayName, drawing.color, items[0]!.x, top + 14);
+    return;
+  }
+  if (drawing.type === "trend-fib-time") {
+    const top = view.area.top;
+    const bottom = view.area.top + view.area.height;
+    const items = trendFibTimeScreenItems(drawing, view, time);
+    for (const item of items) {
+      drawLine(ctx, item.x, top, item.x, bottom);
+      if (drawing.showRatios !== false) {
+        ctx.save();
+        ctx.font = "10px ui-monospace, monospace";
+        ctx.fillStyle = drawing.color;
+        ctx.fillText(String(item.ratio), item.x + 3, top + 14);
+        ctx.fillText(item.utcLabel, item.x + 3, top + 26);
+        ctx.restore();
+      }
+    }
+    if (drawing.showLabel !== false && items.length) drawObjectName(ctx, displayName, drawing.color, items[0]!.x, top + 14);
+    return;
+  }
+  if (drawing.type === "cycle-lines") {
+    const top = view.area.top;
+    const bottom = view.area.top + view.area.height;
+    const xs = cycleLineScreenXs(drawing, view, time);
+    ctx.save();
+    ctx.setLineDash?.([4, 4]);
     for (const x of xs) drawLine(ctx, x, top, x, bottom);
-    if (drawing.showLabel !== false && xs.length) drawObjectName(ctx, displayName, drawing.color, xs[0], top + 14);
+    ctx.restore();
+    if (drawing.showLabel !== false && xs.length) drawObjectName(ctx, displayName, drawing.color, xs[0]!, top + 14);
     return;
   }
   if (drawing.type === "fibonacci-channel") {
@@ -217,12 +467,14 @@ export function renderBarsPatternGhosts(
   time: DrawingContext,
 ): void {
   if (drawing.type !== "bars-pattern" || drawing.points.length < 3) return;
-  const range = barsPatternSourceRange(drawing, series);
+  const range = barsPatternSourceRange(drawing, series, time.asOfTime);
   if (!range) return;
   const source: BarsPatternSourceBar[] = [];
   for (let index = range.first; index <= range.last; index++) {
     const bar = series.at(index);
-    if (bar) source.push(bar);
+    if (!bar) continue;
+    if (time.asOfTime !== undefined && bar.startTime > time.asOfTime) break;
+    source.push(bar);
   }
   const projected = barsPatternProjection(source, drawing.points[2].price, drawing.barsPatternScale);
   if (!projected.length) return;
@@ -271,7 +523,13 @@ export function extendedDrawingHitTest(
     return false;
   }
   if (drawing.type === "fibonacci-time-zones") {
-    return timeZoneScreenXs(drawing, view, time).some((x) => Math.abs(p.x - x) <= tolerance);
+    return timeZoneScreenItems(drawing, view, time).some((item) => Math.abs(p.x - item.x) <= tolerance);
+  }
+  if (drawing.type === "trend-fib-time") {
+    return trendFibTimeScreenItems(drawing, view, time).some((item) => Math.abs(p.x - item.x) <= tolerance);
+  }
+  if (drawing.type === "cycle-lines") {
+    return cycleLineScreenXs(drawing, view, time).some((x) => Math.abs(p.x - x) <= tolerance);
   }
   if (drawing.type === "fibonacci-channel") {
     const lines = fibonacciChannelGeometry(drawing, view, time);

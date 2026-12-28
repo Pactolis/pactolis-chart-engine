@@ -63,7 +63,10 @@ export class ChartFixedRangeOi {
       const settings = normalizeFixedRangeOrderFlowProfileSettings(drawing as unknown as Record<string, unknown>);
       if (settings.profileMetric !== "oi-delta") return;
       const asOfTime = this.host.replayCoordinator?.getSnapshot()?.virtualTime;
-      if (!drawingIsAvailableAsOf(drawing, asOfTime)) return;
+      const replayCreatedIds = asOfTime !== undefined
+        ? this.host.analysisContextForChart().drawings?.getReplayCreatedIds?.()
+        : undefined;
+      if (!drawingIsAvailableAsOf(drawing, asOfTime, replayCreatedIds)) return;
       const from = Math.min(drawing.points[0].time, drawing.points[1].time);
       const to = Math.max(drawing.points[0].time, drawing.points[1].time);
       const left = this.host.view.xOfIndex(this.host.pipeline.series.indexOfTime(from));
