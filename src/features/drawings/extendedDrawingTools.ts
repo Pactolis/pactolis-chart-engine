@@ -10,7 +10,7 @@
 import type { View } from "../../core/engine/view.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { BarsPatternScale, Drawing, DrawingContext } from "../../core/drawingTypes.js";
-import { uiColor } from "../../core/ui/seriesPalette.js";
+import { drawingLabelPillBg, uiColor } from "../../core/ui/seriesPalette.js";
 import {
   channelOffset,
   clamp01,
@@ -207,6 +207,68 @@ export function detectTimeClusters(
     i = distinctIds.size >= 2 ? j : i + 1;
   }
   return clusters;
+}
+
+/** Draws opt-in vertical highlight bands and count pills where >= 2 distinct time tools converge. */
+export function renderTimeClusters(
+  ctx: CanvasRenderingContext2D,
+  drawings: readonly Drawing[],
+  view: View,
+  time: DrawingContext,
+  intervalMs: number,
+): void {
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0 || drawings.length < 2) return;
+  const areaLeft = view.area.left;
+  const areaTop = view.area.top;
+  const areaRight = areaLeft + view.area.width;
+  const areaHeight = view.area.height;
+  const rawFrom = time.timeForIndex(Math.floor(view.indexOfX(areaLeft)));
+  const rawTo = time.timeForIndex(Math.ceil(view.indexOfX(areaRight)));
+  const visibleFrom = Number.isFinite(rawFrom) && Number.isFinite(rawTo)
+    ? Math.min(rawFrom, rawTo)
+    : (Number.isFinite(rawFrom) ? rawFrom : undefined);
+  const visibleTo = Number.isFinite(rawFrom) && Number.isFinite(rawTo)
+    ? Math.max(rawFrom, rawTo)
+    : (Number.isFinite(rawTo) ? rawTo : undefined);
+
+  const clusters = detectTimeClusters(drawings, {
+    intervalMs,
+    visibleFrom,
+    visibleTo,
+    highlightClusters: true,
+  });
+  if (!clusters.length) return;
+
+  const bandWidth = Math.max(4, Math.min(24, view.colWidth));
+  const pillH = 14;
+  ctx.save();
+  ctx.setLineDash?.([]);
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const cluster of clusters) {
+    const x = view.xOfIndex(time.indexForTime(cluster.time)) + view.colWidth / 2;
+    if (!Number.isFinite(x) || x + bandWidth / 2 < areaLeft - 1 || x - bandWidth / 2 > areaRight + 1) continue;
+    ctx.globalAlpha = 0.14;
+    ctx.fillStyle = uiColor.warn;
+    ctx.fillRect(x - bandWidth / 2, areaTop, bandWidth, areaHeight);
+
+    const label = `${cluster.drawingIds.length}x`;
+    const pillW = Math.max(16, label.length * 6.1 + 8);
+    const minPillLeft = areaLeft + 1;
+    const maxPillLeft = Math.max(minPillLeft, areaRight - pillW - 1);
+    const pillLeft = Math.max(minPillLeft, Math.min(maxPillLeft, x - pillW / 2));
+    const pillTop = areaTop + 2;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = drawingLabelPillBg;
+    ctx.fillRect(pillLeft, pillTop, pillW, pillH);
+    ctx.strokeStyle = uiColor.warn;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(pillLeft, pillTop, pillW, pillH);
+    ctx.fillStyle = uiColor.warn;
+    ctx.fillText(label, pillLeft + pillW / 2, pillTop + pillH / 2);
+  }
+  ctx.restore();
 }
 
 /** Most source bars one bars pattern copies; a wider range keeps its first bars. */

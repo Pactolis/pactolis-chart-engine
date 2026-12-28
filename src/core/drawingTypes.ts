@@ -301,6 +301,10 @@ export interface DrawingContext {
   asOfTime?: number;
   /** Ids of drawings created during the active replay session; they stay visible even when extending past `asOfTime`. */
   replayCreatedIds?: ReadonlySet<string>;
+  /** Opt-in highlight bands where projected time tools converge within a bar. */
+  showTimeClusters?: boolean;
+  /** Bar interval in milliseconds, used for time-cluster overlap detection. */
+  intervalMs?: number;
 }
 
 /**

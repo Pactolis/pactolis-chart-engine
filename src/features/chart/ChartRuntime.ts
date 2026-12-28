@@ -537,6 +537,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
           indexForTime: (time: number) => activeSeries.indexOfTime(time),
           timeForIndex: (index: number) => activeSeries.timeOfIndex(Math.round(index)),
           asOfTime,
+          showTimeClusters: this.state.showTimeClusters === true,
+          intervalMs: activeSeries.config.intervalMs,
         };
         ctx.save();
         ctx.beginPath();

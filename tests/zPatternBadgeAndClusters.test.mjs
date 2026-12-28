@@ -163,3 +163,84 @@ test("pattern warning badge: clean in-progress placing drawing draws no badge", 
   assert.equal(rec.texts.some((t) => t.text.startsWith("!")), false);
   assert.equal(rec.strokeRects.some((r) => r.strokeStyle === uiColor.warn), false);
 });
+
+function renderList(drawings, timeExtra = {}, view = makeView()) {
+  const manager = new DrawingManager(() => {});
+  manager.setMarket(MARKET);
+  manager.replace(drawings);
+  const rec = recordCtx();
+  manager.render(rec.ctx, view, makeTimeCtx(timeExtra), undefined, undefined, MARKET);
+  return rec;
+}
+
+test("time-cluster highlight: disabled by default and draws nothing", async () => {
+  await loadExtendedDrawingTools();
+  const fibA = makeDrawing("fibonacci-time-zones", [
+    { time: T0 + 10 * BAR, price: 100 },
+    { time: T0 + 20 * BAR, price: 100 },
+  ], { id: "fib-a" });
+  const fibB = makeDrawing("fibonacci-time-zones", [
+    { time: T0 + 15 * BAR, price: 100 },
+    { time: T0 + 20 * BAR, price: 100 },
+  ], { id: "fib-b" });
+  const snapshot = structuredClone([fibA, fibB]);
+
+  const defaultRec = renderList([fibA, fibB], { intervalMs: BAR });
+  assert.equal(defaultRec.fillRects.some((r) => r.h === 600 && r.globalAlpha < 1), false);
+  assert.equal(defaultRec.texts.some((t) => /^\d+x$/.test(t.text)), false);
+
+  const offRec = renderList([fibA, fibB], { showTimeClusters: false, intervalMs: BAR });
+  assert.equal(offRec.fillRects.some((r) => r.h === 600 && r.globalAlpha < 1), false);
+  assert.equal(offRec.texts.some((t) => /^\d+x$/.test(t.text)), false);
+
+  assert.deepEqual([fibA, fibB], snapshot);
+});
+
+test("time-cluster highlight: draws translucent band and count pill for >= 2 overlapping tools", async () => {
+  await loadExtendedDrawingTools();
+  const fibA = makeDrawing("fibonacci-time-zones", [
+    { time: T0 + 10 * BAR, price: 100 },
+    { time: T0 + 20 * BAR, price: 100 },
+  ], { id: "fib-a" });
+  const fibB = makeDrawing("fibonacci-time-zones", [
+    { time: T0 + 15 * BAR, price: 100 },
+    { time: T0 + 20 * BAR, price: 100 },
+  ], { id: "fib-b" });
+  const snapshot = structuredClone([fibA, fibB]);
+
+  const rec = renderList([fibA, fibB], { showTimeClusters: true, intervalMs: BAR });
+  const bands = rec.fillRects.filter((r) => r.h === 600 && r.fillStyle === uiColor.warn && r.globalAlpha < 1);
+  assert.ok(bands.length >= 1, "expected at least one translucent cluster band");
+  const countLabels = rec.texts.filter((t) => t.text === "2x" && t.fillStyle === uiColor.warn);
+  assert.ok(countLabels.length >= 1, "expected 2x cluster count label");
+  assert.deepEqual([fibA, fibB], snapshot);
+});
+
+test("time-cluster highlight: ignores single drawing and cycle-lines shorter than 10 bars", async () => {
+  await loadExtendedDrawingTools();
+  const trendFib = makeDrawing("trend-fib-time", [
+    { time: T0 + 10 * BAR, price: 100 },
+    { time: T0 + 20 * BAR, price: 120 },
+    { time: T0 + 20 * BAR, price: 100 },
+  ], { id: "tf-1" });
+  // Projections include ratio 1.0 -> bar 30
+  const singleRec = renderList([trendFib], { showTimeClusters: true, intervalMs: BAR });
+  assert.equal(singleRec.fillRects.some((r) => r.h === 600 && r.globalAlpha < 1), false);
+  assert.equal(singleRec.texts.some((t) => /^\d+x$/.test(t.text)), false);
+
+  const shortCycle = makeDrawing("cycle-lines", [
+    { time: T0 + 10 * BAR, price: 100 },
+    { time: T0 + 15 * BAR, price: 100 },
+  ], { id: "cycle-short" });
+  const shortRec = renderList([trendFib, shortCycle], { showTimeClusters: true, intervalMs: BAR });
+  assert.equal(shortRec.fillRects.some((r) => r.h === 600 && r.globalAlpha < 1), false);
+  assert.equal(shortRec.texts.some((t) => /^\d+x$/.test(t.text)), false);
+
+  const longCycle = makeDrawing("cycle-lines", [
+    { time: T0 + 10 * BAR, price: 100 },
+    { time: T0 + 20 * BAR, price: 100 },
+  ], { id: "cycle-long" });
+  const longRec = renderList([trendFib, longCycle], { showTimeClusters: true, intervalMs: BAR });
+  assert.ok(longRec.fillRects.some((r) => r.h === 600 && r.fillStyle === uiColor.warn && r.globalAlpha < 1));
+  assert.ok(longRec.texts.some((t) => t.text === "2x" && t.fillStyle === uiColor.warn));
+});
