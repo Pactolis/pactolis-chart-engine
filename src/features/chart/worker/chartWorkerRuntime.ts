@@ -200,6 +200,8 @@ export interface ChartWorkerPanelOptions {
   createScratchCanvas?: () => CanvasTarget;
   getWebGl2Context?: (canvas: CanvasTarget) => WebGL2RenderingContext | null;
   fetchOrderbookHeatmap?: (req: OrderbookHeatmapRequest, signal?: AbortSignal) => Promise<OrderbookHeatmapResponse>;
+  /** Optional callback invoked once after the panel completes disposal. */
+  onDispose?: () => void;
 }
 
 export interface ChartWorkerDiagnostics {
@@ -408,6 +410,7 @@ export class ChartWorkerPanelRuntime {
   private timeframe: string;
   private readonly createScratchCanvas?: () => CanvasTarget;
   private readonly getWebGl2Context?: (canvas: CanvasTarget) => WebGL2RenderingContext | null;
+  private readonly onDisposeCallback?: () => void;
 
   private annotationCanvas: CanvasTarget | null = null;
   private interactionCanvas: CanvasTarget | null = null;
@@ -570,6 +573,7 @@ export class ChartWorkerPanelRuntime {
     this.requestedBackend = options.backendPreference ?? "auto";
     this.createScratchCanvas = options.createScratchCanvas;
     this.getWebGl2Context = options.getWebGl2Context;
+    this.onDisposeCallback = options.onDispose;
 
     ensureWorkerHeatmapSettingsSource();
 
@@ -998,6 +1002,7 @@ export class ChartWorkerPanelRuntime {
     this.pendingHeatmapChunks.length = 0;
     this.pendingHeatmapTails.length = 0;
     this.aggregatedHistoryBuckets.clear();
+    this.series.clear();
     this.orderbookHeatmap?.dispose();
     this.orderbookHeatmap = null;
     this.bookProfile?.dispose();
@@ -1018,6 +1023,7 @@ export class ChartWorkerPanelRuntime {
     this.interactionCtx = null;
     this.offscreenCanvases = undefined;
     this.endpoint.dispose();
+    this.onDisposeCallback?.();
   }
 
   private chartViewConfig(): ChartViewConfig {
@@ -2600,7 +2606,17 @@ export class ChartWorkerHostPool {
     if (existing) {
       existing.dispose();
     }
-    const runtime = new ChartWorkerPanelRuntime(options);
+    const userOnDispose = options.onDispose;
+    let runtime: ChartWorkerPanelRuntime | undefined;
+    runtime = new ChartWorkerPanelRuntime({
+      ...options,
+      onDispose: () => {
+        if (runtime && this.panels.get(options.panelId) === runtime) {
+          this.panels.delete(options.panelId);
+        }
+        userOnDispose?.();
+      },
+    });
     this.panels.set(options.panelId, runtime);
     return runtime;
   }
