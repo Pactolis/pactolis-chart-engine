@@ -882,6 +882,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       loadHistory: () => this.historyController.loadHistory(),
       onReplaySettled: () => this.historyController.flushDeferredDayRefreshes(),
     });
+    this.replayCoordinator.subscribe((snapshot) => {
+      if (snapshot === null) {
+        this.analysisContextForChart().drawings?.clearReplayCreatedIds?.();
+      }
+    });
 
     this.syncController = new ChartSyncController({
       pipeline: this.pipeline,

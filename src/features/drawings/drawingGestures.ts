@@ -561,6 +561,9 @@ export class DrawingGestures extends DrawingSelection {
       this.drawings.push(completedDraft);
     }
     normalizeDrawingPointsInPlace(completedDraft, isThreePointTool(completedType) ? 2 : 1);
+    if (!resumedFrom && this.lastTime?.asOfTime !== undefined) {
+      this.replayCreatedIds.add(completedId);
+    }
     this.pushDeltaHistory([{ id: completedId, index: this.drawings.indexOf(completedDraft), before: resumedFrom, after: structuredClone(completedDraft) }]);
     this.setSelection([completedId], completedId, false);
     this.draft = null;

@@ -164,7 +164,8 @@ export class DrawingSelection extends DrawingState {
   }
 
   private isPickable(drawing: Drawing, market: string, time: DrawingContext | null): boolean {
-    return drawing.visible && drawing.market === market && drawingIsAvailableAsOf(drawing, time?.asOfTime);
+    const replayCreatedIds = time?.asOfTime !== undefined ? (time.replayCreatedIds ?? this.replayCreatedIds) : undefined;
+    return drawing.visible && drawing.market === market && drawingIsAvailableAsOf(drawing, time?.asOfTime, replayCreatedIds);
   }
 
   protected hitContext(touch: boolean): DrawingHitContext {

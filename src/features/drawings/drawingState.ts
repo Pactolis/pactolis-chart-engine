@@ -67,6 +67,8 @@ export abstract class DrawingState extends DrawingNotifications {
   /** The last press came from a finger: hit tests pick wider and selected drawings draw bigger handles. */
   protected touchTargets = false;
   protected summaryRevision = 0;
+  /** Session-only ids of drawings placed while replay is active; never persisted on Drawing objects. */
+  protected replayCreatedIds = new Set<string>();
   protected readonly summaryCache = new Map<string, { revision: number; summary: DrawingMarketSummary }>();
   protected readonly readonlyListCache = new Map<string, { revision: number; draftId: string | null; list: readonly Drawing[] }>();
   protected displayNameCache: Map<string, string> | null = null;
@@ -299,6 +301,23 @@ export abstract class DrawingState extends DrawingNotifications {
     this.gestureSelectionChanged = false;
     this.undoStack = [];
     this.redoStack = [];
+    this.replayCreatedIds.clear();
+    this.summaryRevision++;
+  }
+
+  getReplayCreatedIds(): ReadonlySet<string> {
+    return this.replayCreatedIds;
+  }
+
+  markReplayCreated(id: string): void {
+    if (this.replayCreatedIds.has(id)) return;
+    this.replayCreatedIds.add(id);
+    this.summaryRevision++;
+  }
+
+  clearReplayCreatedIds(): void {
+    if (this.replayCreatedIds.size === 0) return;
+    this.replayCreatedIds.clear();
     this.summaryRevision++;
   }
 

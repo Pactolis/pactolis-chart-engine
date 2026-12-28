@@ -120,12 +120,25 @@ function fibonacciChannelGeometry(drawing: Drawing, view: View, time: DrawingCon
   return fibonacciChannelLines(levels, base, channelOffset(a, b, c));
 }
 
-function barsPatternSourceRange(drawing: Drawing, series: FootprintSeries): { first: number; last: number } | null {
+function barsPatternSourceRange(
+  drawing: Drawing,
+  series: FootprintSeries,
+  asOfTime: number | undefined,
+): { first: number; last: number } | null {
   if (!series.length) return null;
   const from = Math.min(drawing.points[0].time, drawing.points[1].time);
-  const to = Math.max(drawing.points[0].time, drawing.points[1].time);
+  const rawTo = Math.max(drawing.points[0].time, drawing.points[1].time);
+  if (asOfTime !== undefined && from > asOfTime) return null;
+  const to = asOfTime === undefined ? rawTo : Math.min(rawTo, asOfTime);
   const first = Math.max(0, Math.round(series.indexOfTime(from)));
-  const last = Math.min(series.length - 1, Math.round(series.indexOfTime(to)), first + BARS_PATTERN_MAX_BARS - 1);
+  let last = Math.min(series.length - 1, Math.round(series.indexOfTime(to)), first + BARS_PATTERN_MAX_BARS - 1);
+  if (asOfTime !== undefined) {
+    while (last >= first) {
+      const bar = series.at(last);
+      if (!bar || bar.startTime <= asOfTime) break;
+      last--;
+    }
+  }
   if (!Number.isFinite(first) || !Number.isFinite(last) || last < first) return null;
   return { first, last };
 }
@@ -217,12 +230,14 @@ export function renderBarsPatternGhosts(
   time: DrawingContext,
 ): void {
   if (drawing.type !== "bars-pattern" || drawing.points.length < 3) return;
-  const range = barsPatternSourceRange(drawing, series);
+  const range = barsPatternSourceRange(drawing, series, time.asOfTime);
   if (!range) return;
   const source: BarsPatternSourceBar[] = [];
   for (let index = range.first; index <= range.last; index++) {
     const bar = series.at(index);
-    if (bar) source.push(bar);
+    if (!bar) continue;
+    if (time.asOfTime !== undefined && bar.startTime > time.asOfTime) break;
+    source.push(bar);
   }
   const projected = barsPatternProjection(source, drawing.points[2].price, drawing.barsPatternScale);
   if (!projected.length) return;

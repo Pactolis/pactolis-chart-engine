@@ -292,13 +292,30 @@ export interface Drawing {
 export interface DrawingContext {
   indexForTime(time: number): number;
   timeForIndex(index: number): number;
-  /** When set, drawings with any anchor after this replay time are hidden. */
+  /** When set, drawings unavailable at this replay time are hidden. */
   asOfTime?: number;
+  /** Ids of drawings created during the active replay session; they stay visible even when extending past `asOfTime`. */
+  replayCreatedIds?: ReadonlySet<string>;
 }
 
-/** Partial and wholly future drawings are both unavailable at a replay as-of time. */
-export function drawingIsAvailableAsOf(drawing: Pick<Drawing, "points">, asOfTime: number | undefined): boolean {
-  return asOfTime === undefined || drawing.points.every((point) => point.time <= asOfTime);
+/**
+ * Replay visibility rule shared by rendering, selection hit testing, and magnet snapping.
+ * - Live chart (`asOfTime === undefined`): every drawing is available.
+ * - Drawings created during the active replay session (`replayCreatedIds`): stay available throughout that session.
+ * - Position tools (`long-position`, `short-position`): available when entry anchor (`points[0].time`) is `<= asOfTime`.
+ * - All other pre-existing drawings: available only when every anchor is `<= asOfTime`.
+ */
+export function drawingIsAvailableAsOf(
+  drawing: Pick<Drawing, "type" | "points"> & Partial<Pick<Drawing, "id">>,
+  asOfTime: number | undefined,
+  replayCreatedIds?: ReadonlySet<string>,
+): boolean {
+  if (asOfTime === undefined) return true;
+  if (drawing.id !== undefined && replayCreatedIds?.has(drawing.id)) return true;
+  if (drawing.type === "long-position" || drawing.type === "short-position") {
+    return drawing.points.length === 0 || drawing.points[0]!.time <= asOfTime;
+  }
+  return drawing.points.every((point) => point.time <= asOfTime);
 }
 
 /** True for drawing tools whose geometry/output is recomputed from footprint series bars (including live tail updates). */
