@@ -602,7 +602,7 @@ function normalizeDrawingPoints(drawing: Drawing): DrawingPoint[] {
     points[1] = { ...points[1], price: points[0].price };
   }
   if (isPositionTool(drawing.type) && points.length >= 2) {
-    normalizePositionPoints(points, drawing.type, 1);
+    normalizePositionPoints(points, drawing.type, -1);
   }
   if ((drawing.type === "parallel-channel" || drawing.type === "regression-channel" || drawing.type === "fibonacci-channel") && points.length >= 2) {
     normalizeParallelChannelPoints(points);
