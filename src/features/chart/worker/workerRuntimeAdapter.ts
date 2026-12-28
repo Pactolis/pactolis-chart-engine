@@ -44,8 +44,14 @@ function collectOffscreenTransfers(
 
 export interface MessagePortLike {
   postMessage(message: unknown, transfer?: Transferable[]): void;
-  addEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
-  removeEventListener(type: "message", listener: (event: { data: unknown }) => void): void;
+  addEventListener(
+    type: "message",
+    listener: (event: { data: unknown; ports?: ReadonlyArray<MessagePortLike> }) => void,
+  ): void;
+  removeEventListener(
+    type: "message",
+    listener: (event: { data: unknown; ports?: ReadonlyArray<MessagePortLike> }) => void,
+  ): void;
   start?: () => void;
   close?: () => void;
 }
@@ -206,7 +212,7 @@ export class WorkerChartHostBridge {
     this.panelId = options.panelId;
     this.marketId = options.marketId;
     this.maxRestarts = Math.max(0, options.maxRestarts ?? 3);
-    this.closePortsOnDispose = options.closePortsOnDispose ?? false;
+    this.closePortsOnDispose = options.closePortsOnDispose ?? true;
     this.onStatusChange = options.onStatusChange;
     this.onError = options.onError;
     this.onDiagnostic = options.onDiagnostic;
@@ -258,6 +264,11 @@ export class WorkerChartHostBridge {
     this.mainPort.addEventListener("message", this.handleMainMessage);
     this.mainPort.start?.();
 
+    this.setStatus("connected");
+    // Flush queued control messages (such as `main:init`) before posting
+    // `main:attach-ports` directly so sequence numbers stay strictly monotonic.
+    this.flushOutbound();
+
     if (ports.transferDirectPorts && (this.ingressPort || this.historyPort)) {
       const transfer: Transferable[] = [];
       if (this.ingressPort) transfer.push(this.ingressPort as unknown as Transferable);
@@ -277,9 +288,6 @@ export class WorkerChartHostBridge {
         },
       });
     }
-
-    this.setStatus("connected");
-    this.flushOutbound();
   }
 
   sendInit(
@@ -838,8 +846,8 @@ export class WorkerChartEndpoint {
   private creditFlushScheduled = false;
   private disposed = false;
 
-  private readonly onMainMessage = (event: { data: unknown }): void => {
-    this.handleEnvelope(event.data as WorkerProtocolMessage);
+  private readonly onMainMessage = (event: { data: unknown; ports?: ReadonlyArray<MessagePortLike> }): void => {
+    this.handleEnvelope(event.data as WorkerProtocolMessage, event.ports);
   };
 
   private readonly onIngressMessage = (event: { data: unknown }): void => {
@@ -896,7 +904,10 @@ export class WorkerChartEndpoint {
     }
   }
 
-  handleEnvelope(msg: WorkerProtocolMessage | undefined): void {
+  handleEnvelope(
+    msg: WorkerProtocolMessage | undefined,
+    transferredPorts?: ReadonlyArray<MessagePortLike>,
+  ): void {
     if (this.disposed || !msg || typeof msg !== "object") {
       return;
     }
@@ -933,20 +944,23 @@ export class WorkerChartEndpoint {
       return;
     }
 
-    if (msg.abort === true) {
+    const isAbortControl = msg.kind === "main:lifecycle" && msg.payload.action === "abort";
+    if (msg.abort === true && !isAbortControl) {
       this.droppedAborted++;
       return;
     }
 
-    const lastSeq = this.lastSeqByChannel.get(msg.channel);
-    if (lastSeq !== undefined && msg.seq <= lastSeq) {
-      this.droppedOutOfOrder++;
-      if (msg.channel === "main" && msg.kind !== "main:attach-ports") {
-        this.queueHostCreditReturn(1, msg.generation);
+    if (msg.kind !== "main:attach-ports") {
+      const lastSeq = this.lastSeqByChannel.get(msg.channel);
+      if (lastSeq !== undefined && msg.seq <= lastSeq) {
+        this.droppedOutOfOrder++;
+        if (msg.channel === "main") {
+          this.queueHostCreditReturn(1, msg.generation);
+        }
+        return;
       }
-      return;
+      this.lastSeqByChannel.set(msg.channel, msg.seq);
     }
-    this.lastSeqByChannel.set(msg.channel, msg.seq);
 
     if (msg.channel === "ingress") {
       this.handleIngressMessage(msg);
@@ -956,7 +970,7 @@ export class WorkerChartEndpoint {
       this.handleHistoryMessage(msg);
       return;
     }
-    this.handleMainControlMessage(msg);
+    this.handleMainControlMessage(msg, transferredPorts);
   }
 
   /**
@@ -1110,7 +1124,7 @@ export class WorkerChartEndpoint {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.detachPorts();
+    this.detachPorts(true);
     this.inputQueue.clear();
     this.lastSeqByChannel.clear();
     this.seenTradeIds.clear();
@@ -1200,10 +1214,40 @@ export class WorkerChartEndpoint {
     this.processedHistory++;
   }
 
-  private handleMainControlMessage(msg: MainWorkerMessage): void {
+  private handleMainControlMessage(
+    msg: MainWorkerMessage,
+    transferredPorts?: ReadonlyArray<MessagePortLike>,
+  ): void {
     this.processedMain++;
 
     if (msg.kind === "main:attach-ports") {
+      if (transferredPorts && transferredPorts.length > 0) {
+        let portIndex = 0;
+        if (msg.payload.hasIngressPort) {
+          const nextIngress = transferredPorts[portIndex++];
+          if (nextIngress && nextIngress !== this.ingressPort) {
+            if (this.ingressPort) {
+              this.ingressPort.removeEventListener("message", this.onIngressMessage);
+              this.ingressPort.close?.();
+            }
+            this.ingressPort = nextIngress;
+            this.ingressPort.addEventListener("message", this.onIngressMessage);
+            this.ingressPort.start?.();
+          }
+        }
+        if (msg.payload.hasHistoryPort) {
+          const nextHistory = transferredPorts[portIndex++];
+          if (nextHistory && nextHistory !== this.historyPort) {
+            if (this.historyPort) {
+              this.historyPort.removeEventListener("message", this.onHistoryMessage);
+              this.historyPort.close?.();
+            }
+            this.historyPort = nextHistory;
+            this.historyPort.addEventListener("message", this.onHistoryMessage);
+            this.historyPort.start?.();
+          }
+        }
+      }
       return;
     }
 
@@ -1369,15 +1413,18 @@ export class WorkerChartEndpoint {
     }
   }
 
-  private detachPorts(): void {
+  private detachPorts(close = false): void {
     if (this.mainPort) {
       this.mainPort.removeEventListener("message", this.onMainMessage);
+      if (close) this.mainPort.close?.();
     }
     if (this.ingressPort) {
       this.ingressPort.removeEventListener("message", this.onIngressMessage);
+      if (close) this.ingressPort.close?.();
     }
     if (this.historyPort) {
       this.historyPort.removeEventListener("message", this.onHistoryMessage);
+      if (close) this.historyPort.close?.();
     }
   }
 

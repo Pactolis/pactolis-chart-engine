@@ -37,7 +37,10 @@ void main() {
   v_half = a_width * 0.5;
   v_color = a_color;
   v_near = vec4(a_before.xy, a_after.zw) - u_origin.xyxy;
-  v_joined = vec2(a_before.zw == a_ends.xy, a_after.xy == a_ends.zw);
+  v_joined = vec2(
+    !isnan(a_before.z) && !isnan(a_before.w) && a_before.zw == a_ends.xy,
+    !isnan(a_after.x) && !isnan(a_after.y) && a_after.xy == a_ends.zw
+  );
   gl_Position = vec4(at / u_size * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
 }`;
 
@@ -261,8 +264,8 @@ class WebGlPen implements PolylinePen {
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.uniform2f(origin, left, top);
     gl.uniform2f(size, canvas.width, canvas.height);
-    floats.fill(-1, 0, 4);
-    floats.fill(-1, (this.count + 1) * WORDS, (this.count + 1) * WORDS + 4);
+    floats.fill(NaN, 0, 4);
+    floats.fill(NaN, (this.count + 1) * WORDS, (this.count + 1) * WORDS + 4);
     gl.bufferData(gl.ARRAY_BUFFER, floats, gl.STREAM_DRAW, 0, (this.count + 2) * WORDS);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count);
     if (gl.isContextLost()) return false;

@@ -4,7 +4,10 @@ import assert from "node:assert/strict";
 import {
   BAR_RECORD_BYTES,
   CELL_RECORD_BYTES,
+  COMPUTE_STATS_WGSL,
+  MAX_COMPUTE_WORKGROUPS_PER_DIM,
   WebGpuNativeScenePipeline,
+  computeWorkgroupGrid,
 } from "../dist/core/gpu/webgpu/webgpuNativeScenePipeline.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 
@@ -231,4 +234,77 @@ test("#408: canPatchInPlace coalesces contiguous dirty cells into one writeBuffe
   assert.equal(cellWrites[1].byteLength, CELL_RECORD_BYTES);
 
   pipeline.dispose();
+});
+
+test("#813: candle-only LOD tail OHLC update preserves GPU maxVol/pocBinRel and zooming back recomputes dirty tail cells", () => {
+  const series = makeDenseSeries(10);
+  const device = makeFakeNativeWebGpuDevice();
+  const pipeline = new WebGpuNativeScenePipeline(device, "rgba8unorm");
+
+  // Initial footprint frame syncs bars and cells.
+  pipeline.prepareFrame(makeScene(series, true), 400, 200);
+  const barBuffer = device._buffers.find((b) => b.label === "NativeSceneBarStorage");
+  assert.ok(barBuffer);
+  const barView = new DataView(barBuffer.data.buffer, barBuffer.data.byteOffset, barBuffer.data.byteLength);
+
+  // Simulate GPU compute populating maxVol/pocBinRel for bar 0.
+  const expectedMaxVol = 42.5;
+  const expectedPocBinRel = 7;
+  const origCellOffset = barView.getUint32(24, true);
+  const origCellCount = barView.getUint32(28, true);
+  barView.setFloat32(16, expectedMaxVol, true);
+  barView.setFloat32(20, expectedPocBinRel, true);
+
+  // Switch to candle-only LOD and update only tail OHLC.
+  device._writtenBuffers.length = 0;
+  const bar0 = series.at(0);
+  bar0.close = 108;
+  series.revisionValue += 1;
+  pipeline.prepareFrame(makeScene(series, false), 400, 200);
+
+  const ohlcWrites = device._writtenBuffers.filter((w) => w.label === "NativeSceneBarStorage");
+  assert.equal(ohlcWrites.length, 1);
+  assert.equal(ohlcWrites[0].byteLength, 16, "only OHLC bytes should be written while cells are synced");
+  assert.equal(barView.getFloat32(16, true), expectedMaxVol, "maxVol must be preserved across candle-only OHLC update");
+  assert.equal(barView.getFloat32(20, true), expectedPocBinRel, "pocBinRel must be preserved across candle-only OHLC update");
+  assert.equal(barView.getUint32(24, true), origCellOffset, "cellOffset must be preserved");
+  assert.equal(barView.getUint32(28, true), origCellCount, "cellCount must be preserved");
+
+  // Trade changing both OHLC and cell contents while still in candle-only LOD marks tailCellsDirty.
+  device._writtenBuffers.length = 0;
+  series.addTrade({
+    time: T0 + 20_000,
+    price: 109,
+    qty: 100,
+    isBuy: true,
+    liquidation: false,
+    market: MARKET,
+    source: "live",
+  });
+  pipeline.prepareFrame(makeScene(series, false), 400, 200);
+  assert.equal(sumBytesForLabel(device._writtenBuffers, "NativeSceneCellStorage"), 0);
+  assert.equal(barView.getFloat32(16, true), expectedMaxVol, "maxVol stays intact until footprint recompute");
+
+  // Zooming back into footprint LOD must re-upload tail cells and request compute dispatch.
+  device._writtenBuffers.length = 0;
+  pipeline.prepareFrame(makeScene(series, true), 400, 200);
+  assert.ok(sumBytesForLabel(device._writtenBuffers, "NativeSceneCellStorage") > 0, "tail cells must re-upload on return to footprint LOD");
+  assert.equal(pipeline.needsComputeDispatch(), true, "compute pass must run to refresh maxVol/pocBinRel");
+
+  pipeline.dispose();
+});
+
+test("#813: computeWorkgroupGrid splits dispatches above 4,194,240 items into a 2D grid within 65535 per dimension", () => {
+  assert.deepEqual(computeWorkgroupGrid(0), { x: 0, y: 0 });
+  assert.deepEqual(computeWorkgroupGrid(4_194_240), { x: MAX_COMPUTE_WORKGROUPS_PER_DIM, y: 1 });
+
+  for (const count of [4_194_241, 4_200_000, 5_000_000, 10_000_000]) {
+    const grid = computeWorkgroupGrid(count, 64);
+    assert.ok(grid.x >= 1 && grid.x <= MAX_COMPUTE_WORKGROUPS_PER_DIM, `x=${grid.x} out of bounds for count=${count}`);
+    assert.ok(grid.y >= 2 && grid.y <= MAX_COMPUTE_WORKGROUPS_PER_DIM, `y=${grid.y} out of bounds for count=${count}`);
+    assert.ok(grid.x * grid.y * 64 >= count, `grid ${grid.x}x${grid.y}x64 too small for count=${count}`);
+  }
+
+  assert.match(COMPUTE_STATS_WGSL, /@builtin\(num_workgroups\)/);
+  assert.match(COMPUTE_STATS_WGSL, /gid\.y \* \(nwg\.x \* 64u\) \+ gid\.x/);
 });

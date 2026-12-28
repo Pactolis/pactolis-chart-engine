@@ -1112,3 +1112,99 @@ export function projectCanonicalHeatmapTailBar(
   cells.sort((left, right) => left[0] - right[0]);
   return { t: bar.t, cells };
 }
+
+export interface HeatmapSizeDistributionInput {
+  bars: readonly OrderbookHeatmapBar[] | ReadonlyMap<number, OrderbookHeatmapBar>;
+  timeFrom: number;
+  timeTo: number;
+  priceFrom: number;
+  priceTo: number;
+  bucketStep: number;
+  unit: "usd" | "btc";
+  binCount?: number;
+}
+
+export interface HeatmapSizeDistributionBin {
+  readonly min: number;
+  readonly max: number;
+  readonly count: number;
+}
+
+export interface HeatmapSizeDistribution {
+  readonly minValue: number;
+  readonly maxValue: number;
+  readonly totalCells: number;
+  readonly bins: readonly HeatmapSizeDistributionBin[];
+}
+
+/**
+ * Pure helper computing a log10-binned order-size distribution over cells within
+ * `[timeFrom, timeTo]` and `[priceFrom, priceTo]`, reusing `heatmapCellUsd` and
+ * `heatmapValueInUnit` so unit math matches heatmap rendering exactly.
+ */
+export function computeHeatmapSizeDistribution(input: HeatmapSizeDistributionInput): HeatmapSizeDistribution {
+  const { bars, timeFrom, timeTo, priceFrom, priceTo, bucketStep, unit } = input;
+  const binCount = Math.max(1, Math.floor(Number.isFinite(input.binCount) ? input.binCount! : 16));
+  const empty: HeatmapSizeDistribution = { minValue: 0, maxValue: 0, totalCells: 0, bins: [] };
+  if (
+    !Number.isFinite(timeFrom)
+    || !Number.isFinite(timeTo)
+    || !Number.isFinite(priceFrom)
+    || !Number.isFinite(priceTo)
+    || timeTo < timeFrom
+    || priceTo < priceFrom
+  ) {
+    return empty;
+  }
+
+  const values: number[] = [];
+  let minValue = Number.POSITIVE_INFINITY;
+  let maxValue = Number.NEGATIVE_INFINITY;
+  const barIterable = bars instanceof Map ? bars.values() : (bars as readonly OrderbookHeatmapBar[]);
+
+  for (const bar of barIterable) {
+    if (!Number.isFinite(bar.t) || bar.t < timeFrom || bar.t > timeTo) continue;
+    for (let i = 0; i < bar.cells.length; i++) {
+      const cell = bar.cells[i];
+      const priceStart = cell[0];
+      if (!Number.isFinite(priceStart) || priceStart < priceFrom || priceStart > priceTo) continue;
+      const value = heatmapValueInUnit(heatmapCellUsd(cell), priceStart, bucketStep, unit);
+      if (!Number.isFinite(value) || value <= 0) continue;
+      values.push(value);
+      if (value < minValue) minValue = value;
+      if (value > maxValue) maxValue = value;
+    }
+  }
+
+  const totalCells = values.length;
+  if (totalCells === 0) return empty;
+  const logMin = Math.log10(minValue);
+  const logMax = Math.log10(maxValue);
+  const logSpan = logMax - logMin;
+  if (minValue === maxValue || !(logSpan > 0)) {
+    return {
+      minValue,
+      maxValue,
+      totalCells,
+      bins: [{ min: minValue, max: maxValue, count: totalCells }],
+    };
+  }
+
+  const counts = new Uint32Array(binCount);
+  for (let i = 0; i < totalCells; i++) {
+    const rawIdx = Math.floor(((Math.log10(values[i]) - logMin) / logSpan) * binCount);
+    const idx = Math.min(binCount - 1, Math.max(0, rawIdx));
+    counts[idx] += 1;
+  }
+
+  const bins: HeatmapSizeDistributionBin[] = new Array(binCount);
+  for (let i = 0; i < binCount; i++) {
+    bins[i] = {
+      min: i === 0 ? minValue : Math.pow(10, logMin + (i / binCount) * logSpan),
+      max: i === binCount - 1 ? maxValue : Math.pow(10, logMin + ((i + 1) / binCount) * logSpan),
+      count: counts[i],
+    };
+  }
+
+  return { minValue, maxValue, totalCells, bins };
+}

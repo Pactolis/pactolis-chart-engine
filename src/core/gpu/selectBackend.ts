@@ -159,6 +159,10 @@ export function latchWebGpuSessionFallback(reason: string): void {
   });
 }
 
+export function isWebGpuSessionFallbackLatched(): boolean {
+  return sessionWebGpuDecision?.kind === "fallback";
+}
+
 export function resetWebGpuSessionDecisionForTest(): void {
   sessionWebGpuDecision = null;
   clearWebGpuFatalReasonFn?.();
@@ -185,6 +189,15 @@ function cleanupCanvas(canvas: CanvasTarget, webgpuCtx?: GPUCanvasContext | null
   }
 }
 
+/** Default WebGL2 context attributes aligned with the main-thread chart canvas. */
+export const DEFAULT_WEBGL2_CONTEXT_ATTRIBUTES: WebGLContextAttributes = Object.freeze({
+  antialias: true,
+  alpha: false,
+  depth: false,
+  premultipliedAlpha: false,
+  preserveDrawingBuffer: false,
+});
+
 function allocateReplacementCanvas(
   baseCanvas: CanvasTarget,
   createCanvas?: () => CanvasTarget,
@@ -197,9 +210,8 @@ function allocateReplacementCanvas(
     if (ownerDoc && typeof ownerDoc.createElement === "function") {
       return ownerDoc.createElement("canvas");
     }
-    if (isOffscreenCanvas(baseCanvas) && typeof OffscreenCanvas === "function") {
-      return new OffscreenCanvas(Math.max(1, baseCanvas.width || 1), Math.max(1, baseCanvas.height || 1));
-    }
+    // Never allocate a detached OffscreenCanvas: it is not connected to any
+    // displayed canvas, so the host must recreate and transfer a fresh one.
     return null;
   } catch {
     return null;
@@ -317,7 +329,7 @@ export function createGpuSurface(
     let gl = webglCanvas === canvas ? providedGl : undefined;
     if (gl === undefined) {
       try {
-        gl = webglCanvas.getContext("webgl2") as WebGL2RenderingContext | null;
+        gl = webglCanvas.getContext("webgl2", DEFAULT_WEBGL2_CONTEXT_ATTRIBUTES) as WebGL2RenderingContext | null;
       } catch {
         gl = null;
       }
@@ -570,7 +582,7 @@ export async function createGpuSurfaceAsync(
         }
       } else {
         try {
-          gl = webglCanvas.getContext("webgl2") as WebGL2RenderingContext | null;
+          gl = webglCanvas.getContext("webgl2", DEFAULT_WEBGL2_CONTEXT_ATTRIBUTES) as WebGL2RenderingContext | null;
         } catch {
           gl = null;
         }

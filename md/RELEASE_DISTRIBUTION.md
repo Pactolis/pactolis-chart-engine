@@ -48,7 +48,7 @@ local md dosyalarına link vermez (repo GitHub URL'si `repository` alanından do
 Aşağıdaki girişler artık `exports` listesinde değildir (#671). Bilinen tüketici bunları import etmiyordu;
 modüller pakette iç kod olarak duruyor.
 
-- `core/analysis/liquidationModel`, `core/analysis/swings`, `core/analysis/tpoOrderFlowProfile`, `core/analysis/tpoProfile`
+- `core/analysis/swings`, `core/analysis/tpoOrderFlowProfile`, `core/analysis/tpoProfile`
 - `core/analysisSnapshotPolicy`, `core/footprintCellDemand`, `core/model/aggregateFootprintBars`
 - `core/gpu/canvasTarget`, `core/gpu/gpuBackend`, `core/gpu/selectBackend`, `core/gpu/canvas2d/canvas2dSurface`,
   `core/gpu/webgl2/webgl2Surface`, `core/gpu/webgpu/webgpuDevice`, `core/gpu/webgpu/webgpuQuadPipeline`,

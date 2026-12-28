@@ -16,6 +16,7 @@ export type PositionLadderErrorCode =
   | "UNSUPPORTED_DRAWING_TYPE"
   | "MISSING_POINTS"
   | "INVALID_PRICES"
+  | "INVALID_TARGET"
   | "INVALID_COUNT"
   | "INVALID_RANGE_END"
   | "INVALID_SIZE_MODE"
@@ -155,6 +156,14 @@ export function calculatePositionEntryLadder(
   if (!Number.isFinite(entry) || entry <= 0 || !Number.isFinite(stop) || stop <= 0 || !Number.isFinite(target) || target <= 0) {
     return fail("INVALID_PRICES", "Position entry, stop, and target prices must be positive finite numbers.");
   }
+  if (isLong ? !(target > entry) : !(target < entry)) {
+    return fail(
+      "INVALID_TARGET",
+      isLong
+        ? "Invalid target price: for long positions, target must be greater than entry."
+        : "Invalid target price: for short positions, target must be less than entry.",
+    );
+  }
 
   const count = ladder.count;
   if (!Number.isInteger(count) || count < 2 || count > 20) {
@@ -270,7 +279,7 @@ export function calculatePositionEntryLadder(
     const stopFee = qty * stop * stopFeeRate;
     const targetFee = qty * target * targetFeeRate;
     const stopLoss = qty * (isLong ? price - stop : stop - price) + entryFee + stopFee;
-    const grossOrderReward = qty * Math.abs(target - price);
+    const grossOrderReward = qty * direction * (target - price);
     const netOrderReward = grossOrderReward - entryFee - targetFee;
 
     orders[i] = {
@@ -306,7 +315,7 @@ export function calculatePositionEntryLadder(
   }
 
   const avgEntry = totalUsd / totalQty;
-  const grossReward = totalQty * Math.abs(target - avgEntry);
+  const grossReward = totalQty * direction * (target - avgEntry);
   const netReward = grossReward - totalEntryFee - totalTargetFee;
   const grossRisk = totalQty * Math.abs(avgEntry - stop);
   const riskReward = grossRisk > 0 ? grossReward / grossRisk : 0;

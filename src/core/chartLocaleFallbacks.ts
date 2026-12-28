@@ -381,57 +381,9 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Hyperliquid",
     en: "Hyperliquid",
   },
-  "indicator.liquidationProfile.source.model": {
-    tr: "Model (Binance)",
-    en: "Model (Binance)",
-  },
-  "indicator.liquidationProfile.showUnverifiedModel": {
-    tr: "Doğrulanmamış modeli yine de göster",
-    en: "Show unverified model anyway",
-  },
   "indicator.liquidationProfile.badgeHyperliquidSource": {
     tr: "Hyperliquid · gerçek pozisyon",
     en: "Hyperliquid · real positions",
-  },
-  "indicator.liquidationProfile.badgeModelSource": {
-    tr: "Model · tahmini · Binance",
-    en: "Model · estimated · Binance",
-  },
-  "indicator.liquidationProfile.warming": {
-    tr: "Model ısınıyor",
-    en: "Model warming up",
-  },
-  "indicator.liquidationProfile.modelStale": {
-    tr: "Model verisi eski (>30 gün)",
-    en: "Model state stale (>30d)",
-  },
-  "indicator.liquidationProfile.seamMismatch": {
-    tr: "Model seam uyuşmazlığı",
-    en: "Model seam mismatch",
-  },
-  "indicator.liquidationProfile.modelUnverified": {
-    tr: "Model bu paritede doğrulanmadı",
-    en: "Model not verified on this pair",
-  },
-  "indicator.liquidationProfile.modelUnsupported": {
-    tr: "Bu market desteklenmiyor",
-    en: "Market not supported by model",
-  },
-  "indicator.liquidationProfile.reason.insufficient_history": {
-    tr: "Model kullanılamıyor: yetersiz geçmiş verisi",
-    en: "Model unavailable: insufficient historical data",
-  },
-  "indicator.liquidationProfile.reason.missing_oi": {
-    tr: "Model kullanılamıyor: açık pozisyon (OI) verisi eksik",
-    en: "Model unavailable: missing open interest data",
-  },
-  "indicator.liquidationProfile.reason.missing_pair_params": {
-    tr: "Model kullanılamıyor: kontrat marjin parametreleri eksik",
-    en: "Model unavailable: missing contract margin parameters",
-  },
-  "indicator.liquidationProfile.reason.missing_inputs": {
-    tr: "Model kullanılamıyor: gerekli veriler eksik",
-    en: "Model unavailable: required inputs missing",
   },
   "indicator.common.unit": {
     tr: "Birim",

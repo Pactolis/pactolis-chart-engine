@@ -4,7 +4,6 @@
   "core/analysis/heikinAshi",
   "core/analysis/heikinAshiSlot",
   "core/analysis/intradaySeasonality",
-  "core/analysis/liquidationModel",
   "core/analysis/oiDeltaProfile",
   "core/analysis/sessionWindows",
   "core/analysis/strategyLevels",

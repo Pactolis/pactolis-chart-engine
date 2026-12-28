@@ -89,7 +89,7 @@ test("selection mode keeps the full chart until a start time is chosen", () => {
   assert.equal(visible.length, 2);
 });
 
-// Both tests below temporarily replace globalThis.window.setInterval/clearInterval
+// Both tests below temporarily replace globalThis.setInterval/clearInterval
 // and performance.now, but only ever synchronously (no await between patch and
 // restore) so there is no window for another concurrently-running test file to
 // observe the mutated globals — the isolation-disabled test runner shares this
@@ -110,15 +110,15 @@ test("background-tab catch-up bounds bars released per tick and batches the stat
   controller.load(bars, 0, 60_000);
   controller.setSpeed(1);
 
-  const originalSetInterval = globalThis.window.setInterval;
-  const originalClearInterval = globalThis.window.clearInterval;
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
   // Node's native performance.now() requires `this` to be the actual Performance
   // object — a bare `performance.now` reference throws ERR_INVALID_THIS when
   // called unbound, so it must be bound before performance.now itself is reassigned.
   const originalNow = performance.now.bind(performance);
   let capturedTick = null;
-  globalThis.window.setInterval = (fn) => { capturedTick = fn; return 1; };
-  globalThis.window.clearInterval = () => {};
+  globalThis.setInterval = (fn) => { capturedTick = fn; return 1; };
+  globalThis.clearInterval = () => {};
   try {
     controller.play();
     assert.ok(capturedTick, "play() should register an interval callback");
@@ -130,8 +130,8 @@ test("background-tab catch-up bounds bars released per tick and batches the stat
     capturedTick();
   } finally {
     performance.now = originalNow;
-    globalThis.window.setInterval = originalSetInterval;
-    globalThis.window.clearInterval = originalClearInterval;
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
     controller.dispose();
   }
 
@@ -149,20 +149,20 @@ test("dispose() clears the interval without emitting, and is safe to call repeat
   const controller = new ReplayController(() => {}, () => { onStateCalls++; });
   controller.load(bars, 0, 60_000);
 
-  const originalSetInterval = globalThis.window.setInterval;
-  const originalClearInterval = globalThis.window.clearInterval;
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
   const clearedIds = [];
   let registeredId = null;
-  globalThis.window.setInterval = () => { registeredId = 42; return registeredId; };
-  globalThis.window.clearInterval = (id) => { clearedIds.push(id); };
+  globalThis.setInterval = () => { registeredId = 42; return registeredId; };
+  globalThis.clearInterval = (id) => { clearedIds.push(id); };
   try {
     controller.play();
     onStateCalls = 0;
     controller.dispose();
     assert.deepEqual(clearedIds, [42], "dispose() must clear the exact interval it registered");
   } finally {
-    globalThis.window.setInterval = originalSetInterval;
-    globalThis.window.clearInterval = originalClearInterval;
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
   }
 
   assert.equal(onStateCalls, 0, "dispose() must not emit");

@@ -615,7 +615,7 @@ function normalizeDrawingPoints(drawing: Drawing): DrawingPoint[] {
     points[1] = { ...points[1], price: points[0].price };
   }
   if (isPositionTool(drawing.type) && points.length >= 2) {
-    normalizePositionPoints(points, drawing.type, 1);
+    normalizePositionPoints(points, drawing.type, -1);
   }
   if ((drawing.type === "parallel-channel" || drawing.type === "regression-channel" || drawing.type === "fibonacci-channel") && points.length >= 2) {
     normalizeParallelChannelPoints(points);
@@ -1944,8 +1944,9 @@ export function positionRiskMetrics(drawing: Drawing, settings: PositionRiskSett
   const direction = drawing.type === "short-position" ? -1 : 1;
   const fallbackTarget = entry + direction * risk * 2;
   const target = drawing.points[2]?.price ?? fallbackTarget;
-  const reward = Math.abs(target - entry);
-  const riskReward = risk > 0 ? reward / risk : 0;
+  const rawReward = direction * (target - entry);
+  const reward = Number.isFinite(rawReward) ? Math.max(0, rawReward) : 0;
+  const riskReward = Number.isFinite(risk) && risk > 0 ? reward / risk : 0;
   const normalizedSettings = normalizePositionRiskSettings(settings);
   const accountBalance = normalizedSettings.accountBalance;
   const riskPercent = normalizePositionRiskPercent(drawing.riskPercent, normalizedSettings.riskPercent, 100);
@@ -1991,15 +1992,25 @@ export function positionRiskMetrics(drawing: Drawing, settings: PositionRiskSett
       ladder,
     };
   }
+  if (!Number.isFinite(entry) || entry <= 0 || !Number.isFinite(stop) || stop <= 0) {
+    return {
+      entry, stop, target, risk: 0, reward: 0, riskReward: 0, accountBalance, riskPercent, riskBudget,
+      makerFeeRate, takerFeeRate, entryOrderType, stopOrderType, targetOrderType,
+      entryFeeRate, stopFeeRate, targetFeeRate, riskPerUnitGross: 0, riskPerUnitWithFees: 0,
+      rewardPerUnitGross: 0, rewardPerUnitNet: 0, positionSize: 0, notional: 0, entryFee: 0, stopFee: 0, targetFee: 0,
+      netRisk: 0, netReward: 0, netRiskReward: 0,
+    };
+  }
+  const effectiveTarget = Number.isFinite(target) && target >= 0 && rawReward > 0 ? target : entry;
   const riskPerUnitGross = risk;
   const riskPerUnitWithFees = riskPerUnitGross + entry * entryFeeRate + stop * stopFeeRate;
   const positionSize = riskPerUnitWithFees > 0 ? riskBudget / riskPerUnitWithFees : 0;
   const notional = positionSize * entry;
   const entryFee = positionSize * entry * entryFeeRate;
   const stopFee = positionSize * stop * stopFeeRate;
-  const targetFee = positionSize * target * targetFeeRate;
+  const targetFee = positionSize * effectiveTarget * targetFeeRate;
   const rewardPerUnitGross = reward;
-  const rewardPerUnitNet = rewardPerUnitGross - entry * entryFeeRate - target * targetFeeRate;
+  const rewardPerUnitNet = rewardPerUnitGross - entry * entryFeeRate - effectiveTarget * targetFeeRate;
   const netRisk = positionSize * riskPerUnitGross + entryFee + stopFee;
   const netReward = positionSize * rewardPerUnitGross - entryFee - targetFee;
   const netRiskReward = netRisk > 0 ? netReward / netRisk : 0;
