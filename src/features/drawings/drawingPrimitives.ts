@@ -438,6 +438,7 @@ export interface VertexLimits { readonly min: number; readonly max: number }
 const PATTERN_VERTEX_LIMITS: Partial<Record<DrawingType, VertexLimits>> = {
   "harmonic-xabcd": { min: 4, max: 5 },
   "harmonic-abcd": { min: 3, max: 4 },
+  "three-drives": { min: 4, max: 6 },
   "elliott-impulse": { min: 2, max: 6 },
   "elliott-correction": { min: 2, max: 4 },
   "elliott-triangle": { min: 2, max: 6 },

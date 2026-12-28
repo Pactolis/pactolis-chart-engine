@@ -89,6 +89,18 @@ const CHART_LOCALE_FALLBACKS: Readonly<Record<string, { tr: string; en: string }
     tr: "Cypher",
     en: "Cypher",
   },
+  "draw.harmonicPattern.nen-star": {
+    tr: "Nen Star",
+    en: "Nen Star",
+  },
+  "draw.harmonicPattern.5-0": {
+    tr: "5-0",
+    en: "5-0",
+  },
+  "draw.threeDrives": {
+    tr: "Üç İtki",
+    en: "Three Drives",
+  },
   "analysis.tpo.partial": {
     tr: "Kısmi",
     en: "Partial",

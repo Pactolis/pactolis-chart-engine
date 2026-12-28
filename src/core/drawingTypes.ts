@@ -9,7 +9,7 @@ export type DrawingType =
   | "measure" | "price-range" | "date-range" | "long-position" | "short-position"
   | "fibonacci-retracement" | "fibonacci-extension" | "parallel-channel" | "regression-channel" | "pitchfork" | "gann-fan" | "gann-grid"
   | "fibonacci-time-zones" | "fibonacci-channel" | "bars-pattern"
-  | "harmonic-xabcd" | "harmonic-abcd"
+  | "harmonic-xabcd" | "harmonic-abcd" | "three-drives"
   | "elliott-impulse" | "elliott-correction" | "elliott-triangle" | "elliott-double" | "elliott-triple"
   | "wyckoff-accumulation" | "wyckoff-distribution"
   | "text" | "callout-note" | "arrow-marker" | "arrow-line" | "date-marker" | "event-marker"
@@ -30,8 +30,8 @@ export type BarsPatternScale = "percent" | "absolute";
 export const BARS_PATTERN_SCALES: readonly BarsPatternScale[] = ["percent", "absolute"];
 
 /** Named harmonic patterns; their ratios live in patternTools. */
-export type HarmonicPatternId = "gartley" | "bat" | "alt-bat" | "butterfly" | "crab" | "deep-crab" | "shark" | "cypher";
-export const HARMONIC_PATTERN_IDS: readonly HarmonicPatternId[] = ["gartley", "bat", "alt-bat", "butterfly", "crab", "deep-crab", "shark", "cypher"];
+export type HarmonicPatternId = "gartley" | "bat" | "alt-bat" | "butterfly" | "crab" | "deep-crab" | "shark" | "cypher" | "nen-star" | "5-0";
+export const HARMONIC_PATTERN_IDS: readonly HarmonicPatternId[] = ["gartley", "bat", "alt-bat", "butterfly", "crab", "deep-crab", "shark", "cypher", "nen-star", "5-0"];
 
 /** Relative tolerance of a pattern's ratios: 0.05 accepts 5% below the lowest and above the highest value. */
 export const PATTERN_RATIO_TOLERANCE = { min: 0.01, max: 0.1, default: 0.05 } as const;

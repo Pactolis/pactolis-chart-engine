@@ -62,7 +62,7 @@ function rendered(manager) {
 const phases = (type, labels) => pattern.wyckoffPhases(drawing(type, labels)).map(({ name, from, to }) => `${name} ${from}-${to}`);
 
 test("both schematics take their events in order without any extra call", () => {
-  assert.deepEqual(toolsForGroup("patterns").map((tool) => tool.type).slice(-2), [ACC, DIST]);
+  assert.deepEqual(toolsForGroup("patterns").map((tool) => tool.type).slice(7, 9), [ACC, DIST]);
   for (const [type, prices] of [[ACC, PRICES], [DIST, mirrored(PRICES)]]) {
     assert.deepEqual(vertexLimits(type), { min: 3, max: 40 });
     const manager = makeManager();

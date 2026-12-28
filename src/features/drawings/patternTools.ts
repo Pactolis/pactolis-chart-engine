@@ -31,11 +31,16 @@ export interface HarmonicPattern {
   /** Null: point B is not checked. */
   readonly b: Range | null;
   readonly c: { readonly ratio: "BC/AB" | "XC/XA"; readonly range: Range };
-  readonly d: { readonly ratio: "AD/XA" | "CD/XC"; readonly range: Range };
+  readonly d: { readonly ratio: "AD/XA" | "CD/XC" | "CD/BC"; readonly range: Range };
+  /** True when point B legitimately extends past X (only `5-0`). */
+  readonly allowBPastX?: boolean;
 }
 
 const exactly = (value: number): Range => [value, value];
 const RETRACED_C = { ratio: "BC/AB", range: [0.382, 0.886] } as const;
+
+/** Existing 8 patterns checked first in auto mode so matched names for existing drawings never change. */
+const BASE_HARMONIC_COUNT = 8;
 
 /** Every ratio the harmonic names and target zones use. The AB leg is always measured as AB/XA. */
 export const HARMONIC_PATTERNS: readonly HarmonicPattern[] = [
@@ -47,7 +52,17 @@ export const HARMONIC_PATTERNS: readonly HarmonicPattern[] = [
   { id: "deep-crab", labelKey: "draw.harmonicPattern.deep-crab", b: exactly(0.886), c: RETRACED_C, d: { ratio: "AD/XA", range: exactly(1.618) } },
   { id: "shark", labelKey: "draw.harmonicPattern.shark", b: null, c: { ratio: "BC/AB", range: [1.13, 1.618] }, d: { ratio: "CD/XC", range: [0.886, 1.13] } },
   { id: "cypher", labelKey: "draw.harmonicPattern.cypher", b: [0.382, 0.618], c: { ratio: "XC/XA", range: [1.272, 1.414] }, d: { ratio: "CD/XC", range: exactly(0.786) } },
+  { id: "nen-star", labelKey: "draw.harmonicPattern.nen-star", b: [0.382, 0.618], c: { ratio: "XC/XA", range: [1.414, 2.14] }, d: { ratio: "CD/XC", range: exactly(1.272) } },
+  { id: "5-0", labelKey: "draw.harmonicPattern.5-0", b: [1.13, 1.618], c: { ratio: "BC/AB", range: [1.618, 2.24] }, d: { ratio: "CD/BC", range: exactly(0.5) }, allowBPastX: true },
 ];
+
+/** Fibonacci ratio ranges for the 6-point Three Drives reversal pattern (`0 -> 1 -> A -> 2 -> B -> 3`). */
+export const THREE_DRIVES_RATIOS = {
+  "A/1": [0.618, 0.786] as Range,
+  "2/A": [1.272, 1.618] as Range,
+  "B/2": [0.618, 0.786] as Range,
+  "3/B": [1.272, 1.618] as Range,
+} as const;
 
 /** The dashed line between two points and the ratio written on it; `b`, `c` and `d` follow the pattern in force. */
 interface PatternConnector {
@@ -88,6 +103,15 @@ const PATTERN_SHAPES: Partial<Record<DrawingType, PatternShape>> = {
     a: 0,
     fills: [],
     connectors: [{ from: 0, to: 2, ratio: "c" }, { from: 1, to: 3, ratio: "CD/BC" }],
+  },
+  "three-drives": {
+    labels: ["0", "1", "A", "2", "B", "3"],
+    connectors: [
+      { from: 0, to: 2, ratio: "b" },
+      { from: 1, to: 3, ratio: "c" },
+      { from: 2, to: 4, ratio: "CD/BC" },
+      { from: 3, to: 5, ratio: "d" },
+    ],
   },
   "elliott-impulse": { labels: [null, "1", "2", "3", "4", "5"], waves: { 2: 1, 3: 1, 4: 3, 5: 1 } },
   "elliott-correction": { labels: [null, "A", "B", "C"], waves: { 2: 1, 3: 2 } },
@@ -170,8 +194,8 @@ function rangeDeviation(value: number, [low, high]: Range, tolerance: number): n
   return deviation <= tolerance + 1e-9 ? deviation : Number.POSITIVE_INFINITY;
 }
 
-/** Points run forward in time, every leg turns, and B stays on A's side of X. */
-function isHarmonicShape(points: readonly DrawingPoint[]): boolean {
+/** Points run forward in time, every leg turns, and B stays on A's side of X unless `allowBPastX` is set (for `5-0`). */
+function isHarmonicShape(points: readonly DrawingPoint[], allowBPastX = false): boolean {
   let previous = 0;
   for (let index = 1; index < points.length; index++) {
     if (points[index]!.time < points[index - 1]!.time) return false;
@@ -179,7 +203,7 @@ function isHarmonicShape(points: readonly DrawingPoint[]): boolean {
     if (leg === 0 || leg === previous) return false;
     previous = leg;
   }
-  return points.length < 3 || patternRatio("AB/XA", points, 1) <= 1;
+  return allowBPastX || points.length < 3 || patternRatio("AB/XA", points, 1) <= 1;
 }
 
 /** Deviation of B and C together; Infinity when one of them does not fit. */
@@ -188,13 +212,17 @@ function abcDeviation(pattern: HarmonicPattern, points: readonly DrawingPoint[],
   return b + rangeDeviation(patternRatio(pattern.c.ratio, points, 1), pattern.c.range, tolerance);
 }
 
-/** The pattern whose ranges X, A, B, C and D fit best, or null. */
-export function matchHarmonicPattern(points: readonly DrawingPoint[], tolerance?: number): HarmonicPatternId | null {
-  if (points.length !== 5 || !isHarmonicShape(points)) return null;
-  const limit = normalizeRatioTolerance(tolerance);
+function bestHarmonicInList(
+  candidates: readonly HarmonicPattern[],
+  points: readonly DrawingPoint[],
+  limit: number,
+  strictShape: boolean,
+  extendedShape: boolean,
+): HarmonicPatternId | null {
   let best: HarmonicPatternId | null = null;
   let bestDeviation = Number.POSITIVE_INFINITY;
-  for (const pattern of HARMONIC_PATTERNS) {
+  for (const pattern of candidates) {
+    if (pattern.allowBPastX ? !extendedShape : !strictShape) continue;
     const deviation = abcDeviation(pattern, points, limit) + rangeDeviation(patternRatio(pattern.d.ratio, points, 1), pattern.d.range, limit);
     if (deviation < bestDeviation) {
       best = pattern.id;
@@ -202,6 +230,19 @@ export function matchHarmonicPattern(points: readonly DrawingPoint[], tolerance?
     }
   }
   return best;
+}
+
+/** The pattern whose ranges X, A, B, C and D fit best, or null. Existing 8 patterns are always tried first. */
+export function matchHarmonicPattern(points: readonly DrawingPoint[], tolerance?: number): HarmonicPatternId | null {
+  if (points.length !== 5) return null;
+  const strictShape = isHarmonicShape(points, false);
+  const extendedShape = strictShape || isHarmonicShape(points, true);
+  if (!extendedShape) return null;
+  const limit = normalizeRatioTolerance(tolerance);
+  return (
+    bestHarmonicInList(HARMONIC_PATTERNS.slice(0, BASE_HARMONIC_COUNT), points, limit, strictShape, false)
+    ?? bestHarmonicInList(HARMONIC_PATTERNS.slice(BASE_HARMONIC_COUNT), points, limit, strictShape, extendedShape)
+  );
 }
 
 export interface HarmonicTarget {
@@ -216,16 +257,25 @@ export interface HarmonicTarget {
  * for `chosen`. A single ratio is widened by the tolerance; a range is used as it is.
  */
 export function harmonicTargets(points: readonly DrawingPoint[], tolerance?: number, chosen?: Drawing["harmonicPattern"]): HarmonicTarget[] {
-  if (points.length !== 4 || !isHarmonicShape(points)) return [];
-  const [x, a, , c] = points as [DrawingPoint, DrawingPoint, DrawingPoint, DrawingPoint];
+  if (points.length !== 4) return [];
+  const strictShape = isHarmonicShape(points, false);
+  const extendedShape = strictShape || isHarmonicShape(points, true);
+  if (!extendedShape) return [];
+  const [x, a, b, c] = points as [DrawingPoint, DrawingPoint, DrawingPoint, DrawingPoint];
   const limit = normalizeRatioTolerance(tolerance);
   return HARMONIC_PATTERNS
-    .filter((pattern) => (chosen === undefined || chosen === "auto" ? Number.isFinite(abcDeviation(pattern, points, limit)) : pattern.id === chosen))
+    .filter((pattern) => {
+      if (pattern.allowBPastX ? !extendedShape : !strictShape) return false;
+      return chosen === undefined || chosen === "auto"
+        ? Number.isFinite(abcDeviation(pattern, points, limit))
+        : pattern.id === chosen;
+    })
     .map((pattern) => {
       const [low, high] = pattern.d.range;
       const from = pattern.d.ratio === "AD/XA" ? a.price : c.price;
+      const ref = pattern.d.ratio === "CD/BC" ? b.price : x.price;
       const prices = [low === high ? low * (1 - limit) : low, low === high ? high * (1 + limit) : high]
-        .map((ratio) => from - ratio * (from - x.price));
+        .map((ratio) => from - ratio * (from - ref));
       return { pattern: pattern.id, low: Math.min(...prices), high: Math.max(...prices) };
     });
 }
@@ -342,11 +392,43 @@ function waveRatioLabels(points: readonly DrawingPoint[], shape: PatternShape): 
   });
 }
 
+function threeDrivesRatios(points: readonly DrawingPoint[], tolerance: number): PatternRatioLabel[] {
+  const specs: readonly { from: number; to: number; name: keyof typeof THREE_DRIVES_RATIOS; num: [number, number]; den: [number, number] }[] = [
+    { from: 0, to: 2, name: "A/1", num: [1, 2], den: [1, 0] },
+    { from: 1, to: 3, name: "2/A", num: [3, 2], den: [1, 2] },
+    { from: 2, to: 4, name: "B/2", num: [3, 4], den: [3, 2] },
+    { from: 3, to: 5, name: "3/B", num: [5, 4], den: [3, 4] },
+  ];
+  return specs.flatMap(({ from, to, name, num, den }) => {
+    const pNumA = points[num[0]]?.price;
+    const pNumB = points[num[1]]?.price;
+    const pDenA = points[den[0]]?.price;
+    const pDenB = points[den[1]]?.price;
+    if (pNumA === undefined || pNumB === undefined || pDenA === undefined || pDenB === undefined) return [];
+    const reference = pDenA - pDenB;
+    if (reference === 0) return [];
+    const value = (pNumA - pNumB) / reference;
+    if (!Number.isFinite(value)) return [];
+    const text = Math.abs(value).toFixed(3);
+    const range = THREE_DRIVES_RATIOS[name];
+    return [{
+      from,
+      to,
+      text: `${name} ${text}`,
+      name,
+      value: Number(text),
+      warning: !Number.isFinite(rangeDeviation(value, range, tolerance)),
+    }];
+  });
+}
+
 /** The ratios a drawing writes. A harmonic ratio other than the usual one for its point is named. */
 export function patternRatioLabels(drawing: Drawing): PatternRatioLabel[] {
   const shape = PATTERN_SHAPES[drawing.type];
   if (!shape) return [];
   if (shape.waves) return waveRatioLabels(drawing.points, shape);
+  const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
+  if (drawing.type === "three-drives") return threeDrivesRatios(drawing.points, tolerance);
   const pattern = drawingHarmonicPattern(drawing);
   const checks: Record<PatternConnector["ratio"], { ratio: PatternRatio; range: Range | null; usual: PatternRatio }> = {
     b: { ratio: "AB/XA", range: pattern?.b ?? null, usual: "AB/XA" },
@@ -354,7 +436,6 @@ export function patternRatioLabels(drawing: Drawing): PatternRatioLabel[] {
     d: { ratio: pattern?.d.ratio ?? "AD/XA", range: pattern?.d.range ?? null, usual: "AD/XA" },
     "CD/BC": { ratio: "CD/BC", range: null, usual: "CD/BC" },
   };
-  const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
   return (shape.connectors ?? []).flatMap(({ from, to, ratio: key }) => {
     const { ratio, range, usual } = checks[key];
     const value = patternRatio(ratio, drawing.points, shape.a!);
@@ -388,6 +469,7 @@ export const HARMONIC_CD_BC_RANGES: Partial<Record<HarmonicPatternId, Range>> = 
   "deep-crab": [2.0, 3.618],
   shark: [1.618, 2.24],
   cypher: [1.13, 2.24],
+  "nen-star": [1.272, 2.0],
 };
 
 const round3 = (value: number): number => Number(value.toFixed(3));
@@ -447,6 +529,13 @@ function harmonicInvalidationPrice(pattern: HarmonicPattern, points: readonly Dr
   const x = points[0]!.price;
   const a = points[1]!.price;
   if (!Number.isFinite(x) || !Number.isFinite(a)) return null;
+  if (pattern.id === "5-0") {
+    return points.length >= 4 && Number.isFinite(points[3]!.price) ? points[3]!.price : null;
+  }
+  if (pattern.id === "nen-star") {
+    const c = points[3]?.price;
+    return c !== undefined && Number.isFinite(c) ? c - pattern.d.range[1] * (1 + tolerance) * (c - x) : null;
+  }
   if (pattern.d.ratio === "AD/XA" && pattern.d.range[1] > 1) {
     return a - pattern.d.range[1] * (1 + tolerance) * (a - x);
   }
@@ -476,7 +565,7 @@ export function patternValidation(drawing: Drawing): AnalysisPatternValidation {
 
     if (placed.length >= 3) {
       const abXa = patternRatio("AB/XA", placed, 1);
-      if (Number.isFinite(abXa) && abXa > 1) {
+      if (pattern?.allowBPastX !== true && Number.isFinite(abXa) && abXa > 1) {
         warnings.push({
           code: "b-past-x",
           category: "price",
@@ -558,7 +647,9 @@ export function patternValidation(drawing: Drawing): AnalysisPatternValidation {
           }
         }
         if (invalidationPrice !== null) {
-          const direction = Math.sign(placed[1]!.price - placed[0]!.price);
+          const direction = pattern.id === "5-0"
+            ? Math.sign(placed[2]!.price - placed[3]!.price)
+            : Math.sign(placed[1]!.price - placed[0]!.price);
           if (direction !== 0 && direction * (placed[4]!.price - invalidationPrice) < 0) {
             warnings.push({
               code: "d-past-invalidation",
@@ -587,6 +678,29 @@ export function patternValidation(drawing: Drawing): AnalysisPatternValidation {
       ...(timeRatio !== null ? { timeRatio } : {}),
       ...(unmatched ? { unmatched: true } : {}),
     };
+  }
+
+  if (drawing.type === "three-drives") {
+    checkTimeAndAlternation(placed, warnings);
+    const tolerance = normalizeRatioTolerance(drawing.ratioTolerance);
+    const labels = threeDrivesRatios(placed, tolerance);
+    for (const item of labels) {
+      if (item.warning) {
+        warnings.push({
+          code: "ratio-outside-range",
+          category: "ratio",
+          pointIndex: item.to,
+          actual: item.value,
+          expected: THREE_DRIVES_RATIOS[item.name as keyof typeof THREE_DRIVES_RATIOS],
+        });
+      }
+    }
+    if (placed.length >= 6) {
+      const dt1 = placed[1]!.time - placed[0]!.time;
+      const dt3 = placed[5]!.time - placed[4]!.time;
+      if (dt1 > 0) timeRatio = round3(dt3 / dt1);
+    }
+    return { warnings, ...(timeRatio !== null ? { timeRatio } : {}) };
   }
 
   if (drawing.type === "harmonic-abcd") {
