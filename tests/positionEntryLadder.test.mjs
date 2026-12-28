@@ -981,7 +981,7 @@ test("positionRiskMetrics clamps reversed and non-finite targets for raw ladderl
   assert.equal(shortValidMetrics.reward, 15_000);
   assert.equal(shortValidMetrics.riskReward, 3);
 
-  for (const badTarget of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+  for (const badTarget of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -100]) {
     const m = positionRiskMetrics(
       makeLongDrawing(undefined, {
         points: [
@@ -994,5 +994,57 @@ test("positionRiskMetrics clamps reversed and non-finite targets for raw ladderl
     );
     assert.equal(m.reward, 0);
     assert.equal(m.riskReward, 0);
+    assert.ok(Number.isFinite(m.targetFee) && m.targetFee >= 0);
+    assert.ok(Number.isFinite(m.rewardPerUnitNet));
+    assert.ok(Number.isFinite(m.netReward));
+    assert.ok(Number.isFinite(m.netRiskReward));
   }
+
+  for (const badShortTarget of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -100]) {
+    const m = positionRiskMetrics(
+      makeShortDrawing(undefined, {
+        points: [
+          { time: 100_000, price: 40_000 },
+          { time: 200_000, price: 45_000 },
+          { time: 200_000, price: badShortTarget },
+        ],
+      }),
+      DEFAULT_POSITION_RISK_SETTINGS,
+    );
+    assert.ok(Number.isFinite(m.targetFee) && m.targetFee >= 0);
+    assert.ok(Number.isFinite(m.rewardPerUnitNet));
+    assert.ok(Number.isFinite(m.netReward));
+    assert.ok(Number.isFinite(m.netRiskReward));
+  }
+
+  for (const [entryPrice, stopPrice] of [[0, 45_000], [-10, 45_000], [50_000, 0], [50_000, Number.NaN]]) {
+    const m = positionRiskMetrics(
+      makeLongDrawing(undefined, {
+        points: [
+          { time: 100_000, price: entryPrice },
+          { time: 200_000, price: stopPrice },
+          { time: 200_000, price: 60_000 },
+        ],
+      }),
+      DEFAULT_POSITION_RISK_SETTINGS,
+    );
+    assert.equal(m.risk, 0);
+    assert.equal(m.reward, 0);
+    assert.equal(m.riskReward, 0);
+    assert.equal(m.positionSize, 0);
+    assert.equal(m.targetFee, 0);
+    assert.equal(m.rewardPerUnitNet, 0);
+    assert.equal(m.netRisk, 0);
+    assert.equal(m.netReward, 0);
+    assert.equal(m.netRiskReward, 0);
+  }
+
+  assert.ok(Number.isFinite(longReversedMetrics.targetFee) && longReversedMetrics.targetFee >= 0);
+  assert.ok(Number.isFinite(longReversedMetrics.rewardPerUnitNet));
+  assert.ok(Number.isFinite(longReversedMetrics.netReward));
+  assert.ok(Number.isFinite(longReversedMetrics.netRiskReward));
+  assert.ok(Number.isFinite(shortReversedMetrics.targetFee) && shortReversedMetrics.targetFee >= 0);
+  assert.ok(Number.isFinite(shortReversedMetrics.rewardPerUnitNet));
+  assert.ok(Number.isFinite(shortReversedMetrics.netReward));
+  assert.ok(Number.isFinite(shortReversedMetrics.netRiskReward));
 });
