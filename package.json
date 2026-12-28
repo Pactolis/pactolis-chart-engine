@@ -35,6 +35,10 @@
       "types": "./dist/core/analysis/expectedMove.d.ts",
       "default": "./dist/core/analysis/expectedMove.js"
     },
+    "./core/analysis/intradaySeasonality": {
+      "types": "./dist/core/analysis/intradaySeasonality.d.ts",
+      "default": "./dist/core/analysis/intradaySeasonality.js"
+    },
     "./core/analysis/mondayRange": {
       "types": "./dist/core/analysis/mondayRange.d.ts",
       "default": "./dist/core/analysis/mondayRange.js"
@@ -318,6 +322,10 @@
     "./features/drawings/drawingPrimitives": {
       "types": "./dist/features/drawings/drawingPrimitives.d.ts",
       "default": "./dist/features/drawings/drawingPrimitives.js"
+    },
+    "./features/drawings/extendedDrawingTools": {
+      "types": "./dist/features/drawings/extendedDrawingTools.d.ts",
+      "default": "./dist/features/drawings/extendedDrawingTools.js"
     },
     "./features/drawings/toolRegistry": {
       "types": "./dist/features/drawings/toolRegistry.d.ts",
