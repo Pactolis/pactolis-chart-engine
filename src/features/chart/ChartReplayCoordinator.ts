@@ -53,6 +53,7 @@ export class ChartReplayCoordinator {
   start(): void {
     if (this.host.isDisposed() || this.replay) return;
     const series = this.host.pipeline.series;
+    if (series.tradeBarType != null) return;
     const bars: FootprintBar[] = [];
     for (let index = 0; index < series.length; index++) {
       const bar = series.at(index);
@@ -262,6 +263,7 @@ export class ChartReplayCoordinator {
     const next = snapshotFromSeries(series);
     const kind = classifyReplayStepUpdate(previous, next);
     this.host.timeViewport.applyDataUpdate(makeDataUpdateEvent(kind, "replay", previous, next));
+    this.host.svc.updateAnalysisFromSeries(this.host.getMarket(), series, series.config.priceStep);
     this.host.autoFit();
     this.host.session.invalidate(chartChangeForDataUpdate(kind) | ChartChange.Viewport);
   }

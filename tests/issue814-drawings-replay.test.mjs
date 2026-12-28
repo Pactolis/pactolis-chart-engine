@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { View } from "../dist/core/engine/view.js";
+import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { PriceRange } from "../dist/core/model/priceRange.js";
+import { ChartReplayCoordinator } from "../dist/features/chart/ChartReplayCoordinator.js";
 import { DrawingManager } from "../dist/features/drawings/drawingManager.js";
+import { channelOffset, gannFanHitTest, renderGannFan, renderParallelChannel, trendRenderLine } from "../dist/features/drawings/drawingPrimitives.js";
+import { eventXInBars } from "../dist/features/indicators/builtins/liveTradeBubbles.js";
 import { configureOrderbookHeatmapSettingsSource, orderbookHeatmapSettingsSource } from "../dist/features/orderbook/heatmapSettingsSource.js";
 import { mountRuntimeForTest } from "./support/mountedChartRuntime.mjs";
 
@@ -185,4 +189,176 @@ test("CE#814 following a linked chart's replay with no bars leaves the live feed
   mounted.emitTrade(trade(1));
   await mounted.settle();
   assert.equal(mounted.runtime.pipeline.series.length, 1);
+});
+
+test("CE#814 trend-ray and gann-fan extend left when the second anchor is left of the first", () => {
+  const view = viewOf(0, 600);
+  const aPt = { time: 50 * BAR, price: 300 };
+  const bPt = { time: 30 * BAR, price: 400 };
+  const a = { x: view.xOfIndex(50) + view.colWidth / 2, y: view.yOfPrice(300) };
+  const b = { x: view.xOfIndex(30) + view.colWidth / 2, y: view.yOfPrice(400) };
+  assert.ok(b.x < a.x);
+
+  const ray = drawing("trend-ray", [aPt, bPt]);
+  const line = trendRenderLine(ray, a, b, view);
+  assert.equal(line.a.x, a.x);
+  assert.equal(line.b.x, view.area.left);
+  const slope = (b.y - a.y) / (b.x - a.x);
+  assert.ok(Math.abs(line.b.y - (a.y + (view.area.left - a.x) * slope)) < 1e-9);
+
+  const manager = managerWith(view, [ray]);
+  const leftHitX = view.xOfIndex(10) + view.colWidth / 2;
+  const leftHitY = a.y + (leftHitX - a.x) * slope;
+  assert.equal(manager.hitTestAt({ time: 10 * BAR, price: view.priceOfY(leftHitY) }, { x: leftHitX, y: leftHitY })?.id, "trend-ray");
+  const rightMissX = view.xOfIndex(70) + view.colWidth / 2;
+  const rightMissY = a.y + (rightMissX - a.x) * slope;
+  assert.equal(manager.hitTestAt({ time: 70 * BAR, price: view.priceOfY(rightMissY) }, { x: rightMissX, y: rightMissY }), null);
+
+  const fan = drawing("gann-fan", [aPt, bPt], { extendRight: true });
+  const { ctx, calls } = recordingContext();
+  renderGannFan(ctx, fan, a, b, view, "Gann Fan");
+  const endpoints = calls.filter(([op]) => op === "lineTo");
+  assert.equal(endpoints.length, 9);
+  for (const [, x] of endpoints) assert.equal(x, view.area.left);
+  assert.equal(gannFanHitTest(fan, a, b, { x: leftHitX, y: leftHitY }, view, 7), true);
+  assert.equal(gannFanHitTest(fan, a, b, { x: rightMissX, y: rightMissY }, view, 7), false);
+});
+
+test("CE#814 parallel-channel offset stays in price space without shifting anchor time across zooms", () => {
+  const aPt = { time: 10 * BAR, price: 200 };
+  const bPt = { time: 20 * BAR, price: 260 };
+  const cPt = { time: 15 * BAR, price: 280 };
+  const channel = drawing("parallel-channel", [aPt, bPt, cPt], { extendRight: false, extendLeft: false });
+
+  for (const [low, high, colWidth] of [[0, 600, 8], [100, 500, 20], [150, 350, 4]]) {
+    const view = viewOf(low, high);
+    view.colWidth = colWidth;
+    const a = { x: view.xOfIndex(10) + colWidth / 2, y: view.yOfPrice(aPt.price) };
+    const b = { x: view.xOfIndex(20) + colWidth / 2, y: view.yOfPrice(bPt.price) };
+    const c = { x: view.xOfIndex(15) + colWidth / 2, y: view.yOfPrice(cPt.price) };
+    const offset = channelOffset(a, b, c);
+    assert.equal(offset.x, 0);
+    assert.ok(Math.abs(view.priceOfY(a.y + offset.y) - 250) < 1e-9);
+    assert.ok(Math.abs(view.priceOfY(b.y + offset.y) - 310) < 1e-9);
+
+    const { ctx, calls } = recordingContext();
+    renderParallelChannel(ctx, channel, a, b, view, time, "Channel");
+    const xs = calls.filter(([op]) => op === "moveTo" || op === "lineTo").map(([, x]) => x);
+    assert.ok(xs.length > 0);
+    for (const x of xs) assert.ok(Math.abs(x - a.x) < 1e-9 || Math.abs(x - b.x) < 1e-9);
+  }
+
+  assert.deepEqual(channelOffset({ x: 100, y: 200 }, { x: 100, y: 400 }, { x: 140, y: 250 }), { x: 40, y: 0 });
+  assert.deepEqual(channelOffset({ x: 100, y: 200 }, { x: 100, y: 200 }, { x: 100, y: 250 }), { x: 0, y: 50 });
+});
+
+function replayBar(startTime, close) {
+  return {
+    startTime,
+    open: close - 1,
+    high: close + 2,
+    low: close - 2,
+    close,
+    volume: 10,
+    delta: 2,
+    count: 5,
+    liquidationBuyVol: 0,
+    liquidationSellVol: 0,
+    cells: new Map(),
+    hasRef: true,
+    completeness: "complete",
+    sources: ["history"],
+    updatedAt: startTime,
+  };
+}
+
+test("CE#814 startReplay refuses trade-bar series before pausing the live pipeline", () => {
+  const realTradeSeries = new FootprintSeries({ intervalMs: BAR, priceStep: 1 });
+  realTradeSeries.setTradeBarType({ kind: "tick", count: 10 }, null);
+  const realPaused = [];
+  const realCancelled = [];
+  const realCoordinator = new ChartReplayCoordinator({
+    pipeline: {
+      series: realTradeSeries,
+      intervalMs: BAR,
+      setPaused: (value) => realPaused.push(value),
+      cancelHistoryLoad: () => realCancelled.push("history"),
+      cancelPatchDay: () => realCancelled.push("patch"),
+    },
+    session: { invalidate() {} },
+    timeViewport: { applyDataUpdate() {}, placeReplayPrefixEnd() {} },
+    svc: { updateAnalysisFromSeries() {} },
+    isDisposed: () => false,
+    getMarket: () => MARKET,
+    autoFit() {},
+    updateHook() {},
+    loadHistory: async () => {},
+  });
+  realCoordinator.start();
+  assert.equal(realCoordinator.isActive(), false);
+  assert.deepEqual(realPaused, []);
+  assert.deepEqual(realCancelled, []);
+
+  const bars = [replayBar(BAR, 100), replayBar(2 * BAR, 101)];
+  const mockPaused = [];
+  const mockCancelled = [];
+  const mockCoordinator = new ChartReplayCoordinator({
+    pipeline: {
+      series: { length: bars.length, at: (index) => bars[index], tradeBarType: { kind: "volume", amount: 1000 }, config: { priceStep: 1 } },
+      intervalMs: BAR,
+      setPaused: (value) => mockPaused.push(value),
+      cancelHistoryLoad: () => mockCancelled.push("history"),
+      cancelPatchDay: () => mockCancelled.push("patch"),
+    },
+    session: { invalidate() {} },
+    timeViewport: { applyDataUpdate() {}, placeReplayPrefixEnd() {} },
+    svc: { updateAnalysisFromSeries() {} },
+    isDisposed: () => false,
+    getMarket: () => MARKET,
+    autoFit() {},
+    updateHook() {},
+    loadHistory: async () => {},
+  });
+  mockCoordinator.start();
+  assert.equal(mockCoordinator.isActive(), false);
+  assert.deepEqual(mockPaused, []);
+  assert.deepEqual(mockCancelled, []);
+});
+
+test("CE#814 replay step updates analysis layers as bars are appended", () => {
+  const series = new FootprintSeries({ intervalMs: BAR, priceStep: 1 });
+  for (let i = 1; i <= 4; i++) series.upsertBar(replayBar(i * BAR, 100 + i));
+  const analysisLengths = [];
+  const coordinator = new ChartReplayCoordinator({
+    pipeline: { series, intervalMs: BAR, setPaused() {} },
+    session: { invalidate() {} },
+    timeViewport: { applyDataUpdate() {}, placeReplayPrefixEnd() {} },
+    svc: { updateAnalysisFromSeries: (_market, s) => analysisLengths.push(s.length) },
+    isDisposed: () => false,
+    getMarket: () => MARKET,
+    autoFit() {},
+    updateHook() {},
+    loadHistory: async () => {},
+  });
+  coordinator.start();
+  coordinator.seek(2 * BAR);
+  assert.deepEqual(analysisLengths, [1]);
+  coordinator.step();
+  assert.deepEqual(analysisLengths, [1, 2]);
+  coordinator.step();
+  assert.deepEqual(analysisLengths, [1, 2, 3]);
+  coordinator.exit({ reloadHistory: false });
+});
+
+test("CE#814 eventXInBars uses consecutive bar span for variable-duration bars", () => {
+  const bars = [
+    { startTime: 0 },
+    { startTime: 180_000 },
+    { startTime: 200_000 },
+  ];
+  const xOfIndex = (idx) => 100 + idx * 20;
+  assert.equal(eventXInBars(90_000, bars, 60_000, xOfIndex), 110);
+  assert.equal(eventXInBars(190_000, bars, 60_000, xOfIndex), 130);
+  assert.equal(eventXInBars(200_000 + 45_000, bars, 60_000, xOfIndex), 155);
+  assert.equal(eventXInBars(200_000 + 91_000, bars, 60_000, xOfIndex), null);
 });

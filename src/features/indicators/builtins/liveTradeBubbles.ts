@@ -385,9 +385,16 @@ export function eventXInBars(
   const bar = bars[index];
   const elapsed = time - bar.startTime;
   if (elapsed < 0) return null;
+  const nextBar = index + 1 < bars.length ? bars[index + 1] : null;
+  if (nextBar) {
+    const actualSpan = nextBar.startTime - bar.startTime;
+    const barDuration = actualSpan > 0 ? actualSpan : intervalMs;
+    if (elapsed >= barDuration) return null;
+    return xOfIndex(index + elapsed / barDuration);
+  }
   if (elapsed >= intervalMs) {
     // Allow slight live tail lead on the newest bar before the next bar opens.
-    if (index === bars.length - 1 && elapsed <= intervalMs * 1.5) {
+    if (elapsed <= intervalMs * 1.5) {
       return xOfIndex(index + clamp(elapsed / intervalMs, 0, 1));
     }
     return null;
