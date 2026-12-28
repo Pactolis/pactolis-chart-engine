@@ -950,15 +950,17 @@ export class WorkerChartEndpoint {
       return;
     }
 
-    const lastSeq = this.lastSeqByChannel.get(msg.channel);
-    if (lastSeq !== undefined && msg.seq <= lastSeq) {
-      this.droppedOutOfOrder++;
-      if (msg.channel === "main" && msg.kind !== "main:attach-ports") {
-        this.queueHostCreditReturn(1, msg.generation);
+    if (msg.kind !== "main:attach-ports") {
+      const lastSeq = this.lastSeqByChannel.get(msg.channel);
+      if (lastSeq !== undefined && msg.seq <= lastSeq) {
+        this.droppedOutOfOrder++;
+        if (msg.channel === "main") {
+          this.queueHostCreditReturn(1, msg.generation);
+        }
+        return;
       }
-      return;
+      this.lastSeqByChannel.set(msg.channel, msg.seq);
     }
-    this.lastSeqByChannel.set(msg.channel, msg.seq);
 
     if (msg.channel === "ingress") {
       this.handleIngressMessage(msg);

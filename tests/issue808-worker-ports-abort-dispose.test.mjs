@@ -247,3 +247,61 @@ test("CE#808: panel dispose clears FootprintSeries, removes panel from ChartWork
   assert.equal(hostIngress.closed, true);
   assert.equal(hostHistory.closed, true);
 });
+
+test("CE#808: main:attach-ports does not advance lastSeqByChannel and drop queued messages beyond initial credits", async () => {
+  const [hostMain, workerMain] = createMockPortPair();
+  const [hostIngress, workerIngress] = createMockPortPair();
+  const totalResizes = 69;
+  let initCount = 0;
+  let resizeCount = 0;
+  let resolveAllResizes;
+  const allResizesReceived = new Promise((resolve) => {
+    resolveAllResizes = resolve;
+  });
+
+  const endpoint = new WorkerChartEndpoint({
+    panelId: "p-808-credit-seq",
+    marketId: "BTC-USDT",
+    handlers: {
+      onInit: () => {
+        initCount++;
+      },
+      onResize: () => {
+        resizeCount++;
+        if (resizeCount === totalResizes) resolveAllResizes();
+      },
+    },
+  });
+  endpoint.attachPorts({ mainPort: workerMain });
+
+  const bridge = new WorkerChartHostBridge({
+    panelId: "p-808-credit-seq",
+    marketId: "BTC-USDT",
+  });
+
+  try {
+    // Queue 70 ordered messages (> default 64 credits): seq 1..64 flush immediately, seq 65..70 wait for credits.
+    bridge.sendInit(
+      [{ role: "gpu-scene", zIndex: 0, width: 640, height: 360, dpr: 1 }],
+      { width: 640, height: 360, dpr: 1 },
+    );
+    for (let i = 0; i < totalResizes; i++) {
+      bridge.sendResize(640 + i, 360, 1);
+    }
+
+    bridge.attachPorts({
+      mainPort: hostMain,
+      ingressPort: hostIngress,
+      transferDirectPorts: true,
+    });
+
+    await allResizesReceived;
+    assert.equal(initCount, 1);
+    assert.equal(resizeCount, totalResizes);
+    assert.equal(endpoint.getStats().droppedOutOfOrder, 0);
+  } finally {
+    bridge.dispose();
+    endpoint.dispose();
+    workerIngress.close();
+  }
+});
