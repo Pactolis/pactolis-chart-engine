@@ -161,3 +161,59 @@ test("CE#821: aggregates closed 15m candles into identical hourly seasonality as
   assert.ok(from15m.buckets.every((b) => b.sampleCount === 8));
   assert.deepEqual(from15m, from1h);
 });
+
+test("CE#821: excludes entire UTC hour when any sub-bar is provisional/open or trailing sub-hourly hour is incomplete", () => {
+  const QUARTER_MS = INTRADAY_SEASONALITY_HOUR_MS / 4;
+  const hourlyBars = buildMultiDayBars(8);
+  const lastHourStart = hourlyBars[hourlyBars.length - 1].startTime + INTRADAY_SEASONALITY_HOUR_MS;
+  const makeQuarter = (startTime, extra = {}) => ({
+    startTime,
+    open: 60000,
+    high: 60500,
+    low: 59500,
+    close: 60100,
+    volume: 100,
+    ...extra,
+  });
+
+  // (a) Provisional sub-bar inside an hour excludes the whole hour even when `now` is omitted.
+  const withProvisional = [
+    ...hourlyBars,
+    makeQuarter(lastHourStart),
+    makeQuarter(lastHourStart + QUARTER_MS),
+    makeQuarter(lastHourStart + 2 * QUARTER_MS, { completeness: "provisional" }),
+  ];
+  const resProvisional = computeIntradaySeasonality(withProvisional);
+  assert.equal(resProvisional.totalClosedBars, hourlyBars.length);
+  assert.equal(resProvisional.latestHour.barTime, hourlyBars[hourlyBars.length - 1].startTime);
+
+  // (b) Incomplete trailing 15m hour (only :00 and :15 present) is excluded when `now` is omitted.
+  const withTrailingIncomplete = [
+    ...hourlyBars,
+    makeQuarter(lastHourStart),
+    makeQuarter(lastHourStart + QUARTER_MS),
+  ];
+  const resTrailing = computeIntradaySeasonality(withTrailingIncomplete);
+  assert.equal(resTrailing.totalClosedBars, hourlyBars.length);
+  assert.equal(resTrailing.latestHour.barTime, hourlyBars[hourlyBars.length - 1].startTime);
+});
+
+test("CE#821: invalid negative sub-bar volume invalidates the whole hourly volume instead of subtracting", () => {
+  const QUARTER_MS = INTRADAY_SEASONALITY_HOUR_MS / 4;
+  const hourlyBars = buildMultiDayBars(8);
+  const latest = hourlyBars[hourlyBars.length - 1];
+  const badSubBars = [
+    { startTime: latest.startTime, open: 60000, high: 60200, low: 59800, close: 60050, volume: 100 },
+    { startTime: latest.startTime + QUARTER_MS, open: 60050, high: 60250, low: 59850, close: 60100, volume: 100 },
+    { startTime: latest.startTime + 2 * QUARTER_MS, open: 60100, high: 60300, low: 59900, close: 60150, volume: -10 },
+    { startTime: latest.startTime + 3 * QUARTER_MS, open: 60150, high: 60350, low: 59950, close: 60200, volume: 100 },
+  ];
+  const bars = [...hourlyBars.slice(0, -1), ...badSubBars];
+  const res = computeIntradaySeasonality(bars);
+  assert.equal(res.status, "ok");
+  assert.equal(res.totalClosedBars, hourlyBars.length);
+  assert.equal(res.latestHour.barTime, latest.startTime);
+  assert.equal(res.latestHour.volume, null);
+  assert.equal(res.latestHour.volumePercentile, null);
+  assert.ok(Number.isFinite(res.latestHour.rangePct));
+});

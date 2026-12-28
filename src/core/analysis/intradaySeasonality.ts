@@ -95,8 +95,12 @@ function rangePctOf(bar: IntradaySeasonalityBar): number | null {
   return ((bar.high - bar.low) / bar.open) * 100;
 }
 
+function isValidVolume(volume: number): boolean {
+  return Number.isFinite(volume) && volume >= 0;
+}
+
 function volumeOf(bar: IntradaySeasonalityBar): number | null {
-  return Number.isFinite(bar.volume) && bar.volume >= 0 ? bar.volume : null;
+  return isValidVolume(bar.volume) ? bar.volume : null;
 }
 
 function isClosedHourlyBar(bar: IntradaySeasonalityBar, now: number | undefined): boolean {
@@ -123,11 +127,20 @@ function aggregateClosedHourlyBars(
     firstTime: number;
     lastTime: number;
   }>();
+  const excludedHours = new Set<number>();
+  const finiteTimes: number[] = [];
+  let maxHourKey = Number.NEGATIVE_INFINITY;
 
   for (let i = 0; i < bars.length; i++) {
     const bar = bars[i]!;
-    if (!isClosedHourlyBar(bar, now)) continue;
+    if (!Number.isFinite(bar.startTime)) continue;
     const hourKey = Math.floor(bar.startTime / INTRADAY_SEASONALITY_HOUR_MS);
+    if (hourKey > maxHourKey) maxHourKey = hourKey;
+    if (now === undefined) finiteTimes.push(bar.startTime);
+    if (!isClosedHourlyBar(bar, now)) {
+      excludedHours.add(hourKey);
+      continue;
+    }
     const existing = byHour.get(hourKey);
     if (!existing) {
       byHour.set(hourKey, {
@@ -136,7 +149,7 @@ function aggregateClosedHourlyBars(
         high: bar.high,
         low: bar.low,
         close: bar.close,
-        volume: bar.volume,
+        volume: isValidVolume(bar.volume) ? bar.volume : Number.NaN,
         firstTime: bar.startTime,
         lastTime: bar.startTime,
       });
@@ -151,7 +164,27 @@ function aggregateClosedHourlyBars(
       }
       existing.high = Math.max(existing.high, bar.high);
       existing.low = Math.min(existing.low, bar.low);
-      existing.volume += bar.volume;
+      existing.volume = isValidVolume(bar.volume) ? existing.volume + bar.volume : Number.NaN;
+    }
+  }
+
+  for (const hourKey of excludedHours) {
+    byHour.delete(hourKey);
+  }
+
+  if (now === undefined && finiteTimes.length >= 2 && byHour.has(maxHourKey)) {
+    finiteTimes.sort((a, b) => a - b);
+    let stepMs = Number.POSITIVE_INFINITY;
+    for (let i = 1; i < finiteTimes.length; i++) {
+      const diff = finiteTimes[i]! - finiteTimes[i - 1]!;
+      if (diff > 0 && diff < stepMs) stepMs = diff;
+    }
+    const lastBucket = byHour.get(maxHourKey)!;
+    if (
+      stepMs < INTRADAY_SEASONALITY_HOUR_MS
+      && lastBucket.lastTime + stepMs < (maxHourKey + 1) * INTRADAY_SEASONALITY_HOUR_MS
+    ) {
+      byHour.delete(maxHourKey);
     }
   }
 
