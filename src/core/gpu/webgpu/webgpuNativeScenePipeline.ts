@@ -45,6 +45,22 @@ const INITIAL_CELL_GPU_CAPACITY = 1024;
 const INITIAL_CELL_STAGING_CAPACITY = 256;
 const CELL_SHRINK_LOW_USAGE_FRAMES = 120;
 const COMPUTE_WORKGROUP_SIZE = 64;
+export const MAX_COMPUTE_WORKGROUPS_PER_DIM = 65535;
+
+/** Split a 1D dispatch count into a 2D grid within WebGPU's 65535 workgroups/dim limit. */
+export function computeWorkgroupGrid(
+  itemCount: number,
+  workgroupSize = COMPUTE_WORKGROUP_SIZE,
+): { x: number; y: number } {
+  if (!(itemCount > 0) || !(workgroupSize > 0)) return { x: 0, y: 0 };
+  const totalGroups = Math.ceil(itemCount / workgroupSize);
+  if (totalGroups <= MAX_COMPUTE_WORKGROUPS_PER_DIM) {
+    return { x: totalGroups, y: 1 };
+  }
+  const y = Math.ceil(totalGroups / MAX_COMPUTE_WORKGROUPS_PER_DIM);
+  const x = Math.ceil(totalGroups / y);
+  return { x, y };
+}
 
 export const COMPUTE_STATS_WGSL = `
 struct ComputeUniforms {
@@ -77,8 +93,11 @@ struct CellRecord {
 @group(0) @binding(2) var<storage, read> cells: array<CellRecord>;
 
 @compute @workgroup_size(64)
-fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let idx = gid.x;
+fn cs_main(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(num_workgroups) nwg: vec3<u32>,
+) {
+  let idx = gid.y * (nwg.x * 64u) + gid.x;
   if (idx >= u_compute.dirtyCount) {
     return;
   }
@@ -443,8 +462,11 @@ struct PixelBucketRecord {
 @group(0) @binding(3) var<storage, read_write> buckets: array<PixelBucketRecord>;
 
 @compute @workgroup_size(64)
-fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let idx = gid.x;
+fn cs_main(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(num_workgroups) nwg: vec3<u32>,
+) {
+  let idx = gid.y * (nwg.x * 64u) + gid.x;
   if (idx >= u_lod.count) {
     return;
   }
@@ -657,8 +679,11 @@ struct MergedRowRecord {
 @group(0) @binding(5) var<storage, read_write> merged_bar_max: array<f32>;
 
 @compute @workgroup_size(64)
-fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let vis_bar_idx = gid.x;
+fn cs_main(
+  @builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(num_workgroups) nwg: vec3<u32>,
+) {
+  let vis_bar_idx = gid.y * (nwg.x * 64u) + gid.x;
   if (vis_bar_idx >= u_lod.count) {
     return;
   }
@@ -1725,13 +1750,15 @@ export class WebGpuNativeScenePipeline {
                 this.tailBarU32[6] = this.tailCellOffset;
                 this.tailBarU32[7] = tailCellsSize;
                 if (tailOhlcChanged) {
+                  // Preserve GPU maxVol/pocBinRel/cellOffset/cellCount while cells are synced.
+                  const writeBytes = this.cellsSynced ? 16 : BAR_RECORD_BYTES;
                   this.writeStorageBuffer(
                     this.barBuffer!,
                     tailGpuIdx * BAR_RECORD_BYTES,
                     this.tailBarBuffer,
-                    BAR_RECORD_BYTES,
+                    writeBytes,
                   );
-                  dataBytes += BAR_RECORD_BYTES;
+                  dataBytes += writeBytes;
                 }
                 this.barCellOffsets[tailGpuIdx] = this.tailCellOffset;
                 this.barCellCounts[tailGpuIdx] = tailCellsSize;
@@ -2799,16 +2826,19 @@ export class WebGpuNativeScenePipeline {
     if (this.dirtyCount > 0) {
       pass.setPipeline(this.computePipeline);
       pass.setBindGroup(0, this.computeBindGroup);
-      pass.dispatchWorkgroups(Math.ceil(this.dirtyCount / COMPUTE_WORKGROUP_SIZE));
+      const grid = computeWorkgroupGrid(this.dirtyCount, COMPUTE_WORKGROUP_SIZE);
+      pass.dispatchWorkgroups(grid.x, grid.y);
     }
     if (this.activeLodMode === "pixel-bucket" && this.pendingPixelBucketCount > 0 && this.pixelBucketComputePipeline) {
       pass.setPipeline(this.pixelBucketComputePipeline);
       pass.setBindGroup(0, this.pixelBucketComputeBindGroup);
-      pass.dispatchWorkgroups(Math.ceil(this.pendingPixelBucketCount / COMPUTE_WORKGROUP_SIZE));
+      const grid = computeWorkgroupGrid(this.pendingPixelBucketCount, COMPUTE_WORKGROUP_SIZE);
+      pass.dispatchWorkgroups(grid.x, grid.y);
     } else if (this.activeLodMode === "merged-cells" && this.pendingMergedVisibleBars > 0 && this.mergedCellsComputePipeline) {
       pass.setPipeline(this.mergedCellsComputePipeline);
       pass.setBindGroup(0, this.mergedCellsComputeBindGroup);
-      pass.dispatchWorkgroups(Math.ceil(this.pendingMergedVisibleBars / COMPUTE_WORKGROUP_SIZE));
+      const grid = computeWorkgroupGrid(this.pendingMergedVisibleBars, COMPUTE_WORKGROUP_SIZE);
+      pass.dispatchWorkgroups(grid.x, grid.y);
     }
     pass.end();
   }
