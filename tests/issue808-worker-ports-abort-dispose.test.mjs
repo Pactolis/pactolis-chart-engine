@@ -127,49 +127,61 @@ test("CE#808: transferDirectPorts flushes queued main:init before main:attach-po
 });
 
 test("CE#808: abortPending delivers action:'abort' to worker onLifecycle without dropping as droppedAborted", async () => {
-  const [hostMain, workerMain] = createMockPortPair();
+  // Use a real MessageChannel so the hit-test request remains in-flight when abortPending() runs.
+  const mainChannel = new MessageChannel();
   const lifecycleEvents = [];
+  let resolveAbort;
+  const abortDelivered = new Promise((resolve) => {
+    resolveAbort = resolve;
+  });
 
   const endpoint = new WorkerChartEndpoint({
     panelId: "p-808-abort",
     marketId: "ETH-USDT",
     handlers: {
-      onLifecycle: (payload) => lifecycleEvents.push(payload),
+      onLifecycle: (payload) => {
+        lifecycleEvents.push(payload);
+        if (payload.action === "abort") resolveAbort();
+      },
     },
   });
-  endpoint.attachPorts({ mainPort: workerMain });
+  endpoint.attachPorts({ mainPort: mainChannel.port2 });
 
   const bridge = new WorkerChartHostBridge({
     panelId: "p-808-abort",
     marketId: "ETH-USDT",
   });
-  bridge.attachPorts({ mainPort: hostMain });
+  bridge.attachPorts({ mainPort: mainChannel.port1 });
 
-  const pending = bridge.requestHitTest(10, 20);
-  bridge.abortPending("user-cancelled");
+  try {
+    const pending = bridge.requestHitTest(10, 20);
+    bridge.abortPending("user-cancelled");
 
-  await assert.rejects(pending, /user-cancelled/);
-  assert.equal(lifecycleEvents.length, 1);
-  assert.equal(lifecycleEvents[0].action, "abort");
-  assert.equal(lifecycleEvents[0].reason, "user-cancelled");
-  assert.equal(endpoint.getStats().droppedAborted, 0);
+    await assert.rejects(pending, /user-cancelled/);
+    await abortDelivered;
 
-  // Regular aborted data envelopes must still be discarded as droppedAborted.
-  endpoint.handleEnvelope({
-    channel: "ingress",
-    kind: "ingress:tick",
-    panelId: "p-808-abort",
-    marketId: "ETH-USDT",
-    generation: 0,
-    seq: 1,
-    revision: 1,
-    abort: true,
-    payload: { price: 1, size: 1, timestamp: 1 },
-  });
-  assert.equal(endpoint.getStats().droppedAborted, 1);
+    assert.equal(lifecycleEvents.length, 1);
+    assert.equal(lifecycleEvents[0].action, "abort");
+    assert.equal(lifecycleEvents[0].reason, "user-cancelled");
+    assert.equal(endpoint.getStats().droppedAborted, 0);
 
-  bridge.dispose();
-  endpoint.dispose();
+    // Regular aborted data envelopes must still be discarded as droppedAborted.
+    endpoint.handleEnvelope({
+      channel: "ingress",
+      kind: "ingress:tick",
+      panelId: "p-808-abort",
+      marketId: "ETH-USDT",
+      generation: 0,
+      seq: 1,
+      revision: 1,
+      abort: true,
+      payload: { price: 1, size: 1, timestamp: 1 },
+    });
+    assert.equal(endpoint.getStats().droppedAborted, 1);
+  } finally {
+    bridge.dispose();
+    endpoint.dispose();
+  }
 });
 
 test("CE#808: panel dispose clears FootprintSeries, removes panel from ChartWorkerHostPool, and closes host and worker MessagePorts", () => {

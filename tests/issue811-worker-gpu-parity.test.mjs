@@ -358,11 +358,13 @@ test("CE#811: backend fallback and backendPreference switch do not allocate deta
     },
   );
   await runtime.waitUntilReady();
+  // Exclude the cached 1x1 capability probe created during init by ChartHeatmapGpuCoordinator.
+  const allocationsBeforeSwitch = orphanAllocations;
 
   bridge.sendStateUpdate({ backendPreference: "canvas2d" });
   await new Promise((resolve) => setTimeout(resolve, 10));
 
-  assert.equal(orphanAllocations, 0, "worker backend switch must not allocate orphan OffscreenCanvas");
+  assert.equal(orphanAllocations, allocationsBeforeSwitch, "worker backend switch must not allocate orphan OffscreenCanvas");
   assert.equal(
     diagnostics.some((d) => d.type === "surface-lost" && d.reason === "backend-switch"),
     true,
