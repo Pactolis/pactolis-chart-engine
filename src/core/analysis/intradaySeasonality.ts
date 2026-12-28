@@ -1,5 +1,5 @@
 /**
- * Client-side UTC intraday seasonality (hourly range % and volume statistics) from closed 1h candles.
+ * Client-side UTC intraday seasonality (hourly range % and volume statistics) from closed <= 1h candles.
  * Strictly descriptive — never emits directional forecasts or trade signals.
  * Independent of local timezone and DST.
  */
@@ -109,8 +109,66 @@ function isClosedHourlyBar(bar: IntradaySeasonalityBar, now: number | undefined)
   return true;
 }
 
+function aggregateClosedHourlyBars(
+  bars: readonly IntradaySeasonalityBar[],
+  now: number | undefined,
+): IntradaySeasonalityBar[] {
+  const byHour = new Map<number, {
+    startTime: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+    firstTime: number;
+    lastTime: number;
+  }>();
+
+  for (let i = 0; i < bars.length; i++) {
+    const bar = bars[i]!;
+    if (!isClosedHourlyBar(bar, now)) continue;
+    const hourKey = Math.floor(bar.startTime / INTRADAY_SEASONALITY_HOUR_MS);
+    const existing = byHour.get(hourKey);
+    if (!existing) {
+      byHour.set(hourKey, {
+        startTime: hourKey * INTRADAY_SEASONALITY_HOUR_MS,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+        firstTime: bar.startTime,
+        lastTime: bar.startTime,
+      });
+    } else {
+      if (bar.startTime < existing.firstTime) {
+        existing.firstTime = bar.startTime;
+        existing.open = bar.open;
+      }
+      if (bar.startTime >= existing.lastTime) {
+        existing.lastTime = bar.startTime;
+        existing.close = bar.close;
+      }
+      existing.high = Math.max(existing.high, bar.high);
+      existing.low = Math.min(existing.low, bar.low);
+      existing.volume += bar.volume;
+    }
+  }
+
+  return Array.from(byHour.values(), (entry) => ({
+    startTime: entry.startTime,
+    open: entry.open,
+    high: entry.high,
+    low: entry.low,
+    close: entry.close,
+    volume: entry.volume,
+  }));
+}
+
 /**
- * Aggregates closed 1h bars into 24 canonical UTC-hour buckets (`00..23`).
+ * Aggregates closed <= 1h candles into 24 canonical UTC-hour buckets (`00..23`).
+ * - Sub-hourly bars sharing a UTC hour are first combined into one hourly OHLCV bar
+ *   (open = earliest, high = max, low = min, close = latest, volume = sum).
  * - Incomplete/open hours are excluded from buckets and percentile calculation.
  * - Missing hours stay empty (`sampleCount: 0`, metrics `null`) rather than zero-filled.
  * - The latest closed hour is excluded from its own percentile sample distribution.
@@ -121,7 +179,7 @@ export function computeIntradaySeasonality(
   options: IntradaySeasonalityOptions = {},
 ): IntradaySeasonalityResult {
   const minDays = Math.max(1, Math.floor(options.minDays ?? INTRADAY_SEASONALITY_DEFAULT_MIN_DAYS));
-  const closed = bars.filter((bar) => isClosedHourlyBar(bar, options.now));
+  const closed = aggregateClosedHourlyBars(bars, options.now);
 
   const daySet = new Set<number>();
   const rangeBuckets: number[][] = Array.from({ length: 24 }, () => []);

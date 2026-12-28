@@ -96,3 +96,68 @@ test("CE#821: missing UTC hours stay null/empty instead of being zero-filled", (
   assert.equal(missing.medianRangePct, null);
   assert.equal(missing.medianVolume, null);
 });
+
+test("CE#821: aggregates closed 15m candles into identical hourly seasonality as pre-aggregated 1h candles", () => {
+  const QUARTER_MS = INTRADAY_SEASONALITY_HOUR_MS / 4;
+  const VOL_WEIGHTS = [0.1, 0.4, 0.2, 0.3];
+  const hourlyBars = buildMultiDayBars(8);
+  const bars15m = [];
+  const expectedHourly = [];
+
+  for (const hBar of hourlyBars) {
+    const quarters = [
+      {
+        startTime: hBar.startTime,
+        open: hBar.open,
+        high: hBar.open + 10,
+        low: hBar.low + 20,
+        close: hBar.open + 5,
+        volume: hBar.volume * VOL_WEIGHTS[0],
+      },
+      {
+        startTime: hBar.startTime + QUARTER_MS,
+        open: hBar.open + 5,
+        high: hBar.high,
+        low: hBar.open - 5,
+        close: hBar.open + 15,
+        volume: hBar.volume * VOL_WEIGHTS[1],
+      },
+      {
+        startTime: hBar.startTime + 2 * QUARTER_MS,
+        open: hBar.open + 15,
+        high: hBar.open + 20,
+        low: hBar.low,
+        close: hBar.open - 10,
+        volume: hBar.volume * VOL_WEIGHTS[2],
+      },
+      {
+        startTime: hBar.startTime + 3 * QUARTER_MS,
+        open: hBar.open - 10,
+        high: hBar.open + 30,
+        low: hBar.open - 15,
+        close: hBar.close,
+        volume: hBar.volume * VOL_WEIGHTS[3],
+      },
+    ];
+    // Feed sub-bars out of order inside each hour to verify chronological open/close selection.
+    const unordered = [quarters[2], quarters[0], quarters[3], quarters[1]];
+    bars15m.push(...unordered);
+    expectedHourly.push({
+      startTime: hBar.startTime,
+      open: quarters[0].open,
+      high: Math.max(...quarters.map((q) => q.high)),
+      low: Math.min(...quarters.map((q) => q.low)),
+      close: quarters[3].close,
+      // Match the exact floating-point addition order of the input sub-bars.
+      volume: unordered.reduce((sum, q) => sum + q.volume, 0),
+    });
+  }
+
+  const from15m = computeIntradaySeasonality(bars15m);
+  const from1h = computeIntradaySeasonality(expectedHourly);
+
+  assert.equal(from15m.status, "ok");
+  assert.equal(from15m.totalClosedBars, hourlyBars.length);
+  assert.ok(from15m.buckets.every((b) => b.sampleCount === 8));
+  assert.deepEqual(from15m, from1h);
+});
