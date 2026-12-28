@@ -9,6 +9,7 @@ import { FootprintSeries } from "../dist/core/model/footprint.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  computeHeatmapSizeDistribution,
   formatHeatmapValue,
   heatmapCellColor,
   heatmapChunkEnd,
@@ -476,5 +477,101 @@ test("CPU raster cache skips cell fillRect loop when data and viewport stay unch
       assert.equal(overlay.screenRaster.canvas, null);
       assert.equal(overlay.screenRaster.key, "");
     }
+  });
+});
+
+test("CE#805: computeHeatmapSizeDistribution log-bins USD and base-unit cells with exact range filtering", () => {
+  const bars = [
+    {
+      t: 100,
+      cells: [
+        [9_975, 500_000, 500_000],     // USD 1e6, mid 10_000, BTC 100
+        [99_975, 500_000, 500_000],    // USD 1e6, mid 100_000, BTC 10
+        [99_975, 50_000_000, 50_000_000], // USD 1e8, mid 100_000, BTC 1_000
+        [99_975, 0, 0],                // zero volume -> excluded
+        [200_000, 9_000_000, 0],       // out of price range -> excluded
+      ],
+    },
+    {
+      t: 500, // out of time range -> excluded
+      cells: [[99_975, 5_000_000, 5_000_000]],
+    },
+  ];
+
+  const usdDist = computeHeatmapSizeDistribution({
+    bars,
+    timeFrom: 0,
+    timeTo: 200,
+    priceFrom: 0,
+    priceTo: 150_000,
+    bucketStep: 50,
+    unit: "usd",
+    binCount: 2,
+  });
+  assert.equal(usdDist.totalCells, 3);
+  assert.equal(usdDist.minValue, 1_000_000);
+  assert.equal(usdDist.maxValue, 100_000_000);
+  assert.deepEqual(usdDist.bins.map((b) => b.count), [2, 1]);
+  assert.equal(usdDist.bins[0].min, 1_000_000);
+  assert.ok(Math.abs(usdDist.bins[0].max - 10_000_000) < 1e-6);
+  assert.equal(usdDist.bins[1].max, 100_000_000);
+
+  const btcDist = computeHeatmapSizeDistribution({
+    bars: new Map(bars.map((bar) => [bar.t, bar])),
+    timeFrom: 0,
+    timeTo: 200,
+    priceFrom: 0,
+    priceTo: 150_000,
+    bucketStep: 50,
+    unit: "btc",
+    binCount: 2,
+  });
+  assert.equal(btcDist.totalCells, 3);
+  assert.equal(btcDist.minValue, 10);
+  assert.equal(btcDist.maxValue, 1_000);
+  assert.deepEqual(btcDist.bins.map((b) => b.count), [1, 2]);
+  assert.equal(btcDist.bins[0].min, 10);
+  assert.ok(Math.abs(btcDist.bins[0].max - 100) < 1e-9);
+  assert.equal(btcDist.bins[1].max, 1_000);
+
+  // Empty range & zero-only cells return empty distribution.
+  const empty = computeHeatmapSizeDistribution({
+    bars,
+    timeFrom: 1_000,
+    timeTo: 2_000,
+    priceFrom: 0,
+    priceTo: 150_000,
+    bucketStep: 50,
+    unit: "usd",
+  });
+  assert.deepEqual(empty, { minValue: 0, maxValue: 0, totalCells: 0, bins: [] });
+
+  const zeroOnly = computeHeatmapSizeDistribution({
+    bars: [{ t: 100, cells: [[99_975, 0, 0]] }],
+    timeFrom: 0,
+    timeTo: 200,
+    priceFrom: 0,
+    priceTo: 150_000,
+    bucketStep: 50,
+    unit: "usd",
+  });
+  assert.deepEqual(zeroOnly, { minValue: 0, maxValue: 0, totalCells: 0, bins: [] });
+
+  // Single positive value returns one exact bin.
+  const single = computeHeatmapSizeDistribution({
+    bars: [{ t: 100, cells: [[99_975, 250_000, 750_000]] }],
+    timeFrom: 0,
+    timeTo: 200,
+    priceFrom: 0,
+    priceTo: 150_000,
+    bucketStep: 50,
+    unit: "usd",
+    binCount: 4,
+  });
+  assert.deepEqual(single, {
+    minValue: 1_000_000,
+    maxValue: 1_000_000,
+    totalCells: 1,
+    bins: [{ min: 1_000_000, max: 1_000_000, count: 1 }],
   });
 });
