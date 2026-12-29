@@ -204,6 +204,7 @@ const WORKER_PRIORITY_ORDER: Record<WorkerFramePriority, number> = {
 };
 
 const WORKER_VSYNC_EMA_ALPHA = 0.25;
+const WORKER_FRAME_COST_EMA_ALPHA = 0.25;
 const WORKER_VSYNC_MAX_DT_MS = 50;
 const WORKER_PASSIVE_THROTTLE_RATIO = 0.85;
 
@@ -231,8 +232,9 @@ export class ChartWorkerFrameScheduler {
   private timerId: ReturnType<typeof setTimeout> | null = null;
   private lastRafTimestamp: number | null = null;
   private vsyncEmaMs = 1000 / 60;
+  private frameCostEmaMs = 0;
   private lastFrameMs = 0;
-  private tickIndex = 0;
+  private passiveSkipNext = false;
   private disposed = false;
 
   constructor(clock?: WorkerFrameSchedulerClock | null) {
@@ -243,12 +245,16 @@ export class ChartWorkerFrameScheduler {
     return this.vsyncEmaMs;
   }
 
+  getFrameCostEmaMs(): number {
+    return this.frameCostEmaMs;
+  }
+
   getLastFrameMs(): number {
     return this.lastFrameMs;
   }
 
   isPassiveThrottled(): boolean {
-    return this.lastFrameMs > this.vsyncEmaMs * WORKER_PASSIVE_THROTTLE_RATIO;
+    return this.frameCostEmaMs > this.vsyncEmaMs * WORKER_PASSIVE_THROTTLE_RATIO;
   }
 
   hasPending(token: object): boolean {
@@ -264,9 +270,9 @@ export class ChartWorkerFrameScheduler {
     callback: () => void,
     priority: WorkerFramePriority,
     isPaused: () => boolean,
-  ): { cancel: () => void } {
+  ): { cancel: () => void } | null {
     if (this.disposed || isPaused()) {
-      return { cancel: () => {} };
+      return null;
     }
     this.pending.set(token, { token, callback, priority, isPaused });
     this.ensureScheduled();
@@ -310,7 +316,7 @@ export class ChartWorkerFrameScheduler {
       });
       return;
     }
-    const delayMs = Math.max(0, Math.min(16, Math.round(this.vsyncEmaMs - this.lastFrameMs)));
+    const delayMs = Math.max(0, Math.min(16, Math.round(this.vsyncEmaMs - this.frameCostEmaMs)));
     this.timerId = setTimeout(() => {
       this.timerId = null;
       this.flush(typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
@@ -330,14 +336,20 @@ export class ChartWorkerFrameScheduler {
       this.lastRafTimestamp = rafTimestamp;
     }
 
-    const tick = this.tickIndex++;
-    const throttlePassive = this.isPassiveThrottled() && (tick & 1) === 1;
+    let throttlePassive = false;
+    if (this.isPassiveThrottled()) {
+      throttlePassive = this.passiveSkipNext;
+      this.passiveSkipNext = !this.passiveSkipNext;
+    } else {
+      this.passiveSkipNext = false;
+    }
     const now = this.clock ? this.clock.now() : (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
 
     const snapshot = [...this.pending.values()];
     snapshot.sort((a, b) => WORKER_PRIORITY_ORDER[a.priority] - WORKER_PRIORITY_ORDER[b.priority]);
 
     const deferredPassive: WorkerScheduledEntry[] = [];
+    let executedCallbacks = 0;
     for (let i = 0; i < snapshot.length; i++) {
       const entry = snapshot[i]!;
       if (!this.pending.has(entry.token)) continue;
@@ -350,11 +362,18 @@ export class ChartWorkerFrameScheduler {
         continue;
       }
       this.pending.delete(entry.token);
+      executedCallbacks++;
       entry.callback();
     }
 
-    const endNow = this.clock ? this.clock.now() : (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
-    this.lastFrameMs = Math.max(0, endNow - now);
+    if (executedCallbacks > 0) {
+      const endNow = this.clock ? this.clock.now() : (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
+      const frameMs = Math.max(0, endNow - now);
+      this.lastFrameMs = frameMs;
+      this.frameCostEmaMs = this.frameCostEmaMs === 0
+        ? frameMs
+        : this.frameCostEmaMs * (1 - WORKER_FRAME_COST_EMA_ALPHA) + frameMs * WORKER_FRAME_COST_EMA_ALPHA;
+    }
 
     if (deferredPassive.length > 0 || this.pending.size > 0) {
       this.ensureScheduled();
@@ -2841,35 +2860,59 @@ export class ChartWorkerPanelRuntime {
     return this.paused ? "passive" : "visible";
   }
 
+  private scheduledPriority: WorkerFramePriority | null = null;
+
   private scheduleFrame(): void {
     if (this.frameScheduler) {
-      this.scheduledFrame = this.frameScheduler.schedule(
+      const priority = this.framePriority();
+      this.scheduledPriority = priority;
+      const handle = this.frameScheduler.schedule(
         this,
         () => {
           this.scheduledFrame = null;
+          this.scheduledPriority = null;
           this.renderNow(true);
         },
-        this.framePriority(),
+        priority,
         () => this.disposed || this.paused,
       );
+      this.scheduledFrame = handle;
+      if (!handle) this.scheduledPriority = null;
       return;
     }
     const remainingBudgetMs = Math.max(0, 16 - this.lastRenderDurationMs);
+    this.scheduledPriority = null;
     this.scheduledFrame = scheduleWorkerFrame(() => {
       this.scheduledFrame = null;
       this.renderNow(true);
     }, remainingBudgetMs);
   }
 
+  private promoteScheduledFrameIfInteractive(): boolean {
+    if (
+      this.scheduledFrame
+      && this.frameScheduler
+      && this.scheduledPriority !== "interactive"
+      && this.framePriority() === "interactive"
+    ) {
+      this.scheduleFrame();
+      return true;
+    }
+    return false;
+  }
+
   private scheduleInputFlushFrame(): void {
     if (
       this.disposed
       || this.paused
-      || this.scheduledFrame
       || this.flushingInputs
       || !this.gpuSurface
       || !this.renderer
     ) {
+      return;
+    }
+    if (this.scheduledFrame) {
+      this.promoteScheduledFrameIfInteractive();
       return;
     }
     this.scheduleFrame();
@@ -2878,14 +2921,22 @@ export class ChartWorkerPanelRuntime {
   private invalidateSurface(surfaces: number): void {
     if (this.disposed) return;
     this.pendingSurfaces |= surfaces;
-    if (this.paused || this.scheduledFrame || this.flushingInputs) return;
+    if (this.paused || this.flushingInputs) return;
+    if (this.scheduledFrame) {
+      this.promoteScheduledFrameIfInteractive();
+      return;
+    }
     this.scheduleFrame();
   }
 
   private invalidate(changes: number): void {
     if (this.disposed) return;
     this.pendingChanges |= changes;
-    if (this.paused || this.scheduledFrame || this.flushingInputs) return;
+    if (this.paused || this.flushingInputs) return;
+    if (this.scheduledFrame) {
+      this.promoteScheduledFrameIfInteractive();
+      return;
+    }
     this.scheduleFrame();
   }
 }

@@ -16,6 +16,8 @@ import {
   classifyWebGpuDeviceLostReason,
   clearWebGpuFatalReasonForTest,
   getWebGpuFatalReason,
+  requestWebGpuDevice,
+  resetSharedWebGpuDevice,
 } from "../dist/core/gpu/webgpu/webgpuDevice.js";
 import {
   WebGpuGlyphSink,
@@ -295,6 +297,130 @@ test("PR-13 CE#829: bounded device.lost recovery retries recoverable losses with
   assert.deepEqual(exhaustedDelays, [25, 50]);
   assert.equal(exhaustedFallback, "device-lost");
   assert.equal(getWebGpuFatalReason(), null);
+
+  // autoRecover: refreshes shared slot and notifies old handle listeners while keeping fatalReason null.
+  resetSharedWebGpuDevice();
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    let lostResolve;
+    const lostPromise = new Promise((resolve) => { lostResolve = resolve; });
+    let deviceCount = 0;
+    const createdDevices = [];
+    const makeDevice = (lost) => {
+      const dev = {
+        limits: { maxBufferSize: 268435456, maxTextureDimension2D: 8192 },
+        features: new Set(),
+        lost,
+        destroyed: false,
+        addEventListener() {},
+        removeEventListener() {},
+        destroy() { this.destroyed = true; },
+      };
+      createdDevices.push(dev);
+      return dev;
+    };
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      writable: true,
+      value: {
+        gpu: {
+          getPreferredCanvasFormat: () => "rgba8unorm",
+          requestAdapter: async () => ({
+            requestDevice: async () => {
+              deviceCount++;
+              return makeDevice(deviceCount === 1 ? lostPromise : new Promise(() => {}));
+            },
+          }),
+        },
+      },
+    });
+
+    let recoveredHandle = null;
+    const oldHandle = await requestWebGpuDevice({
+      autoRecover: true,
+      maxRecoveryRetries: 1,
+      recoveryBaseDelayMs: 0,
+      onRecovered: (next) => { recoveredHandle = next; },
+    });
+    assert.ok(oldHandle);
+
+    let oldLostReason = null;
+    let currentSlotMatchesNew = false;
+    let checkDone;
+    const donePromise = new Promise((resolve) => { checkDone = resolve; });
+    oldHandle.onLost((reason) => {
+      oldLostReason = reason;
+      void requestWebGpuDevice().then((active) => {
+        currentSlotMatchesNew = active === recoveredHandle;
+        checkDone();
+      });
+    });
+
+    lostResolve({ reason: "unknown" });
+    await donePromise;
+    assert.ok(recoveredHandle && recoveredHandle !== oldHandle);
+    assert.equal(oldLostReason, "device-lost");
+    assert.equal(currentSlotMatchesNew, true, "slot.handle must point to the recovered handle when onLost fires");
+    assert.equal(getWebGpuFatalReason(), null, "successful recovery must leave fatalReason null");
+  } finally {
+    resetSharedWebGpuDevice();
+    if (prevNavDesc) Object.defineProperty(globalThis, "navigator", prevNavDesc);
+    else delete globalThis.navigator;
+  }
+
+  // resetSharedWebGpuDevice during recovery backoff disposes the late handle and skips fallback.
+  resetSharedWebGpuDevice();
+  const prevNavDesc2 = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    let lostResolve2;
+    const lostPromise2 = new Promise((resolve) => { lostResolve2 = resolve; });
+    let lateDevice = null;
+    let reqCount = 0;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      writable: true,
+      value: {
+        gpu: {
+          getPreferredCanvasFormat: () => "rgba8unorm",
+          requestAdapter: async () => ({
+            requestDevice: async () => {
+              reqCount++;
+              const dev = {
+                limits: { maxBufferSize: 268435456, maxTextureDimension2D: 8192 },
+                features: new Set(),
+                lost: reqCount === 1 ? lostPromise2 : new Promise(() => {}),
+                destroyed: false,
+                addEventListener() {},
+                removeEventListener() {},
+                destroy() { this.destroyed = true; },
+              };
+              if (reqCount === 2) lateDevice = dev;
+              return dev;
+            },
+          }),
+        },
+      },
+    });
+    let staleLostFired = false;
+    const h = await requestWebGpuDevice({
+      autoRecover: true,
+      maxRecoveryRetries: 1,
+      recoveryBaseDelayMs: 20,
+    });
+    assert.ok(h);
+    h.onLost(() => { staleLostFired = true; });
+    lostResolve2({ reason: "unknown" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    resetSharedWebGpuDevice();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(staleLostFired, false);
+    assert.equal(lateDevice?.destroyed, true, "stale recovered handle must be disposed after epoch bump");
+    assert.equal(getWebGpuFatalReason(), null);
+  } finally {
+    resetSharedWebGpuDevice();
+    if (prevNavDesc2) Object.defineProperty(globalThis, "navigator", prevNavDesc2);
+    else delete globalThis.navigator;
+  }
   resetPerformanceTelemetry();
 });
 

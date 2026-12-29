@@ -381,6 +381,42 @@ test("PR-13 CE#830: drawingSelection 1D time pre-filter preserves hit-test parit
   assert.equal(manager.peekAt(undefined, screenAt(30, 112))?.id, hLine.id);
   assert.equal(manager.peekAt(undefined, screenAt(30, 99.5))?.id, extRect.id);
   assert.equal(manager.peekAt(undefined, screenAt(12, 105)), null);
+
+  // Narrow same-bar long-position extends at least 120 px right; wide ellipse extends by 1.0724*(rx+tol).
+  const narrowLong = {
+    id: "narrow-long",
+    type: "long-position",
+    market: "BTCUSDT",
+    visible: true,
+    color: "#ffffff",
+    lineWidth: 1,
+    points: [
+      { time: BASE_TIME + 40 * INTERVAL_MS, price: 105 },
+      { time: BASE_TIME + 40 * INTERVAL_MS, price: 100 },
+      { time: BASE_TIME + 40 * INTERVAL_MS, price: 110 },
+    ],
+  };
+  const wideEllipse = {
+    id: "wide-ellipse",
+    type: "ellipse",
+    market: "BTCUSDT",
+    visible: true,
+    color: "#ffffff",
+    lineWidth: 1,
+    points: [
+      { time: BASE_TIME + 10 * INTERVAL_MS, price: 102 },
+      { time: BASE_TIME + 30 * INTERVAL_MS, price: 108 },
+    ],
+  };
+  manager.replace([narrowLong, wideEllipse]);
+  const longAnchorX = view.xOfIndex(40);
+  const longMidY = view.yOfPrice(105);
+  assert.equal(manager.peekAt(undefined, { x: longAnchorX + 80, y: longMidY })?.id, narrowLong.id);
+
+  // rx = 100 px (20 bars * 10 px / 2), tolerance = 7 px -> normalized <= 1.15 reaches rx_hit = 107 * sqrt(1.15) ~= 114.7 px.
+  const ellipseCx = (view.xOfIndex(10) + view.xOfIndex(30)) / 2;
+  const ellipseCy = (view.yOfPrice(102) + view.yOfPrice(108)) / 2;
+  assert.equal(manager.peekAt(undefined, { x: ellipseCx + 112, y: ellipseCy })?.id, wideEllipse.id);
 });
 
 test("PR-13 CE#830: resolveIncremental append fast path keeps exact parity for Bollinger, CCI, and Ichimoku", () => {
@@ -487,7 +523,7 @@ test("PR-13 CE#830: ChartWorkerFrameScheduler orders interactive > visible > pas
 
   scheduler.schedule(pPassive, () => order.push("passive"), "passive", () => false);
   scheduler.schedule(pVisible, () => order.push("visible"), "visible", () => false);
-  scheduler.schedule(pPaused, () => order.push("paused"), "interactive", () => true);
+  assert.equal(scheduler.schedule(pPaused, () => order.push("paused"), "interactive", () => true), null);
   scheduler.schedule(pInteractive, () => order.push("interactive"), "interactive", () => false);
 
   assert.equal(rafs.size, 1, "all panels share a single central rAF");

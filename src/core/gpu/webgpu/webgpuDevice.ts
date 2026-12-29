@@ -393,12 +393,18 @@ export async function requestWebGpuDevice(options?: {
             maxRetries: options.maxRecoveryRetries,
             baseDelayMs: options.recoveryBaseDelayMs,
             onRecovered: (nextHandle, attempt) => {
-              if (slot && sharedSlotEpoch === slotEpoch) {
+              if (sharedSlotEpoch !== slotEpoch) {
+                nextHandle.dispose();
+                return;
+              }
+              if (slot) {
                 slot.handle = nextHandle;
               }
               options.onRecovered?.(nextHandle, attempt);
+              notifyLostListeners("device-lost");
             },
             onFallback: (fallbackReason) => {
+              if (sharedSlotEpoch !== slotEpoch) return;
               triggerFatalSessionFallback(fallbackReason);
               notifyLostListeners(fallbackReason);
             },

@@ -291,15 +291,12 @@ function insidePlot(view: View, screen: { x: number; y: number }): boolean {
 const TIME_BOUNDED_DRAWING_TYPES: ReadonlySet<string> = new Set([
   "trend",
   "partial-price-line",
-  "ellipse",
   "triangle",
   "brush",
   "fixed-range-volume-profile",
-  "long-position",
-  "short-position",
+  "measure",
   "price-range",
   "date-range",
-  "date-and-price-range",
   "rectangle",
 ]);
 

@@ -1679,7 +1679,7 @@ export class WebGpuNativeHeatmapPipeline {
       }
 
       const narrowBars = frame.view.colWidth < 1;
-      const standaloneCommandEncoder = !sharedPassEncoder
+      const standaloneCommandEncoder = narrowBars && !sharedPassEncoder
         ? this.device.createCommandEncoder({
           label: "WebGpuNativeResidentHeatmapCommandEncoder",
         })
@@ -1777,7 +1777,9 @@ export class WebGpuNativeHeatmapPipeline {
       if (sharedPassEncoder) {
         record(sharedPassEncoder);
       } else {
-        const commandEncoder = standaloneCommandEncoder!;
+        const commandEncoder = standaloneCommandEncoder ?? this.device.createCommandEncoder({
+          label: "WebGpuNativeResidentHeatmapCommandEncoder",
+        });
         const passEncoder = commandEncoder.beginRenderPass({
           label: "WebGpuNativeResidentHeatmapRenderPass",
           colorAttachments: [
