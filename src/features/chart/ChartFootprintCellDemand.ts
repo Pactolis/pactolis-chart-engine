@@ -9,6 +9,8 @@ import type { ChartHistoryController } from "./ChartHistoryController.js";
 import type { ChartSyncController } from "./ChartSyncController.js";
 import type { ChartIndicatorController } from "./ChartIndicatorController.js";
 import { footprintCellConsumers, type FootprintCellConsumer } from "../../core/footprintCellDemand.js";
+import { chartLodForSpacing } from "../../core/render/chartLod.js";
+import type { View } from "../../core/engine/view.js";
 import { indicatorReadsFootprintCells } from "../indicators/registry.js";
 
 /** Least deferred-cell buffer on each side of the visible range, in bars (CE #549). */
@@ -18,6 +20,7 @@ const FOOTPRINT_DEMAND_MIN_BUFFER_BARS = 50;
 export interface ChartFootprintCellDemandHost {
   readonly disposed: boolean;
   readonly state: Pick<ChartPanelState, "market" | "chartType">;
+  readonly view?: Pick<View, "colWidth">;
   readonly svc: Pick<ChartRuntimeServices, "analysisReadsFootprintCells">;
   readonly pipeline: Pick<ChartDataPipeline, "footprintCellsDeferred" | "deferredCellRanges" | "intervalMs">;
   readonly indicatorController: Pick<ChartIndicatorController, "listInstances">;
@@ -83,6 +86,12 @@ export class ChartFootprintCellDemand {
     if (this.host.pipeline.footprintCellsDeferred) this.queueCheck();
   }
 
+  /** Clears one-shot demand flags so temporary reads do not pin deferred cell loading open. */
+  resetTransientFlags(): void {
+    this.temporaryMagnetUsed = false;
+    this.analysisSnapshotRequested = false;
+  }
+
   /** One cell demand check per task, however many invalidations asked (CE #549). */
   queueCheck(): void {
     if (this.queued || this.host.disposed) return;
@@ -106,9 +115,25 @@ export class ChartFootprintCellDemand {
       void this.loadAll();
       return;
     }
-    if (!this.needsCells()) return;
+    const consumers = this.consumers();
+    if (consumers.length === 0) return;
+    // At candlestick / pixel-bucket LOD, skip chart-type-only cell fetches until zoomed back into footprint LOD.
+    const colWidth = this.host.view?.colWidth;
+    if (
+      colWidth !== undefined
+      && Number.isFinite(colWidth)
+      && chartLodForSpacing(colWidth) !== "footprint"
+      && consumers.every((c) => c === "chart-type")
+    ) {
+      return;
+    }
     const range = this.demandRange();
     if (range) void this.host.historyController.loadDeferredFootprintCells(range.from, range.to);
+    // Clear one-shot magnet flag once no drawing tool or selection remains active.
+    const drawings = this.host.analysisContextForChart().drawings;
+    if (this.temporaryMagnetUsed && !drawings?.activeTool && !drawings?.hasSelectedDrawing()) {
+      this.temporaryMagnetUsed = false;
+    }
   }
 
   private demandRange(): { from: number; to: number } | null {
@@ -119,7 +144,10 @@ export class ChartFootprintCellDemand {
     if (!visible) return { from: pending[pending.length - 1].from, to: pending[pending.length - 1].to };
     const intervalMs = Math.max(1, this.host.pipeline.intervalMs);
     const buffer = Math.max(visible.to - visible.from, FOOTPRINT_DEMAND_MIN_BUFFER_BARS * intervalMs);
-    return { from: visible.from - buffer, to: visible.to + buffer };
+    const from = Math.max(pending[0].from, visible.from - buffer);
+    const to = Math.min(pending[pending.length - 1].to, visible.to + buffer);
+    if (from > to) return null;
+    return { from, to };
   }
 
   /** Loads every deferred cell, newest window first; resolves once none is left or a load made no progress. */

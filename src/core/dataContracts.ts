@@ -44,12 +44,13 @@ export function validateBar(bar: FootprintBar, intervalMs: number): FootprintBar
       `Bar start must align to its interval (start=${bar.startTime}, interval=${intervalMs}, expected=${expectedStart})`,
     );
   }
-  for (const [name, value] of Object.entries({
-    open: bar.open, high: bar.high, low: bar.low, close: bar.close,
-    volume: bar.volume, delta: bar.delta, count: bar.count,
-  })) {
-    if (!Number.isFinite(value)) throw new DataContractError("INVALID_BAR_NUMBER", `${name} is not finite`);
-  }
+  if (!Number.isFinite(bar.open)) throw new DataContractError("INVALID_BAR_NUMBER", "open is not finite");
+  if (!Number.isFinite(bar.high)) throw new DataContractError("INVALID_BAR_NUMBER", "high is not finite");
+  if (!Number.isFinite(bar.low)) throw new DataContractError("INVALID_BAR_NUMBER", "low is not finite");
+  if (!Number.isFinite(bar.close)) throw new DataContractError("INVALID_BAR_NUMBER", "close is not finite");
+  if (!Number.isFinite(bar.volume)) throw new DataContractError("INVALID_BAR_NUMBER", "volume is not finite");
+  if (!Number.isFinite(bar.delta)) throw new DataContractError("INVALID_BAR_NUMBER", "delta is not finite");
+  if (!Number.isFinite(bar.count)) throw new DataContractError("INVALID_BAR_NUMBER", "count is not finite");
   if (bar.high < bar.low || bar.open < bar.low || bar.open > bar.high ||
       bar.close < bar.low || bar.close > bar.high || bar.volume < 0 || bar.count < 0) {
     throw new DataContractError("INVALID_BAR_RANGE", "Bar OHLC/volume invariants failed");

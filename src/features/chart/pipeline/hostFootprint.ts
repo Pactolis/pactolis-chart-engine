@@ -70,6 +70,18 @@ function finiteVolume(value: number): boolean {
   return Number.isFinite(value) && value >= 0;
 }
 
+/** Validates host footprint cells without allocating a grid map. */
+function validateCells(cells: Iterable<FootprintCell>): void {
+  for (const cell of cells) {
+    if (!Number.isFinite(cell.priceBin)) {
+      throw new DataContractError("INVALID_CELL_PRICE_BIN", "Host footprint cell priceBin must be finite");
+    }
+    if (!finiteVolume(cell.buyVol) || !finiteVolume(cell.sellVol)) {
+      throw new DataContractError("INVALID_CELL_VOLUME", "Host footprint cell volumes must be finite and not negative");
+    }
+  }
+}
+
 /** Copies the host's cells onto the chart's price grid, adding up cells that share a level. */
 function cellsOnGrid(cells: Iterable<FootprintCell>, priceStep: number): Map<number, FootprintCell> {
   const grid = new Map<number, FootprintCell>();
@@ -81,13 +93,23 @@ function cellsOnGrid(cells: Iterable<FootprintCell>, priceStep: number): Map<num
       throw new DataContractError("INVALID_CELL_VOLUME", "Host footprint cell volumes must be finite and not negative");
     }
     const bin = quantizeToStep(cell.priceBin, priceStep);
-    const target = grid.get(bin) ?? emptyCell(bin);
-    target.buyVol += cell.buyVol;
-    target.sellVol += cell.sellVol;
-    target.count! += cell.count ?? 0;
-    target.buyCount! += cell.buyCount ?? 0;
-    target.sellCount! += cell.sellCount ?? 0;
-    grid.set(bin, target);
+    const existing = grid.get(bin);
+    if (!existing) {
+      grid.set(bin, {
+        priceBin: bin,
+        buyVol: cell.buyVol,
+        sellVol: cell.sellVol,
+        count: cell.count ?? 0,
+        buyCount: cell.buyCount ?? 0,
+        sellCount: cell.sellCount ?? 0,
+      });
+    } else {
+      existing.buyVol += cell.buyVol;
+      existing.sellVol += cell.sellVol;
+      existing.count! += cell.count ?? 0;
+      existing.buyCount! += cell.buyCount ?? 0;
+      existing.sellCount! += cell.sellCount ?? 0;
+    }
   }
   return grid;
 }
@@ -101,8 +123,9 @@ export class HostFootprintFeed {
   private market = "";
   private contiguous = false;
   private active = false;
-  /** Live trades with consecutive numbers; `log[i]` is trade `firstId + i`. */
+  /** Live trades with consecutive numbers; `log[logHead + i]` is trade `firstId + i`. */
   private log: AggTrade[] = [];
+  private logHead = 0;
   private firstId = 0;
   /** Time of the newest live trade. */
   private lastTime = -Infinity;
@@ -110,6 +133,8 @@ export class HostFootprintFeed {
   private anchor: { id: number; time: number } | null = null;
 
   constructor(private readonly series: FootprintSeries) {}
+
+  private get logLen(): number { return this.log.length - this.logHead; }
 
   get isActive(): boolean { return this.active; }
 
@@ -140,6 +165,7 @@ export class HostFootprintFeed {
     this.contiguous = CONTIGUOUS_TRADE_ID_MARKET.test(market);
     this.records.clear();
     this.log = [];
+    this.logHead = 0;
     this.lastTime = -Infinity;
     this.anchor = null;
     this.series.setHostCells(active ? this.records : null, () => this.rebuild());
@@ -149,7 +175,7 @@ export class HostFootprintFeed {
   /** The timeframe or the price step changed: host cells no longer fit, the kept trades do. */
   private rebuild(): void {
     this.records.clear();
-    for (let i = 0; i < this.log.length; i++) this.count(this.log[i]!, this.firstId + i);
+    for (let i = 0; i < this.logLen; i++) this.count(this.log[this.logHead + i]!, this.firstId + i);
   }
 
   /** Takes one live trade as it arrives, before the candle queue. */
@@ -157,23 +183,29 @@ export class HostFootprintFeed {
     if (!this.active || !this.contiguous || trade.liquidation === true) return;
     const id = plainTradeId(trade.id);
     if (id === null || !(trade.price > 0) || !(trade.qty > 0) || !Number.isFinite(trade.time)) return;
-    if (this.log.length > 0) {
-      const next = this.firstId + this.log.length;
+    if (this.logLen > 0) {
+      const next = this.firstId + this.logLen;
       if (id < next) return;
       if (id > next) {
         this.dropBarsMissingTrades(this.lastTime, trade.time, id);
         this.log = [];
+        this.logHead = 0;
       }
     } else if (this.anchor !== null && id > this.anchor.id + 1) {
       this.dropBarsMissingTrades(this.anchor.time, trade.time, id);
     }
-    if (this.log.length === 0) this.firstId = id;
+    if (this.logLen === 0) this.firstId = id;
     this.anchor = null;
     this.log.push(trade);
-    if (this.log.length > HOST_FOOTPRINT_TRADE_LOG_CAP) {
-      const dropped = this.log.length >> 1;
-      this.log.splice(0, dropped);
+    if (this.logLen > HOST_FOOTPRINT_TRADE_LOG_CAP) {
+      const dropped = this.logLen >> 1;
+      this.logHead += dropped;
       this.firstId += dropped;
+      // Compact only when the dead prefix exceeds the cap so references are released without O(N) shift per trim.
+      if (this.logHead >= HOST_FOOTPRINT_TRADE_LOG_CAP) {
+        this.log = this.log.slice(this.logHead);
+        this.logHead = 0;
+      }
     }
     this.lastTime = Math.max(this.lastTime, trade.time);
     this.count(trade, id);
@@ -191,49 +223,60 @@ export class HostFootprintFeed {
       throw new DataContractError("INVALID_TRADE_ID", "throughTradeId must be a whole trade number");
     }
     let newest = -Infinity;
-    const incoming = new Map<number, Map<number, FootprintCell>>();
     for (const bar of part.bars) {
       if (!Number.isSafeInteger(bar.startTime) || bucketStart(bar.startTime, intervalMs) !== bar.startTime) {
         throw new DataContractError("INVALID_BAR_TIME", "Host footprint bar startTime must be on the timeframe grid");
       }
-      incoming.set(bar.startTime, cellsOnGrid(bar.cells, priceStep));
-      newest = Math.max(newest, bar.startTime);
+      validateCells(bar.cells);
+      if (bar.startTime > newest) newest = bar.startTime;
     }
-    const rejected: number[] = [];
-    const changed: number[] = [];
-    for (const [start, cells] of incoming) {
-      const closed = Math.max(this.lastTime, now) >= bucketEnd(start, intervalMs);
+    // Deduplicate duplicate bar startTimes (last entry wins) only among accepted bars.
+    const latestAccepted = new Map<number, HostFootprintBar>();
+    const rejectedSet = new Set<number>();
+    const timeRef = Math.max(this.lastTime, now);
+    const canContinue = through !== null && this.contiguous && this.reachesLog(through);
+    for (const bar of part.bars) {
+      const start = bar.startTime;
+      const closed = timeRef >= bucketEnd(start, intervalMs);
       // Only the newest bar of a part can be cut short by `throughTradeId`.
-      if (closed && (through === null || start !== newest)) {
-        this.records.set(start, { cells, through: null });
-        changed.push(start);
-      } else if (through !== null && this.contiguous && this.reachesLog(through)) {
-        this.records.set(start, this.continued(start, cells, through));
-        changed.push(start);
-      } else if (!this.records.has(start)) {
-        rejected.push(start);
+      if ((closed && (through === null || start !== newest)) || canContinue) {
+        latestAccepted.set(start, bar);
+        rejectedSet.delete(start);
+      } else if (!this.records.has(start) && !latestAccepted.has(start)) {
+        rejectedSet.add(start);
       }
     }
+    const changed: number[] = [];
+    for (const [start, bar] of latestAccepted) {
+      const closed = timeRef >= bucketEnd(start, intervalMs);
+      const cells = cellsOnGrid(bar.cells, priceStep);
+      if (closed && (through === null || start !== newest)) {
+        this.records.set(start, { cells, through: null });
+      } else {
+        this.records.set(start, this.continued(start, cells, through!));
+      }
+      changed.push(start);
+    }
     if (changed.length > 0) this.pruneRecords();
-    return { result: { applied: changed.length, rejected, stale: false }, changed };
+    return { result: { applied: changed.length, rejected: [...rejectedSet], stale: false }, changed };
   }
 
   /** Whether the kept live trades go on from trade `through` without a hole. */
   private reachesLog(through: number): boolean {
-    return this.log.length === 0 || through + 1 >= this.firstId;
+    return this.logLen === 0 || through + 1 >= this.firstId;
   }
 
   private continued(start: number, cells: Map<number, FootprintCell>, through: number): HostFootprintRecord {
     const { intervalMs } = this.series.config;
     const record: HostFootprintRecord = { cells, through };
-    for (let i = Math.max(0, through + 1 - this.firstId); i < this.log.length; i++) {
-      const trade = this.log[i]!;
+    for (let i = Math.max(0, through + 1 - this.firstId); i < this.logLen; i++) {
+      const trade = this.log[this.logHead + i]!;
       if (bucketStart(trade.time, intervalMs) === start) this.addToCells(record.cells, trade);
     }
-    if (this.log.length === 0) {
+    if (this.logLen === 0) {
       if (this.anchor === null || through >= this.anchor.id) this.anchor = { id: through, time: start };
     } else {
-      record.through = Math.max(through, this.firstId + this.log.length - 1);
+      record.through = Math.max(through, this.firstId + this.logLen - 1);
     }
     return record;
   }
@@ -244,7 +287,7 @@ export class HostFootprintFeed {
     let record = this.records.get(start);
     if (!record) {
       // Counting may only begin with the bar's first trade, so a trade before the bar has to be known.
-      if (!(this.log[0]!.time < start)) return;
+      if (!(this.log[this.logHead]!.time < start)) return;
       record = { cells: new Map(), through: id - 1 };
       this.records.set(start, record);
     }

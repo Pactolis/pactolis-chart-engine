@@ -89,6 +89,15 @@ export function calculateVolumeProfile(
  * UTC day. With them it is the window holding `anchorTime`, or the latest window that
  * started before it; bars outside that window are left out.
  */
+function lowerBoundBarStart(bars: readonly FootprintBar[], lo: number, hi: number, time: number): number {
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (bars[mid].startTime < time) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 export function sessionBars(
   bars: readonly FootprintBar[],
   anchorTime: number,
@@ -98,7 +107,10 @@ export function sessionBars(
     const [from, to] = sessionWindowBarRange(bars, sessionWindows, anchorTime);
     return bars.slice(from, to);
   }
+  if (bars.length === 0) return [];
   const dayStart = Math.floor(anchorTime / 86_400_000) * 86_400_000;
   const dayEnd = dayStart + 86_400_000;
-  return bars.filter((bar) => bar.startTime >= dayStart && bar.startTime < dayEnd);
+  const from = lowerBoundBarStart(bars, 0, bars.length, dayStart);
+  const to = lowerBoundBarStart(bars, from, bars.length, dayEnd);
+  return bars.slice(from, to);
 }

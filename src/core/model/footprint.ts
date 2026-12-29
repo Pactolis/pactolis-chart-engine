@@ -23,11 +23,15 @@ function normalizeBarCellsToPriceStep(bar: FootprintBar, priceStep: number): Foo
     const quantized = quantizeToStep(cell.priceBin, priceStep);
     if (key !== quantized || cell.priceBin !== quantized) {
       aligned = false;
+      break;
     }
   }
   if (aligned) return bar;
   const rebinned = new Map<number, FootprintCell>();
-  for (const cell of bar.cells.values()) {
+  for (const [key, cell] of bar.cells) {
+    if (!Number.isFinite(cell.priceBin) || !Number.isFinite(key)) {
+      throw new DataContractError("INVALID_CELL_PRICE_BIN", "Cell priceBin must be finite");
+    }
     const quantized = quantizeToStep(cell.priceBin, priceStep);
     const existing = rebinned.get(quantized);
     if (!existing) {
@@ -373,6 +377,7 @@ export class FootprintSeries {
   private revisionValue = 0;
   private structureRevisionValue = 0;
   private nonTailRevisionValue = 0;
+  private cellsRevisionValue = 0;
   private historicalMutationRevisionValue = 0;
   private prevTailMutationRevisionValue = 0;
   private prevTailMutationEpochValue = 0;
@@ -417,6 +422,8 @@ export class FootprintSeries {
   get revision(): number { return this.revisionValue; }
   get structureRevision(): number { return this.structureRevisionValue; }
   get nonTailRevision(): number { return this.nonTailRevisionValue; }
+  /** Advances whenever bar cell maps or cell contents change. */
+  get cellsRevision(): number { return this.cellsRevisionValue; }
   /** Advances on historical mutations, insertions before tail, replacements, or resets (not pure tail appends or head evictions). */
   get historicalMutationRevision(): number { return this.historicalMutationRevisionValue; }
   /** Advances on out-of-order trades landing on the bar immediately before the tail bar. */
@@ -492,6 +499,7 @@ export class FootprintSeries {
     this.revisionValue++;
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
+    this.cellsRevisionValue++;
     this.historicalMutationRevisionValue++;
     this.prevTailMutationStartTimeValue = Number.NaN;
   }
@@ -528,6 +536,7 @@ export class FootprintSeries {
     if (changed === 0) return 0;
     this.revisionValue++;
     this.nonTailRevisionValue++;
+    this.cellsRevisionValue++;
     if (historical) this.historicalMutationRevisionValue++;
     return changed;
   }
@@ -544,6 +553,7 @@ export class FootprintSeries {
       bar.cellRevision = (bar.cellRevision ?? 0) + 1;
     }
     this.revisionValue++;
+    this.cellsRevisionValue++;
     if (start !== this.order[this.order.length - 1]) {
       this.nonTailRevisionValue++;
       this.historicalMutationRevisionValue++;
@@ -625,6 +635,7 @@ export class FootprintSeries {
     if (!tailOnlyUpdate || prunedCalendar || prunedOldest) {
       this.nonTailRevisionValue++;
     }
+    this.cellsRevisionValue++;
     if (historicalMutated || prunedCalendar) {
       this.historicalMutationRevisionValue++;
     }
@@ -656,6 +667,7 @@ export class FootprintSeries {
     this.revisionValue++;
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
+    this.cellsRevisionValue++;
     this.historicalMutationRevisionValue++;
     this.prevTailMutationStartTimeValue = Number.NaN;
   }
