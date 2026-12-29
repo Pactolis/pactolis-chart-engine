@@ -20,11 +20,15 @@ export interface GpuFrameMetrics {
   readonly renderP50Ms?: number;
   /** Measured only while performance telemetry is on. */
   readonly renderP95Ms?: number;
+  /** Measured only while performance telemetry is on. */
+  readonly renderP99Ms?: number;
   /**
    * Gap between two frames of one chart. Gaps of 100 ms and more are not sampled and a chart
    * draws only when something changes, so this is not a frame rate.
    */
   readonly intervalP95Ms?: number;
+  /** 99th percentile gap between consecutive frames of one chart. */
+  readonly intervalP99Ms?: number;
 }
 
 /**
@@ -213,9 +217,18 @@ export function getGpuDiagnostics(): GpuDiagnosticsSnapshot {
     const sortedInterval = [...intervalSamples].sort((a, b) => a - b);
     frameMetrics = {
       ...(sortedRender.length > 0
-        ? { renderP50Ms: percentile(sortedRender, 0.5), renderP95Ms: percentile(sortedRender, 0.95) }
+        ? {
+          renderP50Ms: percentile(sortedRender, 0.5),
+          renderP95Ms: percentile(sortedRender, 0.95),
+          renderP99Ms: percentile(sortedRender, 0.99),
+        }
         : {}),
-      ...(sortedInterval.length > 0 ? { intervalP95Ms: percentile(sortedInterval, 0.95) } : {}),
+      ...(sortedInterval.length > 0
+        ? {
+          intervalP95Ms: percentile(sortedInterval, 0.95),
+          intervalP99Ms: percentile(sortedInterval, 0.99),
+        }
+        : {}),
     };
   }
 

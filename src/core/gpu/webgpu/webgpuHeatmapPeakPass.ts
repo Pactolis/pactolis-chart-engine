@@ -133,8 +133,12 @@ export class WebGpuHeatmapPeakPass {
     else this.lease = lease;
   }
 
-  /** Submits the reduction for this frame; `paint` then draws it. Throws when the pixel buffer exceeds the budget. */
-  reduce(input: HeatmapPeakInputs): void {
+  /**
+   * Records the reduction for this frame; `paint` then draws it. When `encoder` is supplied the
+   * clear and compute pass are recorded into the caller's command encoder without submitting a
+   * separate encoder. Throws when the pixel buffer exceeds the budget.
+   */
+  reduce(input: HeatmapPeakInputs, encoder?: GPUCommandEncoder): void {
     const { device } = this;
     const { plot, pixelRatio, cellCount } = input;
     const pipelines = this.pipelines();
@@ -190,16 +194,18 @@ export class WebGpuHeatmapPeakPass {
     new Int32Array(words).set([plot.x, plot.y, plot.width, plot.height, 0, cellCount]);
     new Float32Array(words)[4] = pixelRatio;
     device.queue.writeBuffer(this.grid, 0, words, 0, GRID_BYTES);
-    // The chart's render pass may already be open, so the reduction is submitted ahead of it.
-    const encoder = device.createCommandEncoder({ label: "WebGpuHeatmapPeakCommandEncoder" });
-    encoder.clearBuffer(this.peaks);
-    const pass = encoder.beginComputePass({ label: "WebGpuHeatmapPeakComputePass" });
+    const targetEncoder = encoder ?? device.createCommandEncoder({ label: "WebGpuHeatmapPeakCommandEncoder" });
+    targetEncoder.clearBuffer(this.peaks);
+    const pass = targetEncoder.beginComputePass({ label: "WebGpuHeatmapPeakComputePass" });
     pass.setPipeline(pipelines.reduce);
     pass.setBindGroup(0, this.reduceGroup);
     const groups = Math.ceil(cellCount / WORKGROUP_CELLS);
     pass.dispatchWorkgroups(Math.min(groups, MAX_GROUPS_PER_DIMENSION), Math.ceil(groups / MAX_GROUPS_PER_DIMENSION));
     pass.end();
-    device.queue.submit([encoder.finish()]);
+    if (!encoder) {
+      // The chart's render pass may already be open, so standalone reductions submit ahead of it.
+      device.queue.submit([targetEncoder.finish()]);
+    }
     this.computedKey = key;
   }
 

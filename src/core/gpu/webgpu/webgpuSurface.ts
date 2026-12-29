@@ -560,7 +560,7 @@ export class WebGpuSurface implements GpuSurface {
           glyphCount = this.glyphSink.count;
           if (glyphCount > 0) {
             glyphPipeline.updateView(w, h, scene.view.area);
-            glyphPipeline.uploadInstances(this.glyphSink);
+            glyphPipeline.uploadInstancesIfDirty(this.glyphSink);
           }
           this.lastNativeSceneRenderedText = true;
         }
