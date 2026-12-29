@@ -116,12 +116,35 @@ export class HeatmapHover {
     const threshold = activeOrderbookHeatmapThreshold(settings);
     const sourceBars = isHistoryMarket ? (hover?.status === "ready" ? hover.bars : null) : this.host.bars;
     const cellTol = step * 1e-6;
-    const values = rows.map((price) => columns.map((index) => {
-      if (!sourceBars) return null;
+    const columnBars = columns.map((index) => {
+      if (!sourceBars) return undefined;
       const live = !replayActive && index === series.length - 1;
-      const bar = (live ? liveHeatmapSubBar : lastHeatmapSubBar)(
+      return (live ? liveHeatmapSubBar : lastHeatmapSubBar)(
         sourceBars, series.timeOfIndex(index), series.timeOfIndex(index + 1), tier);
-      const cell = bar?.cells.find((candidate) => Math.abs(candidate[0] - price) <= cellTol);
+    });
+    const findCell = (bar: OrderbookHeatmapBar | undefined, price: number) => {
+      const cells = bar?.cells;
+      if (!cells || cells.length === 0) return undefined;
+      if (cells.length >= 8) {
+        let lo = 0;
+        let hi = cells.length - 1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1;
+          const diff = cells[mid][0] - price;
+          if (Math.abs(diff) <= cellTol) return cells[mid];
+          if (diff < 0) lo = mid + 1;
+          else hi = mid - 1;
+        }
+        return undefined;
+      }
+      for (let i = 0; i < cells.length; i++) {
+        if (Math.abs(cells[i][0] - price) <= cellTol) return cells[i];
+      }
+      return undefined;
+    };
+    const values = rows.map((price) => columnBars.map((bar) => {
+      if (!sourceBars) return null;
+      const cell = findCell(bar, price);
       return heatmapValueInUnit(cell ? heatmapCellUsd(cell) : 0, price, step, settings.unit);
     }));
     drawHoverTable(ctx, view, crosshair, {

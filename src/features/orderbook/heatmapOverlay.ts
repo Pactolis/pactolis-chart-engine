@@ -968,7 +968,7 @@ export class OrderbookHeatmapOverlay {
 
   /** Handles incoming transport-agnostic live-tail invalidation or bars push. */
   handleLiveTailEvent(event?: LiveHeatmapTailEvent): void {
-    if (this.disposed || !this.active()) return;
+    if (this.disposed || !this.active() || this.isReplayActive()) return;
     const currentMarket = this.getMarket();
     if (event?.market && event.market !== currentMarket) return;
 

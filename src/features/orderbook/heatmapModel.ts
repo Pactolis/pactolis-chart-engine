@@ -1065,7 +1065,7 @@ export function projectCanonicalHeatmapTailBar(
     const priceStart = cell[0];
     const contributions = cell[1];
     if (!Number.isFinite(priceStart) || priceStart < 0 || !Array.isArray(contributions)) continue;
-    const index = Math.floor(priceStart / step);
+    const index = Math.floor(priceStart / step + 1e-12);
     for (const contribution of contributions) {
       if (!Array.isArray(contribution)) continue;
       const sourceIdx = contribution[0];

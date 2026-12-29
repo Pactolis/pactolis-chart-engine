@@ -43,7 +43,9 @@ export class BookProfileController {
 
   setSnapshot(snapshot: BookProfileSnapshot | null): void {
     if (this.disposed) return;
-    this.snapshot = snapshot ?? null;
+    const next = snapshot ?? null;
+    if (next === this.snapshot) return;
+    this.snapshot = next;
     this.renderer?.setSnapshot(this.snapshot);
     if (this.settings.enabled === true) {
       this.ensureLoaded();
@@ -53,6 +55,14 @@ export class BookProfileController {
 
   setSettings(partial: Partial<BookProfileSettings>): void {
     if (this.disposed) return;
+    let changed = false;
+    for (const key of Object.keys(partial) as (keyof BookProfileSettings)[]) {
+      if (partial[key] !== this.settings[key]) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
     const wasEnabled = this.settings.enabled === true;
     this.settings = { ...this.settings, ...partial };
     this.renderer?.setSettings(this.settings);
