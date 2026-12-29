@@ -9,8 +9,6 @@ import type { ChartHistoryController } from "./ChartHistoryController.js";
 import type { ChartSyncController } from "./ChartSyncController.js";
 import type { ChartIndicatorController } from "./ChartIndicatorController.js";
 import { footprintCellConsumers, type FootprintCellConsumer } from "../../core/footprintCellDemand.js";
-import { chartLodForSpacing } from "../../core/render/chartLod.js";
-import type { View } from "../../core/engine/view.js";
 import { indicatorReadsFootprintCells } from "../indicators/registry.js";
 
 /** Least deferred-cell buffer on each side of the visible range, in bars (CE #549). */
@@ -20,7 +18,6 @@ const FOOTPRINT_DEMAND_MIN_BUFFER_BARS = 50;
 export interface ChartFootprintCellDemandHost {
   readonly disposed: boolean;
   readonly state: Pick<ChartPanelState, "market" | "chartType">;
-  readonly view?: Pick<View, "colWidth">;
   readonly svc: Pick<ChartRuntimeServices, "analysisReadsFootprintCells">;
   readonly pipeline: Pick<ChartDataPipeline, "footprintCellsDeferred" | "deferredCellRanges" | "intervalMs">;
   readonly indicatorController: Pick<ChartIndicatorController, "listInstances">;
@@ -115,18 +112,7 @@ export class ChartFootprintCellDemand {
       void this.loadAll();
       return;
     }
-    const consumers = this.consumers();
-    if (consumers.length === 0) return;
-    // At candlestick / pixel-bucket LOD, skip chart-type-only cell fetches until zoomed back into footprint LOD.
-    const colWidth = this.host.view?.colWidth;
-    if (
-      colWidth !== undefined
-      && Number.isFinite(colWidth)
-      && chartLodForSpacing(colWidth) !== "footprint"
-      && consumers.every((c) => c === "chart-type")
-    ) {
-      return;
-    }
+    if (!this.needsCells()) return;
     const range = this.demandRange();
     if (range) void this.host.historyController.loadDeferredFootprintCells(range.from, range.to);
     // Clear one-shot magnet flag once no drawing tool or selection remains active.

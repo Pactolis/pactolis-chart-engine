@@ -70,18 +70,6 @@ function finiteVolume(value: number): boolean {
   return Number.isFinite(value) && value >= 0;
 }
 
-/** Validates host footprint cells without allocating a grid map. */
-function validateCells(cells: Iterable<FootprintCell>): void {
-  for (const cell of cells) {
-    if (!Number.isFinite(cell.priceBin)) {
-      throw new DataContractError("INVALID_CELL_PRICE_BIN", "Host footprint cell priceBin must be finite");
-    }
-    if (!finiteVolume(cell.buyVol) || !finiteVolume(cell.sellVol)) {
-      throw new DataContractError("INVALID_CELL_VOLUME", "Host footprint cell volumes must be finite and not negative");
-    }
-  }
-}
-
 /** Copies the host's cells onto the chart's price grid, adding up cells that share a level. */
 function cellsOnGrid(cells: Iterable<FootprintCell>, priceStep: number): Map<number, FootprintCell> {
   const grid = new Map<number, FootprintCell>();
@@ -223,42 +211,34 @@ export class HostFootprintFeed {
       throw new DataContractError("INVALID_TRADE_ID", "throughTradeId must be a whole trade number");
     }
     let newest = -Infinity;
+    // Consume each bar's `cells` iterable once (it may be a single-use Iterator).
+    const incoming = new Map<number, Map<number, FootprintCell>>();
     for (const bar of part.bars) {
       if (!Number.isSafeInteger(bar.startTime) || bucketStart(bar.startTime, intervalMs) !== bar.startTime) {
         throw new DataContractError("INVALID_BAR_TIME", "Host footprint bar startTime must be on the timeframe grid");
       }
-      validateCells(bar.cells);
+      incoming.set(bar.startTime, cellsOnGrid(bar.cells, priceStep));
       if (bar.startTime > newest) newest = bar.startTime;
     }
-    // Deduplicate duplicate bar startTimes (last entry wins) only among accepted bars.
-    const latestAccepted = new Map<number, HostFootprintBar>();
-    const rejectedSet = new Set<number>();
+    const rejected: number[] = [];
+    const changed: number[] = [];
     const timeRef = Math.max(this.lastTime, now);
     const canContinue = through !== null && this.contiguous && this.reachesLog(through);
-    for (const bar of part.bars) {
-      const start = bar.startTime;
+    for (const [start, cells] of incoming) {
       const closed = timeRef >= bucketEnd(start, intervalMs);
       // Only the newest bar of a part can be cut short by `throughTradeId`.
-      if ((closed && (through === null || start !== newest)) || canContinue) {
-        latestAccepted.set(start, bar);
-        rejectedSet.delete(start);
-      } else if (!this.records.has(start) && !latestAccepted.has(start)) {
-        rejectedSet.add(start);
-      }
-    }
-    const changed: number[] = [];
-    for (const [start, bar] of latestAccepted) {
-      const closed = timeRef >= bucketEnd(start, intervalMs);
-      const cells = cellsOnGrid(bar.cells, priceStep);
       if (closed && (through === null || start !== newest)) {
         this.records.set(start, { cells, through: null });
-      } else {
+        changed.push(start);
+      } else if (canContinue) {
         this.records.set(start, this.continued(start, cells, through!));
+        changed.push(start);
+      } else if (!this.records.has(start)) {
+        rejected.push(start);
       }
-      changed.push(start);
     }
     if (changed.length > 0) this.pruneRecords();
-    return { result: { applied: changed.length, rejected: [...rejectedSet], stale: false }, changed };
+    return { result: { applied: changed.length, rejected, stale: false }, changed };
   }
 
   /** Whether the kept live trades go on from trade `through` without a hole. */
