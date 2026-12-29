@@ -315,6 +315,12 @@ export interface ChartViewConfig {
   stackedImbalance: boolean;
   imbalanceRatio?: ImbalanceRatio;
   imbalanceMinShare?: number;
+  /** Opt-in extended stacked imbalance zone bands (default off). */
+  stackedImbalanceZones?: boolean;
+  /** Opt-in unfinished auction extreme ray markers (default off). */
+  unfinishedAuction?: boolean;
+  /** Opt-in high-volume opposite-close absorption frames (non-L2 proxy, default off). */
+  absorptionFrames?: boolean;
 }
 
 export interface DisplaySettings {
