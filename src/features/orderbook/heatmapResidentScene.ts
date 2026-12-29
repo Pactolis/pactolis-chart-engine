@@ -127,6 +127,17 @@ export class HeatmapResidentScene {
   }
 
   private logChange(from: number, to: number): void {
+    if (to === Number.POSITIVE_INFINITY && this.changeLog.length > 0) {
+      const last = this.changeLog[this.changeLog.length - 1];
+      if (last.to === Number.POSITIVE_INFINITY) {
+        this.changeLog[this.changeLog.length - 1] = {
+          revision: ++this.changeRevision,
+          from: from < last.from ? from : last.from,
+          to,
+        };
+        return;
+      }
+    }
     this.changeLog.push({ revision: ++this.changeRevision, from, to });
     if (this.changeLog.length <= MAX_CHANGE_LOG) return;
     const [a, b] = this.changeLog.splice(0, 2);

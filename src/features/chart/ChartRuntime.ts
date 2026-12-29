@@ -1110,6 +1110,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     if (marketChanged) {
       this.fixedRangeOi.clear();
       this.higherTimeframes.release();
+      this.cellDemand.resetTransientFlags();
       this.replayCoordinator.exitForMarketChange(constrainedNext.market);
       if (!this.hostActive) this.pipeline.setPaused(true);
       this.analysisBridge.resetMarket(constrainedNext.market);

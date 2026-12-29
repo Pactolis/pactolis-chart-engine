@@ -71,10 +71,13 @@ function groupSide(levels: readonly BookProfileLevel[], step: number, from: Book
     const price = level[0];
     const size = level[1];
     if (!Number.isFinite(price) || !Number.isFinite(size) || price <= 0 || size <= 0) continue;
-    const bucket = bookProfileBucketPrice(price, step);
-    sums.set(bucket, (sums.get(bucket) ?? 0) + convertSize(size, price, from, to));
+    const index = Math.floor(price / step + 1e-9);
+    sums.set(index, (sums.get(index) ?? 0) + convertSize(size, price, from, to));
   }
-  const buckets = Array.from(sums, ([price, value]) => ({ price, value }));
+  const buckets = Array.from(sums, ([index, value]) => ({
+    price: Number((index * step).toPrecision(12)),
+    value,
+  }));
   buckets.sort((a, b) => (descending ? b.price - a.price : a.price - b.price));
   return buckets;
 }

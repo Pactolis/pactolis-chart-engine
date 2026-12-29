@@ -564,7 +564,11 @@ export class FootprintTextStripCache {
   private measure(target: CanvasRenderingContext2D, font: string, text: string): number {
     const cacheKey = `${font}|${text}`;
     const cached = this.widthCache.get(cacheKey);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined) {
+      this.widthCache.delete(cacheKey);
+      this.widthCache.set(cacheKey, cached);
+      return cached;
+    }
     if (this.measureSurface === null) this.measureSurface = this.createCanvas(1, 1, target);
     const mctx = (this.measureSurface?.getContext("2d") ?? null) as FootprintTextStripContext | null;
     let width: number;
@@ -576,7 +580,10 @@ export class FootprintTextStripCache {
       width = text.length * Number.parseFloat(font) * 0.62;
     }
     if (!Number.isFinite(width) || width < 0) width = 0;
-    if (this.widthCache.size >= MAX_WIDTH_CACHE_ENTRIES) this.widthCache.clear();
+    if (this.widthCache.size >= MAX_WIDTH_CACHE_ENTRIES) {
+      const oldestKey = this.widthCache.keys().next().value;
+      if (oldestKey !== undefined) this.widthCache.delete(oldestKey);
+    }
     this.widthCache.set(cacheKey, width);
     return width;
   }

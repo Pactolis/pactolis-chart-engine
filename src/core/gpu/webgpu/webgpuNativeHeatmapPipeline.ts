@@ -202,6 +202,9 @@ struct ResidentHeatmapCell {
 @group(0) @binding(2) var u_paletteLut: texture_2d<f32>;
 
 fn residentColor(value: f32) -> vec4<f32> {
+  if (!(value > 0.0)) {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
   let alphaScale = 1.0;
   var k: f32 = 0.0;
   if (u_resident.floor > 0.0 && u_resident.logSpan > 0.0) {

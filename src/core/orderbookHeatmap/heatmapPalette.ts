@@ -269,7 +269,11 @@ export function buildHeatmapPaletteLutTexels(
 ): Float32Array {
   const key = heatmapPaletteLutKey(spec, opacity);
   const cached = lutTexelCache.get(key);
-  if (cached) return cached;
+  if (cached) {
+    lutTexelCache.delete(key);
+    lutTexelCache.set(key, cached);
+    return cached;
+  }
   const stops = heatmapPaletteColorStops(spec);
   const texels = new Float32Array(HEATMAP_PALETTE_LUT_SIZE * HEATMAP_PALETTE_LUT_CHANNELS);
   for (let q = 0; q < HEATMAP_PALETTE_LUT_SIZE; q++) {

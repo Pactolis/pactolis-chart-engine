@@ -168,6 +168,8 @@ interface CachedPixelBuckets {
   step: number;
   yHigh: number;
   yLow: number;
+  pricePerPx: number;
+  isLog: boolean;
   buckets: PixelCellBucket[];
   mergedMax: number;
 }
@@ -594,9 +596,7 @@ export class FootprintRenderer {
               try {
                 for (let i = from; i < to; i++) {
                   const bar = series.at(i);
-                  if (!bar) continue;
-                  const { maxVol } = this.heatStats(bar, step);
-                  if (maxVol <= 0) continue;
+                  if (!bar || bar.cells.size < IMB_STACK) continue;
                   const xLeft = view.xOfIndex(i);
                   const fpLeft = xLeft + candleW;
                   const barFpW = view.colWidth - candleW;
@@ -676,6 +676,7 @@ export class FootprintRenderer {
         const bar = series.at(i);
         if (!bar) continue;
         const fpLeft = view.xOfIndex(i) + candleW;
+        if (fpLeft + fpW < view.area.left || fpLeft > view.area.left + view.area.width) continue;
         const barCache = getOrCreateBarCellTextCache(this.cellTextCache, bar, cacheKey);
         const slice = getVisibleFootprintCellSlice(bar, minVisPrice, maxVisPrice, step);
 
@@ -807,9 +808,8 @@ export class FootprintRenderer {
     // POC and imbalance are skipped there — a single row is not resolvable anyway.
     const rowHeight = this.rowHeight(view, step);
     if (rowHeight < CELL_PIXEL_MERGE_HEIGHT) {
-      if (cfg.heat) {
-        const { maxVol } = this.heatStats(bar, step);
-        if (maxVol > 0) this.drawMergedCells(view, bar, step, fpLeft, halfW);
+      if (cfg.heat && bar.cells.size > 0) {
+        this.drawMergedCells(view, bar, step, fpLeft, halfW);
       }
       return;
     }
@@ -909,12 +909,18 @@ export class FootprintRenderer {
     bar: FootprintBar,
     yTop: number,
     height: number,
+    precomputedBarTop?: number,
+    precomputedBarBottom?: number,
   ): { yTop: number; height: number } | null {
-    const yHigh = view.yOfPrice(bar.high);
-    const yLow = view.yOfPrice(bar.low);
-    const barTop = Math.min(yHigh, yLow);
-    // A single-price bar still spans its pixel row.
-    const barBottom = Math.max(yHigh, yLow, barTop + 1);
+    let barTop = precomputedBarTop;
+    let barBottom = precomputedBarBottom;
+    if (barTop === undefined || barBottom === undefined) {
+      const yHigh = view.yOfPrice(bar.high);
+      const yLow = view.yOfPrice(bar.low);
+      barTop = Math.min(yHigh, yLow);
+      // A single-price bar still spans its pixel row.
+      barBottom = Math.max(yHigh, yLow, barTop + 1);
+    }
     const top = Math.max(yTop, barTop);
     const bottom = Math.min(yTop + height, barBottom);
     if (!(bottom > top)) return null;
@@ -933,20 +939,36 @@ export class FootprintRenderer {
   ): void {
     const yHigh = view.yOfPrice(bar.high);
     const yLow = view.yOfPrice(bar.low);
+    const isLog = view.isLogScale();
+    const pricePerPx = view.pricePerPx;
     const revision = bar.cellRevision ?? 0;
     const cached = this.pixelBucketCache.get(bar);
     let buckets: PixelCellBucket[];
     let mergedMax: number;
+    let yShift = 0;
 
-    if (
-      cached &&
-      cached.cellRevision === revision &&
-      cached.step === step &&
-      Math.abs(cached.yHigh - yHigh) < 1e-4 &&
-      Math.abs(cached.yLow - yLow) < 1e-4
-    ) {
-      buckets = cached.buckets;
-      mergedMax = cached.mergedMax;
+    const exactHit =
+      cached !== undefined
+      && cached.cellRevision === revision
+      && cached.step === step
+      && cached.isLog === isLog
+      && Math.abs(cached.yHigh - yHigh) < 1e-4
+      && Math.abs(cached.yLow - yLow) < 1e-4;
+    const scaleShiftHit =
+      !exactHit
+      && !isLog
+      && cached !== undefined
+      && !cached.isLog
+      && cached.cellRevision === revision
+      && cached.step === step
+      && Number.isFinite(pricePerPx)
+      && pricePerPx > 0
+      && Math.abs(cached.pricePerPx - pricePerPx) <= Math.max(1e-12, pricePerPx * 1e-9);
+
+    if (exactHit || scaleShiftHit) {
+      buckets = cached!.buckets;
+      mergedMax = cached!.mergedMax;
+      if (scaleShiftHit) yShift = yHigh - cached!.yHigh;
     } else {
       const targetBuckets = cached ? cached.buckets : this.scratchCellBuckets;
       buildPixelCellBuckets(
@@ -965,6 +987,8 @@ export class FootprintRenderer {
         cached.step = step;
         cached.yHigh = yHigh;
         cached.yLow = yLow;
+        cached.pricePerPx = pricePerPx;
+        cached.isLog = isLog;
         cached.buckets = buckets;
         cached.mergedMax = mergedMax;
       } else {
@@ -973,6 +997,8 @@ export class FootprintRenderer {
           step,
           yHigh,
           yLow,
+          pricePerPx,
+          isLog,
           buckets,
           mergedMax,
         });
@@ -980,11 +1006,16 @@ export class FootprintRenderer {
     }
 
     if (mergedMax <= 0) return;
+    const barTop = Math.min(yHigh, yLow);
+    // A single-price bar still spans its pixel row.
+    const barBottom = Math.max(yHigh, yLow, barTop + 1);
+    const areaTop = view.area.top;
+    const areaBottom = areaTop + view.area.height;
     for (const bucket of buckets) {
-      const rect = this.clipPixelSpanToBar(view, bar, bucket.yTop, bucket.height);
+      const rect = this.clipPixelSpanToBar(view, bar, bucket.yTop + yShift, bucket.height, barTop, barBottom);
       if (!rect) continue;
-      if (rect.yTop > view.area.top + view.area.height) continue;
-      if (rect.yTop + rect.height < view.area.top) continue;
+      if (rect.yTop > areaBottom) continue;
+      if (rect.yTop + rect.height < areaTop) continue;
       if (this.canvas2dHeatBatchActive) {
         const sellB = Math.min(31, Math.max(0, ((bucket.sellVol / mergedMax) * 31 + 0.5) | 0));
         const buyB = Math.min(31, Math.max(0, ((bucket.buyVol / mergedMax) * 31 + 0.5) | 0));

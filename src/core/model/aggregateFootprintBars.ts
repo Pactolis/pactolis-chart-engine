@@ -7,8 +7,6 @@ const COMPLETENESS_RANK: Readonly<Record<DataCompleteness, number>> = {
   partial: 2,
 };
 
-const SOURCE_ORDER: readonly ("history" | "live" | "recovery")[] = ["history", "live", "recovery"];
-
 function worstCompleteness(
   current: DataCompleteness | undefined,
   incoming: DataCompleteness | undefined,
@@ -58,6 +56,48 @@ export interface AggregateFootprintBarsOptions {
   onBucketBaseCounts?: (counts: Map<number, number>) => void;
 }
 
+const SOURCE_BIT_HISTORY = 1;
+const SOURCE_BIT_LIVE = 2;
+const SOURCE_BIT_RECOVERY = 4;
+
+function sourceBit(src: "history" | "live" | "recovery"): number {
+  if (src === "history") return SOURCE_BIT_HISTORY;
+  if (src === "live") return SOURCE_BIT_LIVE;
+  return SOURCE_BIT_RECOVERY;
+}
+
+function decodeSourceMask(mask: number): ("history" | "live" | "recovery")[] {
+  const out: ("history" | "live" | "recovery")[] = [];
+  if (mask & SOURCE_BIT_HISTORY) out.push("history");
+  if (mask & SOURCE_BIT_LIVE) out.push("live");
+  if (mask & SOURCE_BIT_RECOVERY) out.push("recovery");
+  return out;
+}
+
+interface BucketAccumulator {
+  barCount: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  delta: number;
+  count: number;
+  hasLiqBuy: boolean;
+  liqBuy: number;
+  hasLiqSell: boolean;
+  liqSell: number;
+  deltaBySize: number[] | undefined;
+  hasRef: boolean;
+  completeness: DataCompleteness | undefined;
+  hasSources: boolean;
+  sourceMask: number;
+  maxUpdatedAt: number | undefined;
+  cells: Map<number, FootprintCell>;
+  lastCellBin: number;
+  cellsSorted: boolean;
+}
+
 /**
  * Deterministically aggregates base-timeframe `FootprintBar` entries into
  * `targetIntervalMs` buckets aligned via `bucketStart`.
@@ -84,122 +124,140 @@ export function aggregateFootprintBars(
     return [];
   }
 
-  const ordered = [...baseBars].sort((a, b) => a.startTime - b.startTime);
-  const groups = new Map<number, FootprintBar[]>();
-  for (const bar of ordered) {
-    const start = bucketStart(bar.startTime, targetIntervalMs);
-    let group = groups.get(start);
-    if (!group) {
-      group = [];
-      groups.set(start, group);
+  // Only copy + sort when input is not already non-decreasing by startTime.
+  let alreadyOrdered = true;
+  for (let i = 1; i < baseBars.length; i++) {
+    if (baseBars[i]!.startTime < baseBars[i - 1]!.startTime) {
+      alreadyOrdered = false;
+      break;
     }
-    group.push(bar);
   }
+  const ordered = alreadyOrdered ? baseBars : [...baseBars].sort((a, b) => a.startTime - b.startTime);
 
-  const sortedBuckets = [...groups.keys()].sort((a, b) => a - b);
-  const bucketBaseCounts = options?.onBucketBaseCounts ? new Map<number, number>() : null;
-  const result: FootprintBar[] = [];
-
-  for (const start of sortedBuckets) {
-    const group = groups.get(start)!;
-    bucketBaseCounts?.set(start, group.length);
-    const first = group[0]!;
-    const last = group[group.length - 1]!;
-
-    let high = first.high;
-    let low = first.low;
-    let volume = 0;
-    let delta = 0;
-    let count = 0;
-    let hasLiqBuy = false;
-    let liqBuy = 0;
-    let hasLiqSell = false;
-    let liqSell = 0;
-    let deltaBySizeLen = 0;
-    let hasRef = false;
-    let completeness: DataCompleteness | undefined;
-    const sourceSet = new Set<"history" | "live" | "recovery">();
-    let hasSources = false;
-    let maxUpdatedAt: number | undefined;
-    const rawCells = new Map<number, FootprintCell>();
-
-    for (const bar of group) {
-      if (bar.high > high) high = bar.high;
-      if (bar.low < low) low = bar.low;
-      volume += bar.volume;
-      delta += bar.delta;
-      count += bar.count;
-      if (bar.liquidationBuyVol !== undefined) {
-        hasLiqBuy = true;
-        liqBuy += bar.liquidationBuyVol;
-      }
-      if (bar.liquidationSellVol !== undefined) {
-        hasLiqSell = true;
-        liqSell += bar.liquidationSellVol;
-      }
-      if (bar.deltaBySize && bar.deltaBySize.length > deltaBySizeLen) {
-        deltaBySizeLen = bar.deltaBySize.length;
-      }
-      if (bar.hasRef) hasRef = true;
-      completeness = worstCompleteness(completeness, bar.completeness);
-      if (bar.sources) {
-        hasSources = true;
-        for (const src of bar.sources) sourceSet.add(src);
-      }
-      if (bar.updatedAt !== undefined) {
-        maxUpdatedAt = maxUpdatedAt === undefined ? bar.updatedAt : Math.max(maxUpdatedAt, bar.updatedAt);
-      }
-      for (const [priceBin, cell] of bar.cells) {
-        const existing = rawCells.get(priceBin);
-        if (!existing) {
-          rawCells.set(priceBin, cloneCell(cell));
-        } else {
-          mergeCellInto(existing, cell);
+  const buckets = new Map<number, BucketAccumulator>();
+  for (let bi = 0; bi < ordered.length; bi++) {
+    const bar = ordered[bi]!;
+    const start = bucketStart(bar.startTime, targetIntervalMs);
+    let acc = buckets.get(start);
+    if (!acc) {
+      acc = {
+        barCount: 0,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: 0,
+        delta: 0,
+        count: 0,
+        hasLiqBuy: false,
+        liqBuy: 0,
+        hasLiqSell: false,
+        liqSell: 0,
+        deltaBySize: undefined,
+        hasRef: false,
+        completeness: undefined,
+        hasSources: false,
+        sourceMask: 0,
+        maxUpdatedAt: undefined,
+        cells: new Map<number, FootprintCell>(),
+        lastCellBin: Number.NEGATIVE_INFINITY,
+        cellsSorted: true,
+      };
+      buckets.set(start, acc);
+    }
+    acc.barCount++;
+    if (bar.high > acc.high) acc.high = bar.high;
+    if (bar.low < acc.low) acc.low = bar.low;
+    acc.close = bar.close;
+    acc.volume += bar.volume;
+    acc.delta += bar.delta;
+    acc.count += bar.count;
+    if (bar.liquidationBuyVol !== undefined) {
+      acc.hasLiqBuy = true;
+      acc.liqBuy += bar.liquidationBuyVol;
+    }
+    if (bar.liquidationSellVol !== undefined) {
+      acc.hasLiqSell = true;
+      acc.liqSell += bar.liquidationSellVol;
+    }
+    if (bar.deltaBySize && bar.deltaBySize.length > 0) {
+      const incomingSize = bar.deltaBySize;
+      if (!acc.deltaBySize) {
+        acc.deltaBySize = incomingSize.slice();
+      } else {
+        if (incomingSize.length > acc.deltaBySize.length) {
+          const prevLen = acc.deltaBySize.length;
+          acc.deltaBySize.length = incomingSize.length;
+          for (let i = prevLen; i < incomingSize.length; i++) acc.deltaBySize[i] = 0;
+        }
+        for (let i = 0; i < incomingSize.length; i++) {
+          acc.deltaBySize[i]! += incomingSize[i]!;
         }
       }
     }
+    if (bar.hasRef) acc.hasRef = true;
+    acc.completeness = worstCompleteness(acc.completeness, bar.completeness);
+    if (bar.sources) {
+      acc.hasSources = true;
+      for (let i = 0; i < bar.sources.length; i++) {
+        acc.sourceMask |= sourceBit(bar.sources[i]!);
+      }
+    }
+    if (bar.updatedAt !== undefined) {
+      acc.maxUpdatedAt = acc.maxUpdatedAt === undefined ? bar.updatedAt : Math.max(acc.maxUpdatedAt, bar.updatedAt);
+    }
+    for (const [priceBin, cell] of bar.cells) {
+      const existing = acc.cells.get(priceBin);
+      if (!existing) {
+        if (acc.cellsSorted && priceBin < acc.lastCellBin) acc.cellsSorted = false;
+        acc.lastCellBin = priceBin;
+        acc.cells.set(priceBin, cloneCell(cell));
+      } else {
+        mergeCellInto(existing, cell);
+      }
+    }
+  }
 
+  const bucketBaseCounts = options?.onBucketBaseCounts ? new Map<number, number>() : null;
+  const result: FootprintBar[] = [];
+
+  // `ordered` is sorted ascending by startTime and `bucketStart` is monotone non-decreasing,
+  // so `buckets` insertion order is already ascending.
+  for (const [start, acc] of buckets) {
+    bucketBaseCounts?.set(start, acc.barCount);
+    let completeness = acc.completeness;
     if (options?.coverageComplete === false) {
       completeness = worstCompleteness(completeness, "partial");
     }
 
-    const sortedCellKeys = [...rawCells.keys()].sort((a, b) => a - b);
-    const cells = new Map<number, FootprintCell>();
-    for (const priceBin of sortedCellKeys) {
-      cells.set(priceBin, rawCells.get(priceBin)!);
-    }
-
-    let deltaBySize: number[] | undefined;
-    if (deltaBySizeLen > 0) {
-      deltaBySize = new Array<number>(deltaBySizeLen).fill(0);
-      for (const bar of group) {
-        if (!bar.deltaBySize) continue;
-        for (let i = 0; i < bar.deltaBySize.length; i++) {
-          deltaBySize[i]! += bar.deltaBySize[i]!;
-        }
+    let cells = acc.cells;
+    if (!acc.cellsSorted) {
+      const sortedKeys = [...acc.cells.keys()].sort((a, b) => a - b);
+      cells = new Map<number, FootprintCell>();
+      for (let i = 0; i < sortedKeys.length; i++) {
+        const key = sortedKeys[i]!;
+        cells.set(key, acc.cells.get(key)!);
       }
     }
 
     const aggregated: FootprintBar = {
       startTime: start,
-      open: first.open,
-      high,
-      low,
-      close: last.close,
-      volume,
-      delta,
-      count,
+      open: acc.open,
+      high: acc.high,
+      low: acc.low,
+      close: acc.close,
+      volume: acc.volume,
+      delta: acc.delta,
+      count: acc.count,
       cells,
-      hasRef,
+      hasRef: acc.hasRef,
     };
-    if (hasLiqBuy) aggregated.liquidationBuyVol = liqBuy;
-    if (hasLiqSell) aggregated.liquidationSellVol = liqSell;
-    if (deltaBySize) aggregated.deltaBySize = deltaBySize;
+    if (acc.hasLiqBuy) aggregated.liquidationBuyVol = acc.liqBuy;
+    if (acc.hasLiqSell) aggregated.liquidationSellVol = acc.liqSell;
+    if (acc.deltaBySize) aggregated.deltaBySize = acc.deltaBySize;
     if (completeness !== undefined) aggregated.completeness = completeness;
-    if (hasSources) {
-      aggregated.sources = SOURCE_ORDER.filter((src) => sourceSet.has(src));
-    }
-    if (maxUpdatedAt !== undefined) aggregated.updatedAt = maxUpdatedAt;
+    if (acc.hasSources) aggregated.sources = decodeSourceMask(acc.sourceMask);
+    if (acc.maxUpdatedAt !== undefined) aggregated.updatedAt = acc.maxUpdatedAt;
 
     result.push(aggregated);
   }

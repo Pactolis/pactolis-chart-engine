@@ -46,7 +46,7 @@ export class HeatmapPixelPeaks {
     else if (pxStart > this.first) this.flushBefore(pxStart);
     if (pxEnd > this.end) this.end = pxEnd;
     for (let px = pxStart; px < pxEnd; px++) {
-      const slot = px % columns;
+      const slot = ((px % columns) + columns) % columns;
       if (low < lows[slot]) lows[slot] = low;
       if (high > highs[slot]) highs[slot] = high;
       const offset = slot * rows;
@@ -65,7 +65,7 @@ export class HeatmapPixelPeaks {
     const { values, lows, highs, rows, columns, top, emit } = this;
     const stop = Math.min(px, this.end);
     for (let column = this.first; column < stop; column++) {
-      const slot = column % columns;
+      const slot = ((column % columns) + columns) % columns;
       const offset = slot * rows;
       const high = highs[slot];
       for (let row = lows[slot]; row < high;) {

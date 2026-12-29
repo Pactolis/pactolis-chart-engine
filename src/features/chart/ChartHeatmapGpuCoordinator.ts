@@ -410,6 +410,7 @@ export class ChartHeatmapGpuCoordinator {
       this.heatmapGpuFrame = null;
       this.pendingResidentFrame = null;
       this.pendingTextureFrame = null;
+      this.textureSceneBlocked = null;
       this.releaseHeatmapGpuLease();
       this.clearPreparedCache();
       setGpuFeaturePath(HEATMAP_GPU_FEATURE, undefined);

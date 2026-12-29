@@ -28,7 +28,8 @@ interface PixelColumn {
  * whose 1 CSS px wide rectangle holds its pixel centers.
  */
 export class HeatmapRunColumns {
-  private readonly pending: PixelColumn[] = [];
+  private pending: PixelColumn[] = [];
+  private pendingHead = 0;
   private barX = Number.NaN;
   private lastTop = Number.POSITIVE_INFINITY;
 
@@ -38,11 +39,13 @@ export class HeatmapRunColumns {
   ) {}
 
   add(x: number, yTop: number, height: number, value: number, bucketHeight: number): void {
-    const { pending } = this;
     if (x !== this.barX) this.startBar(x);
-    else if (yTop > this.lastTop) for (const column of pending) column.cursor = 0;
+    else if (yTop > this.lastTop) {
+      for (let i = this.pendingHead; i < this.pending.length; i++) this.pending[i].cursor = 0;
+    }
     this.lastTop = yTop;
-    for (const column of pending) {
+    for (let i = this.pendingHead; i < this.pending.length; i++) {
+      const column = this.pending[i];
       const { cells } = column;
       let at = column.cursor;
       while (at < cells.length && cells[at].yTop > yTop) at++;
@@ -59,29 +62,45 @@ export class HeatmapRunColumns {
   }
 
   finish(): void {
-    while (this.pending.length > 0) this.emitFirst();
+    while (this.pendingHead < this.pending.length) this.emitFirst();
   }
 
   private startBar(x: number): void {
-    const { pending, pixelRatio } = this;
+    const { pixelRatio } = this;
     this.barX = x;
     const start = Math.ceil(x * pixelRatio - 0.5);
     const end = Math.ceil((x + 1) * pixelRatio - 0.5);
-    while (pending.length > 0 && pending[0].end <= start) this.emitFirst();
-    const first = pending[0];
-    if (first && first.start < start) {
-      // The new bar begins inside this column: only its right part gets the bar.
-      pending.splice(1, 0, { start, end: first.end, cells: first.cells.map((cell) => ({ ...cell })), cursor: 0 });
-      first.end = start;
+    while (this.pendingHead < this.pending.length && this.pending[this.pendingHead].end <= start) {
       this.emitFirst();
     }
-    for (const column of pending) column.cursor = 0;
-    const from = pending.length > 0 ? pending[pending.length - 1].end : start;
-    if (from < end) pending.push({ start: from, end, cells: [], cursor: 0 });
+    const first = this.pendingHead < this.pending.length ? this.pending[this.pendingHead] : undefined;
+    if (first && first.start < start) {
+      // The new bar begins inside this column: keep its right part in place and emit the left part now.
+      const rightCells = first.cells.length > 0 ? first.cells.map((cell) => ({ ...cell })) : [];
+      const rightCol: PixelColumn = { start, end: first.end, cells: rightCells, cursor: 0 };
+      first.end = start;
+      this.pending[this.pendingHead] = rightCol;
+      this.emitColumn(first);
+    }
+    for (let i = this.pendingHead; i < this.pending.length; i++) this.pending[i].cursor = 0;
+    const from = this.pendingHead < this.pending.length ? this.pending[this.pending.length - 1].end : start;
+    if (from < end) this.pending.push({ start: from, end, cells: [], cursor: 0 });
   }
 
   private emitFirst(): void {
-    const { start, end, cells } = this.pending.shift()!;
+    const column = this.pending[this.pendingHead++];
+    if (this.pendingHead === this.pending.length) {
+      this.pending.length = 0;
+      this.pendingHead = 0;
+    } else if (this.pendingHead >= 1024 && this.pendingHead * 2 >= this.pending.length) {
+      this.pending = this.pending.slice(this.pendingHead);
+      this.pendingHead = 0;
+    }
+    this.emitColumn(column);
+  }
+
+  private emitColumn(column: PixelColumn): void {
+    const { start, end, cells } = column;
     const x = start / this.pixelRatio;
     const width = (end - start) / this.pixelRatio;
     for (const cell of cells) {

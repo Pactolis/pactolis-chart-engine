@@ -13,11 +13,11 @@ interface MutationState {
   revision: number;
   structureRevision: number;
   nonTailRevision: number;
-  cellRevisions: number[];
-  closes: number[];
-  deltas: number[];
-  volumes: number[];
-  counts: number[];
+  cellRevisions: Float64Array;
+  closes: Float64Array;
+  deltas: Float64Array;
+  volumes: Float64Array;
+  counts: Float64Array;
   summary: IndicatorSeriesMutationSummary;
 }
 
@@ -25,12 +25,12 @@ interface PriceMutationState {
   revision: number;
   structureRevision: number;
   nonTailRevision: number;
-  times: number[];
-  open: number[];
-  high: number[];
-  low: number[];
-  close: number[];
-  volume: number[];
+  times: Float64Array;
+  open: Float64Array;
+  high: Float64Array;
+  low: Float64Array;
+  close: Float64Array;
+  volume: Float64Array;
   summary: IndicatorSeriesMutationSummary;
 }
 
@@ -48,18 +48,34 @@ export function indicatorSeriesMutation(series: FootprintSeries): IndicatorSerie
   }
 
   const bars = series.listReadonly();
-  const tailIndex = bars.length - 1;
-  const snapshot = (): MutationState => ({
-    revision: series.revision,
-    structureRevision: series.structureRevision,
-    nonTailRevision: series.nonTailRevision,
-    cellRevisions: bars.map((bar) => bar.cellRevision ?? 0),
-    closes: bars.map((bar) => bar.close),
-    deltas: bars.map((bar) => bar.delta),
-    volumes: bars.map((bar) => bar.volume),
-    counts: bars.map((bar) => bar.count),
-    summary: { kind: cached ? "structure" : "initial", revision: series.revision, structureRevision: series.structureRevision, tailIndex },
-  });
+  const len = bars.length;
+  const tailIndex = len - 1;
+  const snapshot = (): MutationState => {
+    const cellRevisions = new Float64Array(len);
+    const closes = new Float64Array(len);
+    const deltas = new Float64Array(len);
+    const volumes = new Float64Array(len);
+    const counts = new Float64Array(len);
+    for (let i = 0; i < len; i++) {
+      const bar = bars[i];
+      cellRevisions[i] = bar.cellRevision ?? 0;
+      closes[i] = bar.close;
+      deltas[i] = bar.delta;
+      volumes[i] = bar.volume;
+      counts[i] = bar.count;
+    }
+    return {
+      revision: series.revision,
+      structureRevision: series.structureRevision,
+      nonTailRevision: series.nonTailRevision,
+      cellRevisions,
+      closes,
+      deltas,
+      volumes,
+      counts,
+      summary: { kind: cached ? "structure" : "initial", revision: series.revision, structureRevision: series.structureRevision, tailIndex },
+    };
+  };
 
   if (
     !cached
@@ -162,19 +178,37 @@ export function indicatorPriceSeriesMutation(series: FootprintSeries): Indicator
   }
 
   const bars = series.listReadonly();
-  const tailIndex = bars.length - 1;
-  const makeSnapshot = (kind: IndicatorSeriesMutationKind): PriceMutationState => ({
-    revision: series.revision,
-    structureRevision: series.structureRevision,
-    nonTailRevision: series.nonTailRevision,
-    times: bars.map((bar) => bar.startTime),
-    open: bars.map((bar) => bar.open),
-    high: bars.map((bar) => bar.high),
-    low: bars.map((bar) => bar.low),
-    close: bars.map((bar) => bar.close),
-    volume: bars.map((bar) => bar.volume),
-    summary: { kind, revision: series.revision, structureRevision: series.structureRevision, tailIndex },
-  });
+  const len = bars.length;
+  const tailIndex = len - 1;
+  const makeSnapshot = (kind: IndicatorSeriesMutationKind): PriceMutationState => {
+    const times = new Float64Array(len);
+    const open = new Float64Array(len);
+    const high = new Float64Array(len);
+    const low = new Float64Array(len);
+    const close = new Float64Array(len);
+    const volume = new Float64Array(len);
+    for (let i = 0; i < len; i++) {
+      const bar = bars[i];
+      times[i] = bar.startTime;
+      open[i] = bar.open;
+      high[i] = bar.high;
+      low[i] = bar.low;
+      close[i] = bar.close;
+      volume[i] = bar.volume;
+    }
+    return {
+      revision: series.revision,
+      structureRevision: series.structureRevision,
+      nonTailRevision: series.nonTailRevision,
+      times,
+      open,
+      high,
+      low,
+      close,
+      volume,
+      summary: { kind, revision: series.revision, structureRevision: series.structureRevision, tailIndex },
+    };
+  };
 
   if (!cached) {
     const next = makeSnapshot("initial");

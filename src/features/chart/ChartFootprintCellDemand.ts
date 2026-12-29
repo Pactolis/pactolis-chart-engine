@@ -83,6 +83,12 @@ export class ChartFootprintCellDemand {
     if (this.host.pipeline.footprintCellsDeferred) this.queueCheck();
   }
 
+  /** Clears one-shot demand flags so temporary reads do not pin deferred cell loading open. */
+  resetTransientFlags(): void {
+    this.temporaryMagnetUsed = false;
+    this.analysisSnapshotRequested = false;
+  }
+
   /** One cell demand check per task, however many invalidations asked (CE #549). */
   queueCheck(): void {
     if (this.queued || this.host.disposed) return;
@@ -109,6 +115,11 @@ export class ChartFootprintCellDemand {
     if (!this.needsCells()) return;
     const range = this.demandRange();
     if (range) void this.host.historyController.loadDeferredFootprintCells(range.from, range.to);
+    // Clear one-shot magnet flag once no drawing tool or selection remains active.
+    const drawings = this.host.analysisContextForChart().drawings;
+    if (this.temporaryMagnetUsed && !drawings?.activeTool && !drawings?.hasSelectedDrawing()) {
+      this.temporaryMagnetUsed = false;
+    }
   }
 
   private demandRange(): { from: number; to: number } | null {
@@ -119,7 +130,10 @@ export class ChartFootprintCellDemand {
     if (!visible) return { from: pending[pending.length - 1].from, to: pending[pending.length - 1].to };
     const intervalMs = Math.max(1, this.host.pipeline.intervalMs);
     const buffer = Math.max(visible.to - visible.from, FOOTPRINT_DEMAND_MIN_BUFFER_BARS * intervalMs);
-    return { from: visible.from - buffer, to: visible.to + buffer };
+    const from = Math.max(pending[0].from, visible.from - buffer);
+    const to = Math.min(pending[pending.length - 1].to, visible.to + buffer);
+    if (from > to) return null;
+    return { from, to };
   }
 
   /** Loads every deferred cell, newest window first; resolves once none is left or a load made no progress. */
