@@ -1054,6 +1054,7 @@ test("#509 GlobalRenderScheduler enabled: enforces priority order, 100ms starvat
     enabled: true,
     frameBudgetMs: 10,
     maxStalenessMs: 100,
+    adaptiveFrameBudget: true,
   });
 
   // 1. Priority order urgent > active > visible > hidden + 100ms starvation bound

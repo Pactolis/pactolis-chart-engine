@@ -39,7 +39,7 @@ import {
 } from "../dist/features/chart/worker/chartWorkerRuntime.js";
 
 const INTERVAL_MS = 60_000;
-const BASE_TIME = 1_700_000_000_000;
+const BASE_TIME = 1_699_999_980_000;
 
 function makeBar(index, withCells = true, extraVol = 0) {
   const basePrice = 100 + (index % 7);
@@ -358,7 +358,7 @@ test("PR-13 CE#830: drawingSelection 1D time pre-filter preserves hit-test parit
   };
   const extRect = {
     id: "ext-rect",
-    type: "rectangle",
+    type: "extended-rectangle",
     market: "BTCUSDT",
     visible: true,
     color: "#ffffff",

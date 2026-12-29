@@ -956,9 +956,10 @@ export class WebGpuNativeGlyphPipeline {
       return false;
     }
     if (contentKey === undefined && count === this.lastUploadedCount && this.lastUploadedWords) {
+      const sourceWords = sink.u32 ?? new Uint32Array(sink.f32.buffer, sink.f32.byteOffset, wordCount);
       let unchanged = true;
       for (let i = 0; i < wordCount; i++) {
-        if (this.lastUploadedWords[i] !== sink.u32[i]) {
+        if (this.lastUploadedWords[i] !== sourceWords[i]) {
           unchanged = false;
           break;
         }
@@ -992,14 +993,15 @@ export class WebGpuNativeGlyphPipeline {
       this.instanceBuffer!,
       0,
       sink.f32.buffer,
-      0,
+      sink.f32.byteOffset,
       byteLength,
     );
     const wordCount = count * GLYPH_INSTANCE_WORDS;
     if (!this.lastUploadedWords || this.lastUploadedWords.length < wordCount) {
       this.lastUploadedWords = new Uint32Array(wordCount);
     }
-    this.lastUploadedWords.set(sink.u32.subarray(0, wordCount));
+    const sourceWords = sink.u32 ?? new Uint32Array(sink.f32.buffer, sink.f32.byteOffset, wordCount);
+    this.lastUploadedWords.set(sourceWords.subarray(0, wordCount));
     this.lastUploadedCount = count;
     this.lastContentKey = contentKey;
     this.uploadCount++;

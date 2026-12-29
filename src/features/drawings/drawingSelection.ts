@@ -309,7 +309,13 @@ function queryTimeWindow(
   context: DrawingHitContext,
 ): [number, number] | null {
   const { view, time } = context;
-  if (screen && view && time) {
+  if (
+    screen
+    && view
+    && time
+    && typeof view.indexOfX === "function"
+    && typeof time.timeForIndex === "function"
+  ) {
     const tol = context.touch ? TOUCH_DRAWING_HIT_TOLERANCE_PX : DRAWING_HIT_TOLERANCE_PX;
     const tA = time.timeForIndex(view.indexOfX(screen.x - tol));
     const tB = time.timeForIndex(view.indexOfX(screen.x + tol));

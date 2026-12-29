@@ -296,5 +296,7 @@ test("FRVP safely recomputes on in-range repair, OHLCV->footprint transition, pr
     isBuy: true,
   });
   drawAnalysisDrawings(canvas, inRangeView, inRangeSeries, inRangeTimeCtx, [inRangeDrawing], "BTCUSDT");
-  assert.equal(snapshotPerformanceTelemetry().counters["analysis.drawings.frvp.cache.miss"], 1);
+  const inRangeCounters = snapshotPerformanceTelemetry().counters;
+  assert.equal(inRangeCounters["analysis.drawings.frvp.cache.prefixHit"], 1);
+  assert.equal(inRangeCounters["analysis.drawings.frvp.cache.miss"] ?? 0, 0);
 });
