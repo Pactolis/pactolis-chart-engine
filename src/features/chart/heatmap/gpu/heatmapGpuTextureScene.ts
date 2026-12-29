@@ -611,27 +611,17 @@ export class HeatmapGpuTextureScene {
         if (replaced) this.deleteChunk(replaced);
       }
     }
-    const keep = new Set<ChunkState>();
-    for (const index of needed) {
-      const chunk = this.chunks.get(index);
-      if (chunk) keep.add(chunk);
-      const preview = this.previews.get(index);
-      if (preview) keep.add(preview);
-    }
-    const candidates: Array<{ key: ChunkState; bytes: number; lastUsed: number }> = [];
-    for (const c of this.chunks.values()) candidates.push({ key: c, bytes: c.bytes, lastUsed: c.lastUsed });
-    for (const p of this.previews.values()) candidates.push({ key: p, bytes: p.bytes, lastUsed: p.lastUsed });
     const evict = pickHeatmapTextureEvictions(
-      candidates,
-      keep,
+      [...this.chunks.values()].map((c) => ({ key: c.index, bytes: c.bytes, lastUsed: c.lastUsed })),
+      needed,
       this.residentBytes,
       buildBytes,
       this.budgetBytes,
     );
     if (evict === null) return "budget";
-    for (const victim of evict) {
-      if (this.chunks.get(victim.index) === victim) this.chunks.delete(victim.index);
-      if (this.previews.get(victim.index) === victim) this.previews.delete(victim.index);
+    for (const key of evict) {
+      const victim = this.chunks.get(key);
+      if (!victim) continue;
       this.deleteChunk(victim);
       this.stats.evictions++;
       incrementPerformanceCounter("chart.gpu.heatmap.texture.evictions");
