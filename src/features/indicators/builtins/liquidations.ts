@@ -1,5 +1,3 @@
-import { BoundedCache } from "../../../core/cache/boundedCache.js";
-import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import { bucketEnd } from "../../../core/time.js";
 import type { LiquidationMetricSeries, LiquidationPoint } from "../metricContracts.js";
@@ -14,15 +12,19 @@ import type {
 } from "../types.js";
 import {
   compactUsd,
+  createSeriesPreparedCache,
   drawHoveredVerticalGuide,
   drawIndicatorAxisTicks,
   drawIndicatorCrosshairValueLabel,
   drawIndicatorLastValueLabel,
   drawIndicatorMessage,
   drawIndicatorReadout,
+  drawIndicatorStatus,
+  indicatorPointX,
   indicatorReadoutToText,
   panePlotBounds,
-  settingEnabled,
+  showIndicatorLastValueLabel,
+  showIndicatorReadout,
 } from "../render/indicatorPaneUi.js";
 import {
   createIndicatorScale,
@@ -33,11 +35,15 @@ import {
 } from "../scale/indicatorScale.js";
 import {
   uiColor,
-  indicatorWarningMessageColor,
   positioningRatioColorDefault,
   lineLabelPillBg,
 } from "../../../core/ui/seriesPalette.js";
-import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
+import {
+  buildPointSeriesVersionKey,
+  findLastPointWithData,
+  findPointByIndex,
+  focusIndicatorPoint,
+} from "./pointLookup.js";
 import { COINALYZE_BASE_TIMEFRAME_LABELS, resolveIndicatorRequestTimeframe } from "./timeframeSupport.js";
 
 export interface LiquidationsIndicatorSettings extends IndicatorSettings {
@@ -97,63 +103,14 @@ type LiquidationsPreparedData = IndicatorPreparedData<ChartLiquidationPoint, Liq
   meta: LiquidationsPreparedMeta;
 };
 
-const preparedCaches = new WeakMap<FootprintSeries, BoundedCache<LiquidationsPreparedData>>();
-const sourceObjectIds = new WeakMap<object, number>();
-let nextSourceObjectId = 1;
-
-function sourceObjectId(value: object): number {
-  let id = sourceObjectIds.get(value);
-  if (id === undefined) {
-    id = nextSourceObjectId++;
-    sourceObjectIds.set(value, id);
-  }
-  return id;
-}
-
-function cacheForSeries(series: FootprintSeries): BoundedCache<LiquidationsPreparedData> {
-  let cache = preparedCaches.get(series);
-  if (!cache) {
-    cache = new BoundedCache<LiquidationsPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
-    preparedCaches.set(series, cache);
-  }
-  return cache;
-}
-
-function rememberPreparedData(
-  series: FootprintSeries,
-  key: string,
-  value: LiquidationsPreparedData,
-): LiquidationsPreparedData {
-  cacheForSeries(series).set(key, value);
-  return value;
-}
+const liquidationsPreparedCache = createSeriesPreparedCache<LiquidationsPreparedData>();
 
 function pointBoundarySignature(pt: LiquidationPoint): string {
   return `${pt.time},${pt.longLiquidationsUsd},${pt.shortLiquidationsUsd},${pt.liquidationDeltaUsd}`;
 }
 
 function sourceVersionKey(data: LiquidationMetricSeries): string {
-  const pts = data.points ?? [];
-  const len = pts.length;
-  const bounds = len === 0
-    ? "0"
-    : `${len}:${pointBoundarySignature(pts[0]!)}:${pointBoundarySignature(pts[len - 1]!)}`;
-  if (data.revision !== undefined) {
-    return `rev:${data.revision}:${bounds}`;
-  }
-  const objId = sourceObjectId(data);
-  const ptsId = sourceObjectId(pts);
-  if (len === 0) return `obj:${objId}:${ptsId}:0`;
-  const mid = len >> 1;
-  return `obj:${objId}:${ptsId}:${len}:${pointBoundarySignature(pts[0]!)}:${pointBoundarySignature(pts[mid]!)}:${pointBoundarySignature(pts[len - 1]!)}`;
-}
-
-function showLastValueLabel(settings: LiquidationsIndicatorSettings): boolean {
-  return settingEnabled(settings, "showLastValueLabel", "showScaleLabel", true);
-}
-
-function showReadout(settings: LiquidationsIndicatorSettings): boolean {
-  return settingEnabled(settings, "showReadout", "showScaleLabel", true);
+  return buildPointSeriesVersionKey(data, pointBoundarySignature);
 }
 
 function enabledExchangeCount(settings: LiquidationsIndicatorSettings): number {
@@ -406,12 +363,12 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
     scaleMode,
     fullScaleOverride ? "F1" : "F0",
   ].join("|");
-  const seriesCache = cacheForSeries(ctx.series);
+  const seriesCache = liquidationsPreparedCache.forSeries(ctx.series);
   const cached = seriesCache.get(cacheKey);
   if (cached) return cached;
 
   if (!state.data.symbols.length) {
-    return rememberPreparedData(ctx.series, cacheKey, {
+    return liquidationsPreparedCache.remember(ctx.series, cacheKey, {
       status: "no-data",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
@@ -422,7 +379,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
 
   const points = aggregateToChartCandles(ctx, state.data.points);
   if (!points.length) {
-    return rememberPreparedData(ctx.series, cacheKey, {
+    return liquidationsPreparedCache.remember(ctx.series, cacheKey, {
       status: "no-data",
       points: [],
       range: { min: -1, max: 1, baseline: 0 },
@@ -456,7 +413,7 @@ function prepareLiquidationsData(ctx: IndicatorDrawContext<LiquidationsIndicator
       : uncappedRange;
   }
 
-  return rememberPreparedData(ctx.series, cacheKey, {
+  return liquidationsPreparedCache.remember(ctx.series, cacheKey, {
     status: "ok",
     points,
     range,
@@ -481,16 +438,6 @@ function asLiquidationsData(prepared: IndicatorPreparedData | undefined): Liquid
     meta: { interval: "", truncated: false, symbolCount: 0, symbols: [], maxAbs: 0, autoCapLimit: null },
     message: prepared?.message ?? prepared?.error ?? "bu görünümde veri yok",
   };
-}
-
-function pointX(ctx: IndicatorDrawContext<LiquidationsIndicatorSettings>, point: ChartLiquidationPoint): number {
-  return ctx.view.xOfIndex(point.index) + ctx.view.colWidth / 2;
-}
-
-function focusPoint(data: LiquidationsPreparedData, index: number | null): ChartLiquidationPoint | null {
-  if (!data.points.length) return null;
-  if (index !== null) return findPointByIndex(data.points, index);
-  return findLastPointWithData(data.points);
 }
 
 function formatLiquidationsReadout(
@@ -521,29 +468,9 @@ function liquidationsReadout(
   index: number | null,
 ): IndicatorReadout | null {
   const data = asLiquidationsData(prepared);
-  const point = focusPoint(data, index);
+  const point = focusIndicatorPoint(data.points, index);
   if (!point) return null;
   return formatLiquidationsReadout(ctx, point, index === null, data.meta.symbols ?? []);
-}
-
-function drawStatus(ctx: IndicatorDrawContext<LiquidationsIndicatorSettings>, data: LiquidationsPreparedData): boolean {
-  if (data.status === "hidden") {
-    drawIndicatorMessage(ctx, data.message ?? "gizli");
-    return true;
-  }
-  if (data.status === "loading") {
-    drawIndicatorMessage(ctx, data.message ?? "yükleniyor...");
-    return true;
-  }
-  if (data.status === "error") {
-    drawIndicatorMessage(ctx, data.message ?? data.error ?? t("indicator.liquidations.loadFailed"), uiColor.sell);
-    return true;
-  }
-  if (data.status === "unsupported" || data.status === "no-data") {
-    drawIndicatorMessage(ctx, data.message ?? "bu görünümde veri yok", indicatorWarningMessageColor);
-    return true;
-  }
-  return false;
 }
 
 interface CappedBarAnnotation {
@@ -635,7 +562,10 @@ function drawCappedBarValueLabel(
 function drawLiquidations(ctx: IndicatorDrawContext<LiquidationsIndicatorSettings>, prepared?: IndicatorPreparedData): void {
   const { ctx: canvas, view, rect, settings } = ctx;
   const data = asLiquidationsData(prepared ?? prepareLiquidationsData(ctx));
-  if (drawStatus(ctx, data)) return;
+  if (drawIndicatorStatus(ctx, data, {
+    errorFallback: t("indicator.liquidations.loadFailed"),
+    unsupportedAsNoData: true,
+  })) return;
 
   const { top, bottom } = panePlotBounds(rect, 32, 5);
 
@@ -666,7 +596,7 @@ function drawLiquidations(ctx: IndicatorDrawContext<LiquidationsIndicatorSetting
   const barWidth = Math.max(1, Math.min(view.colWidth * 0.34, 14));
   const cappedAnnotations: CappedBarAnnotation[] = [];
   for (const point of data.points) {
-    const x = pointX(ctx, point);
+    const x = indicatorPointX(ctx, point);
     if (settings.showShort && point.shortLiquidationsUsd > 0) {
       const actual = point.shortLiquidationsUsd;
       const isCapped = actual > displayRange.max;
@@ -718,7 +648,7 @@ function drawLiquidations(ctx: IndicatorDrawContext<LiquidationsIndicatorSetting
     canvas.beginPath();
     data.points.forEach((point, i) => {
       const y = Math.max(top, Math.min(bottom, scale.y(point.liquidationDeltaUsd)));
-      const x = pointX(ctx, point);
+      const x = indicatorPointX(ctx, point);
       if (i === 0) canvas.moveTo(x, y);
       else canvas.lineTo(x, y);
     });
@@ -745,8 +675,8 @@ function drawLiquidations(ctx: IndicatorDrawContext<LiquidationsIndicatorSetting
 
   if (settings.showAxisTicks) drawIndicatorAxisTicks(ctx, scale, top, bottom);
 
-  const lastPoint = focusPoint(data, null);
-  if (showLastValueLabel(settings) && lastPoint) {
+  const lastPoint = focusIndicatorPoint(data.points, null);
+  if (showIndicatorLastValueLabel(settings) && lastPoint) {
     const total = lastPoint.longLiquidationsUsd + lastPoint.shortLiquidationsUsd;
     const value = settings.showDelta ? lastPoint.liquidationDeltaUsd : total;
     const color = settings.showDelta
@@ -779,7 +709,7 @@ function drawLiquidationsInteraction(
   const hoverIndex = hoveredPoint ? hoveredPoint.index : null;
   const focus = hoveredPoint ?? findLastPointWithData(data.points);
 
-  if (showReadout(settings) && focus) {
+  if (showIndicatorReadout(settings) && focus) {
     const readout = formatLiquidationsReadout(ctx, focus, hoverIndex === null);
     drawIndicatorReadout(ctx, indicatorReadoutToText(readout));
   }
@@ -797,7 +727,7 @@ function drawLiquidationsInteraction(
     paddingFraction: 0.08,
   }, { top, bottom });
 
-  if (hoverIndex !== null && focus) drawHoveredVerticalGuide(canvas, pointX(ctx, focus), top, bottom);
+  if (hoverIndex !== null && focus) drawHoveredVerticalGuide(canvas, indicatorPointX(ctx, focus), top, bottom);
   drawIndicatorCrosshairValueLabel(ctx, scale, top, bottom);
 }
 

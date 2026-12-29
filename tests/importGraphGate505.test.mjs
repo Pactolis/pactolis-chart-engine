@@ -106,14 +106,12 @@ test("re-exports from features/** preserve exact identity and compatibility with
     coreRgba,
     featureNativeCapture,
     coreOiDelta,
-    featureOiDelta,
   ] = await Promise.all([
     import("../dist/core/orderbookHeatmap/paletteWgsl.js"),
     import("../dist/features/orderbook/heatmapModel.js"),
     import("../dist/core/render/rgbaPixels.js"),
     import("../dist/features/chart/nativeCapture.js"),
     import("../dist/core/analysis/oiDeltaProfile.js"),
-    import("../dist/features/indicators/builtins/oiDeltaProfile.js"),
   ]);
 
   assert.equal(featureHeatmapModel.HEATMAP_PALETTE_STOPS_BY_ID, corePalette.HEATMAP_PALETTE_STOPS_BY_ID);
@@ -135,12 +133,12 @@ test("re-exports from features/** preserve exact identity and compatibility with
   );
   assert.throws(() => coreRgba.flipRgbaRows(new Uint8Array(4), 2, 2));
 
-  assert.equal(featureOiDelta.buildOiRevisionKey, coreOiDelta.buildOiRevisionKey);
-  assert.equal(featureOiDelta.buildOiSeriesRevisionKey, coreOiDelta.buildOiSeriesRevisionKey);
-  assert.equal(featureOiDelta.computeBarOiDeltas, coreOiDelta.computeBarOiDeltas);
-  assert.equal(featureOiDelta.computeIntervalVenueDelta, coreOiDelta.computeIntervalVenueDelta);
-  assert.equal(featureOiDelta.formatOiDeltaBadge, coreOiDelta.formatOiDeltaBadge);
-  assert.equal(featureOiDelta.parseOiResolutionMs, coreOiDelta.parseOiResolutionMs);
+  assert.equal(typeof coreOiDelta.buildOiRevisionKey, "function");
+  assert.equal(typeof coreOiDelta.buildOiSeriesRevisionKey, "function");
+  assert.equal(typeof coreOiDelta.computeBarOiDeltas, "function");
+  assert.equal(typeof coreOiDelta.computeIntervalVenueDelta, "function");
+  assert.equal(typeof coreOiDelta.formatOiDeltaBadge, "function");
+  assert.equal(typeof coreOiDelta.parseOiResolutionMs, "function");
 });
 
 test("#505: analysis drawings request OI only through the render option and show no-data without it", async () => {

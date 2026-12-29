@@ -1,11 +1,19 @@
+import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import type { IndicatorScale } from "../scale/indicatorScale.js";
-import type { IndicatorDrawContext, IndicatorPaneRect, IndicatorReadout, IndicatorSettings } from "../types.js";
+import type {
+  IndicatorDrawContext,
+  IndicatorPaneRect,
+  IndicatorPreparedData,
+  IndicatorReadout,
+  IndicatorSettings,
+} from "../types.js";
 import {
   uiColor,
   indicatorBadgeBg,
   indicatorBadgeBorder,
   indicatorReadoutTextColor,
   indicatorMessageTextColor,
+  indicatorWarningMessageColor,
   indicatorLastValueTextColor,
   indicatorAxisTickTextColor,
   indicatorHoverGuideColor,
@@ -58,6 +66,123 @@ export function settingEnabled(
     if (typeof fallback === "boolean") return fallback;
   }
   return defaultValue;
+}
+
+export function showIndicatorLastValueLabel(settings: IndicatorSettings): boolean {
+  return settingEnabled(settings, "showLastValueLabel", "showScaleLabel", true);
+}
+
+export function showIndicatorReadout(settings: IndicatorSettings): boolean {
+  return settingEnabled(settings, "showReadout", "showScaleLabel", true);
+}
+
+export function indicatorPointX<S extends IndicatorSettings>(
+  ctx: IndicatorDrawContext<S>,
+  point: { index: number },
+): number {
+  return ctx.view.xOfIndex(point.index) + ctx.view.colWidth / 2;
+}
+
+export function createSeriesPreparedCache<T>(options?: {
+  maxEntries?: number;
+  ttlMs?: number;
+}): {
+  forSeries: (series: object) => BoundedCache<T>;
+  remember: (series: object, key: string, entry: T) => T;
+} {
+  const maxEntries = options?.maxEntries ?? 64;
+  const ttlMs = options?.ttlMs ?? 60 * 60_000;
+  const caches = new WeakMap<object, BoundedCache<T>>();
+  const forSeries = (series: object): BoundedCache<T> => {
+    let cache = caches.get(series);
+    if (!cache) {
+      cache = new BoundedCache<T>({ maxEntries, ttlMs });
+      caches.set(series, cache);
+    }
+    return cache;
+  };
+  const remember = (series: object, key: string, entry: T): T => {
+    forSeries(series).set(key, entry);
+    return entry;
+  };
+  return { forSeries, remember };
+}
+
+export function clampZWindowDays(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 30;
+  return Math.max(7, Math.min(90, Math.round(num)));
+}
+
+export function clampZThreshold(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 2;
+  return Math.max(0.5, Math.min(5, num));
+}
+
+export function formatZScore(value: number): string {
+  if (!Number.isFinite(value)) return "n/a";
+  return `${value >= 0 ? "+" : ""}${value.toFixed(2)}σ`;
+}
+
+export function formatPercentile(value: number): string {
+  if (!Number.isFinite(value)) return "n/a";
+  return Math.abs(value - Math.round(value)) < 1e-6 ? `${Math.round(value)}%` : `${value.toFixed(1)}%`;
+}
+
+export interface IndicatorStatusMessages {
+  errorFallback: string;
+  noDataFallback?: string;
+  loadingFallback?: string;
+  hiddenFallback?: string;
+  unsupportedAsNoData?: boolean;
+}
+
+export function drawIndicatorStatus<S extends IndicatorSettings>(
+  ctx: IndicatorDrawContext<S>,
+  data: Pick<IndicatorPreparedData, "status" | "message" | "error">,
+  messages: IndicatorStatusMessages,
+): boolean {
+  if (data.status === "hidden") {
+    drawIndicatorMessage(ctx, data.message ?? messages.hiddenFallback ?? "gizli");
+    return true;
+  }
+  if (data.status === "loading") {
+    drawIndicatorMessage(ctx, data.message ?? messages.loadingFallback ?? "yükleniyor...");
+    return true;
+  }
+  const treatUnsupportedAsNoData = messages.unsupportedAsNoData === true;
+  if (data.status === "error" || (!treatUnsupportedAsNoData && data.status === "unsupported")) {
+    drawIndicatorMessage(ctx, data.message ?? data.error ?? messages.errorFallback, uiColor.sell);
+    return true;
+  }
+  if (data.status === "no-data" || (treatUnsupportedAsNoData && data.status === "unsupported")) {
+    drawIndicatorMessage(
+      ctx,
+      data.message ?? messages.noDataFallback ?? "bu görünümde veri yok",
+      indicatorWarningMessageColor,
+    );
+    return true;
+  }
+  return false;
+}
+
+export function drawDashedHorizontalLine(
+  canvas: CanvasRenderingContext2D,
+  left: number,
+  width: number,
+  y: number,
+  color: string,
+): void {
+  canvas.save();
+  canvas.strokeStyle = color;
+  canvas.lineWidth = 1;
+  canvas.setLineDash([4, 4]);
+  canvas.beginPath();
+  canvas.moveTo(left, y);
+  canvas.lineTo(left + width, y);
+  canvas.stroke();
+  canvas.restore();
 }
 
 export function drawIndicatorBadge(

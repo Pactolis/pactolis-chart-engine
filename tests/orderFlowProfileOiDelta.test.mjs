@@ -18,7 +18,7 @@ const { configurePerformanceTelemetry, snapshotPerformanceTelemetry } = await im
 const { profileHistogramParts } = await import("../dist/core/render/orderFlowProfile.js");
 const { uiColor } = await import("../dist/core/ui/seriesPalette.js");
 const { configureIndicatorDataSource } = await import("../dist/features/indicators/indicatorDataSource.js");
-const { computeBarOiDeltas } = await import("../dist/features/indicators/builtins/oiDeltaProfile.js");
+const { computeBarOiDeltas } = await import("../dist/core/analysis/oiDeltaProfile.js");
 const { volumeProfileIndicatorDefinition } = await import("../dist/features/indicators/builtins/volumeProfile.js");
 
 const T0 = Date.UTC(2026, 2, 1, 0, 0, 0);

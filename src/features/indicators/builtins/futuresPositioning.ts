@@ -1,5 +1,3 @@
-import { BoundedCache } from "../../../core/cache/boundedCache.js";
-import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { bucketEnd } from "../../../core/time.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import type {
@@ -17,19 +15,27 @@ import type {
 } from "../types.js";
 import {
   compactUsd,
+  createSeriesPreparedCache,
   drawHoveredVerticalGuide,
   drawIndicatorAxisTicks,
   drawIndicatorCrosshairValueLabel,
   drawIndicatorLastValueLabel,
-  drawIndicatorMessage,
   drawIndicatorReadout,
+  drawIndicatorStatus,
+  indicatorPointX,
   indicatorReadoutToText,
   panePlotBounds,
-  settingEnabled,
+  showIndicatorLastValueLabel,
+  showIndicatorReadout,
 } from "../render/indicatorPaneUi.js";
 import { createIndicatorScale, indicatorDisplayRange, indicatorDisplayScaleMode } from "../scale/indicatorScale.js";
-import { uiColor, indicatorWarningMessageColor, positioningRatioColorDefault } from "../../../core/ui/seriesPalette.js";
-import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
+import { uiColor, positioningRatioColorDefault } from "../../../core/ui/seriesPalette.js";
+import {
+  buildPointSeriesVersionKey,
+  findLastPointWithData,
+  findPointByIndex,
+  focusIndicatorPoint,
+} from "./pointLookup.js";
 
 export interface FuturesPositioningIndicatorSettings extends IndicatorSettings {
   mode: FuturesPositioningMode;
@@ -75,63 +81,14 @@ type FuturesPositioningPreparedData = IndicatorPreparedData<ChartPositioningPoin
   meta: FuturesPositioningPreparedMeta;
 };
 
-const preparedCaches = new WeakMap<FootprintSeries, BoundedCache<FuturesPositioningPreparedData>>();
-const sourceObjectIds = new WeakMap<object, number>();
-let nextSourceObjectId = 1;
-
-function sourceObjectId(value: object): number {
-  let id = sourceObjectIds.get(value);
-  if (id === undefined) {
-    id = nextSourceObjectId++;
-    sourceObjectIds.set(value, id);
-  }
-  return id;
-}
-
-function cacheForSeries(series: FootprintSeries): BoundedCache<FuturesPositioningPreparedData> {
-  let cache = preparedCaches.get(series);
-  if (!cache) {
-    cache = new BoundedCache<FuturesPositioningPreparedData>({ maxEntries: 64, ttlMs: 60 * 60_000 });
-    preparedCaches.set(series, cache);
-  }
-  return cache;
-}
-
-function rememberPreparedData(
-  series: FootprintSeries,
-  key: string,
-  value: FuturesPositioningPreparedData,
-): FuturesPositioningPreparedData {
-  cacheForSeries(series).set(key, value);
-  return value;
-}
+const positioningPreparedCache = createSeriesPreparedCache<FuturesPositioningPreparedData>();
 
 function pointBoundarySignature(pt: FuturesPositioningPoint): string {
   return `${pt.time},${pt.openInterest},${pt.openInterestUsd},${pt.globalLongShortRatio},${pt.topTraderPositionLongShortRatio},${pt.takerLongShortVolumeRatio}`;
 }
 
 function sourceVersionKey(data: FuturesPositioningSeries): string {
-  const pts = data.points ?? [];
-  const len = pts.length;
-  const bounds = len === 0
-    ? "0"
-    : `${len}:${pointBoundarySignature(pts[0]!)}:${pointBoundarySignature(pts[len - 1]!)}`;
-  if (data.revision !== undefined) {
-    return `rev:${data.revision}:${bounds}`;
-  }
-  const objId = sourceObjectId(data);
-  const ptsId = sourceObjectId(pts);
-  if (len === 0) return `obj:${objId}:${ptsId}:0`;
-  const mid = len >> 1;
-  return `obj:${objId}:${ptsId}:${len}:${pointBoundarySignature(pts[0]!)}:${pointBoundarySignature(pts[mid]!)}:${pointBoundarySignature(pts[len - 1]!)}`;
-}
-
-function showLastValueLabel(settings: FuturesPositioningIndicatorSettings): boolean {
-  return settingEnabled(settings, "showLastValueLabel", "showScaleLabel", true);
-}
-
-function showReadout(settings: FuturesPositioningIndicatorSettings): boolean {
-  return settingEnabled(settings, "showReadout", "showScaleLabel", true);
+  return buildPointSeriesVersionKey(data, pointBoundarySignature);
 }
 
 function modeLabel(mode: FuturesPositioningMode): string {
@@ -376,7 +333,7 @@ function prepareFuturesPositioningData(ctx: IndicatorDrawContext<FuturesPosition
     (state.data.missingDays ?? []).join(","),
     ctx.settings.mode,
   ].join("|");
-  const seriesCache = cacheForSeries(ctx.series);
+  const seriesCache = positioningPreparedCache.forSeries(ctx.series);
   const cached = seriesCache.get(cacheKey);
   if (cached) return cached;
 
@@ -389,7 +346,7 @@ function prepareFuturesPositioningData(ctx: IndicatorDrawContext<FuturesPosition
     missingDays: state.data.missingDays.length,
   };
   if (!points.length) {
-    return rememberPreparedData(ctx.series, cacheKey, {
+    return positioningPreparedCache.remember(ctx.series, cacheKey, {
       status: "no-data",
       points: [],
       range: { min: 0, max: 1 },
@@ -398,7 +355,7 @@ function prepareFuturesPositioningData(ctx: IndicatorDrawContext<FuturesPosition
     });
   }
 
-  return rememberPreparedData(ctx.series, cacheKey, {
+  return positioningPreparedCache.remember(ctx.series, cacheKey, {
     status: "ok",
     points,
     range: rangeForPoints(points, ctx.settings.mode),
@@ -415,16 +372,6 @@ function asFuturesPositioningData(prepared: IndicatorPreparedData | undefined): 
     meta: { symbol: "", interval: "5m", mode: "openInterestUsd", truncated: false, missingDays: 0 },
     message: prepared?.message ?? prepared?.error ?? "bu gorunumde veri yok",
   };
-}
-
-function pointX(ctx: IndicatorDrawContext<FuturesPositioningIndicatorSettings>, point: ChartPositioningPoint): number {
-  return ctx.view.xOfIndex(point.index) + ctx.view.colWidth / 2;
-}
-
-function focusPoint(data: FuturesPositioningPreparedData, index: number | null): ChartPositioningPoint | null {
-  if (!data.points.length) return null;
-  if (index !== null) return findPointByIndex(data.points, index);
-  return findLastPointWithData(data.points);
 }
 
 function formatFuturesPositioningReadout(
@@ -453,35 +400,15 @@ function futuresPositioningReadout(
   index: number | null,
 ): IndicatorReadout | null {
   const data = asFuturesPositioningData(prepared);
-  const point = focusPoint(data, index);
+  const point = focusIndicatorPoint(data.points, index);
   if (!point) return null;
   return formatFuturesPositioningReadout(ctx, data, point, index === null);
-}
-
-function drawStatus(ctx: IndicatorDrawContext<FuturesPositioningIndicatorSettings>, data: FuturesPositioningPreparedData): boolean {
-  if (data.status === "hidden") {
-    drawIndicatorMessage(ctx, data.message ?? "gizli");
-    return true;
-  }
-  if (data.status === "loading") {
-    drawIndicatorMessage(ctx, data.message ?? "yukleniyor...");
-    return true;
-  }
-  if (data.status === "error") {
-    drawIndicatorMessage(ctx, data.message ?? data.error ?? "positioning verisi yuklenemedi", uiColor.sell);
-    return true;
-  }
-  if (data.status === "no-data") {
-    drawIndicatorMessage(ctx, data.message ?? "bu gorunumde veri yok", indicatorWarningMessageColor);
-    return true;
-  }
-  return false;
 }
 
 function drawFuturesPositioning(ctx: IndicatorDrawContext<FuturesPositioningIndicatorSettings>, prepared?: IndicatorPreparedData): void {
   const { ctx: canvas, view, rect, settings } = ctx;
   const data = asFuturesPositioningData(prepared ?? prepareFuturesPositioningData(ctx));
-  if (drawStatus(ctx, data)) return;
+  if (drawIndicatorStatus(ctx, data, { errorFallback: "positioning verisi yuklenemedi" })) return;
 
   const { top, bottom } = panePlotBounds(rect, 32, 5);
   const mode = data.meta.mode;
@@ -523,14 +450,14 @@ function drawFuturesPositioning(ctx: IndicatorDrawContext<FuturesPositioningIndi
         ? settings.positiveColor || uiColor.buy
         : settings.negativeColor || uiColor.sell;
       canvas.globalAlpha = 0.82;
-      canvas.fillRect(pointX(ctx, point) - barWidth / 2, Math.min(y, zeroY), barWidth, Math.max(1, Math.abs(zeroY - y)));
+      canvas.fillRect(indicatorPointX(ctx, point) - barWidth / 2, Math.min(y, zeroY), barWidth, Math.max(1, Math.abs(zeroY - y)));
     }
     canvas.globalAlpha = 1;
   } else {
     canvas.strokeStyle = color;
     canvas.beginPath();
     data.points.forEach((point, index) => {
-      const x = pointX(ctx, point);
+      const x = indicatorPointX(ctx, point);
       const y = scale.y(point.value);
       if (index === 0) canvas.moveTo(x, y);
       else canvas.lineTo(x, y);
@@ -541,8 +468,8 @@ function drawFuturesPositioning(ctx: IndicatorDrawContext<FuturesPositioningIndi
 
   if (settings.showAxisTicks) drawIndicatorAxisTicks(ctx, scale, top, bottom);
 
-  const lastPoint = focusPoint(data, null);
-  if (showLastValueLabel(settings) && lastPoint) {
+  const lastPoint = focusIndicatorPoint(data.points, null);
+  if (showIndicatorLastValueLabel(settings) && lastPoint) {
     const y = Math.max(top + 9, Math.min(bottom - 9, scale.y(lastPoint.value)));
     const labelColor = mode === "openInterestDeltaUsd"
       ? lastPoint.value >= 0 ? settings.positiveColor : settings.negativeColor
@@ -566,7 +493,7 @@ function drawFuturesPositioningInteraction(
   const hoverIndex = hoveredPoint ? hoveredPoint.index : null;
   const focus = hoveredPoint ?? findLastPointWithData(data.points);
 
-  if (showReadout(settings) && focus) {
+  if (showIndicatorReadout(settings) && focus) {
     const readout = formatFuturesPositioningReadout(ctx, data, focus, hoverIndex === null);
     drawIndicatorReadout(ctx, indicatorReadoutToText(readout));
   }
@@ -583,7 +510,7 @@ function drawFuturesPositioningInteraction(
     paddingFraction: 0.08,
   }, { top, bottom });
 
-  if (hoverIndex !== null && focus) drawHoveredVerticalGuide(canvas, pointX(ctx, focus), top, bottom);
+  if (hoverIndex !== null && focus) drawHoveredVerticalGuide(canvas, indicatorPointX(ctx, focus), top, bottom);
   drawIndicatorCrosshairValueLabel(ctx, scale, top, bottom);
 }
 

@@ -1,6 +1,4 @@
-import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
-import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { bucketEnd } from "../../../core/time.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
 import type {
@@ -22,21 +20,30 @@ import type {
 import {
   compactNumber,
   compactUsd,
+  createSeriesPreparedCache,
   drawHoveredVerticalGuide,
   drawIndicatorAxisTicks,
   drawIndicatorBadge,
   drawIndicatorCrosshairValueLabel,
   drawIndicatorLastValueLabel,
-  drawIndicatorMessage,
   drawIndicatorReadout,
+  drawIndicatorStatus,
+  indicatorPointX,
   indicatorReadoutToText,
   panePlotBounds,
-  settingEnabled,
+  showIndicatorLastValueLabel,
+  showIndicatorReadout,
 } from "../render/indicatorPaneUi.js";
 import { createIndicatorScale, indicatorDisplayRange, indicatorDisplayScaleMode } from "../scale/indicatorScale.js";
-import { uiColor, indicatorWarningMessageColor, openInterestLineColorDefault } from "../../../core/ui/seriesPalette.js";
-import { buildOiSeriesRevisionKey, parseOiResolutionMs } from "./oiDeltaProfile.js";
-import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
+import { uiColor, openInterestLineColorDefault } from "../../../core/ui/seriesPalette.js";
+import {
+  buildOiSeriesRevisionKey,
+  effectiveStartBoundary,
+  finiteOrNull,
+  intervalOverlapsGap,
+  parseOiResolutionMs,
+} from "../../../core/analysis/oiDeltaProfile.js";
+import { findLastPointWithData, findPointByIndex, focusIndicatorPoint } from "./pointLookup.js";
 import { resolveIndicatorRequestTimeframe } from "./timeframeSupport.js";
 
 export type CrossExchangeOpenInterestMode = "openInterestUsd" | "openInterestDeltaUsd";
@@ -138,25 +145,7 @@ interface CachedOiEntry {
   lastBarClose: number;
 }
 
-const preparedCaches = new WeakMap<FootprintSeries, BoundedCache<CachedOiEntry>>();
-
-function cacheForSeries(series: FootprintSeries): BoundedCache<CachedOiEntry> {
-  let cache = preparedCaches.get(series);
-  if (!cache) {
-    cache = new BoundedCache<CachedOiEntry>({ maxEntries: 64, ttlMs: 60 * 60_000 });
-    preparedCaches.set(series, cache);
-  }
-  return cache;
-}
-
-function rememberPreparedEntry(
-  series: FootprintSeries,
-  key: string,
-  entry: CachedOiEntry,
-): CrossExchangeOpenInterestData {
-  cacheForSeries(series).set(key, entry);
-  return entry.prepared;
-}
+const oiPreparedCache = createSeriesPreparedCache<CachedOiEntry>();
 
 function safeFormatBoundaryTime(ms: number, intervalMs: number): string {
   try {
@@ -302,14 +291,6 @@ function selectedVenues(settings: CrossExchangeOpenInterestSettings): OpenIntere
   return OPEN_INTEREST_VENUES.filter((venue) => settings.exchanges[venue] === true);
 }
 
-function showLastValueLabel(settings: CrossExchangeOpenInterestSettings): boolean {
-  return settingEnabled(settings, "showLastValueLabel", "showScaleLabel", true);
-}
-
-function showReadout(settings: CrossExchangeOpenInterestSettings): boolean {
-  return settingEnabled(settings, "showReadout", "showScaleLabel", true);
-}
-
 function modeLabel(mode: CrossExchangeOpenInterestMode): string {
   return mode === "openInterestDeltaUsd" ? "OI Delta" : "Total OI";
 }
@@ -341,34 +322,12 @@ function valueForMode(
   return val === null ? Number.NaN : val;
 }
 
-function finiteOrNull(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
 function isInGap(time: number, gaps: readonly OpenInterestGap[] | undefined): boolean {
   if (!gaps || !gaps.length) return false;
   for (const gap of gaps) {
     if (time >= gap.from && time < gap.to) return true;
   }
   return false;
-}
-
-function intervalOverlapsGap(start: number, end: number, gaps: readonly OpenInterestGap[] | undefined): boolean {
-  if (!gaps || !gaps.length) return false;
-  for (const gap of gaps) {
-    if (gap.from < end && gap.to > start) return true;
-  }
-  return false;
-}
-
-function effectiveStartBoundary(
-  historyStartedAt: number | null | undefined,
-  recordingStartedAt: number | null | undefined,
-): number | null {
-  const hist = finiteOrNull(historyStartedAt);
-  const rec = finiteOrNull(recordingStartedAt);
-  if (hist !== null && rec !== null) return Math.min(hist, rec);
-  return hist ?? rec;
 }
 
 type VenueCursorState = {
@@ -818,7 +777,7 @@ function prepareCrossExchangeOpenInterestData(
     settings.unit,
   ].join("|");
 
-  const seriesCache = cacheForSeries(ctx.series);
+  const seriesCache = oiPreparedCache.forSeries(ctx.series);
   const cached = seriesCache.get(viewKey);
   if (cached) {
     if (cached.seriesRevision === ctx.series.revision) {
@@ -862,7 +821,7 @@ function prepareCrossExchangeOpenInterestData(
       cached.seriesRevision = ctx.series.revision;
       cached.nonTailRevision = ctx.series.nonTailRevision;
       cached.lastBarClose = closePrice;
-      return rememberPreparedEntry(ctx.series, viewKey, cached);
+      return oiPreparedCache.remember(ctx.series, viewKey, cached).prepared;
     }
   }
 
@@ -873,7 +832,7 @@ function prepareCrossExchangeOpenInterestData(
   const resolutionMs = parseOiResolutionMs(response.resolution, intervalMs);
   const points = aggregateOpenInterestToChartCandles(ctx, response, settings);
   if (!points.length) {
-    return rememberPreparedEntry(ctx.series, viewKey, {
+    return oiPreparedCache.remember(ctx.series, viewKey, {
       prepared: {
         status: "no-data",
         points: [],
@@ -884,7 +843,7 @@ function prepareCrossExchangeOpenInterestData(
       seriesRevision: ctx.series.revision,
       nonTailRevision: ctx.series.nonTailRevision,
       lastBarClose: tailClose,
-    });
+    }).prepared;
   }
 
   let stalePointCount = 0;
@@ -902,7 +861,7 @@ function prepareCrossExchangeOpenInterestData(
     resolutionMs,
   };
 
-  return rememberPreparedEntry(ctx.series, viewKey, {
+  return oiPreparedCache.remember(ctx.series, viewKey, {
     prepared: {
       status: "ok",
       points,
@@ -912,7 +871,7 @@ function prepareCrossExchangeOpenInterestData(
     seriesRevision: ctx.series.revision,
     nonTailRevision: ctx.series.nonTailRevision,
     lastBarClose: tailClose,
-  });
+  }).prepared;
 }
 
 function asCrossExchangeOpenInterestData(prepared: IndicatorPreparedData | undefined): CrossExchangeOpenInterestData {
@@ -935,16 +894,6 @@ function asCrossExchangeOpenInterestData(prepared: IndicatorPreparedData | undef
     },
     message: prepared?.message ?? prepared?.error ?? "bu gorunumde veri yok",
   };
-}
-
-function pointX(ctx: IndicatorDrawContext<CrossExchangeOpenInterestSettings>, point: ChartOpenInterestPoint): number {
-  return ctx.view.xOfIndex(point.index) + ctx.view.colWidth / 2;
-}
-
-function focusPoint(data: CrossExchangeOpenInterestData, index: number | null): ChartOpenInterestPoint | null {
-  if (!data.points.length) return null;
-  if (index !== null) return findPointByIndex(data.points, index);
-  return findLastPointWithData(data.points);
 }
 
 function formatCrossExchangeOpenInterestReadout(
@@ -1001,33 +950,9 @@ function crossExchangeOpenInterestReadout(
   index: number | null,
 ): IndicatorReadout | null {
   const data = asCrossExchangeOpenInterestData(prepared);
-  const point = focusPoint(data, index);
+  const point = focusIndicatorPoint(data.points, index);
   if (!point) return null;
   return formatCrossExchangeOpenInterestReadout(ctx, data, point, index === null);
-}
-
-function drawStatus(ctx: IndicatorDrawContext<CrossExchangeOpenInterestSettings>, data: CrossExchangeOpenInterestData): boolean {
-  if (data.status === "hidden") {
-    drawIndicatorMessage(ctx, data.message ?? "gizli");
-    return true;
-  }
-  if (data.status === "loading") {
-    drawIndicatorMessage(ctx, data.message ?? "yukleniyor...");
-    return true;
-  }
-  if (data.status === "error") {
-    drawIndicatorMessage(ctx, data.message ?? data.error ?? "OI verisi yuklenemedi", uiColor.sell);
-    return true;
-  }
-  if (data.status === "unsupported" || data.status === "no-data") {
-    drawIndicatorMessage(
-      ctx,
-      data.message ?? trText("indicator.crossExchangeOpenInterest.noDataInRange", "Bu aralıkta OI verisi yok"),
-      indicatorWarningMessageColor,
-    );
-    return true;
-  }
-  return false;
 }
 
 function findBoundaryIndex(
@@ -1092,7 +1017,11 @@ function drawCrossExchangeOpenInterest(
   const { ctx: canvas, view, rect } = ctx;
   const settings = normalizeCrossExchangeOpenInterestSettings(ctx.settings);
   const data = asCrossExchangeOpenInterestData(prepared ?? prepareCrossExchangeOpenInterestData(ctx));
-  if (drawStatus(ctx, data)) return;
+  if (drawIndicatorStatus(ctx, data, {
+    errorFallback: "OI verisi yuklenemedi",
+    noDataFallback: trText("indicator.crossExchangeOpenInterest.noDataInRange", "Bu aralıkta OI verisi yok"),
+    unsupportedAsNoData: true,
+  })) return;
 
   const { top, bottom } = panePlotBounds(rect, 32, 5);
   const mode = data.meta.mode;
@@ -1136,7 +1065,7 @@ function drawCrossExchangeOpenInterest(
         ? settings.positiveColor || uiColor.buy
         : settings.negativeColor || uiColor.sell;
       canvas.globalAlpha = 0.82;
-      canvas.fillRect(pointX(ctx, point) - barWidth / 2, Math.min(y, zeroY), barWidth, Math.max(1, Math.abs(zeroY - y)));
+      canvas.fillRect(indicatorPointX(ctx, point) - barWidth / 2, Math.min(y, zeroY), barWidth, Math.max(1, Math.abs(zeroY - y)));
     }
     canvas.globalAlpha = 1;
   } else {
@@ -1149,7 +1078,7 @@ function drawCrossExchangeOpenInterest(
         drawing = false;
         continue;
       }
-      const x = pointX(ctx, point);
+      const x = indicatorPointX(ctx, point);
       const y = scale.y(point.value);
       if (!drawing || point.index !== prevIndex + 1) {
         canvas.moveTo(x, y);
@@ -1165,8 +1094,8 @@ function drawCrossExchangeOpenInterest(
 
   if (settings.showAxisTicks) drawIndicatorAxisTicks(ctx, scale, top, bottom);
 
-  const lastPoint = focusPoint(data, null);
-  if (showLastValueLabel(settings) && lastPoint && lastPoint.hasData && Number.isFinite(lastPoint.value)) {
+  const lastPoint = focusIndicatorPoint(data.points, null);
+  if (showIndicatorLastValueLabel(settings) && lastPoint && lastPoint.hasData && Number.isFinite(lastPoint.value)) {
     const labelColor = mode === "openInterestDeltaUsd"
       ? lastPoint.value >= 0 ? settings.positiveColor : settings.negativeColor
       : settings.lineColor;
@@ -1191,7 +1120,7 @@ function drawCrossExchangeOpenInterestInteraction(
   const hoverIndex = hoveredPoint ? hoveredPoint.index : null;
   const focus = hoveredPoint ?? findLastPointWithData(data.points);
 
-  if (showReadout(settings) && focus) {
+  if (showIndicatorReadout(settings) && focus) {
     const readout = formatCrossExchangeOpenInterestReadout(ctx, data, focus, hoverIndex === null);
     drawIndicatorReadout(ctx, indicatorReadoutToText(readout));
   }
@@ -1209,7 +1138,7 @@ function drawCrossExchangeOpenInterestInteraction(
     paddingFraction: 0.08,
   }, { top, bottom });
 
-  if (hoverIndex !== null && focus) drawHoveredVerticalGuide(canvas, pointX(ctx, focus), top, bottom);
+  if (hoverIndex !== null && focus) drawHoveredVerticalGuide(canvas, indicatorPointX(ctx, focus), top, bottom);
   drawIndicatorCrosshairValueLabel(ctx, scale, top, bottom);
 }
 

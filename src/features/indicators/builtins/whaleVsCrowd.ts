@@ -21,21 +21,28 @@ import type {
 } from "../types.js";
 import {
   INDICATOR_PANE_HEADER_H,
+  clampZThreshold,
+  clampZWindowDays,
   compactUsd,
+  drawDashedHorizontalLine,
   drawHoveredVerticalGuide,
   drawIndicatorAxisTicks,
   drawIndicatorBadge,
   drawIndicatorCrosshairValueLabel,
   drawIndicatorLastValueLabel,
-  drawIndicatorMessage,
   drawIndicatorReadout,
+  drawIndicatorStatus,
+  formatPercentile,
+  formatZScore,
+  indicatorPointX,
   indicatorReadoutToText,
   panePlotBounds,
-  settingEnabled,
+  showIndicatorLastValueLabel,
+  showIndicatorReadout,
 } from "../render/indicatorPaneUi.js";
 import { createIndicatorScale, indicatorDisplayRange, indicatorDisplayScaleMode } from "../scale/indicatorScale.js";
 import { indicatorWarningMessageColor, seriesPalette, uiColor } from "../../../core/ui/seriesPalette.js";
-import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
+import { findLastPointWithData, findPointByIndex, focusIndicatorPoint } from "./pointLookup.js";
 
 export const WHALE_CROWD_VENUES: readonly WhaleCrowdVenue[] = ["binance", "okx", "hyperliquid"];
 const WHALE_CROWD_VENUE_SET = new Set<string>(WHALE_CROWD_VENUES);
@@ -322,11 +329,6 @@ function getOrComputeVenueNativeZSeries(
   return computed.result;
 }
 
-function rememberPreparedData(key: string, value: WhaleCrowdPreparedData): WhaleCrowdPreparedData {
-  preparedCache.set(key, value);
-  return value;
-}
-
 function translateOrFallback(
   key: string,
   params: Record<string, string | number> | undefined,
@@ -340,26 +342,6 @@ function translateOrFallback(
   }
   if (!params) return fallback;
   return fallback.replace(/\{(\w+)\}/g, (match, name: string) => (name in params ? String(params[name]) : match));
-}
-
-function showLastValueLabel(settings: WhaleCrowdSettings): boolean {
-  return settingEnabled(settings, "showLastValueLabel", "showScaleLabel", true);
-}
-
-function showReadout(settings: WhaleCrowdSettings): boolean {
-  return settingEnabled(settings, "showReadout", "showScaleLabel", true);
-}
-
-function clampZWindowDays(value: unknown): number {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return 30;
-  return Math.max(7, Math.min(90, Math.round(num)));
-}
-
-function clampZThreshold(value: unknown): number {
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 2;
-  return Math.max(0.5, Math.min(5, num));
 }
 
 function venueDisplayName(venue: WhaleCrowdVenue): string {
@@ -1160,22 +1142,26 @@ function prepareWhaleCrowdData(ctx: IndicatorDrawContext<WhaleCrowdSettings>): W
 
   const hasAnyRenderableOrBadge = primaryPoints.length > 0 || badges.length > 0;
   if (!hasAnyRenderableOrBadge) {
-    return rememberPreparedData(cacheKey, {
+    const empty: WhaleCrowdPreparedData = {
       status: "no-data",
       points: [],
       range: { min: -zThreshold, max: zThreshold, baseline: 0 },
       meta,
       message: translateOrFallback("indicator.whaleVsCrowd.noData", undefined, "Balina/Kalabalık verisi yok"),
-    });
+    };
+    preparedCache.set(cacheKey, empty);
+    return empty;
   }
 
   const range = computeRangeForMode(ctx.settings.mode, zThreshold, ratioVenue, activeVenues, venuesMap);
-  return rememberPreparedData(cacheKey, {
+  const prepared: WhaleCrowdPreparedData = {
     status: "ok",
     points: primaryPoints,
     range,
     meta,
-  });
+  };
+  preparedCache.set(cacheKey, prepared);
+  return prepared;
 }
 
 function asWhaleCrowdData(
@@ -1192,10 +1178,6 @@ function asWhaleCrowdData(
   };
 }
 
-function pointX(ctx: IndicatorDrawContext<WhaleCrowdSettings>, point: Pick<ChartWhaleCrowdVenuePoint, "index">): number {
-  return ctx.view.xOfIndex(point.index) + ctx.view.colWidth / 2;
-}
-
 function formatRatio(value: number): string {
   return Number.isFinite(value) ? `${value.toFixed(2)}x` : "n/a";
 }
@@ -1205,30 +1187,11 @@ function formatSpread(value: number): string {
   return `${value >= 0 ? "+" : ""}${value.toFixed(3)}`;
 }
 
-function formatZScore(value: number): string {
-  if (!Number.isFinite(value)) return "n/a";
-  return `${value >= 0 ? "+" : ""}${value.toFixed(2)}σ`;
-}
-
-function formatPercentile(value: number): string {
-  if (!Number.isFinite(value)) return "n/a";
-  return Math.abs(value - Math.round(value)) < 1e-6 ? `${Math.round(value)}%` : `${value.toFixed(1)}%`;
-}
-
 function formatModeAxisValue(mode: WhaleCrowdMode, value: number): string {
   if (mode === "zScore") return formatZScore(value);
   if (mode === "percentile") return formatPercentile(value);
   if (mode === "spread") return formatSpread(value);
   return formatRatio(value);
-}
-
-function focusVenuePoint(
-  venueData: PreparedVenueData | undefined,
-  index: number | null,
-): ChartWhaleCrowdVenuePoint | null {
-  if (!venueData?.points.length) return null;
-  if (index !== null) return findPointByIndex(venueData.points, index);
-  return findLastPointWithData(venueData.points);
 }
 
 function formatWhaleCrowdReadout(
@@ -1242,7 +1205,7 @@ function formatWhaleCrowdReadout(
   for (const venue of data.meta.activeVenues) {
     const vData = data.meta.venues[venue];
     if (!vData) continue;
-    const pt = focusVenuePoint(vData, index);
+    const pt = vData.points.length ? focusIndicatorPoint(vData.points, index) : null;
     if (pt && focusTime === null) focusTime = pt.candleStart;
 
     const short = venueShortName(venue);
@@ -1297,44 +1260,6 @@ function whaleVsCrowdReadout(
   return formatWhaleCrowdReadout(ctx, data, index);
 }
 
-function drawStatus(ctx: IndicatorDrawContext<WhaleCrowdSettings>, data: WhaleCrowdPreparedData): boolean {
-  if (data.status === "hidden") {
-    drawIndicatorMessage(ctx, data.message ?? "gizli");
-    return true;
-  }
-  if (data.status === "loading") {
-    drawIndicatorMessage(ctx, data.message ?? "yükleniyor...");
-    return true;
-  }
-  if (data.status === "error" || data.status === "unsupported") {
-    drawIndicatorMessage(ctx, data.message ?? data.error ?? "Balina/Kalabalık verisi yüklenemedi", uiColor.sell);
-    return true;
-  }
-  if (data.status === "no-data") {
-    drawIndicatorMessage(ctx, data.message ?? "bu görünümde veri yok", indicatorWarningMessageColor);
-    return true;
-  }
-  return false;
-}
-
-function drawDashedHorizontalLine(
-  canvas: CanvasRenderingContext2D,
-  left: number,
-  width: number,
-  y: number,
-  color: string,
-): void {
-  canvas.save();
-  canvas.strokeStyle = color;
-  canvas.lineWidth = 1;
-  canvas.setLineDash([4, 4]);
-  canvas.beginPath();
-  canvas.moveTo(left, y);
-  canvas.lineTo(left + width, y);
-  canvas.stroke();
-  canvas.restore();
-}
-
 function drawPolylineWithGaps(
   ctx: IndicatorDrawContext<WhaleCrowdSettings>,
   points: readonly ChartWhaleCrowdVenuePoint[],
@@ -1365,7 +1290,7 @@ function drawPolylineWithGaps(
     if (prevPoint && hasGapBetween(prevPoint.time, point.time, gaps)) {
       penDown = false;
     }
-    const x = pointX(ctx, point);
+    const x = indicatorPointX(ctx, point);
     const y = scale.y(val);
     if (!penDown) {
       canvas.moveTo(x, y);
@@ -1400,7 +1325,7 @@ function drawVenueBadges(
 function drawWhaleVsCrowd(ctx: IndicatorDrawContext<WhaleCrowdSettings>, prepared?: IndicatorPreparedData): void {
   const { ctx: canvas, view, rect, settings } = ctx;
   const data = asWhaleCrowdData(prepared ?? prepareWhaleCrowdData(ctx), settings);
-  if (drawStatus(ctx, data)) return;
+  if (drawIndicatorStatus(ctx, data, { errorFallback: "Balina/Kalabalık verisi yüklenemedi" })) return;
 
   const { top, bottom } = panePlotBounds(rect, 32, 5);
   const displayRange = indicatorDisplayRange(settings, data.range.min, data.range.max);
@@ -1486,7 +1411,7 @@ function drawWhaleVsCrowd(ctx: IndicatorDrawContext<WhaleCrowdSettings>, prepare
 
   if (settings.showAxisTicks) drawIndicatorAxisTicks(ctx, scale, top, bottom);
 
-  if (showLastValueLabel(settings) && lastDrawValue && Number.isFinite(lastDrawValue.value)) {
+  if (showIndicatorLastValueLabel(settings) && lastDrawValue && Number.isFinite(lastDrawValue.value)) {
     const y = Math.max(top + 9, Math.min(bottom - 9, scale.y(lastDrawValue.value)));
     drawIndicatorLastValueLabel(ctx, {
       text: scale.format(lastDrawValue.value),
@@ -1507,7 +1432,7 @@ function drawWhaleVsCrowdInteraction(
   const { top, bottom } = panePlotBounds(rect, 32, 5);
   const hoverIndex = ctx.crosshair?.visible ? Math.floor(ctx.view.indexOfX(ctx.crosshair.x)) : null;
 
-  if (showReadout(settings)) {
+  if (showIndicatorReadout(settings)) {
     const readout = formatWhaleCrowdReadout(ctx, data, hoverIndex);
     if (readout) {
       drawIndicatorReadout(ctx, indicatorReadoutToText(readout));
@@ -1528,7 +1453,7 @@ function drawWhaleVsCrowdInteraction(
 
   if (hoverIndex !== null) {
     const focusPt = data.points.length ? findPointByIndex(data.points, hoverIndex) : null;
-    if (focusPt) drawHoveredVerticalGuide(canvas, pointX(ctx, focusPt), top, bottom);
+    if (focusPt) drawHoveredVerticalGuide(canvas, indicatorPointX(ctx, focusPt), top, bottom);
   }
   drawIndicatorCrosshairValueLabel(ctx, scale, top, bottom);
 }
