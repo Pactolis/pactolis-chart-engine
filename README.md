@@ -27,7 +27,7 @@ Configure the ports once at startup, before the first chart mounts:
 | `configureOrderbookHeatmapSettingsSource` | `features/orderbook/heatmapSettingsSource` | Order book heatmap settings |
 | `configureFootprintBootstrapMarkets` | `core/syncAllowlist` | Markets assumed to have footprint data until the server says otherwise |
 | `configurePerformanceTelemetry` | `core/performanceTelemetry` | Optional opt-in telemetry (`{ enabled }`); in-process metrics snapshot via `snapshotPerformanceTelemetry` — no callback/sink API |
-| `configureGpuSettingsSource` | `core/gpu/gpuSettings` | Optional GPU backend preference (`auto` / `webgpu` / `webgl2` / `canvas2d`), `residentHeatmap`, `asyncCapture`, `nativeWebGpu`, `nativeWebGpuText`, `webgpuRollout`, and `webgpuKillSwitch` |
+| `configureGpuSettingsSource` | `core/gpu/gpuSettings` | Optional GPU backend preference (`auto` / `webgpu` / `webgl2` / `canvas2d`), `residentHeatmap`, `asyncCapture`, `nativeWebGpu`, `nativeWebGpuText`, `webgpuRollout`, `webgpuKillSwitch`, and `heatmapStorage` (`"auto"` / `"runs"`, WebGL2 heatmap storage; default `"auto"`) |
 
 ```ts
 import { configureChartLocale } from "@pactolis/chart-engine/core/chartLocale";
@@ -130,12 +130,16 @@ either exported there or listed in [scripts/internal-modules.json](scripts/inter
 
 ## Development
 
+Requires Node.js `>=22` (`engines.node` in [package.json](package.json); CI tests Node 22, 24, and 26).
+
 ```sh
 npm ci
 npm run check                       # type check
+npm run build                       # compile TypeScript (tsconfig.build.json) and run scripts/stamp-engine-version.mjs
 npm test                            # build, then run the unit tests with node --test
 npm run check:exports               # every entry point exists and loads, every module is public or internal
 npm run check:default-import-graph  # verify ChartRuntime static graph excludes optional GPU modules
+npm pack --dry-run                  # preview published tarball contents (run in CI)
 npm run check:browser               # type check Playwright browser specs
 npm run test:browser                # Playwright specs against the harness page in Chromium
                                     # (--project=default, lifecycle, heatmap-pan-benchmark,
