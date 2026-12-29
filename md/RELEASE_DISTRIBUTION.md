@@ -27,8 +27,8 @@ local md dosyalarına link vermez (repo GitHub URL'si `repository` alanından do
 - Public yüzey `exports` entry'leridir; entry eklemek/çıkarmak public API değişikliğidir
   (bkz. [CONTRACTS.md](CONTRACTS.md)). `files`/`exports` dışı modüller internal sayılır ve herhangi bir
   release'te değişebilir.
-- Mevcut tüketici örneği: `Pactolis-Frontend/package.json` bağımlılığı GitHub release tarball URL'siyle
-  (`.../releases/download/v0.8.1/pactolis-chart-engine-0.8.1.tgz`) pinlenmiştir. Bu, sibling checkout
+- Örnek tüketici bağımlılığı: Host uygulamanın `package.json` dosyasında GitHub release tarball URL'siyle
+  (`.../releases/download/v0.23.0/pactolis-chart-engine-0.23.0.tgz`) pinlenebilir. Bu, sibling checkout
   gerektirmez; tarball `dist/` + `src/` taşıdığı için standalone tüketim mümkündür.
 - Bu belge semver politikası veya yayın garantisi bildirmez; sürüm semantiği için source/manifest dışı
   karar gerekir.
