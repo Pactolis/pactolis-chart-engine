@@ -1,5 +1,5 @@
 import type { View } from "../../engine/view.js";
-import type { TpoProfileResult } from "../../analysis/tpoProfile.js";
+import type { NakedTpoLevel, TpoDevelopingPoint, TpoProfileResult } from "../../analysis/tpoProfile.js";
 import type { TpoMarkerSettings } from "../../settings.js";
 
 /**
@@ -136,6 +136,96 @@ export function paintTpoMarkers(
       ctx.fillStyle = color;
       hLine(ctx, view.yOfPrice(up), left, right, true, plotTop, plotBottom);
       hLine(ctx, view.yOfPrice(down), left, right, true, plotTop, plotBottom);
+    }
+  }
+
+  ctx.restore();
+}
+
+export const TPO_EXTENDED_MARKER_COLORS = {
+  developingPoc: "#f59e0b",
+  developingVaBand: "rgba(56,189,248,0.12)",
+  developingVaLine: "rgba(56,189,248,0.6)",
+  nakedSinglePrintFill: "rgba(230,200,79,0.10)",
+  nakedSinglePrintEdge: "rgba(230,200,79,0.65)",
+  nakedPoor: "rgba(224,108,117,0.75)",
+} as const;
+
+/**
+ * Opt-in painter for bracket-by-bracket developing POC line and VAH/VAL band.
+ */
+export function paintTpoDevelopingLevels(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  developing: readonly TpoDevelopingPoint[],
+  step: number,
+  left: number,
+  right: number,
+  plotTop: number,
+  plotBottom: number,
+): void {
+  if (developing.length === 0 || !(right > left) || !(step > 0)) return;
+  const colW = (right - left) / developing.length;
+  ctx.save();
+  ctx.globalAlpha = 1;
+
+  for (let i = 0; i < developing.length; i++) {
+    const pt = developing[i];
+    const x0 = left + i * colW;
+    const x1 = x0 + colW;
+    if (pt.vah !== null && pt.val !== null) {
+      const band = visibleBand(view.yOfPrice(pt.vah + step), view.yOfPrice(pt.val), plotTop, plotBottom);
+      if (band) {
+        ctx.fillStyle = TPO_EXTENDED_MARKER_COLORS.developingVaBand;
+        ctx.fillRect(x0, band[0], x1 - x0, band[1] - band[0]);
+      }
+      ctx.fillStyle = TPO_EXTENDED_MARKER_COLORS.developingVaLine;
+      hLine(ctx, view.yOfPrice(pt.vah + step / 2), x0, x1, true, plotTop, plotBottom);
+      hLine(ctx, view.yOfPrice(pt.val + step / 2), x0, x1, true, plotTop, plotBottom);
+    }
+    if (pt.poc !== null) {
+      ctx.fillStyle = TPO_EXTENDED_MARKER_COLORS.developingPoc;
+      hLine(ctx, view.yOfPrice(pt.poc + step / 2), x0, x1, false, plotTop, plotBottom);
+    }
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Opt-in painter for naked single-print bands and poor high/low lines extended
+ * until mitigation or `maxRightX`.
+ */
+export function paintNakedTpoLevels(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  levels: readonly NakedTpoLevel[],
+  step: number,
+  maxRightX: number,
+  plotTop: number,
+  plotBottom: number,
+  xOfIndex: (index: number) => number,
+): void {
+  if (levels.length === 0 || !(step > 0)) return;
+  ctx.save();
+  ctx.globalAlpha = 1;
+
+  for (const level of levels) {
+    const startX = xOfIndex(level.originLastIdx + 1);
+    const endX = level.mitigatedAtIdx !== null ? Math.min(maxRightX, xOfIndex(level.mitigatedAtIdx)) : maxRightX;
+    if (!(endX > startX)) continue;
+    if (level.kind === "single-print") {
+      const band = visibleBand(view.yOfPrice(level.endPrice + step), view.yOfPrice(level.startPrice), plotTop, plotBottom);
+      if (!band) continue;
+      ctx.fillStyle = TPO_EXTENDED_MARKER_COLORS.nakedSinglePrintFill;
+      ctx.fillRect(startX, band[0], endX - startX, band[1] - band[0]);
+      ctx.fillStyle = TPO_EXTENDED_MARKER_COLORS.nakedSinglePrintEdge;
+      hLine(ctx, band[0], startX, endX, true, plotTop, plotBottom);
+      hLine(ctx, band[1], startX, endX, true, plotTop, plotBottom);
+    } else {
+      const price = level.kind === "poor-high" ? level.endPrice + step : level.startPrice;
+      ctx.fillStyle = TPO_EXTENDED_MARKER_COLORS.nakedPoor;
+      hLine(ctx, view.yOfPrice(price), startX, endX, true, plotTop, plotBottom);
     }
   }
 

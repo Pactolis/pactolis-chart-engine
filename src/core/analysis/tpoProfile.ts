@@ -674,56 +674,7 @@ export function calculateTpoProfile(
     return { levels: [], totalCount: 0, poc: null, vah: null, val: null, fromTime, toTime, truncated: false, ...EMPTY_MARKERS };
   }
 
-  let pocRunIdx = 0;
-  for (let i = 1; i < runsInternal.length; i++) {
-    if (runsInternal[i].count > runsInternal[pocRunIdx].count) pocRunIdx = i;
-  }
-
-  const target = totalCount * clampValueAreaPercent(valueAreaPercent);
-  let lowRun = pocRunIdx;
-  let lowOffset = 0;
-  let highRun = pocRunIdx;
-  let highOffset = 0;
-  let included = runsInternal[pocRunIdx].count;
-
-  while (included < target) {
-    const below = lowOffset > 0
-      ? runsInternal[lowRun].count
-      : (lowRun > 0 ? runsInternal[lowRun - 1].count : -1);
-    const above = highOffset < runsInternal[highRun].len - 1
-      ? runsInternal[highRun].count
-      : (highRun < runsInternal.length - 1 ? runsInternal[highRun + 1].count : -1);
-    if (below < 0 && above < 0) break;
-
-    if (above > below) {
-      if (highOffset < runsInternal[highRun].len - 1) {
-        const stepCount = runsInternal[highRun].count;
-        const avail = runsInternal[highRun].len - 1 - highOffset;
-        const take = Math.min(avail, Math.ceil((target - included) / stepCount));
-        highOffset += take;
-        included += take * stepCount;
-      } else {
-        highRun++;
-        highOffset = 0;
-        included += runsInternal[highRun].count;
-      }
-    } else {
-      if (lowOffset > 0) {
-        const stepCount = runsInternal[lowRun].count;
-        const take = Math.min(lowOffset, Math.ceil((target - included) / stepCount));
-        lowOffset -= take;
-        included += take * stepCount;
-      } else {
-        lowRun--;
-        lowOffset = runsInternal[lowRun].len - 1;
-        included += runsInternal[lowRun].count;
-      }
-    }
-  }
-
-  const poc = binAtOffset(refBin, priceStep, runsInternal[pocRunIdx].startIdx);
-  const val = binAtOffset(refBin, priceStep, runsInternal[lowRun].startIdx + lowOffset);
-  const vah = binAtOffset(refBin, priceStep, runsInternal[highRun].startIdx + highOffset);
+  const { poc, val, vah } = computePocAndValueAreaFromRuns(runsInternal, totalCount, refBin, priceStep, valueAreaPercent);
 
   // Markers (CE #535): one pass over the run table, no extra data.
   const poorThreshold = markerOptions?.poorThreshold ?? DEFAULT_MARKER_POOR_THRESHOLD;
@@ -806,6 +757,477 @@ export function calculateTpoProfile(
     runs,
     truncated: false,
     ...markers,
+  };
+}
+
+export interface TpoDevelopingPoint {
+  bracketIndex: number;
+  startTime: number;
+  poc: number | null;
+  vah: number | null;
+  val: number | null;
+}
+
+export type TpoValueMigration = "higher" | "lower" | "overlapping";
+
+export interface TpoValueMigrationResult {
+  relation: TpoValueMigration;
+  pocShift: number;
+  overlapRatio: number;
+  gap: boolean;
+}
+
+export type NakedTpoLevelKind = "single-print" | "poor-high" | "poor-low";
+
+export interface NakedTpoSessionInput {
+  sessionStart: number;
+  lastIdx: number;
+  result: Pick<TpoProfileResult, "levels" | "runs" | "singlePrints" | "poorHigh" | "poorLow">;
+}
+
+export interface NakedTpoLevel {
+  kind: NakedTpoLevelKind;
+  sessionStart: number;
+  originLastIdx: number;
+  startPrice: number;
+  endPrice: number;
+  mitigatedAtIdx: number | null;
+  mitigatedAtTime: number | null;
+}
+
+export interface Tpo80PercentRuleSessionInput {
+  sessionStart: number;
+  vah: number | null;
+  val: number | null;
+  brackets: readonly Pick<FootprintBar, "startTime" | "open" | "high" | "low" | "close">[];
+}
+
+export interface Tpo80PercentRuleOptions {
+  /** Maximum number of consecutive session pairs to evaluate from the tail. Default 30. */
+  lookbackSessions?: number;
+  /** Number of consecutive brackets that must close inside prior VA to trigger. Default 2. */
+  confirmBrackets?: number;
+}
+
+export interface Tpo80PercentRuleEvent {
+  sessionStart: number;
+  entrySide: "above" | "below";
+  triggerBracketIndex: number;
+  rotated: boolean;
+  rotationBracketIndex: number | null;
+  rotationBrackets: number | null;
+  rotationMs: number | null;
+}
+
+export interface Tpo80PercentRuleStats {
+  sessionsEvaluated: number;
+  triggeredCount: number;
+  rotatedCount: number;
+  rotationRate: number | null;
+  medianRotationBrackets: number | null;
+  medianRotationMs: number | null;
+  events: readonly Tpo80PercentRuleEvent[];
+}
+
+interface TpoInternalRun {
+  startIdx: number;
+  endIdx: number;
+  len: number;
+  count: number;
+}
+
+function computePocAndValueAreaFromRuns(
+  runsInternal: readonly TpoInternalRun[],
+  totalCount: number,
+  refBin: number,
+  priceStep: number,
+  valueAreaPercent: number,
+): { poc: number; vah: number; val: number } {
+  let pocRunIdx = 0;
+  for (let i = 1; i < runsInternal.length; i++) {
+    if (runsInternal[i].count > runsInternal[pocRunIdx].count) pocRunIdx = i;
+  }
+
+  const target = totalCount * clampValueAreaPercent(valueAreaPercent);
+  let lowRun = pocRunIdx;
+  let lowOffset = 0;
+  let highRun = pocRunIdx;
+  let highOffset = 0;
+  let included = runsInternal[pocRunIdx].count;
+
+  while (included < target) {
+    const below = lowOffset > 0
+      ? runsInternal[lowRun].count
+      : (lowRun > 0 ? runsInternal[lowRun - 1].count : -1);
+    const above = highOffset < runsInternal[highRun].len - 1
+      ? runsInternal[highRun].count
+      : (highRun < runsInternal.length - 1 ? runsInternal[highRun + 1].count : -1);
+    if (below < 0 && above < 0) break;
+
+    if (above > below) {
+      if (highOffset < runsInternal[highRun].len - 1) {
+        const stepCount = runsInternal[highRun].count;
+        const avail = runsInternal[highRun].len - 1 - highOffset;
+        const take = Math.min(avail, Math.ceil((target - included) / stepCount));
+        highOffset += take;
+        included += take * stepCount;
+      } else {
+        highRun++;
+        highOffset = 0;
+        included += runsInternal[highRun].count;
+      }
+    } else {
+      if (lowOffset > 0) {
+        const stepCount = runsInternal[lowRun].count;
+        const take = Math.min(lowOffset, Math.ceil((target - included) / stepCount));
+        lowOffset -= take;
+        included += take * stepCount;
+      } else {
+        lowRun--;
+        lowOffset = runsInternal[lowRun].len - 1;
+        included += runsInternal[lowRun].count;
+      }
+    }
+  }
+
+  return {
+    poc: binAtOffset(refBin, priceStep, runsInternal[pocRunIdx].startIdx),
+    val: binAtOffset(refBin, priceStep, runsInternal[lowRun].startIdx + lowOffset),
+    vah: binAtOffset(refBin, priceStep, runsInternal[highRun].startIdx + highOffset),
+  };
+}
+
+function medianNumber(values: readonly number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = sorted.length >>> 1;
+  return (sorted.length & 1) === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function profileExtremeBin(
+  result: Pick<TpoProfileResult, "levels" | "runs">,
+  side: "high" | "low",
+): number | null {
+  if (result.runs?.length) {
+    return side === "high" ? result.runs[result.runs.length - 1].endPrice : result.runs[0].startPrice;
+  }
+  if (result.levels.length > 0) {
+    return side === "high" ? result.levels[result.levels.length - 1].priceBin : result.levels[0].priceBin;
+  }
+  return null;
+}
+
+/**
+ * Computes bracket-by-bracket developing POC, VAH, and VAL within a single session.
+ * Uses the same interval-run representation and value-area tie-breaking as
+ * `calculateTpoProfile`, so the final point matches the completed session profile.
+ */
+export function calculateTpoDevelopingLevels(
+  bars: readonly FootprintBar[],
+  priceStep: number,
+  valueAreaPercent = 0.7,
+): TpoDevelopingPoint[] {
+  if (!isValidPriceStep(priceStep) || bars.length === 0) return [];
+
+  let refBin: number | null = null;
+  let totalCount = 0;
+  let runs: TpoInternalRun[] = [];
+  const points: TpoDevelopingPoint[] = [];
+
+  for (let bracketIndex = 0; bracketIndex < bars.length; bracketIndex++) {
+    const bar = bars[bracketIndex];
+    const lo = quantizeToStep(bar.low, priceStep);
+    const hi = quantizeToStep(bar.high, priceStep);
+    if (Number.isFinite(lo) && Number.isFinite(hi) && hi >= lo) {
+      if (refBin === null) refBin = lo;
+      const loIdx = Math.round((lo - refBin) / priceStep);
+      const spanBins = Math.round((hi - lo) / priceStep);
+      const hiIdx = loIdx + spanBins;
+      if (Number.isSafeInteger(loIdx) && Number.isSafeInteger(hiIdx) && spanBins >= 0) {
+        totalCount += spanBins + 1;
+        if (runs.length === 0) {
+          runs.push({ startIdx: loIdx, endIdx: hiIdx, len: spanBins + 1, count: 1 });
+        } else {
+          const next: TpoInternalRun[] = [];
+          let cursor = loIdx;
+          let inserted = false;
+          for (let r = 0; r < runs.length; r++) {
+            const run = runs[r];
+            if (run.endIdx < cursor) {
+              next.push(run);
+              continue;
+            }
+            if (run.startIdx > hiIdx) {
+              if (!inserted && cursor <= hiIdx) {
+                next.push({ startIdx: cursor, endIdx: hiIdx, len: hiIdx - cursor + 1, count: 1 });
+                cursor = hiIdx + 1;
+                inserted = true;
+              }
+              next.push(run);
+              continue;
+            }
+            if (cursor < run.startIdx) {
+              next.push({ startIdx: cursor, endIdx: run.startIdx - 1, len: run.startIdx - cursor, count: 1 });
+              cursor = run.startIdx;
+            }
+            if (run.startIdx < cursor) {
+              next.push({ startIdx: run.startIdx, endIdx: cursor - 1, len: cursor - run.startIdx, count: run.count });
+            }
+            const overlapEnd = Math.min(run.endIdx, hiIdx);
+            next.push({ startIdx: cursor, endIdx: overlapEnd, len: overlapEnd - cursor + 1, count: run.count + 1 });
+            if (overlapEnd < run.endIdx) {
+              next.push({ startIdx: overlapEnd + 1, endIdx: run.endIdx, len: run.endIdx - overlapEnd, count: run.count });
+            }
+            cursor = overlapEnd + 1;
+            if (cursor > hiIdx) inserted = true;
+          }
+          if (!inserted && cursor <= hiIdx) {
+            next.push({ startIdx: cursor, endIdx: hiIdx, len: hiIdx - cursor + 1, count: 1 });
+          }
+          runs = next;
+        }
+      }
+    }
+
+    if (refBin === null || runs.length === 0 || totalCount <= 0) {
+      points.push({ bracketIndex, startTime: bar.startTime, poc: null, vah: null, val: null });
+    } else {
+      const { poc, vah, val } = computePocAndValueAreaFromRuns(runs, totalCount, refBin, priceStep, valueAreaPercent);
+      points.push({ bracketIndex, startTime: bar.startTime, poc, vah, val });
+    }
+  }
+
+  return points;
+}
+
+/**
+ * Classifies value-area migration from the previous session profile to the current session profile.
+ */
+export function classifyTpoValueMigration(
+  prev: Pick<TpoProfileResult, "poc" | "vah" | "val">,
+  current: Pick<TpoProfileResult, "poc" | "vah" | "val">,
+): TpoValueMigrationResult | null {
+  if (
+    prev.poc === null || prev.vah === null || prev.val === null
+    || current.poc === null || current.vah === null || current.val === null
+    || !Number.isFinite(prev.poc) || !Number.isFinite(prev.vah) || !Number.isFinite(prev.val)
+    || !Number.isFinite(current.poc) || !Number.isFinite(current.vah) || !Number.isFinite(current.val)
+  ) {
+    return null;
+  }
+
+  const prevLo = Math.min(prev.val, prev.vah);
+  const prevHi = Math.max(prev.val, prev.vah);
+  const curLo = Math.min(current.val, current.vah);
+  const curHi = Math.max(current.val, current.vah);
+
+  const relation: TpoValueMigration = curLo > prevLo && curHi > prevHi
+    ? "higher"
+    : curLo < prevLo && curHi < prevHi
+      ? "lower"
+      : "overlapping";
+  const gap = curLo > prevHi || curHi < prevLo;
+  const prevSpan = prevHi - prevLo;
+  const overlap = Math.max(0, Math.min(prevHi, curHi) - Math.max(prevLo, curLo));
+  const overlapRatio = prevSpan > 0
+    ? Math.min(1, Math.max(0, overlap / prevSpan))
+    : (curLo === prevLo && curHi === prevHi ? 1 : 0);
+
+  return {
+    relation,
+    pocShift: current.poc - prev.poc,
+    overlapRatio,
+    gap,
+  };
+}
+
+/**
+ * Extends single-print bands and poor high/low extremes into subsequent bars until
+ * price touches the level. When `priceStep` is provided, bar extremes are quantized
+ * to the same price bins used by `calculateTpoProfile`.
+ */
+export function computeNakedTpoLevels(
+  sessions: readonly NakedTpoSessionInput[],
+  bars: readonly Pick<FootprintBar, "startTime" | "low" | "high">[],
+  priceStep?: number,
+): NakedTpoLevel[] {
+  const levels: NakedTpoLevel[] = [];
+  const step = priceStep !== undefined && isValidPriceStep(priceStep) ? priceStep : null;
+
+  const barTouchesRange = (bar: Pick<FootprintBar, "low" | "high">, startPrice: number, endPrice: number): boolean => {
+    if (!Number.isFinite(bar.low) || !Number.isFinite(bar.high)) return false;
+    if (step !== null) {
+      const lo = quantizeToStep(bar.low, step);
+      const hi = quantizeToStep(bar.high, step);
+      if (!Number.isFinite(lo) || !Number.isFinite(hi)) return false;
+      return lo <= endPrice && hi >= startPrice;
+    }
+    return bar.low <= endPrice && bar.high >= startPrice;
+  };
+
+  const pushLevel = (
+    kind: NakedTpoLevelKind,
+    session: NakedTpoSessionInput,
+    startPrice: number,
+    endPrice: number,
+  ): void => {
+    const lo = Math.min(startPrice, endPrice);
+    const hi = Math.max(startPrice, endPrice);
+    let mitigatedAtIdx: number | null = null;
+    let mitigatedAtTime: number | null = null;
+    for (let i = Math.max(0, session.lastIdx + 1); i < bars.length; i++) {
+      const bar = bars[i];
+      if (!bar) continue;
+      if (barTouchesRange(bar, lo, hi)) {
+        mitigatedAtIdx = i;
+        mitigatedAtTime = bar.startTime;
+        break;
+      }
+    }
+    levels.push({
+      kind,
+      sessionStart: session.sessionStart,
+      originLastIdx: session.lastIdx,
+      startPrice: lo,
+      endPrice: hi,
+      mitigatedAtIdx,
+      mitigatedAtTime,
+    });
+  };
+
+  for (const session of sessions) {
+    if (session.result.singlePrints?.length) {
+      for (const run of session.result.singlePrints) {
+        pushLevel("single-print", session, run.startPrice, run.endPrice);
+      }
+    }
+    if (session.result.poorHigh) {
+      const highBin = profileExtremeBin(session.result, "high");
+      if (highBin !== null) pushLevel("poor-high", session, highBin, highBin);
+    }
+    if (session.result.poorLow) {
+      const lowBin = profileExtremeBin(session.result, "low");
+      if (lowBin !== null) pushLevel("poor-low", session, lowBin, lowBin);
+    }
+  }
+
+  return levels;
+}
+
+/**
+ * Descriptive 80% Rule summary across consecutive sessions (no buy/sell signals).
+ * A session triggers when it opens strictly outside the previous session's value area
+ * and then records `confirmBrackets` (default 2) consecutive brackets closing inside
+ * `[prevVal, prevVah]`. It counts as rotated if a bracket from the trigger onward
+ * reaches the opposite value-area boundary.
+ */
+export function computeTpo80PercentRuleStats(
+  sessions: readonly Tpo80PercentRuleSessionInput[],
+  options?: Tpo80PercentRuleOptions,
+): Tpo80PercentRuleStats {
+  const lookback = Math.max(1, Math.floor(options?.lookbackSessions ?? 30));
+  const confirmBrackets = Math.max(1, Math.floor(options?.confirmBrackets ?? 2));
+  const events: Tpo80PercentRuleEvent[] = [];
+  const rotationBracketCounts: number[] = [];
+  const rotationDurationsMs: number[] = [];
+
+  if (sessions.length < 2) {
+    return {
+      sessionsEvaluated: 0,
+      triggeredCount: 0,
+      rotatedCount: 0,
+      rotationRate: null,
+      medianRotationBrackets: null,
+      medianRotationMs: null,
+      events,
+    };
+  }
+
+  const startPair = Math.max(1, sessions.length - lookback);
+  let sessionsEvaluated = 0;
+
+  for (let i = startPair; i < sessions.length; i++) {
+    const prev = sessions[i - 1];
+    const curr = sessions[i];
+    if (
+      prev.vah === null || prev.val === null
+      || !Number.isFinite(prev.vah) || !Number.isFinite(prev.val)
+      || curr.brackets.length === 0
+    ) {
+      continue;
+    }
+    const prevLo = Math.min(prev.val, prev.vah);
+    const prevHi = Math.max(prev.val, prev.vah);
+    const first = curr.brackets[0];
+    if (!first || !Number.isFinite(first.open)) continue;
+
+    sessionsEvaluated++;
+    const entrySide: "above" | "below" | null = first.open > prevHi
+      ? "above"
+      : first.open < prevLo
+        ? "below"
+        : null;
+    if (entrySide === null) continue;
+
+    let streak = 0;
+    let triggerBracketIndex = -1;
+    for (let b = 0; b < curr.brackets.length; b++) {
+      const close = curr.brackets[b].close;
+      if (Number.isFinite(close) && close >= prevLo && close <= prevHi) {
+        streak++;
+        if (streak >= confirmBrackets) {
+          triggerBracketIndex = b;
+          break;
+        }
+      } else {
+        streak = 0;
+      }
+    }
+    if (triggerBracketIndex < 0) continue;
+
+    let rotationBracketIndex: number | null = null;
+    for (let b = triggerBracketIndex; b < curr.brackets.length; b++) {
+      const bracket = curr.brackets[b];
+      const hitOpposite = entrySide === "above"
+        ? bracket.low <= prevLo
+        : bracket.high >= prevHi;
+      if (hitOpposite) {
+        rotationBracketIndex = b;
+        break;
+      }
+    }
+
+    const rotationBrackets = rotationBracketIndex !== null ? rotationBracketIndex - triggerBracketIndex : null;
+    const rotationMs = rotationBracketIndex !== null
+      ? curr.brackets[rotationBracketIndex].startTime - curr.brackets[triggerBracketIndex].startTime
+      : null;
+    const rotated = rotationBracketIndex !== null;
+    if (rotationBrackets !== null && rotationMs !== null) {
+      rotationBracketCounts.push(rotationBrackets);
+      rotationDurationsMs.push(rotationMs);
+    }
+
+    events.push({
+      sessionStart: curr.sessionStart,
+      entrySide,
+      triggerBracketIndex,
+      rotated,
+      rotationBracketIndex,
+      rotationBrackets,
+      rotationMs,
+    });
+  }
+
+  const triggeredCount = events.length;
+  const rotatedCount = rotationBracketCounts.length;
+  return {
+    sessionsEvaluated,
+    triggeredCount,
+    rotatedCount,
+    rotationRate: triggeredCount > 0 ? rotatedCount / triggeredCount : null,
+    medianRotationBrackets: medianNumber(rotationBracketCounts),
+    medianRotationMs: medianNumber(rotationDurationsMs),
+    events,
   };
 }
 
