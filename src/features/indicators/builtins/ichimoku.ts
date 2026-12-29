@@ -1,6 +1,6 @@
 import type { IndicatorDefinition, IndicatorDrawContext, IndicatorPreparedData, IndicatorSettings } from "../types.js";
 import { ichimoku, rollingMax, rollingMin, seriesOhlcv } from "../../../core/analysis/calc/ta.js";
-import { windowExtreme } from "../../../core/analysis/calc/tailState.js";
+import { MonotonicWindowDeque } from "../../../core/analysis/calc/tailState.js";
 import { resolveIncremental, type IncrementalBase } from "./incrementalSeries.js";
 import { asOverlayData, drawPriceOverlayLines, makeOverlayPoints, overlayAppearanceFields, prepareOverlayData } from "./priceOverlayShared.js";
 import { numericSetting, stringSetting, visibleIndexRange, type PlotSeries } from "./taShared.js";
@@ -25,14 +25,39 @@ export interface IchimokuSettings extends IndicatorSettings {
 interface IchimokuState extends IncrementalBase {
   tenkan: Array<number | null>; kijun: Array<number | null>; senkouA: Array<number | null>; senkouB: Array<number | null>; chikou: Array<number | null>;
   baseA: Array<number | null>; baseB: Array<number | null>;
+  tenkanHigh: MonotonicWindowDeque; tenkanLow: MonotonicWindowDeque;
+  kijunHigh: MonotonicWindowDeque; kijunLow: MonotonicWindowDeque;
+  senkouBHigh: MonotonicWindowDeque; senkouBLow: MonotonicWindowDeque;
 }
 const midpoint = (a: number | null, b: number | null): number | null => (a === null || b === null ? null : (a + b) / 2);
 
+function refreshIchimokuTail(
+  cached: IchimokuState,
+  bars: readonly { high: number; low: number; close: number }[],
+  t: number,
+  displacement: number,
+): void {
+  const bar = bars[t]!;
+  const tenkan = midpoint(cached.tenkanHigh.previewTail(t, bar.high), cached.tenkanLow.previewTail(t, bar.low));
+  const kijun = midpoint(cached.kijunHigh.previewTail(t, bar.high), cached.kijunLow.previewTail(t, bar.low));
+  cached.tenkan[t] = tenkan;
+  cached.kijun[t] = kijun;
+  cached.baseA[t] = tenkan !== null && kijun !== null ? (tenkan + kijun) / 2 : null;
+  cached.baseB[t] = midpoint(cached.senkouBHigh.previewTail(t, bar.high), cached.senkouBLow.previewTail(t, bar.low));
+  const refresh = (i: number): void => {
+    if (i < 0 || i > t) return;
+    cached.senkouA[i] = cached.baseA[i - displacement] ?? null;
+    cached.senkouB[i] = cached.baseB[i - displacement] ?? null;
+    cached.chikou[i] = bars[i + displacement]?.close ?? null;
+  };
+  refresh(t);
+  if (Number.isInteger(displacement)) refresh(t - displacement);
+}
+
 /**
- * Cached per-index outputs. A tail change at index t only alters the undisplaced values at
- * t, which land in: tenkan/kijun[t], senkouA/B[t + displacement] (inside the series only when
- * displacement is 0) and chikou[t - displacement]. min/max have no float history, so every
- * one of these equals the full computation exactly.
+ * Cached per-index outputs with O(1) amortized monotonic deques over closed bars. A tail
+ * change at index t only alters tenkan/kijun[t], senkouA/B[t + displacement] and
+ * chikou[t - displacement], matching the full computation exactly.
  */
 function prepareIchimoku(ctx: IndicatorDrawContext<IchimokuSettings>) {
   const { start, end } = visibleIndexRange(ctx);
@@ -46,27 +71,50 @@ function prepareIchimoku(ctx: IndicatorDrawContext<IchimokuSettings>) {
     const values = ichimoku(rows, tenkanPeriod, kijunPeriod, senkouBPeriod, displacement);
     const bHigh = rollingMax(rows.map((bar) => bar.high), senkouBPeriod);
     const bLow = rollingMin(rows.map((bar) => bar.low), senkouBPeriod);
+    const tenkanHigh = new MonotonicWindowDeque(tenkanPeriod, "max");
+    const tenkanLow = new MonotonicWindowDeque(tenkanPeriod, "min");
+    const kijunHigh = new MonotonicWindowDeque(kijunPeriod, "max");
+    const kijunLow = new MonotonicWindowDeque(kijunPeriod, "min");
+    const senkouBHigh = new MonotonicWindowDeque(senkouBPeriod, "max");
+    const senkouBLow = new MonotonicWindowDeque(senkouBPeriod, "min");
+    for (let i = 0; i < rows.length - 1; i++) {
+      const row = rows[i]!;
+      tenkanHigh.pushClosed(i, row.high);
+      tenkanLow.pushClosed(i, row.low);
+      kijunHigh.pushClosed(i, row.high);
+      kijunLow.pushClosed(i, row.low);
+      senkouBHigh.pushClosed(i, row.high);
+      senkouBLow.pushClosed(i, row.low);
+    }
     return {
       tenkan: values.map((p) => p.tenkan), kijun: values.map((p) => p.kijun), senkouA: values.map((p) => p.senkouA), senkouB: values.map((p) => p.senkouB), chikou: values.map((p) => p.chikou),
       baseA: values.map((p) => (p.tenkan !== null && p.kijun !== null ? (p.tenkan + p.kijun) / 2 : null)),
       baseB: values.map((_, i) => midpoint(bHigh[i], bLow[i])),
+      tenkanHigh, tenkanLow, kijunHigh, kijunLow, senkouBHigh, senkouBLow,
     };
   }, (cached) => {
+    refreshIchimokuTail(cached, bars, bars.length - 1, displacement);
+    return true;
+  }, (cached) => {
     const t = bars.length - 1;
-    const hi = (i: number) => bars[i].high; const lo = (i: number) => bars[i].low;
-    const tenkan = midpoint(windowExtreme(hi, t, tenkanPeriod, "max"), windowExtreme(lo, t, tenkanPeriod, "min"));
-    const kijun = midpoint(windowExtreme(hi, t, kijunPeriod, "max"), windowExtreme(lo, t, kijunPeriod, "min"));
-    cached.tenkan[t] = tenkan; cached.kijun[t] = kijun;
-    cached.baseA[t] = tenkan !== null && kijun !== null ? (tenkan + kijun) / 2 : null;
-    cached.baseB[t] = midpoint(windowExtreme(hi, t, senkouBPeriod, "max"), windowExtreme(lo, t, senkouBPeriod, "min"));
-    const refresh = (i: number): void => {
-      if (i < 0 || i > t) return;
-      cached.senkouA[i] = cached.baseA[i - displacement] ?? null;
-      cached.senkouB[i] = cached.baseB[i - displacement] ?? null;
-      cached.chikou[i] = bars[i + displacement]?.close ?? null;
-    };
-    refresh(t);
-    if (Number.isInteger(displacement)) refresh(t - displacement);
+    const prev = t - 1;
+    if (prev < 0) return false;
+    refreshIchimokuTail(cached, bars, prev, displacement);
+    const prevBar = bars[prev]!;
+    cached.tenkanHigh.pushClosed(prev, prevBar.high);
+    cached.tenkanLow.pushClosed(prev, prevBar.low);
+    cached.kijunHigh.pushClosed(prev, prevBar.high);
+    cached.kijunLow.pushClosed(prev, prevBar.low);
+    cached.senkouBHigh.pushClosed(prev, prevBar.high);
+    cached.senkouBLow.pushClosed(prev, prevBar.low);
+    cached.tenkan.push(null);
+    cached.kijun.push(null);
+    cached.senkouA.push(null);
+    cached.senkouB.push(null);
+    cached.chikou.push(null);
+    cached.baseA.push(null);
+    cached.baseB.push(null);
+    refreshIchimokuTail(cached, bars, t, displacement);
     return true;
   });
   const series: PlotSeries[] = [

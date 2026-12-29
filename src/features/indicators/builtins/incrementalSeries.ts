@@ -28,6 +28,7 @@ export function resolveIncremental<S extends IncrementalBase>(
   configKey: string,
   build: () => Omit<S, keyof IncrementalBase>,
   advance: (state: S) => boolean,
+  append?: (state: S) => boolean,
 ): S {
   const { series } = ctx;
   let byKind = caches.get(kind);
@@ -38,16 +39,27 @@ export function resolveIncremental<S extends IncrementalBase>(
     cached && length > 0
     && cached.configKey === configKey
     && cached.structureRevision === series.structureRevision
-    && cached.nonTailRevision === series.nonTailRevision
-    && cached.length === length
   ) {
-    if (cached.seriesRevision === series.revision) {
-      incrementPerformanceCounter(`indicator.incremental.hit.${kind}`);
-      return cached;
-    }
-    if (advance(cached)) {
+    if (cached.nonTailRevision === series.nonTailRevision && cached.length === length) {
+      if (cached.seriesRevision === series.revision) {
+        incrementPerformanceCounter(`indicator.incremental.hit.${kind}`);
+        return cached;
+      }
+      if (advance(cached)) {
+        cached.seriesRevision = series.revision;
+        incrementPerformanceCounter(`indicator.incremental.hit.${kind}`);
+        return cached;
+      }
+    } else if (
+      append
+      && cached.nonTailRevision + 1 === series.nonTailRevision
+      && cached.length + 1 === length
+      && append(cached)
+    ) {
+      cached.nonTailRevision = series.nonTailRevision;
       cached.seriesRevision = series.revision;
-      incrementPerformanceCounter(`indicator.incremental.hit.${kind}`);
+      cached.length = length;
+      incrementPerformanceCounter(`indicator.incremental.append.${kind}`);
       return cached;
     }
   }

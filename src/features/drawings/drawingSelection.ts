@@ -4,7 +4,7 @@ import { uiColor, axisMajorLabelColor, drawingAnchorPrimaryFill, drawingAnchorOu
 import { drawingIsAvailableAsOf, type Drawing, type DrawingContext, type DrawingPoint } from "../../core/drawingTypes.js";
 import { isMultiVertexTool, isTextEditableTool, lastOf, screenPoint } from "./drawingPrimitives.js";
 import { DRAWING_HANDLE_RADIUS_PX, TOUCH_DRAWING_HANDLE_RADIUS_PX, drawingHandles, nearestHandle, sameHandle, type DrawingHandle, type DrawingHandleTarget } from "./drawingHandles.js";
-import { drawingHitTest, positionLevelHitIndex, type DrawingHitContext } from "./drawingHitTest.js";
+import { drawingHitTest, positionLevelHitIndex, TOUCH_DRAWING_HIT_TOLERANCE_PX, DRAWING_HIT_TOLERANCE_PX, type DrawingHitContext } from "./drawingHitTest.js";
 import { DrawingState } from "./drawingState.js";
 
 /** How much a hovered or dragged handle grows. */
@@ -156,9 +156,12 @@ export class DrawingSelection extends DrawingState {
   }
 
   private bodyAt(point: DrawingPoint | undefined, screen: { x: number; y: number } | undefined, context: DrawingHitContext, market: string): Drawing | undefined {
+    const queryRange = queryTimeWindow(point, screen, context);
     for (let i = this.drawings.length - 1; i >= 0; i--) {
       const drawing = this.drawings[i]!;
-      if (this.isPickable(drawing, market, context.time) && drawingHitTest(drawing, point, screen, context)) return drawing;
+      if (!this.isPickable(drawing, market, context.time)) continue;
+      if (queryRange !== null && isDrawingOutsideTimeWindow(drawing, queryRange[0], queryRange[1])) continue;
+      if (drawingHitTest(drawing, point, screen, context)) return drawing;
     }
     return undefined;
   }
@@ -282,4 +285,54 @@ export class DrawingSelection extends DrawingState {
 function insidePlot(view: View, screen: { x: number; y: number }): boolean {
   const { left, top, width, height } = view.area;
   return screen.x >= left && screen.x <= left + width && screen.y >= top && screen.y <= top + height;
+}
+
+/** Drawing types whose rendered geometry stays strictly within the min/max time of their anchor points. */
+const TIME_BOUNDED_DRAWING_TYPES: ReadonlySet<string> = new Set([
+  "trend",
+  "partial-price-line",
+  "ellipse",
+  "triangle",
+  "brush",
+  "fixed-range-volume-profile",
+  "long-position",
+  "short-position",
+  "price-range",
+  "date-range",
+  "date-and-price-range",
+  "rectangle",
+]);
+
+function queryTimeWindow(
+  point: DrawingPoint | undefined,
+  screen: { x: number; y: number } | undefined,
+  context: DrawingHitContext,
+): [number, number] | null {
+  const { view, time } = context;
+  if (screen && view && time) {
+    const tol = context.touch ? TOUCH_DRAWING_HIT_TOLERANCE_PX : DRAWING_HIT_TOLERANCE_PX;
+    const tA = time.timeForIndex(view.indexOfX(screen.x - tol));
+    const tB = time.timeForIndex(view.indexOfX(screen.x + tol));
+    if (Number.isFinite(tA) && Number.isFinite(tB)) {
+      return [Math.min(tA, tB), Math.max(tA, tB)];
+    }
+  }
+  if (point && Number.isFinite(point.time)) {
+    return [point.time - 1, point.time + 1];
+  }
+  return null;
+}
+
+function isDrawingOutsideTimeWindow(drawing: Drawing, minTime: number, maxTime: number): boolean {
+  if (drawing.extendLeft || drawing.extendRight) return false;
+  if (!TIME_BOUNDED_DRAWING_TYPES.has(drawing.type) || drawing.points.length < 2) return false;
+  let tMin = Infinity;
+  let tMax = -Infinity;
+  for (let i = 0; i < drawing.points.length; i++) {
+    const t = drawing.points[i]!.time;
+    if (!Number.isFinite(t)) return false;
+    if (t < tMin) tMin = t;
+    if (t > tMax) tMax = t;
+  }
+  return tMax < minTime || tMin > maxTime;
 }

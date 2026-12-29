@@ -182,6 +182,186 @@ function ensureWorkerHeatmapSettingsSource(): void {
   configureOrderbookHeatmapSettingsSource(workerHeatmapSettingsSource);
 }
 
+export type WorkerFramePriority = "interactive" | "visible" | "passive";
+
+export interface WorkerFrameSchedulerClock {
+  requestAnimationFrame(callback: (timestamp: number) => void): number;
+  cancelAnimationFrame(handle: number): void;
+  now(): number;
+}
+
+interface WorkerScheduledEntry {
+  token: object;
+  callback: () => void;
+  priority: WorkerFramePriority;
+  isPaused: () => boolean;
+}
+
+const WORKER_PRIORITY_ORDER: Record<WorkerFramePriority, number> = {
+  interactive: 0,
+  visible: 1,
+  passive: 2,
+};
+
+const WORKER_VSYNC_EMA_ALPHA = 0.25;
+const WORKER_VSYNC_MAX_DT_MS = 50;
+const WORKER_PASSIVE_THROTTLE_RATIO = 0.85;
+
+function defaultWorkerFrameClock(): WorkerFrameSchedulerClock | null {
+  const raf = (globalThis as { requestAnimationFrame?: (cb: (ts: number) => void) => number }).requestAnimationFrame;
+  const caf = (globalThis as { cancelAnimationFrame?: (id: number) => void }).cancelAnimationFrame;
+  if (typeof raf !== "function") return null;
+  return {
+    requestAnimationFrame: (cb) => raf(cb),
+    cancelAnimationFrame: (id) => { caf?.(id); },
+    now: () => (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now()),
+  };
+}
+
+/**
+ * Single central vsync scheduler shared by all panels in a `ChartWorkerHostPool`.
+ * Dispatches dirty panels in `interactive > visible > passive` order, skips paused/hidden
+ * panels with zero work, and halves passive-panel cadence when EMA frame cost exceeds
+ * `0.85 * vsyncMs` (supporting 60/120/240 Hz displays).
+ */
+export class ChartWorkerFrameScheduler {
+  private readonly clock: WorkerFrameSchedulerClock | null;
+  private readonly pending = new Map<object, WorkerScheduledEntry>();
+  private rafId: number | null = null;
+  private timerId: ReturnType<typeof setTimeout> | null = null;
+  private lastRafTimestamp: number | null = null;
+  private vsyncEmaMs = 1000 / 60;
+  private lastFrameMs = 0;
+  private tickIndex = 0;
+  private disposed = false;
+
+  constructor(clock?: WorkerFrameSchedulerClock | null) {
+    this.clock = clock === undefined ? defaultWorkerFrameClock() : clock;
+  }
+
+  getVsyncEmaMs(): number {
+    return this.vsyncEmaMs;
+  }
+
+  getLastFrameMs(): number {
+    return this.lastFrameMs;
+  }
+
+  isPassiveThrottled(): boolean {
+    return this.lastFrameMs > this.vsyncEmaMs * WORKER_PASSIVE_THROTTLE_RATIO;
+  }
+
+  hasPending(token: object): boolean {
+    return this.pending.has(token);
+  }
+
+  isScheduled(): boolean {
+    return this.rafId !== null || this.timerId !== null;
+  }
+
+  schedule(
+    token: object,
+    callback: () => void,
+    priority: WorkerFramePriority,
+    isPaused: () => boolean,
+  ): { cancel: () => void } {
+    if (this.disposed || isPaused()) {
+      return { cancel: () => {} };
+    }
+    this.pending.set(token, { token, callback, priority, isPaused });
+    this.ensureScheduled();
+    return {
+      cancel: () => {
+        this.cancel(token);
+      },
+    };
+  }
+
+  cancel(token: object): void {
+    this.pending.delete(token);
+    if (this.pending.size === 0) {
+      this.cancelHandle();
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.pending.clear();
+    this.cancelHandle();
+  }
+
+  private cancelHandle(): void {
+    if (this.rafId !== null) {
+      this.clock?.cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.timerId !== null) {
+      clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+  }
+
+  private ensureScheduled(): void {
+    if (this.disposed || this.pending.size === 0 || this.isScheduled()) return;
+    if (this.clock) {
+      this.rafId = this.clock.requestAnimationFrame((ts) => {
+        this.rafId = null;
+        this.flush(ts);
+      });
+      return;
+    }
+    const delayMs = Math.max(0, Math.min(16, Math.round(this.vsyncEmaMs - this.lastFrameMs)));
+    this.timerId = setTimeout(() => {
+      this.timerId = null;
+      this.flush(typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
+    }, delayMs);
+  }
+
+  private flush(rafTimestamp?: number): void {
+    if (this.disposed || this.pending.size === 0) return;
+
+    if (typeof rafTimestamp === "number" && Number.isFinite(rafTimestamp)) {
+      if (this.lastRafTimestamp !== null) {
+        const dt = rafTimestamp - this.lastRafTimestamp;
+        if (dt > 0 && dt <= WORKER_VSYNC_MAX_DT_MS) {
+          this.vsyncEmaMs = this.vsyncEmaMs * (1 - WORKER_VSYNC_EMA_ALPHA) + dt * WORKER_VSYNC_EMA_ALPHA;
+        }
+      }
+      this.lastRafTimestamp = rafTimestamp;
+    }
+
+    const tick = this.tickIndex++;
+    const throttlePassive = this.isPassiveThrottled() && (tick & 1) === 1;
+    const now = this.clock ? this.clock.now() : (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
+
+    const snapshot = [...this.pending.values()];
+    snapshot.sort((a, b) => WORKER_PRIORITY_ORDER[a.priority] - WORKER_PRIORITY_ORDER[b.priority]);
+
+    const deferredPassive: WorkerScheduledEntry[] = [];
+    for (let i = 0; i < snapshot.length; i++) {
+      const entry = snapshot[i]!;
+      if (!this.pending.has(entry.token)) continue;
+      if (entry.isPaused()) {
+        this.pending.delete(entry.token);
+        continue;
+      }
+      if (throttlePassive && entry.priority === "passive") {
+        deferredPassive.push(entry);
+        continue;
+      }
+      this.pending.delete(entry.token);
+      entry.callback();
+    }
+
+    const endNow = this.clock ? this.clock.now() : (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
+    this.lastFrameMs = Math.max(0, endNow - now);
+
+    if (deferredPassive.length > 0 || this.pending.size > 0) {
+      this.ensureScheduled();
+    }
+  }
+}
+
 export interface ChartWorkerPanelOptions {
   panelId: string;
   marketId: string;
@@ -201,6 +381,8 @@ export interface ChartWorkerPanelOptions {
   createScratchCanvas?: () => CanvasTarget;
   getWebGl2Context?: (canvas: CanvasTarget) => WebGL2RenderingContext | null;
   fetchOrderbookHeatmap?: (req: OrderbookHeatmapRequest, signal?: AbortSignal) => Promise<OrderbookHeatmapResponse>;
+  /** Optional central frame scheduler supplied by `ChartWorkerHostPool`. */
+  frameScheduler?: ChartWorkerFrameScheduler;
   /** Optional callback invoked once after the panel completes disposal. */
   onDispose?: () => void;
 }
@@ -413,6 +595,7 @@ export class ChartWorkerPanelRuntime {
   private readonly createScratchCanvas?: () => CanvasTarget;
   private readonly getWebGl2Context?: (canvas: CanvasTarget) => WebGL2RenderingContext | null;
   private readonly onDisposeCallback?: () => void;
+  private readonly frameScheduler?: ChartWorkerFrameScheduler;
 
   private annotationCanvas: CanvasTarget | null = null;
   private interactionCanvas: CanvasTarget | null = null;
@@ -579,6 +762,7 @@ export class ChartWorkerPanelRuntime {
     this.requestedBackend = options.backendPreference ?? "auto";
     this.createScratchCanvas = options.createScratchCanvas;
     this.getWebGl2Context = options.getWebGl2Context;
+    this.frameScheduler = options.frameScheduler;
     this.onDisposeCallback = options.onDispose;
 
     ensureWorkerHeatmapSettingsSource();
@@ -2650,7 +2834,26 @@ export class ChartWorkerPanelRuntime {
     }
   }
 
+  private framePriority(): WorkerFramePriority {
+    if (this.dragging || this.lastMotionAt !== null || this.lastWheelAt !== null) {
+      return "interactive";
+    }
+    return this.paused ? "passive" : "visible";
+  }
+
   private scheduleFrame(): void {
+    if (this.frameScheduler) {
+      this.scheduledFrame = this.frameScheduler.schedule(
+        this,
+        () => {
+          this.scheduledFrame = null;
+          this.renderNow(true);
+        },
+        this.framePriority(),
+        () => this.disposed || this.paused,
+      );
+      return;
+    }
     const remainingBudgetMs = Math.max(0, 16 - this.lastRenderDurationMs);
     this.scheduledFrame = scheduleWorkerFrame(() => {
       this.scheduledFrame = null;
@@ -2689,6 +2892,15 @@ export class ChartWorkerPanelRuntime {
 
 export class ChartWorkerHostPool {
   private readonly panels = new Map<string, ChartWorkerPanelRuntime>();
+  private readonly frameScheduler: ChartWorkerFrameScheduler;
+
+  constructor(clock?: WorkerFrameSchedulerClock | null) {
+    this.frameScheduler = new ChartWorkerFrameScheduler(clock);
+  }
+
+  getFrameScheduler(): ChartWorkerFrameScheduler {
+    return this.frameScheduler;
+  }
 
   createPanel(options: ChartWorkerPanelOptions): ChartWorkerPanelRuntime {
     const existing = this.panels.get(options.panelId);
@@ -2699,6 +2911,7 @@ export class ChartWorkerHostPool {
     let runtime: ChartWorkerPanelRuntime | undefined;
     runtime = new ChartWorkerPanelRuntime({
       ...options,
+      frameScheduler: options.frameScheduler ?? this.frameScheduler,
       onDispose: () => {
         if (runtime && this.panels.get(options.panelId) === runtime) {
           this.panels.delete(options.panelId);
@@ -2731,5 +2944,6 @@ export class ChartWorkerHostPool {
       panel.dispose();
     }
     this.panels.clear();
+    this.frameScheduler.dispose();
   }
 }
