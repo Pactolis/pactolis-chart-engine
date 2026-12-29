@@ -320,7 +320,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   const reportMotion = (distPx: number, prevAtMs: number | null, now: number): number => {
     const dtMs = prevAtMs !== null && now > prevAtMs ? Math.max(1, now - prevAtMs) : 16;
     const velocityPxPerSec = (distPx / dtMs) * 1000;
-    session.notifyInteractionMotion({ velocityPxPerSec, now });
+    session.notifyInteractionMotion({ velocityPxPerSec, frameMs: dtMs, now });
     return now;
   };
 
