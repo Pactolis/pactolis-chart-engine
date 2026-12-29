@@ -26,7 +26,7 @@ import { purgeIndicatorBuiltinState, runIndicatorCleanup } from "./builtins/stat
 import { drawMultiSeries, drawMultiSeriesInteraction } from "./builtins/taShared.js";
 import { isTradeBarUnsupportedPrepared, tradeBarUnsupportedPrepared } from "./tradeBarGateSlot.js";
 import { indicatorPaneScaleMode } from "./scale/indicatorScale.js";
-import { buildIndicatorAnalysisSnapshot } from "./analysisSnapshot.js";
+import { asObject, buildIndicatorAnalysisSnapshot, visibleAtTimeframe } from "./analysisSnapshot.js";
 import { maxIndicatorWarmupBars, readWarmupMeta, warmingUpLabel } from "./warmup.js";
 import {
   createIndicatorPaneHeadersModel,
@@ -315,61 +315,6 @@ function effectiveSettings(definition: IndicatorDefinition, settings: IndicatorS
     }
   }
   return effective ?? settings;
-}
-
-type TimeframeVisibilityUnit = "seconds" | "minutes" | "hours" | "days" | "weeks" | "months";
-
-interface TimeframeVisibilityRule {
-  enabled?: boolean;
-  min?: number;
-  max?: number;
-}
-
-const TIMEFRAME_VISIBILITY_LIMITS: Record<TimeframeVisibilityUnit, { min: number; max: number }> = {
-  seconds: { min: 1, max: 59 },
-  minutes: { min: 1, max: 59 },
-  hours: { min: 1, max: 24 },
-  days: { min: 1, max: 366 },
-  weeks: { min: 1, max: 52 },
-  months: { min: 1, max: 12 },
-};
-
-function timeframeVisibility(settings: IndicatorSettings): Record<string, TimeframeVisibilityRule> {
-  return asObject(settings.timeframeVisibility) as Record<string, TimeframeVisibilityRule>;
-}
-
-function timeframeUnitAndValue(timeframe: string, intervalMs: number): { unit: TimeframeVisibilityUnit; value: number } {
-  const match = /^(\d+)([smhdwM])$/.exec(timeframe);
-  if (match) {
-    const value = Math.max(1, Number(match[1]));
-    const unitBySuffix: Record<string, TimeframeVisibilityUnit> = {
-      s: "seconds", m: "minutes", h: "hours", d: "days", w: "weeks", M: "months",
-    };
-    return { unit: unitBySuffix[match[2]], value };
-  }
-  const minute = 60_000;
-  const hour = 60 * minute;
-  const day = 24 * hour;
-  if (intervalMs < minute) return { unit: "seconds", value: Math.max(1, Math.round(intervalMs / 1000)) };
-  if (intervalMs < hour) return { unit: "minutes", value: Math.max(1, Math.round(intervalMs / minute)) };
-  if (intervalMs < day) return { unit: "hours", value: Math.max(1, Math.round(intervalMs / hour)) };
-  if (intervalMs < 7 * day) return { unit: "days", value: Math.max(1, Math.round(intervalMs / day)) };
-  return { unit: "weeks", value: Math.max(1, Math.round(intervalMs / (7 * day))) };
-}
-
-function visibleAtTimeframe(settings: IndicatorSettings, chart?: IndicatorChartContext): boolean {
-  if (!chart) return true;
-  const { unit, value } = timeframeUnitAndValue(chart.timeframe, chart.intervalMs);
-  const limits = TIMEFRAME_VISIBILITY_LIMITS[unit];
-  const rule = timeframeVisibility(settings)[unit];
-  if (rule?.enabled === false) return false;
-  const min = Math.max(limits.min, Number.isFinite(rule?.min) ? Number(rule.min) : limits.min);
-  const max = Math.min(limits.max, Number.isFinite(rule?.max) ? Number(rule.max) : limits.max);
-  return value >= Math.min(min, max) && value <= Math.max(min, max);
-}
-
-function asObject(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
 export class IndicatorManager {

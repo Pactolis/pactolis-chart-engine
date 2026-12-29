@@ -9,7 +9,7 @@ const { uiColor } = await import("../dist/core/ui/seriesPalette.js");
 const { configureIndicatorDataSource, indicatorDataSource } = await import(
   "../dist/features/indicators/indicatorDataSource.js"
 );
-const { buildOiRevisionKey } = await import("../dist/features/indicators/builtins/oiDeltaProfile.js");
+const { buildOiRevisionKey } = await import("../dist/core/analysis/oiDeltaProfile.js");
 const { volumeProfileIndicatorDefinition } = await import(
   "../dist/features/indicators/builtins/volumeProfile.js"
 );

@@ -20,19 +20,27 @@ import type {
   IndicatorSettings,
 } from "../types.js";
 import {
+  clampZThreshold,
+  clampZWindowDays,
+  drawDashedHorizontalLine,
   drawHoveredVerticalGuide,
   drawIndicatorAxisTicks,
   drawIndicatorCrosshairValueLabel,
   drawIndicatorLastValueLabel,
   drawIndicatorMessage,
   drawIndicatorReadout,
+  drawIndicatorStatus,
+  formatPercentile,
+  formatZScore,
+  indicatorPointX,
   indicatorReadoutToText,
   panePlotBounds,
-  settingEnabled,
+  showIndicatorLastValueLabel,
+  showIndicatorReadout,
 } from "../render/indicatorPaneUi.js";
 import { createIndicatorScale, indicatorDisplayRange, indicatorDisplayScaleMode } from "../scale/indicatorScale.js";
 import { uiColor, indicatorWarningMessageColor, fundingPredictedColorDefault } from "../../../core/ui/seriesPalette.js";
-import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
+import { findLastPointWithData, findPointByIndex, focusIndicatorPoint } from "./pointLookup.js";
 
 export const FUNDING_VENUES: readonly FundingVenue[] = ["binancef", "bybitf", "okxf", "hyperliquid"];
 const FUNDING_VENUE_SET = new Set<string>(FUNDING_VENUES);
@@ -224,31 +232,6 @@ export function resetFundingRegimeCachesForTests(): void {
   nativeFundingReplayBytes = 0;
 }
 
-function rememberPreparedData(key: string, value: FundingRegimeData): FundingRegimeData {
-  preparedCache.set(key, value);
-  return value;
-}
-
-function showLastValueLabel(settings: FundingRegimeSettings): boolean {
-  return settingEnabled(settings, "showLastValueLabel", "showScaleLabel", true);
-}
-
-function showReadout(settings: FundingRegimeSettings): boolean {
-  return settingEnabled(settings, "showReadout", "showScaleLabel", true);
-}
-
-function clampZWindowDays(value: unknown): number {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return 30;
-  return Math.max(7, Math.min(90, Math.round(num)));
-}
-
-function clampZThreshold(value: unknown): number {
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 2;
-  return Math.max(0.5, Math.min(5, num));
-}
-
 function modeLabel(mode: FundingRegimeMode): string {
   if (mode === "zScore") return "Z-Score";
   if (mode === "percentile") return trText("indicator.fundingRegime.mode.percentile", "Yüzdelik");
@@ -271,16 +254,6 @@ function formatFundingRate(value: number): string {
   if (abs >= 10) return `${value.toFixed(2)}%`;
   if (abs >= 1) return `${value.toFixed(3)}%`;
   return `${value.toFixed(4)}%`;
-}
-
-function formatZScore(value: number): string {
-  if (!Number.isFinite(value)) return "n/a";
-  return `${value >= 0 ? "+" : ""}${value.toFixed(2)}σ`;
-}
-
-function formatPercentile(value: number): string {
-  if (!Number.isFinite(value)) return "n/a";
-  return Math.abs(value - Math.round(value)) < 1e-6 ? `${Math.round(value)}%` : `${value.toFixed(1)}%`;
 }
 
 function formatModeValue(mode: FundingRegimeMode, value: number): string {
@@ -1114,13 +1087,15 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
   const points = mapToVisibleChartCandles(ctx, hourlyZ);
 
   if (!points.length) {
-    return rememberPreparedData(cacheKey, {
+    const empty: FundingRegimeData = {
       status: "no-data",
       points: [],
       range: { min: -0.0001, max: 0.0001, baseline: 0 },
       meta,
       message: "bu gorunumde funding verisi yok",
-    });
+    };
+    preparedCache.set(cacheKey, empty);
+    return empty;
   }
 
   const latestHourly = hourlyZ[hourlyZ.length - 1];
@@ -1146,12 +1121,14 @@ function prepareFundingRegimeData(ctx: IndicatorDrawContext<FundingRegimeSetting
     };
   }
 
-  return rememberPreparedData(cacheKey, {
+  const prepared: FundingRegimeData = {
     status: "ok",
     points,
     range,
     meta,
-  });
+  };
+  preparedCache.set(cacheKey, prepared);
+  return prepared;
 }
 
 function asFundingRegimeData(prepared: IndicatorPreparedData | undefined, settings?: FundingRegimeSettings): FundingRegimeData {
@@ -1163,16 +1140,6 @@ function asFundingRegimeData(prepared: IndicatorPreparedData | undefined, settin
     meta: emptyMeta(settings ?? fundingRegimeIndicatorDefinition.defaultSettings(), ""),
     message: prepared?.message ?? prepared?.error ?? "bu gorunumde veri yok",
   };
-}
-
-function pointX(ctx: IndicatorDrawContext<FundingRegimeSettings>, point: ChartFundingPoint): number {
-  return ctx.view.xOfIndex(point.index) + ctx.view.colWidth / 2;
-}
-
-function focusPoint(data: FundingRegimeData, index: number | null): ChartFundingPoint | null {
-  if (!data.points.length) return null;
-  if (index !== null) return findPointByIndex(data.points, index);
-  return findLastPointWithData(data.points);
 }
 
 function formatFundingRegimeReadout(
@@ -1223,53 +1190,15 @@ function fundingRegimeReadout(
   index: number | null,
 ): IndicatorReadout | null {
   const data = asFundingRegimeData(prepared, ctx.settings);
-  const point = focusPoint(data, index);
+  const point = focusIndicatorPoint(data.points, index);
   if (!point) return null;
   return formatFundingRegimeReadout(ctx, data, point, index === null);
-}
-
-function drawStatus(ctx: IndicatorDrawContext<FundingRegimeSettings>, data: FundingRegimeData): boolean {
-  if (data.status === "hidden") {
-    drawIndicatorMessage(ctx, data.message ?? "gizli");
-    return true;
-  }
-  if (data.status === "loading") {
-    drawIndicatorMessage(ctx, data.message ?? "yukleniyor...");
-    return true;
-  }
-  if (data.status === "error" || data.status === "unsupported") {
-    drawIndicatorMessage(ctx, data.message ?? data.error ?? "Funding verisi yuklenemedi", uiColor.sell);
-    return true;
-  }
-  if (data.status === "no-data") {
-    drawIndicatorMessage(ctx, data.message ?? "bu gorunumde veri yok", indicatorWarningMessageColor);
-    return true;
-  }
-  return false;
-}
-
-function drawDashedHorizontalLine(
-  canvas: CanvasRenderingContext2D,
-  left: number,
-  width: number,
-  y: number,
-  color: string,
-): void {
-  canvas.save();
-  canvas.strokeStyle = color;
-  canvas.lineWidth = 1;
-  canvas.setLineDash([4, 4]);
-  canvas.beginPath();
-  canvas.moveTo(left, y);
-  canvas.lineTo(left + width, y);
-  canvas.stroke();
-  canvas.restore();
 }
 
 function drawFundingRegime(ctx: IndicatorDrawContext<FundingRegimeSettings>, prepared?: IndicatorPreparedData): void {
   const { ctx: canvas, view, rect, settings } = ctx;
   const data = asFundingRegimeData(prepared ?? prepareFundingRegimeData(ctx), settings);
-  if (drawStatus(ctx, data)) return;
+  if (drawIndicatorStatus(ctx, data, { errorFallback: "Funding verisi yuklenemedi" })) return;
 
   if ((data.meta.mode === "zScore" || data.meta.mode === "percentile") && data.meta.insufficientData) {
     drawIndicatorMessage(ctx, trText("indicator.fundingRegime.insufficientData", "yetersiz veri"), indicatorWarningMessageColor);
@@ -1347,7 +1276,7 @@ function drawFundingRegime(ctx: IndicatorDrawContext<FundingRegimeSettings>, pre
       singlePoint = null;
       continue;
     }
-    const x = pointX(ctx, point);
+    const x = indicatorPointX(ctx, point);
     const y = scale.y(point.value);
     if (!penDown) {
       canvas.moveTo(x, y);
@@ -1371,8 +1300,8 @@ function drawFundingRegime(ctx: IndicatorDrawContext<FundingRegimeSettings>, pre
 
   if (settings.showAxisTicks) drawIndicatorAxisTicks(ctx, scale, top, bottom);
 
-  const lastPoint = focusPoint(data, null);
-  if (showLastValueLabel(settings) && lastPoint && Number.isFinite(lastPoint.value)) {
+  const lastPoint = focusIndicatorPoint(data.points, null);
+  if (showIndicatorLastValueLabel(settings) && lastPoint && Number.isFinite(lastPoint.value)) {
     const y = Math.max(top + 9, Math.min(bottom - 9, scale.y(lastPoint.value)));
     drawIndicatorLastValueLabel(ctx, { text: scale.format(lastPoint.value), color, y });
   }
@@ -1393,7 +1322,7 @@ function drawFundingRegimeInteraction(
   const hoverIndex = hoveredPoint ? hoveredPoint.index : null;
   const focus = hoveredPoint ?? findLastPointWithData(data.points);
 
-  if (showReadout(settings) && focus) {
+  if (showIndicatorReadout(settings) && focus) {
     const readout = formatFundingRegimeReadout(ctx, data, focus, hoverIndex === null);
     drawIndicatorReadout(ctx, indicatorReadoutToText(readout));
   }
@@ -1411,7 +1340,7 @@ function drawFundingRegimeInteraction(
     paddingFraction: 0.12,
   }, { top, bottom });
 
-  if (hoverIndex !== null && focus) drawHoveredVerticalGuide(canvas, pointX(ctx, focus), top, bottom);
+  if (hoverIndex !== null && focus) drawHoveredVerticalGuide(canvas, indicatorPointX(ctx, focus), top, bottom);
   drawIndicatorCrosshairValueLabel(ctx, scale, top, bottom);
 }
 

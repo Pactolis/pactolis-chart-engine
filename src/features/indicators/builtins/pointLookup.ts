@@ -31,3 +31,49 @@ export function findLastPointWithData<T extends { hasData: boolean }>(
   }
   return points[points.length - 1] ?? null;
 }
+
+/**
+ * Resolves the hovered point by index, or falls back to the last point with data.
+ */
+export function focusIndicatorPoint<T extends { index: number; hasData: boolean }>(
+  points: readonly T[],
+  index: number | null,
+): T | null {
+  if (!points.length) return null;
+  if (index !== null) return findPointByIndex(points, index);
+  return findLastPointWithData(points);
+}
+
+const sourceObjectIds = new WeakMap<object, number>();
+let nextSourceObjectId = 1;
+
+function sourceObjectId(value: object): number {
+  let id = sourceObjectIds.get(value);
+  if (id === undefined) {
+    id = nextSourceObjectId++;
+    sourceObjectIds.set(value, id);
+  }
+  return id;
+}
+
+/**
+ * Builds a cache version key from a source series revision or object identity plus boundary point signatures.
+ */
+export function buildPointSeriesVersionKey<TPoint>(
+  data: { revision?: string | number; points?: readonly TPoint[] },
+  pointSignature: (point: TPoint) => string,
+): string {
+  const pts = data.points ?? [];
+  const len = pts.length;
+  const bounds = len === 0
+    ? "0"
+    : `${len}:${pointSignature(pts[0]!)}:${pointSignature(pts[len - 1]!)}`;
+  if (data.revision !== undefined) {
+    return `rev:${data.revision}:${bounds}`;
+  }
+  const objId = sourceObjectId(data);
+  const ptsId = sourceObjectId(pts);
+  if (len === 0) return `obj:${objId}:${ptsId}:0`;
+  const mid = len >> 1;
+  return `obj:${objId}:${ptsId}:${len}:${pointSignature(pts[0]!)}:${pointSignature(pts[mid]!)}:${pointSignature(pts[len - 1]!)}`;
+}

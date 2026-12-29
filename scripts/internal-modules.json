@@ -163,7 +163,6 @@
   "features/indicators/builtins/mfi",
   "features/indicators/builtins/movingAverage",
   "features/indicators/builtins/newMoney",
-  "features/indicators/builtins/oiDeltaProfile",
   "features/indicators/builtins/optionsExpectedMove",
   "features/indicators/builtins/optionsGexWall",
   "features/indicators/builtins/pointLookup",

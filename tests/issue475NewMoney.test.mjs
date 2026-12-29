@@ -10,7 +10,7 @@ const { configureChartLocale, chartLocale } = await import("../dist/core/chartLo
 const { configureIndicatorDataSource, indicatorDataSource } = await import(
   "../dist/features/indicators/indicatorDataSource.js"
 );
-const { computeBarOiDeltas } = await import("../dist/features/indicators/builtins/oiDeltaProfile.js");
+const { computeBarOiDeltas } = await import("../dist/core/analysis/oiDeltaProfile.js");
 const { listIndicatorDefinitions, preloadIndicatorDefinition } = await import("../dist/features/indicators/registry.js");
 const { buildIndicatorAnalysisSnapshot } = await import("../dist/features/indicators/analysisSnapshot.js");
 

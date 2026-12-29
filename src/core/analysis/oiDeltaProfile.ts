@@ -111,11 +111,11 @@ export function parseOiResolutionMs(resolution: string | undefined, fallbackMs: 
   return fallbackMs;
 }
 
-function finiteOrNull(value: unknown): number | null {
+export function finiteOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function effectiveStartBoundary(
+export function effectiveStartBoundary(
   historyStartedAt: number | null | undefined,
   recordingStartedAt: number | null | undefined,
 ): number | null {
@@ -228,7 +228,7 @@ function isTimeInGapIndex(
   return true;
 }
 
-function intervalOverlapsGap(start: number, end: number, gaps: readonly OpenInterestGap[] | undefined): boolean {
+export function intervalOverlapsGap(start: number, end: number, gaps: readonly OpenInterestGap[] | undefined): boolean {
   if (!gaps || !gaps.length) return false;
   for (const gap of gaps) {
     if (gap.from < end && gap.to > start) return true;

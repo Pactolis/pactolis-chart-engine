@@ -45,7 +45,7 @@ import {
   formatOiDeltaBadge,
   parseOiResolutionMs,
   type OiDeltaComputationResult,
-} from "./oiDeltaProfile.js";
+} from "../../../core/analysis/oiDeltaProfile.js";
 import { numericSetting, stringSetting } from "./taShared.js";
 import { createIndicatorSeriesStateStore } from "./stateRegistry.js";
 

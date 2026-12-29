@@ -1,24 +1,25 @@
-import { BoundedCache } from "../../../core/cache/boundedCache.js";
 import { trText } from "../../../core/chartLocaleFallbacks.js";
 import { parseMarket } from "../../../core/domain/market.js";
-import type { FootprintSeries } from "../../../core/model/footprint.js";
 import { bucketEnd } from "../../../core/time.js";
 import type { FootprintBar } from "../../../core/types.js";
 import { tzDateTimeHud } from "../../../core/tzFormat.js";
-import { indicatorWarningMessageColor, uiColor } from "../../../core/ui/seriesPalette.js";
+import { uiColor } from "../../../core/ui/seriesPalette.js";
 import { indicatorDataSource } from "../indicatorDataSource.js";
 import type { OpenInterestSeriesResponse, OpenInterestVenue } from "../metricContracts.js";
 import {
   compactNumber,
+  createSeriesPreparedCache,
   drawHoveredVerticalGuide,
   drawIndicatorAxisTicks,
   drawIndicatorCrosshairValueLabel,
   drawIndicatorLastValueLabel,
-  drawIndicatorMessage,
   drawIndicatorReadout,
+  drawIndicatorStatus,
+  indicatorPointX,
   indicatorReadoutToText,
   panePlotBounds,
-  settingEnabled,
+  showIndicatorLastValueLabel,
+  showIndicatorReadout,
 } from "../render/indicatorPaneUi.js";
 import {
   createIndicatorScale,
@@ -37,8 +38,8 @@ import {
   buildOiSeriesRevisionKey,
   computeBarOiDeltas,
   type OiDeltaComputationResult,
-} from "./oiDeltaProfile.js";
-import { findLastPointWithData, findPointByIndex } from "./pointLookup.js";
+} from "../../../core/analysis/oiDeltaProfile.js";
+import { findLastPointWithData, findPointByIndex, focusIndicatorPoint } from "./pointLookup.js";
 import { resolveIndicatorRequestTimeframe } from "./timeframeSupport.js";
 
 export const MIN_NEW_MONEY_INTERVAL_MS = 5 * 60_000;
@@ -131,25 +132,7 @@ interface CachedNewMoneyEntry {
   resolutionMs: number;
 }
 
-const preparedCaches = new WeakMap<FootprintSeries, BoundedCache<CachedNewMoneyEntry>>();
-
-function cacheForSeries(series: FootprintSeries): BoundedCache<CachedNewMoneyEntry> {
-  let cache = preparedCaches.get(series);
-  if (!cache) {
-    cache = new BoundedCache<CachedNewMoneyEntry>({ maxEntries: 64, ttlMs: 60 * 60_000 });
-    preparedCaches.set(series, cache);
-  }
-  return cache;
-}
-
-function rememberPreparedEntry(
-  series: FootprintSeries,
-  key: string,
-  entry: CachedNewMoneyEntry,
-): NewMoneyPreparedData {
-  cacheForSeries(series).set(key, entry);
-  return entry.prepared;
-}
+const newMoneyPreparedCache = createSeriesPreparedCache<CachedNewMoneyEntry>();
 
 function normalizeNewMoneySettings(raw: unknown): NewMoneySettings {
   const src = raw && typeof raw === "object" && !Array.isArray(raw)
@@ -166,14 +149,6 @@ function normalizeNewMoneySettings(raw: unknown): NewMoneySettings {
     showAxisTicks: typeof src.showAxisTicks === "boolean" ? src.showAxisTicks : true,
     showPlotLabel: typeof src.showPlotLabel === "boolean" ? src.showPlotLabel : true,
   };
-}
-
-function showLastValueLabel(settings: NewMoneySettings): boolean {
-  return settingEnabled(settings, "showLastValueLabel", "showScaleLabel", true);
-}
-
-function showReadout(settings: NewMoneySettings): boolean {
-  return settingEnabled(settings, "showReadout", "showScaleLabel", true);
 }
 
 function formatNewMoneyPercent(value: number): string {
@@ -511,7 +486,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
     response.truncated === true ? "trunc" : "full",
   ].join("|");
 
-  const seriesCache = cacheForSeries(ctx.series);
+  const seriesCache = newMoneyPreparedCache.forSeries(ctx.series);
   const cached = seriesCache.get(viewKey);
   if (cached) {
     const cachedPts = cached.prepared.points;
@@ -581,7 +556,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
           cached.nonTailRevision = ctx.series.nonTailRevision;
           cached.lastBarVolume = curTailVol;
           cached.lastBarOpenEarly = curEarly;
-          return rememberPreparedEntry(ctx.series, viewKey, cached);
+          return newMoneyPreparedCache.remember(ctx.series, viewKey, cached).prepared;
         }
       }
     }
@@ -623,7 +598,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
   };
 
   if (!computed.points.some((p) => p.hasData)) {
-    return rememberPreparedEntry(ctx.series, viewKey, {
+    return newMoneyPreparedCache.remember(ctx.series, viewKey, {
       prepared: {
         status: "no-data",
         points: [],
@@ -636,10 +611,10 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
       lastBarVolume,
       lastBarOpenEarly,
       resolutionMs: computed.meta.resolutionMs,
-    });
+    }).prepared;
   }
 
-  return rememberPreparedEntry(ctx.series, viewKey, {
+  return newMoneyPreparedCache.remember(ctx.series, viewKey, {
     prepared: {
       status: "ok",
       points: computed.points,
@@ -651,7 +626,7 @@ function prepareNewMoneyData(ctx: IndicatorDrawContext<NewMoneySettings>): NewMo
     lastBarVolume,
     lastBarOpenEarly,
     resolutionMs: computed.meta.resolutionMs,
-  });
+  }).prepared;
 }
 
 function asNewMoneyData(prepared: IndicatorPreparedData | undefined): NewMoneyPreparedData {
@@ -672,16 +647,6 @@ function asNewMoneyData(prepared: IndicatorPreparedData | undefined): NewMoneyPr
     },
     message: prepared?.message ?? prepared?.error ?? "bu görünümde veri yok",
   };
-}
-
-function pointX(ctx: IndicatorDrawContext<NewMoneySettings>, point: NewMoneyPoint): number {
-  return ctx.view.xOfIndex(point.index) + ctx.view.colWidth / 2;
-}
-
-function focusPoint(data: NewMoneyPreparedData, index: number | null): NewMoneyPoint | null {
-  if (!data.points.length) return null;
-  if (index !== null) return findPointByIndex(data.points, index);
-  return findLastPointWithData(data.points);
 }
 
 function formatNewMoneyReadout(
@@ -712,33 +677,9 @@ function newMoneyReadout(
   index: number | null,
 ): IndicatorReadout | null {
   const data = asNewMoneyData(prepared);
-  const point = focusPoint(data, index);
+  const point = focusIndicatorPoint(data.points, index);
   if (!point) return null;
   return formatNewMoneyReadout(ctx, data, point, index === null);
-}
-
-function drawStatus(ctx: IndicatorDrawContext<NewMoneySettings>, data: NewMoneyPreparedData): boolean {
-  if (data.status === "hidden") {
-    drawIndicatorMessage(ctx, data.message ?? "gizli");
-    return true;
-  }
-  if (data.status === "loading") {
-    drawIndicatorMessage(ctx, data.message ?? "yukleniyor...");
-    return true;
-  }
-  if (data.status === "error") {
-    drawIndicatorMessage(ctx, data.message ?? data.error ?? "New Money verisi yuklenemedi", uiColor.sell);
-    return true;
-  }
-  if (data.status === "unsupported" || data.status === "no-data") {
-    drawIndicatorMessage(
-      ctx,
-      data.message ?? trText("indicator.newMoney.noDataInRange", "Bu aralıkta New Money verisi yok"),
-      indicatorWarningMessageColor,
-    );
-    return true;
-  }
-  return false;
 }
 
 function drawNewMoney(
@@ -748,7 +689,11 @@ function drawNewMoney(
   const { ctx: canvas, view, rect } = ctx;
   const settings = normalizeNewMoneySettings(ctx.settings);
   const data = asNewMoneyData(prepared ?? prepareNewMoneyData(ctx));
-  if (drawStatus(ctx, data)) return;
+  if (drawIndicatorStatus(ctx, data, {
+    errorFallback: "New Money verisi yuklenemedi",
+    noDataFallback: trText("indicator.newMoney.noDataInRange", "Bu aralıkta New Money verisi yok"),
+    unsupportedAsNoData: true,
+  })) return;
 
   const { top, bottom } = panePlotBounds(rect, 32, 5);
   const displayRange = indicatorDisplayRange(settings, data.range.min, data.range.max);
@@ -784,7 +729,7 @@ function drawNewMoney(
       ? settings.positiveColor || uiColor.buy
       : settings.negativeColor || uiColor.sell;
     canvas.fillRect(
-      pointX(ctx, point) - barWidth / 2,
+      indicatorPointX(ctx, point) - barWidth / 2,
       Math.min(y, zeroY),
       barWidth,
       Math.max(1, Math.abs(zeroY - y)),
@@ -794,8 +739,8 @@ function drawNewMoney(
 
   if (settings.showAxisTicks) drawIndicatorAxisTicks(ctx, scale, top, bottom);
 
-  const lastPoint = focusPoint(data, null);
-  if (showLastValueLabel(settings) && lastPoint && lastPoint.hasData && Number.isFinite(lastPoint.value)) {
+  const lastPoint = focusIndicatorPoint(data.points, null);
+  if (showIndicatorLastValueLabel(settings) && lastPoint && lastPoint.hasData && Number.isFinite(lastPoint.value)) {
     const labelColor = lastPoint.value >= 0 ? settings.positiveColor : settings.negativeColor;
     const y = Math.max(top + 9, Math.min(bottom - 9, scale.y(lastPoint.value)));
     drawIndicatorLastValueLabel(ctx, { text: scale.format(lastPoint.value), color: labelColor, y });
@@ -818,7 +763,7 @@ function drawNewMoneyInteraction(
   const hoverIndex = hoveredPoint ? hoveredPoint.index : null;
   const focus = hoveredPoint ?? findLastPointWithData(data.points);
 
-  if (showReadout(settings) && focus) {
+  if (showIndicatorReadout(settings) && focus) {
     const readout = formatNewMoneyReadout(ctx, data, focus, hoverIndex === null);
     drawIndicatorReadout(ctx, indicatorReadoutToText(readout));
   }
@@ -834,7 +779,7 @@ function drawNewMoneyInteraction(
     paddingFraction: 0.08,
   }, { top, bottom });
 
-  if (hoverIndex !== null && focus) drawHoveredVerticalGuide(canvas, pointX(ctx, focus), top, bottom);
+  if (hoverIndex !== null && focus) drawHoveredVerticalGuide(canvas, indicatorPointX(ctx, focus), top, bottom);
   drawIndicatorCrosshairValueLabel(ctx, scale, top, bottom);
 }
 

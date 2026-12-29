@@ -35,7 +35,7 @@ const TIMEFRAME_VISIBILITY_LIMITS: Record<TimeframeVisibilityUnit, { min: number
   days: { min: 1, max: 366 }, weeks: { min: 1, max: 52 }, months: { min: 1, max: 12 },
 };
 
-function asObject(value: unknown): Record<string, unknown> {
+export function asObject(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
@@ -75,7 +75,8 @@ function timeframeUnitAndValue(timeframe: string, intervalMs: number): { unit: T
   return { unit: "weeks", value: Math.max(1, Math.round(intervalMs / (7 * day))) };
 }
 
-function visibleAtTimeframe(settings: IndicatorSettings, chart: { timeframe: string; intervalMs: number }): boolean {
+export function visibleAtTimeframe(settings: IndicatorSettings, chart?: { timeframe: string; intervalMs: number }): boolean {
+  if (!chart) return true;
   const { unit, value } = timeframeUnitAndValue(chart.timeframe, chart.intervalMs);
   const limits = TIMEFRAME_VISIBILITY_LIMITS[unit];
   const rule = asObject(settings.timeframeVisibility)[unit] as TimeframeVisibilityRule | undefined;
