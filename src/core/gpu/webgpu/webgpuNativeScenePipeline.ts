@@ -2933,6 +2933,7 @@ export class WebGpuNativeScenePipeline {
             }
           }
           if (Number.isFinite(renderNs) && renderNs >= 0) {
+            recordPerformanceDuration("chart.gpu.timestamp.render.ms", renderNs / 1_000_000);
             recordPerformanceDuration("chart.gpu.timestamp.ms", (renderNs + validComputeNs) / 1_000_000);
           }
         } finally {

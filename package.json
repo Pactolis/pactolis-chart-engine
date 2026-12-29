@@ -1,6 +1,6 @@
 {
   "name": "@pactolis/chart-engine",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "Canvas chart engine behind Pactolis: footprint and candlestick rendering, scales, indicators, order book heatmaps and drawing tools.",
   "license": "Apache-2.0",
   "author": "Pactolis",
@@ -150,6 +150,10 @@
     "./core/loadTrace": {
       "types": "./dist/core/loadTrace.d.ts",
       "default": "./dist/core/loadTrace.js"
+    },
+    "./core/model/cellArena": {
+      "types": "./dist/core/model/cellArena.d.ts",
+      "default": "./dist/core/model/cellArena.js"
     },
     "./core/model/footprint": {
       "types": "./dist/core/model/footprint.d.ts",

@@ -22,6 +22,14 @@ import {
 } from "../orderFlowProfileSettings.js";
 import { incrementPerformanceCounter, measurePerformance } from "../performanceTelemetry.js";
 import { bucketEnd, bucketStart } from "../time.js";
+import {
+  accumulateOrderFlowProfileBar,
+  cloneOrderFlowProfileAccumulator,
+  createOrderFlowProfileAccumulator,
+  finishOrderFlowProfile,
+  type OrderFlowProfileAccumulator,
+  type OrderFlowProfileOptions,
+} from "../analysis/orderFlowProfile.js";
 import { lineDash, profileHistogramParts, stepSegments } from "./orderFlowProfile.js";
 import type { FootprintBar } from "../types.js";
 import { uiColor } from "../ui/seriesPalette.js";
@@ -78,6 +86,10 @@ interface CachedRangeProfileCalculation {
   afterLastIndex: number;
   rangeEndTime: number;
   bars: RangeProfileBarSnapshot[];
+  prefixAcc: OrderFlowProfileAccumulator | null;
+  prefixCount: number;
+  prefixCoveredBars: number;
+  prefixMissingDays: number[];
   result: CachedRangeProfileResult;
 }
 
@@ -270,6 +282,83 @@ function rangeProfileSourceMode(bars: readonly FootprintBar[]): RangeProfileSour
   return "estimated";
 }
 
+const DAY_MS = 86_400_000;
+
+function computeMissingDays(bars: readonly FootprintBar[]): number[] {
+  const days = new Set<number>();
+  for (let i = 0; i < bars.length; i++) {
+    const bar = bars[i]!;
+    if (bar.volume > 0 && bar.cells.size === 0) {
+      days.add(Math.floor(bar.startTime / DAY_MS) * DAY_MS);
+    }
+  }
+  return [...days].sort((a, b) => a - b);
+}
+
+function sameRangeProfilePrefix(
+  cached: readonly RangeProfileBarSnapshot[],
+  bars: readonly FootprintBar[],
+  firstIndex: number,
+  prefixCount: number,
+): boolean {
+  if (prefixCount <= 0 || cached.length < prefixCount) return false;
+  for (let i = 0; i < prefixCount; i++) {
+    const bar = bars[firstIndex + i]!;
+    const previous = cached[i]!;
+    if (
+      previous.bar !== bar
+      || previous.startTime !== bar.startTime
+      || previous.cellRevision !== (bar.cellRevision ?? 0)
+      || previous.volume !== bar.volume
+      || previous.cellsSize !== bar.cells.size
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildRangeProfileFromPrefix(
+  prefixAcc: OrderFlowProfileAccumulator,
+  prefixCoveredBars: number,
+  prefixMissingDays: readonly number[],
+  tailBar: FootprintBar,
+  from: number,
+  end: number,
+  totalBars: number,
+  sourceMode: RangeProfileSourceMode,
+  options: OrderFlowProfileOptions,
+): CachedRangeProfileResult {
+  const acc = cloneOrderFlowProfileAccumulator(prefixAcc);
+  if (sourceMode === "estimated") {
+    accumulateOrderFlowProfileBar(acc, { ...tailBar, cells: new Map() }, options);
+  } else if (tailBar.cells.size > 0) {
+    accumulateOrderFlowProfileBar(acc, tailBar, options);
+  }
+  const finished = finishOrderFlowProfile(acc, options);
+  const tailHasCells = tailBar.cells.size > 0;
+  const coveredBars = prefixCoveredBars + (tailHasCells ? 1 : 0);
+  const tailMissingDay = tailBar.volume > 0 && !tailHasCells
+    ? Math.floor(tailBar.startTime / DAY_MS) * DAY_MS
+    : null;
+  const missingDays = tailMissingDay !== null && !prefixMissingDays.includes(tailMissingDay)
+    ? [...prefixMissingDays, tailMissingDay].sort((a, b) => a - b)
+    : prefixMissingDays.slice();
+  const profile: OrderFlowRangeProfileResult = {
+    ...finished,
+    requestedFrom: Math.min(from, end),
+    requestedTo: Math.max(from, end),
+    coveredBars,
+    totalBars,
+    coverage: totalBars ? coveredBars / totalBars : 0,
+    missingDays,
+    complete: totalBars > 0 && missingDays.length === 0,
+  };
+  let maxMagnitude = 0;
+  for (const level of profile.levels) maxMagnitude = Math.max(maxMagnitude, level.magnitude ?? 0);
+  return { profile, maxMagnitude };
+}
+
 function cachedRangeProfile(
   series: FootprintSeries,
   drawing: Drawing,
@@ -378,10 +467,67 @@ function cachedRangeProfile(
     return cached.result;
   }
 
-  incrementPerformanceCounter("analysis.drawings.frvp.cache.miss");
   const selectedBars = bars.slice(firstIndex, afterLastIndex);
   const sourceMode = rangeProfileSourceMode(selectedBars);
+  const profileOptions: OrderFlowProfileOptions = {
+    profileMetric: settings.profileMetric,
+    profileSide: settings.profileSide,
+    valueAreaPercent,
+    developing,
+    priceStep: series.config.priceStep,
+    allowOhlcvEstimate: true,
+  };
+
+  if (
+    !oiContext
+    && cached
+    && cached.series === series
+    && cached.configKey === configKey
+    && cached.prefixAcc !== null
+    && cached.sourceMode === sourceMode
+    && selectedBars.length >= 2
+    && cached.bars.length === selectedBars.length
+    && cached.prefixCount === selectedBars.length - 1
+    && sameRangeProfilePrefix(cached.bars, bars, firstIndex, cached.prefixCount)
+  ) {
+    const tailBar = selectedBars[selectedBars.length - 1]!;
+    const result = measurePerformance("analysis.drawings.frvp.tail.ms", () =>
+      buildRangeProfileFromPrefix(
+        cached.prefixAcc!,
+        cached.prefixCoveredBars,
+        cached.prefixMissingDays,
+        tailBar,
+        from,
+        end,
+        selectedBars.length,
+        sourceMode,
+        profileOptions,
+      ));
+    cached.resetEpoch = series.resetEpoch;
+    cached.nonTailRevision = series.nonTailRevision;
+    cached.structureRevision = series.structureRevision;
+    cached.revision = series.revision;
+    cached.firstIndex = firstIndex;
+    cached.afterLastIndex = afterLastIndex;
+    cached.rangeEndTime = sliceEndExclusive - 1;
+    cached.bars[selectedBars.length - 1] = {
+      bar: tailBar,
+      startTime: tailBar.startTime,
+      cellRevision: tailBar.cellRevision ?? 0,
+      volume: tailBar.volume,
+      cellsSize: tailBar.cells.size,
+    };
+    cached.result = result;
+    incrementPerformanceCounter("analysis.drawings.frvp.cache.prefixHit");
+    return result;
+  }
+
+  incrementPerformanceCounter("analysis.drawings.frvp.cache.miss");
   let result: CachedRangeProfileResult;
+  let prefixAcc: OrderFlowProfileAccumulator | null = null;
+  let prefixCount = 0;
+  let prefixCoveredBars = 0;
+  let prefixMissingDays: number[] = [];
   if (oiContext) {
     const oiResult = measurePerformance("analysis.drawings.frvp.calculate.ms", () =>
       calculateOiDeltaRangeProfile(
@@ -402,16 +548,37 @@ function cachedRangeProfile(
     let maxMagnitude = 0;
     for (const level of oiResult.levels) maxMagnitude = Math.max(maxMagnitude, level.magnitude ?? 0);
     result = { profile: oiResult, maxMagnitude, oiMeta: oiResult.oiMeta };
+  } else if (selectedBars.length >= 2) {
+    const closedPrefix = selectedBars.slice(0, selectedBars.length - 1);
+    const tailBar = selectedBars[selectedBars.length - 1]!;
+    const acc = createOrderFlowProfileAccumulator();
+    for (let i = 0; i < closedPrefix.length; i++) {
+      const bar = closedPrefix[i]!;
+      if (sourceMode === "estimated") {
+        accumulateOrderFlowProfileBar(acc, { ...bar, cells: new Map() }, profileOptions);
+      } else if (bar.cells.size > 0) {
+        accumulateOrderFlowProfileBar(acc, bar, profileOptions);
+        prefixCoveredBars++;
+      }
+    }
+    prefixAcc = acc;
+    prefixCount = closedPrefix.length;
+    prefixMissingDays = computeMissingDays(closedPrefix);
+    result = measurePerformance("analysis.drawings.frvp.calculate.ms", () =>
+      buildRangeProfileFromPrefix(
+        prefixAcc!,
+        prefixCoveredBars,
+        prefixMissingDays,
+        tailBar,
+        from,
+        end,
+        selectedBars.length,
+        sourceMode,
+        profileOptions,
+      ));
   } else {
     const profile = measurePerformance("analysis.drawings.frvp.calculate.ms", () =>
-      calculateOrderFlowRangeProfile(selectedBars, from, end, {
-        profileMetric: settings.profileMetric,
-        profileSide: settings.profileSide,
-        valueAreaPercent,
-        developing,
-        priceStep: series.config.priceStep,
-        allowOhlcvEstimate: true,
-      }));
+      calculateOrderFlowRangeProfile(selectedBars, from, end, profileOptions));
     let maxMagnitude = 0;
     for (const level of profile.levels) maxMagnitude = Math.max(maxMagnitude, level.magnitude ?? 0);
     result = { profile, maxMagnitude };
@@ -428,6 +595,10 @@ function cachedRangeProfile(
     afterLastIndex,
     rangeEndTime: sliceEndExclusive - 1,
     bars: snapshotRangeProfileBars(selectedBars),
+    prefixAcc,
+    prefixCount,
+    prefixCoveredBars,
+    prefixMissingDays,
     result,
   });
   return result;

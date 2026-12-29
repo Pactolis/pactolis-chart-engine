@@ -6,6 +6,8 @@ export interface GlobalRenderSchedulerConfig {
   enabled: boolean;
   frameBudgetMs: number;
   maxStalenessMs: number;
+  /** Cap frame budget to <= 6 ms automatically when rAF cadence indicates 120 Hz+ refresh. */
+  adaptiveFrameBudget?: boolean;
 }
 
 export interface SchedulerWindow {
@@ -30,10 +32,29 @@ interface ScheduledEntry {
  * On by default: with 4 to 16 linked charts panning, the longest frames spend about 25-40% less
  * main-thread time, and one chart costs the same as with its own callback (CE #509).
  */
+const HIGH_REFRESH_INTERVAL_THRESHOLD_MS = 9.5;
+const HIGH_REFRESH_FRAME_BUDGET_CAP_MS = 6;
+const MAX_REFRESH_SAMPLE_INTERVAL_MS = 50;
+const REFRESH_EMA_ALPHA = 0.25;
+
+/** Adapts the cooperative frame budget downward for 120 Hz+ displays while keeping 60 Hz defaults. */
+export function computeAdaptiveFrameBudgetMs(baseBudgetMs: number, intervalEmaMs: number | null): number {
+  if (
+    intervalEmaMs !== null
+    && Number.isFinite(intervalEmaMs)
+    && intervalEmaMs > 0
+    && intervalEmaMs <= HIGH_REFRESH_INTERVAL_THRESHOLD_MS
+  ) {
+    return Math.min(baseBudgetMs, HIGH_REFRESH_FRAME_BUDGET_CAP_MS);
+  }
+  return baseBudgetMs;
+}
+
 const DEFAULT_CONFIG: GlobalRenderSchedulerConfig = {
   enabled: true,
   frameBudgetMs: 10,
   maxStalenessMs: 100,
+  adaptiveFrameBudget: true,
 };
 
 let globalConfig: GlobalRenderSchedulerConfig = { ...DEFAULT_CONFIG };
@@ -59,6 +80,7 @@ export function configureGlobalRenderScheduler(
       typeof next.maxStalenessMs === "number" && Number.isFinite(next.maxStalenessMs) && next.maxStalenessMs >= 0
         ? next.maxStalenessMs
         : globalConfig.maxStalenessMs,
+    adaptiveFrameBudget: next.adaptiveFrameBudget ?? globalConfig.adaptiveFrameBudget,
   };
 }
 
@@ -111,6 +133,8 @@ export class GlobalRenderScheduler {
   private readonly orderedQueue: ScheduledEntry[] = [];
   private rafId: number | null = null;
   private focused: object | null = null;
+  private lastRafTimestamp: number | null = null;
+  private frameIntervalEmaMs: number | null = null;
 
   constructor(win: SchedulerWindow, now: () => number = defaultNow) {
     this.win = win;
@@ -187,21 +211,46 @@ export class GlobalRenderScheduler {
     return this.rafId !== null;
   }
 
+  getEffectiveFrameBudgetMs(): number {
+    return globalConfig.adaptiveFrameBudget !== false
+      ? computeAdaptiveFrameBudgetMs(globalConfig.frameBudgetMs, this.frameIntervalEmaMs)
+      : globalConfig.frameBudgetMs;
+  }
+
+  getFrameIntervalEmaMs(): number | null {
+    return this.frameIntervalEmaMs;
+  }
+
   private ensureRafScheduled(): void {
     if (this.pending.size === 0 || this.rafId !== null) return;
-    this.rafId = this.win.requestAnimationFrame(() => {
+    this.rafId = this.win.requestAnimationFrame((timestamp) => {
       this.rafId = null;
-      this.flushFrame();
+      this.flushFrame(timestamp);
     });
   }
 
-  private flushFrame(): void {
+  private updateFrameIntervalEma(timestamp: number | undefined): void {
+    if (typeof timestamp !== "number" || !Number.isFinite(timestamp)) return;
+    if (this.lastRafTimestamp !== null) {
+      const dt = timestamp - this.lastRafTimestamp;
+      if (dt > 0 && dt <= MAX_REFRESH_SAMPLE_INTERVAL_MS) {
+        this.frameIntervalEmaMs = this.frameIntervalEmaMs === null
+          ? dt
+          : this.frameIntervalEmaMs * (1 - REFRESH_EMA_ALPHA) + dt * REFRESH_EMA_ALPHA;
+      }
+    }
+    this.lastRafTimestamp = timestamp;
+  }
+
+  private flushFrame(rafTimestamp?: number): void {
     if (this.pending.size === 0) return;
 
+    this.updateFrameIntervalEma(rafTimestamp);
     incrementPerformanceCounter("chart.scheduler.frames");
 
     const frameStart = this.now();
-    const { frameBudgetMs, maxStalenessMs } = globalConfig;
+    const { maxStalenessMs } = globalConfig;
+    const frameBudgetMs = this.getEffectiveFrameBudgetMs();
 
     // Snapshot entries present at the start of this vsync turn into reusable queues;
     // re-entrant schedules during callbacks will be picked up by the successor RAF.

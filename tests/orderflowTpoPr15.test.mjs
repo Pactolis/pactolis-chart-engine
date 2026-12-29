@@ -586,7 +586,11 @@ test("v0.22.0 public APIs are exported in package.json and removed from internal
     assert.ok(subpath in pkg.exports, `${subpath} must be in package.json exports`);
     assert.equal(internal.has(subpath.slice(2)), false, `${subpath} must not be in scripts/internal-modules.json`);
   }
-  assert.equal(pkg.version, "0.22.0");
+  const [major, minor, patch] = pkg.version.split(".").map(Number);
+  assert.ok(
+    major > 0 || minor > 22 || (minor === 22 && patch >= 0),
+    `expected package version >= 0.22.0, got ${pkg.version}`,
+  );
   assert.equal("stackedImbalanceZones" in settings, false);
   assert.equal("unfinishedAuction" in settings, false);
   assert.equal("absorptionFrames" in settings, false);

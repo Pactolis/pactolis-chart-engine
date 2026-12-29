@@ -1679,6 +1679,11 @@ export class WebGpuNativeHeatmapPipeline {
       }
 
       const narrowBars = frame.view.colWidth < 1;
+      const standaloneCommandEncoder = narrowBars && !sharedPassEncoder
+        ? this.device.createCommandEncoder({
+          label: "WebGpuNativeResidentHeatmapCommandEncoder",
+        })
+        : undefined;
       if (narrowBars) {
         this.peakPass.reduce({
           uniforms: this.residentUniformBuffer!,
@@ -1688,7 +1693,7 @@ export class WebGpuNativeHeatmapPipeline {
           cellCount: visibleCellCount,
           plot: { x: scissorX, y: scissorY, width: scissorW, height: scissorH },
           pixelRatio: effectiveDpr,
-        });
+        }, standaloneCommandEncoder);
       } else {
         this.peakPass.releasePixels();
       }
@@ -1772,7 +1777,7 @@ export class WebGpuNativeHeatmapPipeline {
       if (sharedPassEncoder) {
         record(sharedPassEncoder);
       } else {
-        const commandEncoder = this.device.createCommandEncoder({
+        const commandEncoder = standaloneCommandEncoder ?? this.device.createCommandEncoder({
           label: "WebGpuNativeResidentHeatmapCommandEncoder",
         });
         const passEncoder = commandEncoder.beginRenderPass({

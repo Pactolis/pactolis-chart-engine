@@ -595,6 +595,10 @@ export class WebGpuNativeGlyphPipeline {
   private lastClipT = Number.NaN;
   private lastClipR = Number.NaN;
   private lastClipB = Number.NaN;
+  private lastContentKey: string | number | undefined;
+  private lastUploadedCount = 0;
+  private lastUploadedWords: Uint32Array | null = null;
+  private uploadCount = 0;
   private disposed = false;
 
   private static createBindGroupLayout(device: GPUDevice): GPUBindGroupLayout {
@@ -925,7 +929,51 @@ export class WebGpuNativeGlyphPipeline {
     this.device.queue.writeBuffer(this.uniformBuffer, 0, this.viewScratch);
   }
 
-  uploadInstances(sink: WebGpuGlyphSink): void {
+  invalidateInstances(): void {
+    this.lastContentKey = undefined;
+    this.lastUploadedCount = 0;
+    this.lastUploadedWords = null;
+  }
+
+  getUploadedInstanceCount(): number {
+    return this.lastUploadedCount;
+  }
+
+  getUploadCount(): number {
+    return this.uploadCount;
+  }
+
+  /**
+   * Uploads glyph instances only when the key or instance payload changed since the last upload.
+   * Returns `true` when data was written to the GPU buffer, `false` when the resident copy was reused.
+   */
+  uploadInstancesIfDirty(sink: WebGpuGlyphSink, contentKey?: string | number): boolean {
+    const count = sink.count;
+    if (this.disposed || count <= 0) return false;
+    const wordCount = count * GLYPH_INSTANCE_WORDS;
+    if (contentKey !== undefined && contentKey === this.lastContentKey && count === this.lastUploadedCount) {
+      incrementPerformanceCounter("gpu.native.upload.glyphSkipped");
+      return false;
+    }
+    if (contentKey === undefined && count === this.lastUploadedCount && this.lastUploadedWords) {
+      const sourceWords = sink.u32 ?? new Uint32Array(sink.f32.buffer, sink.f32.byteOffset, wordCount);
+      let unchanged = true;
+      for (let i = 0; i < wordCount; i++) {
+        if (this.lastUploadedWords[i] !== sourceWords[i]) {
+          unchanged = false;
+          break;
+        }
+      }
+      if (unchanged) {
+        incrementPerformanceCounter("gpu.native.upload.glyphSkipped");
+        return false;
+      }
+    }
+    this.uploadInstances(sink, contentKey);
+    return true;
+  }
+
+  uploadInstances(sink: WebGpuGlyphSink, contentKey?: string | number): void {
     const count = sink.count;
     if (this.disposed || count <= 0) return;
     if (count > this.instanceCapacityGlyphs) {
@@ -945,9 +993,18 @@ export class WebGpuNativeGlyphPipeline {
       this.instanceBuffer!,
       0,
       sink.f32.buffer,
-      0,
+      sink.f32.byteOffset,
       byteLength,
     );
+    const wordCount = count * GLYPH_INSTANCE_WORDS;
+    if (!this.lastUploadedWords || this.lastUploadedWords.length < wordCount) {
+      this.lastUploadedWords = new Uint32Array(wordCount);
+    }
+    const sourceWords = sink.u32 ?? new Uint32Array(sink.f32.buffer, sink.f32.byteOffset, wordCount);
+    this.lastUploadedWords.set(sourceWords.subarray(0, wordCount));
+    this.lastUploadedCount = count;
+    this.lastContentKey = contentKey;
+    this.uploadCount++;
     incrementPerformanceCounter("gpu.upload.bytes", byteLength);
     incrementPerformanceCounter("gpu.native.upload.glyphBytes", byteLength);
   }
@@ -970,6 +1027,7 @@ export class WebGpuNativeGlyphPipeline {
       // Mock safety
     }
     this.instanceBuffer = null;
+    this.invalidateInstances();
     this.atlasLease?.release();
     this.atlasLease = null;
     this.pipelineLease?.release();

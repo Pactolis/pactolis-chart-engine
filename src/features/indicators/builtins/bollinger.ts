@@ -1,6 +1,7 @@
 import type { IndicatorDefinition, IndicatorDrawContext, IndicatorSettings } from "../types.js";
 import { bollingerBands, seriesOhlcv } from "../../../core/analysis/calc/ta.js";
-import { windowSumAdvance, windowSumFull, type WindowSumState } from "../../../core/analysis/calc/tailState.js";
+import { TwoStackWelfordQueue, windowSumAdvance, windowSumFull, type WindowSumState } from "../../../core/analysis/calc/tailState.js";
+import { addCompensated } from "../../../core/analysis/calc/ta.js";
 import { resolveIncremental, type IncrementalBase } from "./incrementalSeries.js";
 import { drawPriceOverlayLines, makeOverlayPoints, overlayAppearanceFields, prepareOverlayData } from "./priceOverlayShared.js";
 import { numericSetting, stringSetting, visibleIndexRange, type PlotSeries } from "./taShared.js";
@@ -24,26 +25,26 @@ interface BollingerState extends IncrementalBase {
   middle: Array<number | null>;
   lower: Array<number | null>;
   before: WindowSumState | null;
+  welford: TwoStackWelfordQueue;
 }
 
-/** Population stddev of the last `n` closes: the same arithmetic as the final step of rollingStdDev. */
-function tailStdDev(closes: readonly number[], n: number): number | null {
-  const end = closes.length;
-  if (end < n || n <= 0) return null;
-  const start = end - n;
-  let sum = 0;
-  for (let k = start; k < end; k++) {
-    const v = closes[k];
-    if (!Number.isFinite(v)) return null;
-    sum += v;
+function updateBollingerTail(cached: BollingerState, tail: number, close: number, period: number, multiplier: number): boolean {
+  cached.closes[tail] = close;
+  const stats = cached.welford.previewTail(close);
+  if (!stats) {
+    cached.middle[tail] = null;
+    cached.upper[tail] = null;
+    cached.lower[tail] = null;
+    return true;
   }
-  const mean = sum / n;
-  let varianceSum = 0;
-  for (let k = start; k < end; k++) {
-    const diff = closes[k] - mean;
-    varianceSum += diff * diff;
-  }
-  return Math.sqrt(varianceSum / n);
+  const n = Math.max(1, Math.floor(period));
+  const sum = cached.before ? windowSumAdvance(cached.closes, period, cached.before) : null;
+  const mid = sum === null ? stats.mean : sum / n;
+  const spread = stats.stdDev * multiplier;
+  cached.middle[tail] = mid;
+  cached.upper[tail] = mid + spread;
+  cached.lower[tail] = mid - spread;
+  return true;
 }
 
 function prepareBollinger(ctx: IndicatorDrawContext<BollingerSettings>) {
@@ -54,20 +55,46 @@ function prepareBollinger(ctx: IndicatorDrawContext<BollingerSettings>) {
   const state = resolveIncremental<BollingerState>("bollinger", ctx, `${period}|${multiplier}`, () => {
     const points = bollingerBands(seriesOhlcv(ctx.series), period, multiplier);
     const closes = bars.map((bar) => bar.close);
-    return { period, multiplier, closes, upper: points.map((p) => p.upper), middle: points.map((p) => p.middle), lower: points.map((p) => p.lower), before: windowSumFull(closes, period).before };
+    const welford = new TwoStackWelfordQueue(Math.max(1, Math.floor(period)));
+    for (let i = 0; i < closes.length - 1; i++) {
+      welford.pushClosed(closes[i]!);
+    }
+    return {
+      period,
+      multiplier,
+      closes,
+      upper: points.map((p) => p.upper),
+      middle: points.map((p) => p.middle),
+      lower: points.map((p) => p.lower),
+      before: windowSumFull(closes, period).before,
+      welford,
+    };
   }, (cached) => {
     const tail = bars.length - 1;
     if (!cached.before) return false;
-    cached.closes[tail] = bars[tail].close;
+    return updateBollingerTail(cached, tail, bars[tail].close, period, multiplier);
+  }, (cached) => {
+    const tail = bars.length - 1;
+    const prev = tail - 1;
+    if (prev < 0 || !cached.before) return false;
+    // Commit the finalized previous bar in O(1) before computing the newly appended tail.
+    updateBollingerTail(cached, prev, bars[prev].close, period, multiplier);
+    cached.welford.pushClosed(cached.closes[prev]!);
     const n = Math.max(1, Math.floor(period));
-    const sum = windowSumAdvance(cached.closes, period, cached.before);
-    const mid = sum === null ? null : sum / n;
-    const sd = tailStdDev(cached.closes, n);
-    const spread = mid !== null && sd !== null ? sd * multiplier : null;
-    cached.middle[tail] = mid;
-    cached.upper[tail] = spread === null || mid === null ? null : mid + spread;
-    cached.lower[tail] = spread === null || mid === null ? null : mid - spread;
-    return true;
+    const rolling = { sum: cached.before.sum, correction: cached.before.correction };
+    let valid = cached.before.valid;
+    const entered = cached.closes[prev]!;
+    if (Number.isFinite(entered)) { addCompensated(rolling, entered); valid++; }
+    if (prev >= n) {
+      const evicted = cached.closes[prev - n]!;
+      if (Number.isFinite(evicted)) { addCompensated(rolling, -evicted); valid--; }
+    }
+    cached.before = { sum: rolling.sum, correction: rolling.correction, valid };
+    cached.closes.push(bars[tail].close);
+    cached.middle.push(null);
+    cached.upper.push(null);
+    cached.lower.push(null);
+    return updateBollingerTail(cached, tail, bars[tail].close, period, multiplier);
   });
   const series: PlotSeries[] = [
     { key: "upper", label: "BB U", color: stringSetting(ctx.settings, "bandColor", uiColor.info), points: makeOverlayPoints(state.upper, bars, start, end) },

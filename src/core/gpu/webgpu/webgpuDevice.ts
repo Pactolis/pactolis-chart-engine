@@ -166,10 +166,100 @@ async function readAdapterInfoSafely(adapter: LegacyGpuAdapter): Promise<GpuAdap
   };
 }
 
+export const WEBGPU_RECOVERY_MAX_RETRIES = 2;
+export const WEBGPU_RECOVERY_BASE_DELAY_MS = 250;
+
+export interface WebGpuDeviceLostClassification {
+  readonly reason: string;
+  readonly recoverable: boolean;
+}
+
+/** Distinguishes intentional destruction from transient/driver losses eligible for bounded retry. */
+export function classifyWebGpuDeviceLostReason(
+  info?: { readonly reason?: string; readonly message?: string } | null,
+): WebGpuDeviceLostClassification {
+  const reason = typeof info?.reason === "string" && info.reason.length > 0 ? info.reason : "unknown";
+  return { reason, recoverable: reason !== "destroyed" };
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export interface WebGpuDeviceRecoveryOptions {
+  readonly lostInfo?: { readonly reason?: string; readonly message?: string } | null;
+  readonly powerPreference?: ChartPowerPreference;
+  readonly maxRetries?: number;
+  readonly baseDelayMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly acquire?: () => Promise<WebGpuDeviceHandle | null>;
+  readonly onRecovered?: (handle: WebGpuDeviceHandle, attempt: number) => void;
+  readonly onFallback?: (reason: string) => void;
+}
+
+/**
+ * Attempts bounded exponential-backoff re-acquisition after a recoverable `device.lost`.
+ * Destroyed devices never retry; exhausted retries trigger the existing session fallback.
+ */
+export async function attemptWebGpuDeviceRecovery(
+  options: WebGpuDeviceRecoveryOptions = {},
+): Promise<WebGpuDeviceHandle | null> {
+  const { reason, recoverable } = classifyWebGpuDeviceLostReason(options.lostInfo);
+  const emitFallback = (fallbackReason: string): void => {
+    if (options.onFallback) {
+      options.onFallback(fallbackReason);
+    } else {
+      triggerFatalSessionFallback(fallbackReason);
+    }
+  };
+  if (!recoverable) {
+    incrementPerformanceCounter("gpu.device.recovery.skippedDestroyed");
+    emitFallback("device-lost");
+    return null;
+  }
+
+  const maxRetries = Math.max(0, Math.floor(options.maxRetries ?? WEBGPU_RECOVERY_MAX_RETRIES));
+  const baseDelayMs = Math.max(0, options.baseDelayMs ?? WEBGPU_RECOVERY_BASE_DELAY_MS);
+  const sleep = options.sleep ?? defaultSleep;
+  const acquire = options.acquire ?? (() => requestWebGpuDevice({
+    powerPreference: options.powerPreference,
+    forceNew: true,
+    onFallback: () => {},
+  }));
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const delayMs = baseDelayMs * (2 ** (attempt - 1));
+    incrementPerformanceCounter("gpu.device.recovery.attempt");
+    if (delayMs > 0) {
+      await sleep(delayMs);
+    }
+    try {
+      const next = await acquire();
+      if (next && !next.isLost()) {
+        fatalDeviceReason = null;
+        incrementPerformanceCounter("gpu.device.recovery.succeeded");
+        options.onRecovered?.(next, attempt);
+        return next;
+      }
+    } catch {
+      // Retry remaining budget before falling back.
+    }
+  }
+
+  incrementPerformanceCounter("gpu.device.recovery.exhausted");
+  emitFallback(reason === "unknown" ? "device-lost" : reason);
+  return null;
+}
+
 export async function requestWebGpuDevice(options?: {
   powerPreference?: ChartPowerPreference;
   forceNew?: boolean;
   onFallback?: (reason: string) => void;
+  /** Opt-in bounded recovery on non-destroyed `device.lost` before locking the session fallback. */
+  autoRecover?: boolean;
+  maxRecoveryRetries?: number;
+  recoveryBaseDelayMs?: number;
+  onRecovered?: (handle: WebGpuDeviceHandle, attempt: number) => void;
 }): Promise<WebGpuDeviceHandle | null> {
   if (!isWebGpuSupported()) {
     setGpuAdapterInfo(undefined);
@@ -284,7 +374,7 @@ export async function requestWebGpuDevice(options?: {
         }
       };
 
-      const handleDeviceLost = (): void => {
+      const handleDeviceLost = (info?: GPUDeviceLostInfo): void => {
         if (terminalState !== "alive") return;
         terminalState = "lost";
         try {
@@ -295,13 +385,39 @@ export async function requestWebGpuDevice(options?: {
         recordGpuDeviceLoss();
         clearSharedIfOwned();
         evictSharedWebGpuDeviceResources(device);
+        const { recoverable } = classifyWebGpuDeviceLostReason(info);
+        if (options?.autoRecover && recoverable) {
+          void attemptWebGpuDeviceRecovery({
+            lostInfo: info,
+            powerPreference: requestedPref,
+            maxRetries: options.maxRecoveryRetries,
+            baseDelayMs: options.recoveryBaseDelayMs,
+            onRecovered: (nextHandle, attempt) => {
+              if (sharedSlotEpoch !== slotEpoch) {
+                nextHandle.dispose();
+                return;
+              }
+              if (slot) {
+                slot.handle = nextHandle;
+              }
+              options.onRecovered?.(nextHandle, attempt);
+              notifyLostListeners("device-lost");
+            },
+            onFallback: (fallbackReason) => {
+              if (sharedSlotEpoch !== slotEpoch) return;
+              triggerFatalSessionFallback(fallbackReason);
+              notifyLostListeners(fallbackReason);
+            },
+          });
+          return;
+        }
         triggerFatalSessionFallback("device-lost");
         notifyLostListeners("device-lost");
       };
 
       if (device.lost && typeof device.lost.then === "function") {
-        device.lost.then(() => {
-          handleDeviceLost();
+        device.lost.then((info) => {
+          handleDeviceLost(info);
         }).catch(() => {
           handleDeviceLost();
         });

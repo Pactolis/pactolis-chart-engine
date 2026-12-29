@@ -398,11 +398,11 @@ test("#764: frame timings without a sample are left out instead of reading 0", (
     assert.equal(getGpuDiagnostics().frame, undefined);
 
     recordGpuFrame("webgl2", undefined, 16);
-    assert.deepEqual(getGpuDiagnostics().frame, { intervalP95Ms: 16 }, "telemetry is off: no render time");
+    assert.deepEqual(getGpuDiagnostics().frame, { intervalP95Ms: 16, intervalP99Ms: 16 }, "telemetry is off: no render time");
 
     resetGpuDiagnosticsForTest();
     recordGpuFrame("webgl2", 0);
-    assert.deepEqual(getGpuDiagnostics().frame, { renderP50Ms: 0, renderP95Ms: 0 }, "a measured 0 stays 0");
+    assert.deepEqual(getGpuDiagnostics().frame, { renderP50Ms: 0, renderP95Ms: 0, renderP99Ms: 0 }, "a measured 0 stays 0");
   } finally {
     resetGpuDiagnosticsForTest();
   }
