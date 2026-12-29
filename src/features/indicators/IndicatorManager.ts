@@ -26,7 +26,7 @@ import { purgeIndicatorBuiltinState, runIndicatorCleanup } from "./builtins/stat
 import { drawMultiSeries, drawMultiSeriesInteraction } from "./builtins/taShared.js";
 import { isTradeBarUnsupportedPrepared, tradeBarUnsupportedPrepared } from "./tradeBarGateSlot.js";
 import { indicatorPaneScaleMode } from "./scale/indicatorScale.js";
-import { asObject, buildIndicatorAnalysisSnapshot, visibleAtTimeframe } from "./analysisSnapshot.js";
+import { buildIndicatorAnalysisSnapshot, visibleAtTimeframe } from "./analysisSnapshot.js";
 import { maxIndicatorWarmupBars, readWarmupMeta, warmingUpLabel } from "./warmup.js";
 import {
   createIndicatorPaneHeadersModel,
