@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 globalThis.$state ??= (value) => value;
@@ -22,8 +23,11 @@ import {
 } from "../dist/core/render/footprintRenderer.js";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
 import { View } from "../dist/core/engine/view.js";
-import { settings } from "../dist/core/settings.js";
+import { DEFAULT_TPO_MARKER_SETTINGS, settings } from "../dist/core/settings.js";
 import { cvdIndicatorDefinition } from "../dist/features/indicators/builtins/cvd.js";
+import { ChartWorkerPanelRuntime } from "../dist/features/chart/worker/chartWorkerRuntime.js";
+import { WorkerChartHostBridge } from "../dist/features/chart/worker/workerRuntimeAdapter.js";
+import { mountRuntimeForTest } from "./support/mountedChartRuntime.mjs";
 
 const MIN = 60_000;
 const HALF_HOUR = 30 * MIN;
@@ -539,4 +543,180 @@ test("CVD apex and apex-minus-retail compute exact sums and match incremental up
     spreadFresh.meta.series[0].points.map((p) => p.value),
   );
   assert.deepEqual(spreadAppend.meta.series[0].points.map((p) => p.value), [null, 147, 210, 225]);
+});
+
+// --- Rework Regressions: quantized zone boundary, public exports, runtime/worker forwarding ---
+
+test("computeStackedImbalanceZones uses quantized bin intersection at the upper zone boundary", () => {
+  const buyStackBar = makeCellsBar(D0, 100, 140, [
+    { priceBin: 100, buyVol: 0, sellVol: 10 },
+    { priceBin: 110, buyVol: 100, sellVol: 1 },
+    { priceBin: 120, buyVol: 100, sellVol: 1 },
+    { priceBin: 130, buyVol: 100, sellVol: 1 },
+  ]);
+  // low === 140 sits on the next bin above topBin=130, so it must NOT mitigate the zone.
+  const exactEdgeBar = makeCellsBar(D0 + MIN, 140, 160, [
+    { priceBin: 140, buyVol: 10, sellVol: 10 },
+  ]);
+  const unmitigated = computeStackedImbalanceZones([buyStackBar, exactEdgeBar], 10);
+  assert.equal(unmitigated.length, 1);
+  assert.equal(unmitigated[0].startPrice, 110);
+  assert.equal(unmitigated[0].endPrice, 140);
+  assert.equal(unmitigated[0].mitigatedAtIndex, null);
+  assert.equal(unmitigated[0].mitigatedAtTime, null);
+
+  // low === 139.9 quantizes to bin 130 (<= topBin 130), so it mitigates the zone.
+  const insideTopBinBar = makeCellsBar(D0 + 2 * MIN, 139.9, 160, [
+    { priceBin: 130, buyVol: 10, sellVol: 10 },
+  ]);
+  const mitigated = computeStackedImbalanceZones([buyStackBar, exactEdgeBar, insideTopBinBar], 10);
+  assert.equal(mitigated.length, 1);
+  assert.equal(mitigated[0].mitigatedAtIndex, 2);
+  assert.equal(mitigated[0].mitigatedAtTime, D0 + 2 * MIN);
+});
+
+test("v0.22.0 public APIs are exported in package.json and removed from internal-modules.json", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const internal = new Set(JSON.parse(readFileSync(new URL("../scripts/internal-modules.json", import.meta.url), "utf8")));
+  for (const subpath of [
+    "./core/analysis/tpoProfile",
+    "./core/render/footprintRenderer",
+    "./core/render/overlay/tpoMarkerPaint",
+  ]) {
+    assert.ok(subpath in pkg.exports, `${subpath} must be in package.json exports`);
+    assert.equal(internal.has(subpath.slice(2)), false, `${subpath} must not be in scripts/internal-modules.json`);
+  }
+  assert.equal(pkg.version, "0.22.0");
+  assert.equal("stackedImbalanceZones" in settings, false);
+  assert.equal("unfinishedAuction" in settings, false);
+  assert.equal("absorptionFrames" in settings, false);
+  assert.equal(Object.keys(DEFAULT_TPO_MARKER_SETTINGS).length, 7);
+});
+
+function makePortPair() {
+  const listenersA = new Set();
+  const listenersB = new Set();
+  const portA = {
+    postMessage(msg) { for (const fn of listenersB) fn({ data: msg }); },
+    addEventListener(type, fn) { if (type === "message") listenersA.add(fn); },
+    removeEventListener(type, fn) { if (type === "message") listenersA.delete(fn); },
+  };
+  const portB = {
+    postMessage(msg) { for (const fn of listenersA) fn({ data: msg }); },
+    addEventListener(type, fn) { if (type === "message") listenersB.add(fn); },
+    removeEventListener(type, fn) { if (type === "message") listenersB.delete(fn); },
+  };
+  return { portA, portB };
+}
+
+function makeWorkerCanvas(width = 640, height = 360) {
+  let currentFill = "";
+  const ctx = {
+    canvas: null,
+    font: "",
+    globalAlpha: 1,
+    lineWidth: 1,
+    textAlign: "left",
+    textBaseline: "middle",
+    get fillStyle() { return currentFill; },
+    set fillStyle(v) { currentFill = String(v); },
+    strokeStyle: "",
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    save() {}, restore() {}, setTransform() {}, clearRect() {}, rect() {}, clip() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, setLineDash() {}, stroke() {}, fill() {},
+    fillRect() {}, strokeRect() {}, fillText() {},
+    measureText(text) { return { width: String(text).length * 6 }; },
+    drawImage() {},
+  };
+  const canvas = {
+    width,
+    height,
+    ownerDocument: { createElement: () => makeWorkerCanvas(width, height) },
+    getContext: () => ctx,
+  };
+  ctx.canvas = canvas;
+  return canvas;
+}
+
+test("ChartRuntime and ChartWorkerPanelRuntime forward opt-in footprint overlay flags", async (t) => {
+  const market = "BINANCE_FUTURES:btcusdt";
+  const bar = makeCellsBar(D0, 100, 140, [
+    { priceBin: 100, buyVol: 5, sellVol: 10 },
+    { priceBin: 110, buyVol: 100, sellVol: 1 },
+    { priceBin: 120, buyVol: 100, sellVol: 1 },
+    { priceBin: 130, buyVol: 250, sellVol: 1 },
+  ], { open: 130, close: 105 });
+
+  const mounted = await mountRuntimeForTest(t, {
+    market,
+    priceStep: 10,
+    bars: [bar],
+    panelState: {
+      market,
+      timeframe: "1m",
+      chartType: "footprint",
+      stackedImbalanceZones: true,
+      unfinishedAuction: true,
+      absorptionFrames: true,
+    },
+  });
+  const cfg = mounted.runtime.chartViewConfig();
+  assert.equal(cfg.stackedImbalanceZones, true);
+  assert.equal(cfg.unfinishedAuction, true);
+  assert.equal(cfg.absorptionFrames, true);
+
+  const mainPorts = makePortPair();
+  const historyPorts = makePortPair();
+  const ingressPorts = makePortPair();
+  const workerRuntime = new ChartWorkerPanelRuntime({
+    panelId: "wp-pr15-flags",
+    marketId: market,
+    backendPreference: "canvas2d",
+    createScratchCanvas: () => makeWorkerCanvas(640, 360),
+  });
+  workerRuntime.attachPorts({ mainPort: mainPorts.portB, historyPort: historyPorts.portB, ingressPort: ingressPorts.portB });
+  const bridge = new WorkerChartHostBridge({ panelId: "wp-pr15-flags", marketId: market });
+  bridge.attachPorts({ mainPort: mainPorts.portA });
+  bridge.sendInit(
+    [
+      { role: "gpu-scene", zIndex: 0, width: 640, height: 360, dpr: 1 },
+      { role: "annotation", zIndex: 1, width: 640, height: 360, dpr: 1 },
+      { role: "interaction", zIndex: 2, width: 640, height: 360, dpr: 1 },
+    ],
+    { width: 640, height: 360, dpr: 1 },
+    { backendPreference: "canvas2d" },
+  );
+  try {
+    await workerRuntime.waitUntilReady();
+    const initialCfg = workerRuntime.chartViewConfig();
+    assert.equal(initialCfg.stackedImbalanceZones, undefined);
+    assert.equal(initialCfg.unfinishedAuction, undefined);
+    assert.equal(initialCfg.absorptionFrames, undefined);
+
+    bridge.sendStateUpdate({
+      chartType: "footprint",
+      stackedImbalanceZones: true,
+      unfinishedAuction: true,
+      absorptionFrames: true,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const enabledCfg = workerRuntime.chartViewConfig();
+    assert.equal(enabledCfg.stackedImbalanceZones, true);
+    assert.equal(enabledCfg.unfinishedAuction, true);
+    assert.equal(enabledCfg.absorptionFrames, true);
+
+    bridge.sendStateUpdate({
+      stackedImbalanceZones: false,
+      unfinishedAuction: false,
+      absorptionFrames: false,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    const disabledCfg = workerRuntime.chartViewConfig();
+    assert.equal(disabledCfg.stackedImbalanceZones, undefined);
+    assert.equal(disabledCfg.unfinishedAuction, undefined);
+    assert.equal(disabledCfg.absorptionFrames, undefined);
+  } finally {
+    workerRuntime.dispose();
+    bridge.dispose();
+  }
 });

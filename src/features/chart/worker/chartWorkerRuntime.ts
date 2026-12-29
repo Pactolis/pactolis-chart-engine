@@ -481,6 +481,9 @@ export class ChartWorkerPanelRuntime {
   private cellNumbersVisible: boolean = settings.cellNumbers;
   private pocVisible: boolean = settings.poc;
   private stackedImbalanceVisible: boolean = settings.stackedImbalance;
+  private stackedImbalanceZonesVisible = false;
+  private unfinishedAuctionVisible = false;
+  private absorptionFramesVisible = false;
   private imbalanceRatio: ImbalanceRatio = resolveImbalanceRatio(settings.imbalanceRatio);
   private imbalanceMinShare: number = resolveImbalanceMinShare(settings.imbalanceMinShare);
 
@@ -1050,6 +1053,9 @@ export class ChartWorkerPanelRuntime {
       cellNumbers: this.cellNumbersVisible,
       poc: this.pocVisible,
       stackedImbalance: this.stackedImbalanceVisible,
+      ...(this.stackedImbalanceZonesVisible ? { stackedImbalanceZones: true } : {}),
+      ...(this.unfinishedAuctionVisible ? { unfinishedAuction: true } : {}),
+      ...(this.absorptionFramesVisible ? { absorptionFrames: true } : {}),
       imbalanceRatio: this.imbalanceRatio,
       imbalanceMinShare: this.imbalanceMinShare,
     };
@@ -1414,6 +1420,15 @@ export class ChartWorkerPanelRuntime {
     }
     if (patch.stackedImbalance !== undefined) {
       this.stackedImbalanceVisible = patch.stackedImbalance;
+    }
+    if (patch.stackedImbalanceZones !== undefined) {
+      this.stackedImbalanceZonesVisible = patch.stackedImbalanceZones;
+    }
+    if (patch.unfinishedAuction !== undefined) {
+      this.unfinishedAuctionVisible = patch.unfinishedAuction;
+    }
+    if (patch.absorptionFrames !== undefined) {
+      this.absorptionFramesVisible = patch.absorptionFrames;
     }
     if (patch.imbalanceRatio !== undefined) {
       this.imbalanceRatio = resolveImbalanceRatio(patch.imbalanceRatio);

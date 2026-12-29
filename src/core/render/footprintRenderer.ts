@@ -7,7 +7,7 @@ import {
   getVisibleFootprintCellSlice,
   type FootprintSeries,
 } from "../model/footprint.js";
-import { isValidPriceStep, neighbourBin } from "../priceStep.js";
+import { isValidPriceStep, neighbourBin, quantizeToStep } from "../priceStep.js";
 import { loadedHeikinAshiFor } from "../analysis/heikinAshiSlot.js";
 import { TimeScaleModel } from "../model/timeScale.js";
 import { drawTimeGrid } from "./gridRenderer.js";
@@ -177,24 +177,13 @@ export interface StackedImbalanceZoneOptions {
   minStack?: number;
 }
 
-/**
- * Pure stacked imbalance zone computation with forward mitigation tracking.
- * Each run of `>= minStack` consecutive diagonal imbalances (without a price gap)
- * extends forward across subsequent bars until a bar's `[low, high]` overlaps
- * `[startPrice, endPrice]`.
- */
-export function computeStackedImbalanceZones(
+function collectStackedImbalanceZones(
   bars: readonly FootprintBar[],
   step: number,
-  options?: StackedImbalanceZoneOptions,
+  minStack: number,
+  getImbalances: (bar: FootprintBar) => { cells: readonly FootprintCell[]; buyImb: readonly boolean[]; sellImb: readonly boolean[] } | null,
 ): StackedImbalanceZone[] {
-  if (!isValidPriceStep(step) || bars.length === 0) return [];
-  const minStack = Math.max(1, Math.floor(options?.minStack ?? IMB_STACK));
-  const ratio = resolveImbalanceRatio(options?.ratio);
-  const minShare = resolveImbalanceMinShare(options?.minShare);
   const zones: StackedImbalanceZone[] = [];
-  const buyImb: boolean[] = [];
-  const sellImb: boolean[] = [];
 
   const collectSide = (
     originIndex: number,
@@ -206,13 +195,19 @@ export function computeStackedImbalanceZones(
     const flushRun = (end: number, run: number): void => {
       if (run < minStack) return;
       const startPrice = cells[end - run].priceBin;
-      const endPrice = cells[end - 1].priceBin + step;
+      const topBin = cells[end - 1].priceBin;
+      const endPrice = topBin + step;
       let mitigatedAtIndex: number | null = null;
       let mitigatedAtTime: number | null = null;
       for (let j = originIndex + 1; j < bars.length; j++) {
         const next = bars[j];
         if (!next) continue;
-        if (next.low <= endPrice && next.high >= startPrice) {
+        if (
+          Number.isFinite(next.low)
+          && Number.isFinite(next.high)
+          && quantizeToStep(next.low, step) <= topBin
+          && quantizeToStep(next.high, step) >= startPrice
+        ) {
           mitigatedAtIndex = j;
           mitigatedAtTime = next.startTime;
           break;
@@ -249,12 +244,35 @@ export function computeStackedImbalanceZones(
   for (let i = 0; i < bars.length; i++) {
     const bar = bars[i];
     if (!bar || bar.cells.size < minStack) continue;
-    const { cells } = computeBarImbalances(bar, step, ratio, minShare, undefined, buyImb, sellImb);
-    collectSide(i, bar, cells, buyImb, "buy");
-    collectSide(i, bar, cells, sellImb, "sell");
+    const result = getImbalances(bar);
+    if (!result) continue;
+    collectSide(i, bar, result.cells, result.buyImb, "buy");
+    collectSide(i, bar, result.cells, result.sellImb, "sell");
   }
 
   return zones;
+}
+
+/**
+ * Pure stacked imbalance zone computation with forward mitigation tracking.
+ * Each run of `>= minStack` consecutive diagonal imbalances (without a price gap)
+ * extends forward across subsequent bars until a bar's quantized price bins
+ * overlap `[startPrice, endPrice - step]`.
+ */
+export function computeStackedImbalanceZones(
+  bars: readonly FootprintBar[],
+  step: number,
+  options?: StackedImbalanceZoneOptions,
+): StackedImbalanceZone[] {
+  if (!isValidPriceStep(step) || bars.length === 0) return [];
+  const minStack = Math.max(1, Math.floor(options?.minStack ?? IMB_STACK));
+  const ratio = resolveImbalanceRatio(options?.ratio);
+  const minShare = resolveImbalanceMinShare(options?.minShare);
+  const buyImb: boolean[] = [];
+  const sellImb: boolean[] = [];
+  return collectStackedImbalanceZones(bars, step, minStack, (bar) =>
+    computeBarImbalances(bar, step, ratio, minShare, undefined, buyImb, sellImb),
+  );
 }
 
 export interface UnfinishedAuctionExtreme {
@@ -1036,7 +1054,7 @@ export class FootprintRenderer {
     const fpW = colW - candleW;
     const halfW = fpW / 2;
     const cfg = this.cfg();
-    if (!cfg.heat && !cfg.poc && !cfg.stackedImbalance && !cfg.stackedImbalanceZones && !cfg.unfinishedAuction && !cfg.absorptionFrames) return;
+    if (!cfg.heat && !cfg.poc && !cfg.stackedImbalance && !cfg.unfinishedAuction && !cfg.absorptionFrames) return;
 
     // Vertical LOD: at sub-pixel row heights, thousands of clamped 1px rects per column
     // is pure overdraw that reads as a solid block. Merge per screen pixel instead.
@@ -1421,7 +1439,6 @@ export class FootprintRenderer {
     candleW: number,
   ): void {
     if (to <= from || !isValidPriceStep(step)) return;
-    const cfg = this.cfg();
     const scanFrom = Math.max(0, from - ZONE_EXTENSION_LOOKBACK_BARS);
     const bars: FootprintBar[] = [];
     const barIndices: number[] = [];
@@ -1433,11 +1450,7 @@ export class FootprintRenderer {
       }
     }
     if (bars.length === 0) return;
-    const zones = computeStackedImbalanceZones(bars, step, {
-      ratio: cfg.imbalanceRatio,
-      minShare: cfg.imbalanceMinShare,
-      minStack: IMB_STACK,
-    });
+    const zones = collectStackedImbalanceZones(bars, step, IMB_STACK, (bar) => this.imbalanceStats(bar, step));
     const areaLeft = view.area.left;
     const areaRight = areaLeft + view.area.width;
     const areaTop = view.area.top;

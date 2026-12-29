@@ -949,40 +949,49 @@ export function calculateTpoDevelopingLevels(
           runs.push({ startIdx: loIdx, endIdx: hiIdx, len: spanBins + 1, count: 1 });
         } else {
           const next: TpoInternalRun[] = [];
+          const pushRun = (startIdx: number, endIdx: number, count: number): void => {
+            const prev = next[next.length - 1];
+            if (prev && prev.endIdx + 1 === startIdx && prev.count === count) {
+              prev.endIdx = endIdx;
+              prev.len = endIdx - prev.startIdx + 1;
+            } else {
+              next.push({ startIdx, endIdx, len: endIdx - startIdx + 1, count });
+            }
+          };
           let cursor = loIdx;
           let inserted = false;
           for (let r = 0; r < runs.length; r++) {
             const run = runs[r];
             if (run.endIdx < cursor) {
-              next.push(run);
+              pushRun(run.startIdx, run.endIdx, run.count);
               continue;
             }
             if (run.startIdx > hiIdx) {
               if (!inserted && cursor <= hiIdx) {
-                next.push({ startIdx: cursor, endIdx: hiIdx, len: hiIdx - cursor + 1, count: 1 });
+                pushRun(cursor, hiIdx, 1);
                 cursor = hiIdx + 1;
                 inserted = true;
               }
-              next.push(run);
+              pushRun(run.startIdx, run.endIdx, run.count);
               continue;
             }
             if (cursor < run.startIdx) {
-              next.push({ startIdx: cursor, endIdx: run.startIdx - 1, len: run.startIdx - cursor, count: 1 });
+              pushRun(cursor, run.startIdx - 1, 1);
               cursor = run.startIdx;
             }
             if (run.startIdx < cursor) {
-              next.push({ startIdx: run.startIdx, endIdx: cursor - 1, len: cursor - run.startIdx, count: run.count });
+              pushRun(run.startIdx, cursor - 1, run.count);
             }
             const overlapEnd = Math.min(run.endIdx, hiIdx);
-            next.push({ startIdx: cursor, endIdx: overlapEnd, len: overlapEnd - cursor + 1, count: run.count + 1 });
+            pushRun(cursor, overlapEnd, run.count + 1);
             if (overlapEnd < run.endIdx) {
-              next.push({ startIdx: overlapEnd + 1, endIdx: run.endIdx, len: run.endIdx - overlapEnd, count: run.count });
+              pushRun(overlapEnd + 1, run.endIdx, run.count);
             }
             cursor = overlapEnd + 1;
             if (cursor > hiIdx) inserted = true;
           }
           if (!inserted && cursor <= hiIdx) {
-            next.push({ startIdx: cursor, endIdx: hiIdx, len: hiIdx - cursor + 1, count: 1 });
+            pushRun(cursor, hiIdx, 1);
           }
           runs = next;
         }

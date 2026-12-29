@@ -83,6 +83,10 @@
       "types": "./dist/core/analysis/topTradingDays.d.ts",
       "default": "./dist/core/analysis/topTradingDays.js"
     },
+    "./core/analysis/tpoProfile": {
+      "types": "./dist/core/analysis/tpoProfile.d.ts",
+      "default": "./dist/core/analysis/tpoProfile.js"
+    },
     "./core/analysis/volumeProfile": {
       "types": "./dist/core/analysis/volumeProfile.d.ts",
       "default": "./dist/core/analysis/volumeProfile.js"
@@ -171,9 +175,17 @@
       "types": "./dist/core/priceStep.d.ts",
       "default": "./dist/core/priceStep.js"
     },
+    "./core/render/footprintRenderer": {
+      "types": "./dist/core/render/footprintRenderer.d.ts",
+      "default": "./dist/core/render/footprintRenderer.js"
+    },
     "./core/render/interactionQuality": {
       "types": "./dist/core/render/interactionQuality.d.ts",
       "default": "./dist/core/render/interactionQuality.js"
+    },
+    "./core/render/overlay/tpoMarkerPaint": {
+      "types": "./dist/core/render/overlay/tpoMarkerPaint.d.ts",
+      "default": "./dist/core/render/overlay/tpoMarkerPaint.js"
     },
     "./core/settings": {
       "types": "./dist/core/settings.d.ts",
