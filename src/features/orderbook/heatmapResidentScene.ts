@@ -130,8 +130,11 @@ export class HeatmapResidentScene {
     if (to === Number.POSITIVE_INFINITY && this.changeLog.length > 0) {
       const last = this.changeLog[this.changeLog.length - 1];
       if (last.to === Number.POSITIVE_INFINITY) {
-        last.revision = ++this.changeRevision;
-        if (from < last.from) last.from = from;
+        this.changeLog[this.changeLog.length - 1] = {
+          revision: ++this.changeRevision,
+          from: from < last.from ? from : last.from,
+          to,
+        };
         return;
       }
     }
