@@ -152,6 +152,9 @@ export interface WorkerChartStatePatch {
   cellNumbers?: boolean;
   poc?: boolean;
   stackedImbalance?: boolean;
+  stackedImbalanceZones?: boolean;
+  unfinishedAuction?: boolean;
+  absorptionFrames?: boolean;
   imbalanceRatio?: ImbalanceRatio;
   imbalanceMinShare?: number;
   interactionQuality?: boolean | Partial<InteractionQualityPolicy>;

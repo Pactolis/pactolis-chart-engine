@@ -7,7 +7,7 @@ import {
   getVisibleFootprintCellSlice,
   type FootprintSeries,
 } from "../model/footprint.js";
-import { neighbourBin } from "../priceStep.js";
+import { isValidPriceStep, neighbourBin, quantizeToStep } from "../priceStep.js";
 import { loadedHeikinAshiFor } from "../analysis/heikinAshiSlot.js";
 import { TimeScaleModel } from "../model/timeScale.js";
 import { drawTimeGrid } from "./gridRenderer.js";
@@ -64,7 +64,13 @@ const CANDLE_UP: RGBA = { r: 0.27, g: 0.86, b: 0.62, a: 1 };
 const CANDLE_DOWN: RGBA = { r: 1.0, g: 0.42, b: 0.45, a: 1 };
 const IMB_BUY: RGBA = { r: 0.25, g: 0.95, b: 0.6, a: 0.95 }; // stacked buy imbalance
 const IMB_SELL: RGBA = { r: 1.0, g: 0.3, b: 0.35, a: 0.95 }; // stacked sell imbalance
+const IMB_ZONE_BUY: RGBA = { r: 0.25, g: 0.95, b: 0.6, a: 0.14 }; // extended buy imbalance zone
+const IMB_ZONE_SELL: RGBA = { r: 1.0, g: 0.3, b: 0.35, a: 0.14 }; // extended sell imbalance zone
+const UNFINISHED_AUCTION: RGBA = { r: 0.95, g: 0.78, b: 0.25, a: 0.9 }; // unfinished auction ray
+const ABSORPTION_BUY_FRAME: RGBA = { r: 1.0, g: 0.42, b: 0.45, a: 0.9 }; // buy-absorbed contrast frame
+const ABSORPTION_SELL_FRAME: RGBA = { r: 0.25, g: 0.95, b: 0.6, a: 0.9 }; // sell-absorbed contrast frame
 const IMB_STACK = 3; // consecutive imbalances to highlight as "stacked"
+const ZONE_EXTENSION_LOOKBACK_BARS = 256;
 const DEBUG_RENDER = false;
 
 /** Scratch RGBA reused across heat-path draw calls within a single frame.
@@ -151,6 +157,243 @@ export function computeBarImbalances(
   }
 
   return { cells, buyImb: buyImbOut, sellImb: sellImbOut, ratio, minShare };
+}
+
+export interface StackedImbalanceZone {
+  side: "buy" | "sell";
+  originIndex: number;
+  startTime: number;
+  startPrice: number;
+  endPrice: number;
+  runLength: number;
+  mitigatedAtIndex: number | null;
+  mitigatedAtTime: number | null;
+}
+
+export interface StackedImbalanceZoneOptions {
+  ratio?: ImbalanceRatio;
+  minShare?: number;
+  /** Minimum consecutive same-direction imbalances to form a zone. Default 3. */
+  minStack?: number;
+}
+
+function collectStackedImbalanceZones(
+  bars: readonly FootprintBar[],
+  step: number,
+  minStack: number,
+  getImbalances: (bar: FootprintBar) => { cells: readonly FootprintCell[]; buyImb: readonly boolean[]; sellImb: readonly boolean[] } | null,
+): StackedImbalanceZone[] {
+  const zones: StackedImbalanceZone[] = [];
+
+  const collectSide = (
+    originIndex: number,
+    bar: FootprintBar,
+    cells: readonly FootprintCell[],
+    flags: readonly boolean[],
+    side: "buy" | "sell",
+  ): void => {
+    const flushRun = (end: number, run: number): void => {
+      if (run < minStack) return;
+      const startPrice = cells[end - run].priceBin;
+      const topBin = cells[end - 1].priceBin;
+      const endPrice = topBin + step;
+      let mitigatedAtIndex: number | null = null;
+      let mitigatedAtTime: number | null = null;
+      for (let j = originIndex + 1; j < bars.length; j++) {
+        const next = bars[j];
+        if (!next) continue;
+        if (
+          Number.isFinite(next.low)
+          && Number.isFinite(next.high)
+          && quantizeToStep(next.low, step) <= topBin
+          && quantizeToStep(next.high, step) >= startPrice
+        ) {
+          mitigatedAtIndex = j;
+          mitigatedAtTime = next.startTime;
+          break;
+        }
+      }
+      zones.push({
+        side,
+        originIndex,
+        startTime: bar.startTime,
+        startPrice,
+        endPrice,
+        runLength: run,
+        mitigatedAtIndex,
+        mitigatedAtTime,
+      });
+    };
+
+    let run = 0;
+    for (let k = 0; k < flags.length; k++) {
+      if (!flags[k]) {
+        flushRun(k, run);
+        run = 0;
+        continue;
+      }
+      if (run > 0 && cells[k].priceBin !== neighbourBin(cells[k - 1].priceBin, step, 1)) {
+        flushRun(k, run);
+        run = 0;
+      }
+      run++;
+    }
+    flushRun(flags.length, run);
+  };
+
+  for (let i = 0; i < bars.length; i++) {
+    const bar = bars[i];
+    if (!bar || bar.cells.size < minStack) continue;
+    const result = getImbalances(bar);
+    if (!result) continue;
+    collectSide(i, bar, result.cells, result.buyImb, "buy");
+    collectSide(i, bar, result.cells, result.sellImb, "sell");
+  }
+
+  return zones;
+}
+
+/**
+ * Pure stacked imbalance zone computation with forward mitigation tracking.
+ * Each run of `>= minStack` consecutive diagonal imbalances (without a price gap)
+ * extends forward across subsequent bars until a bar's quantized price bins
+ * overlap `[startPrice, endPrice - step]`.
+ */
+export function computeStackedImbalanceZones(
+  bars: readonly FootprintBar[],
+  step: number,
+  options?: StackedImbalanceZoneOptions,
+): StackedImbalanceZone[] {
+  if (!isValidPriceStep(step) || bars.length === 0) return [];
+  const minStack = Math.max(1, Math.floor(options?.minStack ?? IMB_STACK));
+  const ratio = resolveImbalanceRatio(options?.ratio);
+  const minShare = resolveImbalanceMinShare(options?.minShare);
+  const buyImb: boolean[] = [];
+  const sellImb: boolean[] = [];
+  return collectStackedImbalanceZones(bars, step, minStack, (bar) =>
+    computeBarImbalances(bar, step, ratio, minShare, undefined, buyImb, sellImb),
+  );
+}
+
+export interface UnfinishedAuctionExtreme {
+  priceBin: number;
+  buyVol: number;
+  sellVol: number;
+  totalVol: number;
+}
+
+export interface UnfinishedAuctionResult {
+  high: UnfinishedAuctionExtreme | null;
+  low: UnfinishedAuctionExtreme | null;
+}
+
+export interface UnfinishedAuctionOptions {
+  /** Minimum combined cell volume required at the extreme. Default 0. */
+  minVolume?: number;
+}
+
+/**
+ * Detects unfinished auctions at a bar's highest and lowest traded footprint bins:
+ * both aggressive buying and aggressive selling traded at the extreme.
+ */
+export function computeUnfinishedAuction(
+  bar: FootprintBar,
+  step: number,
+  options?: UnfinishedAuctionOptions,
+): UnfinishedAuctionResult {
+  if (!isValidPriceStep(step) || bar.cells.size === 0) {
+    return { high: null, low: null };
+  }
+  const minVolume = options?.minVolume !== undefined && Number.isFinite(options.minVolume)
+    ? Math.max(0, options.minVolume)
+    : 0;
+  let highCell: FootprintCell | null = null;
+  let lowCell: FootprintCell | null = null;
+
+  for (const cell of bar.cells.values()) {
+    const total = cell.buyVol + cell.sellVol;
+    if (!(total > 0)) continue;
+    if (highCell === null || cell.priceBin > highCell.priceBin) highCell = cell;
+    if (lowCell === null || cell.priceBin < lowCell.priceBin) lowCell = cell;
+  }
+
+  const toExtreme = (cell: FootprintCell | null): UnfinishedAuctionExtreme | null => {
+    if (!cell || !(cell.buyVol > 0 && cell.sellVol > 0)) return null;
+    const totalVol = cell.buyVol + cell.sellVol;
+    if (totalVol < minVolume) return null;
+    return { priceBin: cell.priceBin, buyVol: cell.buyVol, sellVol: cell.sellVol, totalVol };
+  };
+
+  return {
+    high: toExtreme(highCell),
+    low: toExtreme(lowCell),
+  };
+}
+
+export type AbsorptionCellKind = "buy-absorbed" | "sell-absorbed";
+
+export interface AbsorptionCell {
+  priceBin: number;
+  kind: AbsorptionCellKind;
+  totalVol: number;
+  delta: number;
+  barMeanVol: number;
+}
+
+export interface AbsorptionCellOptions {
+  /** Required multiple of the bar's mean active cell volume. Default 2. */
+  volumeMultiplier?: number;
+  /** Optional absolute minimum cell volume floor. Default 0. */
+  minVolume?: number;
+}
+
+/**
+ * Execution-volume proxy for potential absorption (non-L2; uses only executed
+ * footprint cell volume and bar close position, not resting order-book depth).
+ * Flags cells whose total volume is at least `volumeMultiplier` times the bar
+ * mean while the bar closes strictly on the opposite side of that cell's delta.
+ */
+export function computeAbsorptionCells(
+  bar: FootprintBar,
+  step = 0,
+  options?: AbsorptionCellOptions,
+): AbsorptionCell[] {
+  if (bar.cells.size === 0 || !Number.isFinite(bar.close)) return [];
+  const multiplier = options?.volumeMultiplier !== undefined && Number.isFinite(options.volumeMultiplier) && options.volumeMultiplier > 0
+    ? options.volumeMultiplier
+    : 2;
+  const minVolume = options?.minVolume !== undefined && Number.isFinite(options.minVolume)
+    ? Math.max(0, options.minVolume)
+    : 0;
+  const validStep = Number.isFinite(step) && step > 0 ? step : 0;
+
+  let totalBarVol = 0;
+  let activeCount = 0;
+  for (const cell of bar.cells.values()) {
+    const vol = cell.buyVol + cell.sellVol;
+    if (vol > 0) {
+      totalBarVol += vol;
+      activeCount++;
+    }
+  }
+  if (activeCount === 0 || !(totalBarVol > 0)) return [];
+  const barMeanVol = totalBarVol / activeCount;
+  const threshold = Math.max(minVolume, barMeanVol * multiplier);
+  const absorbed: AbsorptionCell[] = [];
+
+  for (const cell of bar.cells.values()) {
+    const totalVol = cell.buyVol + cell.sellVol;
+    if (!(totalVol > 0) || totalVol < threshold) continue;
+    const delta = cell.buyVol - cell.sellVol;
+    const upperEdge = cell.priceBin + validStep;
+    if (delta > 0 && bar.close < cell.priceBin) {
+      absorbed.push({ priceBin: cell.priceBin, kind: "buy-absorbed", totalVol, delta, barMeanVol });
+    } else if (delta < 0 && bar.close > upperEdge) {
+      absorbed.push({ priceBin: cell.priceBin, kind: "sell-absorbed", totalVol, delta, barMeanVol });
+    }
+  }
+
+  return absorbed;
 }
 
 /** Same cellRevision invalidation contract as BarHeatCache, but for the profile
@@ -446,6 +689,8 @@ export class FootprintRenderer {
     if (lod === "footprint" && chartType === "footprint" && activeLayers.has("footprint")) {
       const footprintStartedAt = telemetryEnabled ? performance.now() : null;
       const isCanvas2d = this.surface.kind === "canvas2d";
+      const rowH = this.rowHeight(view, step);
+      const showDetailOverlays = rowH >= CELL_PIXEL_MERGE_HEIGHT;
       if (isCanvas2d) this.beginCanvas2dFootprintHeatBatch();
       try {
         for (let i = from; i < to; i++) {
@@ -455,15 +700,20 @@ export class FootprintRenderer {
         }
         if (isCanvas2d) {
           this.flushCanvas2dFootprintHeatBatch();
-          if (this.cfg().stackedImbalance && this.rowHeight(view, step) >= CELL_PIXEL_MERGE_HEIGHT) {
+          if (showDetailOverlays && (cfg.stackedImbalance || cfg.unfinishedAuction || cfg.absorptionFrames)) {
             for (let i = from; i < to; i++) {
               const bar = series.at(i);
               if (!bar) continue;
               const fpLeft = view.xOfIndex(i) + candleW;
               const fpW = view.colWidth - candleW;
-              this.drawStackedImbalance(view, bar, step, fpLeft, fpW, fpW / 2);
+              if (cfg.stackedImbalance) this.drawStackedImbalance(view, bar, step, fpLeft, fpW, fpW / 2);
+              if (cfg.unfinishedAuction) this.drawUnfinishedAuction(view, bar, step, fpLeft, fpW);
+              if (cfg.absorptionFrames) this.drawAbsorptionFrames(view, bar, step, fpLeft, fpW);
             }
           }
+        }
+        if (showDetailOverlays && cfg.stackedImbalanceZones) {
+          this.drawStackedImbalanceZones(view, series, from, to, step, candleW);
         }
       } finally {
         if (isCanvas2d) this.canvas2dHeatBatchActive = false;
@@ -523,6 +773,9 @@ export class FootprintRenderer {
       return false;
     }
     if (chartType !== "candlestick" && chartType !== "footprint") {
+      return false;
+    }
+    if (cfg.stackedImbalanceZones || cfg.unfinishedAuction || cfg.absorptionFrames) {
       return false;
     }
     const isFootprintCells = lod === "footprint" && chartType === "footprint";
@@ -801,7 +1054,7 @@ export class FootprintRenderer {
     const fpW = colW - candleW;
     const halfW = fpW / 2;
     const cfg = this.cfg();
-    if (!cfg.heat && !cfg.poc && !cfg.stackedImbalance) return;
+    if (!cfg.heat && !cfg.poc && !cfg.stackedImbalance && !cfg.unfinishedAuction && !cfg.absorptionFrames) return;
 
     // Vertical LOD: at sub-pixel row heights, thousands of clamped 1px rects per column
     // is pure overdraw that reads as a solid block. Merge per screen pixel instead.
@@ -866,8 +1119,10 @@ export class FootprintRenderer {
       }
     }
 
-    if (cfg.stackedImbalance && !this.canvas2dHeatBatchActive) {
-      this.drawStackedImbalance(view, bar, step, fpLeft, fpW, halfW);
+    if (!this.canvas2dHeatBatchActive) {
+      if (cfg.stackedImbalance) this.drawStackedImbalance(view, bar, step, fpLeft, fpW, halfW);
+      if (cfg.unfinishedAuction) this.drawUnfinishedAuction(view, bar, step, fpLeft, fpW);
+      if (cfg.absorptionFrames) this.drawAbsorptionFrames(view, bar, step, fpLeft, fpW);
     }
   }
 
@@ -1172,6 +1427,102 @@ export class FootprintRenderer {
       run++;
     }
     flushRun(flags.length, run);
+  }
+
+  /** Draw opt-in extended stacked imbalance bands until mitigation or plot right edge. */
+  private drawStackedImbalanceZones(
+    view: View,
+    series: FootprintSeries,
+    from: number,
+    to: number,
+    step: number,
+    candleW: number,
+  ): void {
+    if (to <= from || !isValidPriceStep(step)) return;
+    const scanFrom = Math.max(0, from - ZONE_EXTENSION_LOOKBACK_BARS);
+    const bars: FootprintBar[] = [];
+    const barIndices: number[] = [];
+    for (let i = scanFrom; i < to; i++) {
+      const bar = series.at(i);
+      if (bar) {
+        bars.push(bar);
+        barIndices.push(i);
+      }
+    }
+    if (bars.length === 0) return;
+    const zones = collectStackedImbalanceZones(bars, step, IMB_STACK, (bar) => this.imbalanceStats(bar, step));
+    const areaLeft = view.area.left;
+    const areaRight = areaLeft + view.area.width;
+    const areaTop = view.area.top;
+    const areaBottom = areaTop + view.area.height;
+    for (const zone of zones) {
+      const originGlobal = barIndices[zone.originIndex];
+      const mitigatedGlobal = zone.mitigatedAtIndex !== null ? barIndices[zone.mitigatedAtIndex] : null;
+      const x0 = Math.max(areaLeft, view.xOfIndex(originGlobal) + candleW);
+      const x1 = Math.min(areaRight, mitigatedGlobal !== null ? view.xOfIndex(mitigatedGlobal) : areaRight);
+      if (!(x1 > x0)) continue;
+      const yA = view.yOfPrice(zone.endPrice);
+      const yB = view.yOfPrice(zone.startPrice);
+      const yTop = Math.max(areaTop, Math.min(yA, yB));
+      const yBot = Math.min(areaBottom, Math.max(yA, yB));
+      const h = yBot - yTop;
+      if (!(h > 0)) continue;
+      this.batch.rect(x0, yTop, x1 - x0, h, zone.side === "buy" ? IMB_ZONE_BUY : IMB_ZONE_SELL);
+    }
+  }
+
+  /** Draw opt-in unfinished auction extreme ray markers inside the bar's footprint lane. */
+  private drawUnfinishedAuction(
+    view: View,
+    bar: FootprintBar,
+    step: number,
+    fpLeft: number,
+    fpW: number,
+  ): void {
+    if (!(fpW > 0)) return;
+    const result = computeUnfinishedAuction(bar, step);
+    const areaTop = view.area.top;
+    const areaBottom = areaTop + view.area.height;
+    if (result.high) {
+      const y = view.yOfPrice(result.high.priceBin + step);
+      if (y >= areaTop && y <= areaBottom - 1) {
+        this.batch.rect(fpLeft, y, fpW, 1, UNFINISHED_AUCTION);
+      }
+    }
+    if (result.low) {
+      const y = view.yOfPrice(result.low.priceBin);
+      if (y >= areaTop && y <= areaBottom - 1) {
+        this.batch.rect(fpLeft, y, fpW, 1, UNFINISHED_AUCTION);
+      }
+    }
+  }
+
+  /** Draw opt-in contrast border frames around execution-volume absorption proxy cells. */
+  private drawAbsorptionFrames(
+    view: View,
+    bar: FootprintBar,
+    step: number,
+    fpLeft: number,
+    fpW: number,
+  ): void {
+    if (!(fpW > 2)) return;
+    const cells = computeAbsorptionCells(bar, step);
+    if (cells.length === 0) return;
+    const areaTop = view.area.top;
+    const areaBottom = areaTop + view.area.height;
+    for (const absorbed of cells) {
+      const rect = this.clippedCellRect(view, bar, absorbed.priceBin, step);
+      if (!rect) continue;
+      const yTop = Math.max(areaTop, rect.yTop);
+      const yBot = Math.min(areaBottom, rect.yTop + (rect.height > 1 ? rect.height - 1 : rect.height));
+      const h = yBot - yTop;
+      if (!(h >= 2)) continue;
+      const color = absorbed.kind === "buy-absorbed" ? ABSORPTION_BUY_FRAME : ABSORPTION_SELL_FRAME;
+      this.batch.rect(fpLeft, yTop, fpW, 1, color);
+      this.batch.rect(fpLeft, yBot - 1, fpW, 1, color);
+      this.batch.rect(fpLeft, yTop, 1, h, color);
+      this.batch.rect(fpLeft + fpW - 1, yTop, 1, h, color);
+    }
   }
 
   /** Draw a mini candlestick (wick + body) within the left strip of a column. */

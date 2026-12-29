@@ -14,7 +14,7 @@ export interface CvdIndicatorSettings extends IndicatorSettings {
   retailColor: string;
   midColor: string;
   whaleColor: string;
-  bucketMode: "total" | "preset" | "custom";
+  bucketMode: "total" | "preset" | "apex" | "apex-minus-retail" | "custom";
   customBuckets: string;
   showScaleLabel?: boolean;
   showLastValueLabel?: boolean;
@@ -30,11 +30,13 @@ interface BucketGroup {
   label: string;
   color: string;
   indices: readonly number[] | null;
+  subtractIndices?: readonly number[];
 }
 
 const RETAIL_BUCKETS = Object.freeze([0, 1]);
 const MID_BUCKETS = Object.freeze([2, 3, 4]);
 const WHALE_BUCKETS = Object.freeze([5, 6, 7, 8, 9]);
+const APEX_BUCKETS = Object.freeze([8, 9]);
 const MIN_CHECKPOINT_STRIDE = 64;
 const MAX_CHECKPOINTS = 2048;
 
@@ -70,7 +72,7 @@ function hasSizeBuckets(bar: FootprintBar | undefined): boolean {
 
 function buildCalcKey(settings: CvdIndicatorSettings, groups: readonly BucketGroup[]): string {
   const mode = settings.bucketMode ?? "preset";
-  return `${mode}|${groups.map((g) => `${g.key}:${g.indices ? g.indices.join(",") : "total"}`).join(";")}`;
+  return `${mode}|${groups.map((g) => `${g.key}:${g.indices ? g.indices.join(",") : "total"}${g.subtractIndices ? `-${g.subtractIndices.join(",")}` : ""}`).join(";")}`;
 }
 
 function buildStyleKey(settings: CvdIndicatorSettings, groups: readonly BucketGroup[]): string {
@@ -148,7 +150,7 @@ function sliceFromCheckpoints(
     const bar = bars[i];
     if (!bar) continue;
     for (let g = 0; g < groupCount; g++) {
-      accum[g] += deltaForBar(bar, groups[g].indices);
+      accum[g] += deltaForBar(bar, groups[g].indices, groups[g].subtractIndices);
     }
   }
 
@@ -166,7 +168,7 @@ function sliceFromCheckpoints(
       if (isTail) {
         accum[g] = beforeTailCumulative[g] + lastContributions[g];
       } else {
-        accum[g] += covered ? deltaForBar(bar, groups[g].indices) : 0;
+        accum[g] += covered ? deltaForBar(bar, groups[g].indices, groups[g].subtractIndices) : 0;
       }
       seriesPoints[g].push({
         index: i,
@@ -272,7 +274,7 @@ function prepareCvdData(ctx: IndicatorDrawContext<CvdIndicatorSettings>) {
     && cached.lastBarStart === lastBar?.startTime
     && lastBar
   ) {
-    const nextContributions = groups.map((group) => deltaForBar(lastBar, group.indices));
+    const nextContributions = groups.map((group) => deltaForBar(lastBar, group.indices, group.subtractIndices));
     const nextBarCovered = !requiresSizeBuckets || hasSizeBuckets(lastBar);
     const sameRange = cached.start === start && cached.end === end;
     const sameTailCoverage = nextBarCovered === cached.lastBarCovered;
@@ -342,7 +344,7 @@ function prepareCvdData(ctx: IndicatorDrawContext<CvdIndicatorSettings>) {
     const prevTailCovered = !requiresSizeBuckets || hasSizeBuckets(prevTail);
     const nextBeforeTail = new Array<number>(groups.length);
     for (let g = 0; g < groups.length; g++) {
-      nextBeforeTail[g] = cached.beforeTailCumulative[g] + (prevTailCovered ? deltaForBar(prevTail, groups[g].indices) : 0);
+      nextBeforeTail[g] = cached.beforeTailCumulative[g] + (prevTailCovered ? deltaForBar(prevTail, groups[g].indices, groups[g].subtractIndices) : 0);
     }
     const nextCoveredBeforeTail = cached.coveredBeforeTail + (prevTailCovered ? 1 : 0);
     const needCheckpoint = lastIndex % cached.stride === 0;
@@ -356,7 +358,7 @@ function prepareCvdData(ctx: IndicatorDrawContext<CvdIndicatorSettings>) {
         }
         cached.checkpointCount = nextCheckpointIdx + 1;
       }
-      const nextContributions = groups.map((group) => deltaForBar(lastBar, group.indices));
+      const nextContributions = groups.map((group) => deltaForBar(lastBar, group.indices, group.subtractIndices));
       const nextBarCovered = !requiresSizeBuckets || hasSizeBuckets(lastBar);
       const { plotSeries, prepared } = sliceFromCheckpoints(
         bars,
@@ -410,7 +412,7 @@ function prepareCvdData(ctx: IndicatorDrawContext<CvdIndicatorSettings>) {
     if (covered) {
       coveredRunning += 1;
       for (let g = 0; g < groupCount; g++) {
-        running[g] += deltaForBar(bar, groups[g].indices);
+        running[g] += deltaForBar(bar, groups[g].indices, groups[g].subtractIndices);
       }
     }
   }
@@ -421,7 +423,7 @@ function prepareCvdData(ctx: IndicatorDrawContext<CvdIndicatorSettings>) {
 
   const beforeTailCumulative = running;
   const coveredBeforeTail = coveredRunning;
-  const lastContributions = groups.map((group) => deltaForBar(lastBar, group.indices));
+  const lastContributions = groups.map((group) => deltaForBar(lastBar, group.indices, group.subtractIndices));
   const lastBarCovered = lastBar ? (!requiresSizeBuckets || hasSizeBuckets(lastBar)) : false;
 
   const { plotSeries, prepared } = sliceFromCheckpoints(
@@ -474,6 +476,18 @@ function groupsForSettings(settings: CvdIndicatorSettings): BucketGroup[] {
     const indices = parseBucketIndices(settings.customBuckets);
     return [{ key: "custom", label: `CVD ${indices.map((item) => item + 1).join("/") || "all"}`, color: stringSetting(settings, "lineColor", uiColor.info), indices: indices.length ? indices : null }];
   }
+  if (mode === "apex") {
+    return [{ key: "apex", label: "Apex $1M+", color: stringSetting(settings, "whaleColor", uiColor.sell), indices: APEX_BUCKETS }];
+  }
+  if (mode === "apex-minus-retail") {
+    return [{
+      key: "apexMinusRetail",
+      label: "Apex - Retail",
+      color: stringSetting(settings, "lineColor", uiColor.info),
+      indices: APEX_BUCKETS,
+      subtractIndices: RETAIL_BUCKETS,
+    }];
+  }
   return [
     { key: "retail", label: "Retail <10k", color: stringSetting(settings, "retailColor", uiColor.info), indices: RETAIL_BUCKETS },
     { key: "mid", label: "Mid 10k-100k", color: stringSetting(settings, "midColor", uiColor.warn), indices: MID_BUCKETS },
@@ -481,7 +495,11 @@ function groupsForSettings(settings: CvdIndicatorSettings): BucketGroup[] {
   ];
 }
 
-function deltaForBar(bar: FootprintBar | undefined, indices: readonly number[] | null): number {
+function deltaForBar(
+  bar: FootprintBar | undefined,
+  indices: readonly number[] | null,
+  subtractIndices?: readonly number[],
+): number {
   if (!bar) return 0;
   if (!indices) return bar.delta;
   const buckets = bar.deltaBySize;
@@ -490,6 +508,12 @@ function deltaForBar(bar: FootprintBar | undefined, indices: readonly number[] |
   for (const index of indices) {
     const value = buckets[index];
     if (Number.isFinite(value)) sum += value;
+  }
+  if (subtractIndices) {
+    for (const index of subtractIndices) {
+      const value = buckets[index];
+      if (Number.isFinite(value)) sum -= value;
+    }
   }
   return sum;
 }
@@ -525,7 +549,7 @@ export const cvdIndicatorDefinition: IndicatorDefinition<CvdIndicatorSettings> =
         title: "Buckets",
         titleKey: "indicator.cvd.section.buckets",
         fields: [
-          { kind: "select", key: "bucketMode", label: "CVD Source", labelKey: "indicator.cvd.bucketMode", description: "Groups CVD by trade-notional size. Buckets 1–10 cover <1k, 1k–10k, 10k–25k, 25k–50k, 50k–100k, 100k–250k, 250k–500k, 500k–1m, 1m–5m, and 5m+ USD. Bars without size-bucket data are shown as unavailable rather than falling back to total delta.", descriptionKey: "indicator.cvd.bucketMode.description", options: [{ label: "Total Delta", value: "total", labelKey: "indicator.cvd.bucketMode.total" }, { label: "Retail / Mid / Whale", value: "preset", labelKey: "indicator.cvd.bucketMode.preset" }, { label: "Custom Buckets", value: "custom", labelKey: "indicator.cvd.bucketMode.custom" }], requiresRecalc: true },
+          { kind: "select", key: "bucketMode", label: "CVD Source", labelKey: "indicator.cvd.bucketMode", description: "Groups CVD by trade-notional size. Buckets 1–10 cover <1k, 1k–10k, 10k–25k, 25k–50k, 50k–100k, 100k–250k, 250k–500k, 500k–1m, 1m–5m, and 5m+ USD. Bars without size-bucket data are shown as unavailable rather than falling back to total delta.", descriptionKey: "indicator.cvd.bucketMode.description", options: [{ label: "Total Delta", value: "total", labelKey: "indicator.cvd.bucketMode.total" }, { label: "Retail / Mid / Whale", value: "preset", labelKey: "indicator.cvd.bucketMode.preset" }, { label: "Apex $1M+", value: "apex", labelKey: "indicator.cvd.bucketMode.apex" }, { label: "Apex - Retail Spread", value: "apex-minus-retail", labelKey: "indicator.cvd.bucketMode.apexMinusRetail" }, { label: "Custom Buckets", value: "custom", labelKey: "indicator.cvd.bucketMode.custom" }], requiresRecalc: true },
           { kind: "text", key: "customBuckets", label: "Custom Buckets (1-10)", labelKey: "indicator.cvd.customBuckets", description: "Enter bucket numbers 1–10 separated by commas or spaces.", descriptionKey: "indicator.cvd.customBuckets.description", visibleWhen: { key: "bucketMode", values: ["custom"] }, requiresRecalc: true },
         ],
       },

@@ -1458,6 +1458,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       cellNumbers: s.cellNumbers ?? settings.cellNumbers,
       poc: s.poc ?? settings.poc,
       stackedImbalance: s.stackedImbalance ?? settings.stackedImbalance,
+      ...(s.stackedImbalanceZones ? { stackedImbalanceZones: true } : {}),
+      ...(s.unfinishedAuction ? { unfinishedAuction: true } : {}),
+      ...(s.absorptionFrames ? { absorptionFrames: true } : {}),
       imbalanceRatio: resolveImbalanceRatio(s.imbalanceRatio ?? settings.imbalanceRatio),
       imbalanceMinShare: resolveImbalanceMinShare(s.imbalanceMinShare ?? settings.imbalanceMinShare),
     };

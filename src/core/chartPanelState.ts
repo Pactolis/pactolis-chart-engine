@@ -112,6 +112,12 @@ export interface ChartPanelState {
   cellNumbers?: boolean;
   poc?: boolean;
   stackedImbalance?: boolean;
+  /** Opt-in extended stacked imbalance zone bands (default off). */
+  stackedImbalanceZones?: boolean;
+  /** Opt-in unfinished auction extreme ray markers (default off). */
+  unfinishedAuction?: boolean;
+  /** Opt-in high-volume opposite-close absorption frames (non-L2 proxy, default off). */
+  absorptionFrames?: boolean;
   imbalanceRatio?: ImbalanceRatio;
   imbalanceMinShare?: number;
   /** Per-panel Footprint Cluster mouse-wheel zoom mode ("dual" | "horizontal"). */
