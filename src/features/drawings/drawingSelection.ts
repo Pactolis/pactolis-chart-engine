@@ -309,19 +309,19 @@ function queryTimeWindow(
   context: DrawingHitContext,
 ): [number, number] | null {
   const { view, time } = context;
-  if (
-    screen
-    && view
-    && time
-    && typeof view.indexOfX === "function"
-    && typeof time.timeForIndex === "function"
-  ) {
-    const tol = context.touch ? TOUCH_DRAWING_HIT_TOLERANCE_PX : DRAWING_HIT_TOLERANCE_PX;
+  if (screen && view && time) {
+    // Never fall back to `point.time` when a screen hit test will use screen coordinates.
+    if (typeof view.indexOfX !== "function" || typeof time.timeForIndex !== "function") {
+      return null;
+    }
+    const baseTol = context.touch ? TOUCH_DRAWING_HIT_TOLERANCE_PX : DRAWING_HIT_TOLERANCE_PX;
+    const tol = baseTol + Math.abs(view.colWidth ?? 0);
     const tA = time.timeForIndex(view.indexOfX(screen.x - tol));
     const tB = time.timeForIndex(view.indexOfX(screen.x + tol));
     if (Number.isFinite(tA) && Number.isFinite(tB)) {
       return [Math.min(tA, tB), Math.max(tA, tB)];
     }
+    return null;
   }
   if (point && Number.isFinite(point.time)) {
     return [point.time - 1, point.time + 1];
