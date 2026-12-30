@@ -32,7 +32,7 @@ test("CE #842: the summary gives the median and the spread of every metric per c
   const runs = [run("page", 1, 300), run("page", 2, 100), run("page", 3, 200), run("shared", 1, 0)];
   const meta = { renderer: "card", cpu: "cpu", browser: "1", platform: "win32", commit: "abc", seconds: 10, trades: 100, gpu: "webgl2", viewport: "1x1", repeats: 3 };
   const summary = formatSummary({ meta, runs, invalid: [] });
-  assert.match(summary, /\| Metric \| main thread \| one worker \|/);
+  assert.match(summary, /\| Metric \| main thread \| up to 3 charts per worker \|/);
   assert.match(summary, /\| Main thread blocked \(ms\) \| 200 \(100 to 300\) \| 0 \(0 to 0\) \|/);
   assert.match(summary, /\| Input to paint p95 \(ms\) \| 12\.3 \(12\.3 to 12\.3\)/);
   assert.match(summary, /\| Memory \(MB\) \| not available \|/);

@@ -159,9 +159,12 @@ const chart = missingEngineWorkerFeatures().length === 0
   : mountChartRuntime(root, state, services, panelId, surface, onStateChange);
 ```
 
-- **Paylaşım:** bir `ChartEngineWorkerHost` bir worker'dır ve istenen sayıda grafik taşır; hangi grafiğin hangi worker'a
-  gideceğini host seçer. Worker ilk grafikle başlar, son grafik kapanınca biter. Aynı worker'ın grafikleri aynı pencerede
-  olmalıdır; grafik başka pencereye taşınacaksa kapatılıp orada açılır.
+- **Paylaşım:** bir `ChartEngineWorkerHost` bir worker'dır ve birden çok grafik taşır; hangi grafiğin hangi worker'a
+  gideceğini host seçer. WebGL2 ile worker başına en çok 3 grafik verin (`MAX_WEBGL_CHARTS_PER_WORKER`): Chromium bir
+  worker'da 4 WebGL bağlamı tutar (sayfada 16), beşincisi istenince en eskisini kapatır. Her grafik bir bağlam, gösterge
+  çizgileri hep birlikte bir bağlam kullanır. WebGPU ve Canvas2D'de bu sınır yoktur. Worker ilk grafikle başlar, son
+  grafik kapanınca biter. Aynı worker'ın grafikleri aynı pencerede olmalıdır; grafik başka pencereye taşınacaksa
+  kapatılıp orada açılır.
 - **Servisler worker'dadır.** Çizimler, analiz ve veri akışı `services` ile worker'ın içinde kurulur; `hostData` oraya
   kopyalanarak gider. `runtime` metotlarını sayfadan çağırmanın yolu henüz yoktur (CE #843). Host kendi mesajlarını
   `worker.worker` üzerinden yollayabilir, motor kendi mesajlarını `channel` alanından tanır.

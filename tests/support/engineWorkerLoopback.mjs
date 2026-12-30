@@ -255,7 +255,7 @@ function setGlobals(t, values) {
 
 export const MARKET = "BINANCE_FUTURES:btcusdt";
 
-/** Services and host as a worker's script would set them up; `runtimes` collects what they mounted. */
+/** Services and host as a worker's script would set them up; `runtimes` collects what they mounted. `bars` may be a promise. */
 export function useEngineHost(t, bars) {
   const runtimes = new Map();
   const configured = (read) => { try { return read(); } catch { return null; } };
@@ -263,8 +263,8 @@ export function useEngineHost(t, bars) {
   const previousHeatmap = configured(orderbookHeatmapSettingsSource);
   configureOrderbookHeatmapSettingsSource({ settingsFor: () => DEFAULT_ORDERBOOK_HEATMAP_SETTINGS, onChange: () => () => {} });
   useFakeChartDataSource({ after: (cleanup) => atEnd(t, cleanup) }, {
-    history: () => ({
-      bars: bars.map((bar) => ({ ...bar, cells: new Map(bar.cells) })),
+    history: async () => ({
+      bars: (await bars).map((bar) => ({ ...bar, cells: new Map(bar.cells) })),
       meta: { schemaVersion: 2, footprint: { allowed: true, available: true } },
     }),
   });
@@ -337,7 +337,7 @@ export const panelState = (overrides = {}) => ({
 /**
  * A page whose charts run in fake workers.
  * @param {import("node:test").TestContext} t
- * @param {{ bars: any[], page?: ReturnType<typeof createFakePage>, host?: Record<string, any>, services?: (panel: any, create: () => any) => any }} options
+ * @param {{ bars: any[] | Promise<any[]>, page?: ReturnType<typeof createFakePage>, host?: Record<string, any>, services?: (panel: any, create: () => any) => any }} options
  */
 export function createEngineWorkerPage(t, { bars, page = createFakePage(), host: hostOptions = {}, services }) {
   const engine = useEngineHost(t, bars);

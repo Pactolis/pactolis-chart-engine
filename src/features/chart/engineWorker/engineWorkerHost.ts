@@ -96,6 +96,7 @@ class HostedChart {
   private sentBox = "";
   private settingsTrigger: HTMLElement | null = null;
   private answerTimer: ReturnType<typeof setTimeout> | null = null;
+  private disposed = false;
 
   constructor(
     readonly panelId: string,
@@ -156,7 +157,11 @@ class HostedChart {
   handle(event: EngineWorkerEvent): void {
     const { elements, model, surface } = this;
     switch (event.type) {
-      case "status": model.status = event.status; return;
+      case "status":
+        // As on the page, a chart that could not be mounted leaves no elements behind.
+        if (event.status === "failed") this.dispose();
+        model.status = event.status;
+        return;
       case "surface": {
         const { headers, historyOverlay, historyBackground } = event.view;
         model.historyOverlay = historyOverlay;
@@ -194,6 +199,9 @@ class HostedChart {
 
   /** Takes the chart off the page; the worker is told separately, if there still is one. */
   dispose(): void {
+    // A chart that failed to mount is already off the page when the caller disposes it.
+    if (this.disposed) return;
+    this.disposed = true;
     this.stopAnswerTimer();
     this.input.dispose();
     for (const stop of this.stops) stop();

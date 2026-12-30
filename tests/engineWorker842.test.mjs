@@ -46,6 +46,12 @@ test("CE #842: a chart in a worker looks like any other chart to its page", asyn
     "the worker sized the canvases for the panel");
 });
 
+test("CE #842: a session on the page still says which element and document it belongs to", async (t) => {
+  const { runtime, root } = await mountOnPage(t, { bars });
+  assert.equal(runtime.session.container, root);
+  assert.equal(runtime.session.ownerDocument, root.ownerDocument);
+});
+
 /** What an interaction leaves behind, from the view up to the drawings. */
 const outcome = ({ runtime, canvas, drawings }) => ({
   offsetX: runtime.view.offsetX,
@@ -269,6 +275,13 @@ test("CE #842: panel size, pixel ratio and a hidden page follow the page", async
   await settle(4);
   assert.deepEqual([interaction.width, interaction.height], [1000, 800]);
 
+  // A window dragged to another screen may report the new size before the new ratio.
+  page.win.devicePixelRatio = 1.5;
+  page.win.box = { left: 0, top: 0, width: 600, height: 400 };
+  for (const report of page.win.sizeObservers) report();
+  await settle(4);
+  assert.deepEqual([interaction.width, interaction.height], [900, 600]);
+
   page.doc.visibilityState = "hidden";
   page.doc.dispatchEvent(new Event("visibilitychange"));
   await settle(1);
@@ -411,6 +424,17 @@ test("CE #842: a chart closed and reopened under the same id hears nothing of th
   assert.deepEqual([next.surface.status, next.canvas.getAttribute("aria-label"), page.errors], ["ready", `${MARKET} 4h`, []]);
 });
 
+test("CE #842: a chart closed while it loads says nothing after its goodbye", async (t) => {
+  const page = createEngineWorkerPage(t, { bars: new Promise(() => {}) });
+  page.mount("keeps-the-worker");
+  const chart = page.mount("a");
+  await page.settle();
+  assert.equal(chart.surface.historyOverlay, true, "the cover is up");
+  chart.handle.dispose();
+  await page.settle();
+  assert.equal(page.workers[0].sent.filter(({ panelId }) => panelId === "a").at(-1).type, "disposed", "the next chart may have the same id");
+});
+
 test("CE #842: closing a chart before the worker's script has loaded leaves nothing behind", async (t) => {
   const page = createEngineWorkerPage(t, { bars });
   const chart = page.mount("a");
@@ -468,6 +492,7 @@ test("CE #842: services that fail, and events that throw, are reported and break
   await page.settle();
   assert.deepEqual([broken.surface.status, fine.surface.status, page.errors], ["failed", "ready", []]);
   assert.match(own[0], /no feed for this chart/);
+  assert.equal(broken.root.children.length, 0, "nothing of it stays on the page");
 
   const { view } = page.runtimes.get("a");
   const { zoomY, panX } = view;
