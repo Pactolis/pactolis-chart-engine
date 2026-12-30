@@ -46,6 +46,12 @@ test("CE #842: a chart in a worker looks like any other chart to its page", asyn
     "the worker sized the canvases for the panel");
 });
 
+test("CE #842: a session on the page still says which element and document it belongs to", async (t) => {
+  const { runtime, root } = await mountOnPage(t, { bars });
+  assert.equal(runtime.session.container, root);
+  assert.equal(runtime.session.ownerDocument, root.ownerDocument);
+});
+
 /** What an interaction leaves behind, from the view up to the drawings. */
 const outcome = ({ runtime, canvas, drawings }) => ({
   offsetX: runtime.view.offsetX,

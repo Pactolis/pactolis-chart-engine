@@ -42,6 +42,8 @@ export interface DevicePixelBox {
 export interface SurfaceContainer {
   /** Read it again after a chart moves to another window. */
   readonly realm: SurfaceRealm;
+  /** The element on the page this stands for, only to tell charts apart; absent in a worker. */
+  readonly element?: HTMLElement;
   measure(): { readonly width: number; readonly height: number };
   observeSize(listener: (box: DevicePixelBox | null) => void): () => void;
   /** A canvas that can stand in for the GPU scene canvas; shown once `showSceneCanvas` puts it there. */

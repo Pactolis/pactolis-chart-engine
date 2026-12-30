@@ -196,6 +196,7 @@ export function detachCanvas(canvas: SurfaceCanvas): void {
 export function domContainer(element: HTMLElement, ownerDocument?: Document): SurfaceContainer {
   return {
     get realm() { return domRealm(ownerDocument ?? element.ownerDocument); },
+    element,
     measure: () => element.getBoundingClientRect(),
     observeSize(listener) {
       const Observer = (ownerDocument ?? element.ownerDocument).defaultView?.ResizeObserver ?? ResizeObserver;

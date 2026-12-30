@@ -195,7 +195,7 @@ export class ChartSession {
   private devicePixelBitmapWidth: number | null = null;
   private devicePixelBitmapHeight: number | null = null;
 
-  private container: SurfaceContainer;
+  private surface: SurfaceContainer;
   /** The window the session draws in: DPR, frames, visibility, popout support. */
   private realm: SurfaceRealm;
   private gpuCanvas: SurfaceCanvas;
@@ -287,14 +287,23 @@ export class ChartSession {
     return this.dirtySurfaces !== ChartSurfaceDirty.None;
   }
 
+  /** What the chart is mounted in: the element on the page, or the panel an engine worker built. */
+  get container(): HTMLElement | SurfaceContainer {
+    return this.surface.element ?? this.surface;
+  }
+
+  get ownerDocument(): Document | null {
+    return getCanvasOwnerDocument(this.annotationCanvas);
+  }
+
   /** What the next frame will redraw and why. */
   get pendingInvalidation(): ChartInvalidationScope {
     return { changes: this.pendingChanges, surfaces: this.dirtySurfaces };
   }
 
   constructor(opts: ChartSessionOptions) {
-    this.container = surfaceContainer(opts);
-    this.realm = this.container.realm;
+    this.surface = surfaceContainer(opts);
+    this.realm = this.surface.realm;
     this.gpuCanvas = opts.gpuCanvas;
     this.annotationCanvas = opts.annotationCanvas;
     this.interactionCanvas = opts.interactionCanvas;
@@ -476,7 +485,7 @@ export class ChartSession {
     markSceneCanvas(nextCanvas, prevCanvas);
 
     if (onCanvasReplaced) onCanvasReplaced(nextCanvas, prevCanvas);
-    else this.container.showSceneCanvas(prevCanvas, nextCanvas);
+    else this.surface.showSceneCanvas(prevCanvas, nextCanvas);
 
     this.gpuSurface.dispose();
     if (prevCanvas !== nextCanvas) {
@@ -952,7 +961,7 @@ export class ChartSession {
     bitmapWidth: number;
     bitmapHeight: number;
   } | null {
-    const rect = this.container.measure();
+    const rect = this.surface.measure();
     const w = rect.width;
     const h = rect.height;
     if (w <= 0 || h <= 0) return null;
@@ -1088,7 +1097,7 @@ export class ChartSession {
   }
 
   private bindContainerResizeObserver(): void {
-    this.stopSizeWatch = this.container.observeSize((box) => {
+    this.stopSizeWatch = this.surface.observeSize((box) => {
       this.devicePixelBitmapWidth = box?.width ?? null;
       this.devicePixelBitmapHeight = box?.height ?? null;
       if (!this.active) return;
@@ -1101,9 +1110,9 @@ export class ChartSession {
     this.lifecycle.add(() => this.stopSizeWatch?.());
   }
 
-  updateContainer(next: HTMLElement | SurfaceContainer): void {
-    const container = surfaceContainer({ container: next });
-    const realm = container.realm;
+  updateContainer(container: HTMLElement | SurfaceContainer): void {
+    const surface = surfaceContainer({ container });
+    const realm = surface.realm;
     this.stopSizeWatch?.();
     this.devicePixelBitmapWidth = null;
     this.devicePixelBitmapHeight = null;
@@ -1116,7 +1125,7 @@ export class ChartSession {
       // raf ids are realm-local, so a post-swap cancel could hit an unrelated new frame.
       this.cancelRaf();
     }
-    this.container = container;
+    this.surface = surface;
     this.realm = realm;
     this.disposeDprWatcher?.();
     this.disposeDprWatcher = null;
@@ -1146,7 +1155,7 @@ export class ChartSession {
 
     if (this.gpuSurface.kind === "webgpu") {
       const replaceWithCanvas2d = (primaryCanvas?: SurfaceCanvas): void => {
-        const candidate = primaryCanvas ?? this.container.createSceneCanvas();
+        const candidate = primaryCanvas ?? this.surface.createSceneCanvas();
         try {
           this.replaceSurface(new Canvas2dSurface(candidate));
           this.onBackendChangedCb?.("canvas2d");
@@ -1175,7 +1184,7 @@ export class ChartSession {
 
         recordGpuFallback("webgpu", "webgl2", reason);
         try {
-          const fallbackCanvas = this.container.createSceneCanvas();
+          const fallbackCanvas = this.surface.createSceneCanvas();
           const fallbackGl = getChartWebGl2Context(fallbackCanvas, this.webglOptions);
           if (fallbackGl) {
             try {
@@ -1272,7 +1281,7 @@ export class ChartSession {
       this.restoreTimeoutId = setTimeout(() => {
         this.restoreTimeoutId = null;
         recordGpuFallback("webgl2", "canvas2d", "restore_timeout");
-        const fallbackCanvas = this.container.createSceneCanvas();
+        const fallbackCanvas = this.surface.createSceneCanvas();
         const fallbackSurface = new Canvas2dSurface(fallbackCanvas);
         this.replaceSurface(fallbackSurface);
         this.onBackendChangedCb?.("canvas2d");

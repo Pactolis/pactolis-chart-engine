@@ -91,6 +91,7 @@ export function domPanelSurface(panelRoot: HTMLElement): ChartPanelSurface {
   let annotationCanvas: HTMLCanvasElement | null = null;
   return {
     get realm() { return container.realm; },
+    element: panelRoot,
     measure: () => container.measure(),
     observeSize: (listener) => container.observeSize(listener),
     createSceneCanvas: () => container.createSceneCanvas(),
