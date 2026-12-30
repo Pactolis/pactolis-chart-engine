@@ -2371,6 +2371,7 @@ export class ChartWorkerPanelRuntime {
         } else {
           this.keepCenterBarInPlace(() => this.series.upsertBars(batch));
         }
+        this.maintainFootprintCellBudget();
       }
 
       if (this.series.length > 0) {
@@ -2460,6 +2461,20 @@ export class ChartWorkerPanelRuntime {
         : { barSpacing: this.view.colWidth };
     }
     return views;
+  }
+
+  private maintainFootprintCellBudget(): void {
+    if (this.series.totalFootprintCells <= this.series.maxFootprintCells) return;
+    if (this.series.length === 0 || !(this.view.colWidth > 0)) return;
+    const rawFrom = Math.max(0, Math.floor(this.view.indexOfX(this.view.area.left)));
+    const rawTo = Math.min(this.series.length - 1, Math.ceil(this.view.indexOfX(this.view.area.left + this.view.area.width)));
+    if (rawTo < rawFrom) return;
+    const protectAll = this.chartType === "tpo" && this.tpoOrderFlowProfile.enabled === true;
+    const visFrom = this.series.timeOfIndex(rawFrom);
+    const visTo = this.series.timeOfIndex(rawTo);
+    const intervalMs = Math.max(1, this.series.config.intervalMs);
+    const buffer = Math.max(visTo - visFrom, 50 * intervalMs);
+    this.series.evictFootprintCellsToBudget(visFrom - buffer, visTo + buffer, { protectAll });
   }
 
   private invalidateAutoFitCache(): void {
@@ -2597,6 +2612,7 @@ export class ChartWorkerPanelRuntime {
           this.view.zoomX(wheelAction.factor, event.x);
           this.view.clampOffsetX(this.series.length);
           this.userZoomedOut = chartLodForSpacing(this.view.colWidth) !== "footprint";
+          this.maintainFootprintCellBudget();
           this.reportFootprintCellDemand();
         }
         if (wheelAction.kind === "pan-x" || wheelAction.kind === "zoom-pan-x") {

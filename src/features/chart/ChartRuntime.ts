@@ -820,8 +820,17 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       },
       onInvalidate: (changes) => {
         if ((changes & ChartChange.Viewport) !== 0) this.tradeBarController?.onViewportChanged();
-        // A cell reader may have appeared (chart type, indicator, drawing tool): check once per task.
-        if (this.hookFollowsInvalidation && this.pipeline.footprintCellsDeferred) this.cellDemand.queueCheck();
+        // A cell reader may have appeared, or the footprint cell budget/eviction needs maintenance.
+        if (
+          this.hookFollowsInvalidation
+          && (
+            this.pipeline.footprintCellsDeferred
+            || this.pipeline.series.totalFootprintCells > this.pipeline.series.maxFootprintCells
+            || this.pipeline.series.evictedCellBarCount > 0
+          )
+        ) {
+          this.cellDemand.queueCheck();
+        }
         if (!this.testHook.isDetailed() && changes === ChartChange.Viewport) return;
         if (this.hookFollowsInvalidation && changes !== ChartChange.Interaction) this.testHook.queueUpdate();
       },
@@ -921,6 +930,12 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
           this.cellDemand.queueCheck();
           return;
         }
+        if (
+          this.pipeline.series.totalFootprintCells > this.pipeline.series.maxFootprintCells
+          || this.pipeline.series.evictedCellBarCount > 0
+        ) {
+          this.cellDemand.queueCheck();
+        }
         if (chartHost().isFootprintAutoFillEnabled()) this.pipeline.fillMissingCells(range.from, range.to);
       },
     });
@@ -970,7 +985,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       notifyHistorySettled: (market, timeframe) => {
         this._notifyNpocHistorySettled(market, timeframe);
         this.higherTimeframes.sync();
-        if (this.pipeline.footprintCellsDeferred) this.cellDemand.queueCheck();
+        if (
+          this.pipeline.footprintCellsDeferred
+          || this.pipeline.series.totalFootprintCells > this.pipeline.series.maxFootprintCells
+          || this.pipeline.series.evictedCellBarCount > 0
+        ) {
+          this.cellDemand.queueCheck();
+        }
       },
       shouldDeferFootprintCells: () => this.cellDemand.deferEnabled && !this.needsFootprintCells(),
       getIndicatorWarmup: () => this.indicatorWarmupEnabled
@@ -1392,7 +1413,16 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   getVisibleTimeRange(): { from: number; to: number } | null {
     return this.syncController.getVisibleTimeRange();
   }
-  setVisibleTimeRange(range: { from: number; to: number }): void { this.syncController.setVisibleTimeRange(range); }
+  setVisibleTimeRange(range: { from: number; to: number }): void {
+    this.syncController.setVisibleTimeRange(range);
+    this.cellDemand.noteUserZoomSpacing(this.view.colWidth);
+    this.cellDemand.queueCheck();
+  }
+
+  onUserZoomSpacing(colWidth: number): void {
+    this.cellDemand.noteUserZoomSpacing(colWidth);
+    this.cellDemand.queueCheck();
+  }
   subscribeVisibleRangeChange(cb: (r: { from: number; to: number }) => void): () => void {
     return this.syncController.subscribeVisibleRange(cb);
   }

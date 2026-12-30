@@ -72,6 +72,9 @@ function prepareTradeCount(ctx: IndicatorDrawContext<TradeCountSettings>) {
     // Çift-taraflı histogram: buy pozitif (yukarı), sell negatif (aşağı), baseline 0.
     // Only the visible [start, end) bars are evaluated (no full-series arrays).
     const buyValueAt = (bar: FootprintBar): number => {
+      if (bar.cells && bar.cells.size > 0 && typeof ctx.series.noteBarCellsAccessed === "function") {
+        ctx.series.noteBarCellsAccessed(bar.startTime);
+      }
       const agg = barBuySell(bar);
       // Avg size notional (USD) olarak gösterilir — uygulamanın geri kalanı (footprint
       // hücreleri, HUD) hacimleri notional gösteriyor; base bırakmak ~fiyat kadar sapardı.

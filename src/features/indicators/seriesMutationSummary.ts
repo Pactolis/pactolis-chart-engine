@@ -179,7 +179,12 @@ export function indicatorPriceSeriesMutation(series: FootprintSeries): Indicator
   ) {
     return cached.summary;
   }
-  if (cached && currentPriceRevision >= 0 && cached.priceRevision === currentPriceRevision) {
+  if (
+    cached
+    && currentPriceRevision >= 0
+    && cached.priceRevision === currentPriceRevision
+    && cached.structureRevision === series.structureRevision
+  ) {
     cached.revision = series.revision;
     cached.structureRevision = series.structureRevision;
     cached.nonTailRevision = series.nonTailRevision;

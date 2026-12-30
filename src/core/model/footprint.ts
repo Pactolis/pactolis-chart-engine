@@ -495,6 +495,66 @@ export class FootprintSeries {
     return false;
   }
 
+  /** Merged `[from, to]` sub-ranges covering only bars with memory-evicted cells in `[from, to]`. */
+  evictedCellRangesIn(from: number, to: number): Array<{ from: number; to: number }> {
+    if (this.evictedCellBarStarts.size === 0 || !(to >= from)) return [];
+    const hits: number[] = [];
+    for (const start of this.evictedCellBarStarts) {
+      if (start >= from && start <= to) hits.push(start);
+    }
+    if (hits.length === 0) return [];
+    hits.sort((a, b) => a - b);
+    const step = Math.max(1, this.cfg.intervalMs);
+    const ranges: Array<{ from: number; to: number }> = [];
+    let rangeStart = hits[0]!;
+    let rangeEnd = hits[0]!;
+    for (let i = 1; i < hits.length; i++) {
+      const t = hits[i]!;
+      if (t - rangeEnd <= step) {
+        rangeEnd = t;
+      } else {
+        ranges.push({ from: rangeStart, to: rangeEnd });
+        rangeStart = t;
+        rangeEnd = t;
+      }
+    }
+    ranges.push({ from: rangeStart, to: rangeEnd });
+    return ranges;
+  }
+
+  /**
+   * Restores only `cells` (plus `pocPrice` and `cellRevision`) onto existing bars without
+   * mutating OHLCV, volume, delta, count, completeness, sources, or bar boundaries.
+   * Leaves `priceRevision` and `structureRevision` unchanged.
+   */
+  restoreBarCells(bars: readonly FootprintBar[]): number {
+    if (this.tradeBarMode !== null || bars.length === 0) return 0;
+    const lastStart = this.order[this.order.length - 1];
+    let restored = 0;
+    let nonTailChanged = false;
+    for (const incoming of bars) {
+      if (!incoming.cells || incoming.cells.size === 0) continue;
+      const bar = this.bars.get(incoming.startTime);
+      if (!bar) continue;
+      const prevSize = bar.cells?.size ?? 0;
+      const nextSize = incoming.cells.size;
+      this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - prevSize + nextSize);
+      bar.cells = incoming.cells;
+      const poc = computeBarPocPrice(incoming.cells);
+      if (poc !== undefined) bar.pocPrice = poc;
+      bar.cellRevision = (bar.cellRevision ?? 0) + 1;
+      bumpFootprintBarKeysRevision(bar);
+      this.evictedCellBarStarts.delete(incoming.startTime);
+      if (incoming.startTime !== lastStart) nonTailChanged = true;
+      restored++;
+    }
+    if (restored === 0) return 0;
+    this.revisionValue++;
+    this.cellsRevisionValue++;
+    if (nonTailChanged) this.nonTailCellsRevisionValue++;
+    return restored;
+  }
+
   /** Records an LRU read access for `startTime`'s footprint cells. */
   noteBarCellsAccessed(startTime: number): void {
     if (!this.bars.has(startTime)) return;
@@ -510,7 +570,11 @@ export class FootprintSeries {
   evictFootprintCellsToBudget(
     protectedFrom?: number,
     protectedTo?: number,
-    options?: { protectAll?: boolean; protectedTailBars?: number },
+    options?: {
+      protectAll?: boolean;
+      protectedTailBars?: number;
+      protectedRanges?: ReadonlyArray<{ from: number; to: number }>;
+    },
   ): number {
     if (
       options?.protectAll === true
@@ -529,6 +593,7 @@ export class FootprintSeries {
       && Number.isFinite(protectedFrom)
       && Number.isFinite(protectedTo)
       && protectedTo >= protectedFrom;
+    const extraRanges = options?.protectedRanges;
     const focusTime = hasProtectedRange
       ? (protectedFrom! + protectedTo!) * 0.5
       : this.order[len - 1]!;
@@ -537,6 +602,7 @@ export class FootprintSeries {
     for (let i = 0; i < protectedTailStartIdx; i++) {
       const start = this.order[i]!;
       if (hasProtectedRange && start >= protectedFrom! && start <= protectedTo!) continue;
+      if (extraRanges && extraRanges.length > 0 && extraRanges.some((r) => start >= r.from && start <= r.to)) continue;
       const bar = this.bars.get(start);
       if (!bar || !bar.cells || bar.cells.size === 0) continue;
       candidates.push({
@@ -1162,7 +1228,7 @@ export class FootprintSeries {
         if (prevBar) removedBarsBefore.set(start, prevBar);
         this.bars.delete(start);
         this.refTradeBounds.delete(start);
-        this.evictedCellBarStarts.delete(start);
+        if (!options?.preserveCells) this.evictedCellBarStarts.delete(start);
       }
       changed = true;
     }
@@ -1199,6 +1265,8 @@ export class FootprintSeries {
     if (removedStarts.length > incomingStarts.length) priceChanged = true;
     for (const start of removedStarts) {
       if (!this.bars.has(start)) {
+        this.evictedCellBarStarts.delete(start);
+        this.barCellAccessSeq.delete(start);
         priceChanged = true;
         cellsChanged = true;
       }
@@ -1746,9 +1814,13 @@ export class FootprintSeries {
       // clear() gave the mode a fresh builder; it resumes after the page.
       this.requireTradeBarBuilder(mode).resumeAfter(incoming[incoming.length - 1]);
       forEachBoundedTradeRing(pending, (trade) => this.applyTradeBarInput(mode, trade));
+      this.recomputeTotalFootprintCells();
       this.revisionValue++;
       this.structureRevisionValue++;
       this.nonTailRevisionValue++;
+      this.priceRevisionValue++;
+      this.cellsRevisionValue++;
+      this.nonTailCellsRevisionValue++;
       return incoming.length;
     }
     if (placement === "repair") return this.repairTradeBars(mode, incoming);
@@ -1772,9 +1844,13 @@ export class FootprintSeries {
       // History arrived only as an older page (no latest page yet): the builder resumes after it.
       this.requireTradeBarBuilder(mode).resumeAfter(older[older.length - 1]);
     }
+    this.recomputeTotalFootprintCells();
     this.revisionValue++;
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
+    this.priceRevisionValue++;
+    this.cellsRevisionValue++;
+    this.nonTailCellsRevisionValue++;
     this.historicalMutationRevisionValue++;
     return older.length;
   }
@@ -1818,9 +1894,13 @@ export class FootprintSeries {
     this.requireTradeBarBuilder(mode).resumeAfter(incoming[incoming.length - 1]);
     this.replayPendingTradeBarInputs(mode);
     this.pruneOldestBars();
+    this.recomputeTotalFootprintCells();
     this.revisionValue++;
     this.structureRevisionValue++;
     this.nonTailRevisionValue++;
+    this.priceRevisionValue++;
+    this.cellsRevisionValue++;
+    this.nonTailCellsRevisionValue++;
     this.historicalMutationRevisionValue++;
     return incoming.length;
   }
@@ -1911,15 +1991,22 @@ export class FootprintSeries {
       bumpFootprintCellRevision(cell);
       const owner = open !== null && open.cells.get(cell.priceBin) === cell ? open : undefined;
       if (builder.lastCellCreated) {
+        this.totalFootprintCellsValue++;
         const target = owner ?? this.bars.get(this.order[this.order.length - 1]!);
         if (target) bumpFootprintBarKeysRevision(target);
       }
     }
-    if (structureChanged && this.pruneOldestBars()) this.nonTailRevisionValue++;
+    if (structureChanged && this.pruneOldestBars()) {
+      this.nonTailRevisionValue++;
+      this.nonTailCellsRevisionValue++;
+    }
     this.revisionValue++;
+    this.priceRevisionValue++;
+    if (cell !== null) this.cellsRevisionValue++;
     if (structureChanged) {
       this.structureRevisionValue++;
       this.nonTailRevisionValue++;
+      this.nonTailCellsRevisionValue++;
     }
   }
 
@@ -1994,6 +2081,10 @@ export class FootprintSeries {
         const candidate = this.order[i];
         if (candidate >= canonicalEnd) break;
         if (candidate === start || bucketStart(candidate, interval) === candidate) continue;
+        const removed = this.bars.get(candidate);
+        if (removed) this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - (removed.cells?.size ?? 0));
+        this.evictedCellBarStarts.delete(candidate);
+        this.barCellAccessSeq.delete(candidate);
         this.bars.delete(candidate);
         this.refTradeBounds.delete(candidate);
         toRemove.push(i);
@@ -2012,6 +2103,10 @@ export class FootprintSeries {
       if (candidate >= legacyEnd) break;
       if (candidate === start || bucketStart(candidate, interval) !== candidate) continue;
       if (bucketEnd(candidate, interval) > start) {
+        const removed = this.bars.get(start);
+        if (removed) this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - (removed.cells?.size ?? 0));
+        this.evictedCellBarStarts.delete(start);
+        this.barCellAccessSeq.delete(start);
         this.bars.delete(start);
         this.refTradeBounds.delete(start);
         const removeIdx = lowerBound(this.order, start);
@@ -2041,6 +2136,10 @@ export class FootprintSeries {
       const legacyEnd = start + interval;
       const calendarStart = calendarStarts[calendarIndex];
       if (calendarStart >= legacyEnd || start >= bucketEnd(calendarStart, interval)) continue;
+      const removed = this.bars.get(start);
+      if (removed) this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - (removed.cells?.size ?? 0));
+      this.evictedCellBarStarts.delete(start);
+      this.barCellAccessSeq.delete(start);
       this.bars.delete(start);
       this.refTradeBounds.delete(start);
       changed = true;

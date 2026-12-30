@@ -21,7 +21,7 @@ export interface ChartFootprintCellDemandHost {
   readonly state: Pick<ChartPanelState, "market" | "chartType">;
   readonly svc: Pick<ChartRuntimeServices, "analysisReadsFootprintCells">;
   readonly pipeline: Pick<ChartDataPipeline, "footprintCellsDeferred" | "deferredCellRanges" | "intervalMs"> & {
-    readonly series?: Pick<ChartDataPipeline["series"], "evictFootprintCellsToBudget" | "hasEvictedCellsInRange">;
+    readonly series?: Pick<ChartDataPipeline["series"], "evictFootprintCellsToBudget" | "hasEvictedCellsInRange" | "noteBarCellsAccessed" | "timeOfIndex" | "length">;
     restoreEvictedCells?(from: number, to: number): Promise<boolean>;
   };
   readonly indicatorController: Pick<ChartIndicatorController, "listInstances">;
@@ -128,7 +128,7 @@ export class ChartFootprintCellDemand {
    */
   private check(): void {
     if (this.host.disposed) return;
-    // Replay owns the series and loads every deferred cell into its own bars until exit.
+    // Replay owns the series and loads every deferred/evicted cell into its own bars until exit.
     if (this.host.replayCoordinator.isActive()) return;
     const visible = this.host.syncController.getVisibleTimeRange();
     const intervalMs = Math.max(1, this.host.pipeline.intervalMs);
@@ -136,17 +136,59 @@ export class ChartFootprintCellDemand {
       ? Math.max(visible.to - visible.from, FOOTPRINT_DEMAND_MIN_BUFFER_BARS * intervalMs)
       : 0;
     const series = this.host.pipeline.series;
+    const market = this.host.state.market;
+    const drawings = this.host.analysisContextForChart().drawings;
+    const protectedRanges: Array<{ from: number; to: number }> = [];
+    if (drawings && typeof drawings.listForMarket === "function") {
+      for (const d of drawings.listForMarket(market)) {
+        if (d.type !== "fixed-range-volume-profile" || d.visible === false || !d.points?.length) continue;
+        let minT = Number.POSITIVE_INFINITY;
+        let maxT = Number.NEGATIVE_INFINITY;
+        for (const p of d.points) {
+          if (typeof p.time === "number" && Number.isFinite(p.time)) {
+            if (p.time < minT) minT = p.time;
+            if (p.time > maxT) maxT = p.time;
+          }
+        }
+        if (Number.isFinite(minT) && Number.isFinite(maxT) && maxT >= minT) {
+          protectedRanges.push({ from: minT, to: maxT });
+        }
+      }
+    }
+    const protectAll =
+      this.analysisSnapshotRequested
+      || this.host.svc.analysisReadsFootprintCells?.(market) === true
+      || (this.host.state.chartType === "tpo" && this.host.getTpoOrderFlowProfile().enabled);
+
+    if (
+      series
+      && typeof series.noteBarCellsAccessed === "function"
+      && visible
+      && typeof series.timeOfIndex === "function"
+      && typeof series.length === "number"
+      && series.length > 0
+    ) {
+      // Touch visible bounds (clamped to loaded series) to maintain LRU recency.
+      const clampedFrom = Math.max(visible.from, series.timeOfIndex(0));
+      const clampedTo = Math.min(visible.to, series.timeOfIndex(series.length - 1));
+      for (let t = Math.floor(clampedFrom / intervalMs) * intervalMs; t <= clampedTo; t += intervalMs) {
+        series.noteBarCellsAccessed(t);
+      }
+    }
     if (series && typeof series.evictFootprintCellsToBudget === "function") {
       series.evictFootprintCellsToBudget(
         visible ? visible.from - buffer : undefined,
         visible ? visible.to + buffer : undefined,
+        { protectAll, protectedRanges },
       );
     }
-    if (visible && series && typeof series.hasEvictedCellsInRange === "function" && this.needsCells()) {
-      const restoreFrom = visible.from - buffer;
-      const restoreTo = visible.to + buffer;
-      if (series.hasEvictedCellsInRange(restoreFrom, restoreTo)) {
-        void this.host.pipeline.restoreEvictedCells?.(restoreFrom, restoreTo);
+    if (series && typeof series.hasEvictedCellsInRange === "function" && this.needsCells()) {
+      const restoreRanges: Array<{ from: number; to: number }> = [...protectedRanges];
+      if (visible) restoreRanges.push({ from: visible.from - buffer, to: visible.to + buffer });
+      for (const r of restoreRanges) {
+        if (series.hasEvictedCellsInRange(r.from, r.to)) {
+          void this.host.pipeline.restoreEvictedCells?.(r.from, r.to);
+        }
       }
     }
     if (!this.host.pipeline.footprintCellsDeferred) return;
@@ -158,7 +200,6 @@ export class ChartFootprintCellDemand {
     const range = this.demandRange();
     if (range) void this.host.historyController.loadDeferredFootprintCells(range.from, range.to);
     // Clear one-shot magnet flag once no drawing tool or selection remains active.
-    const drawings = this.host.analysisContextForChart().drawings;
     if (this.temporaryMagnetUsed && !drawings?.activeTool && !drawings?.hasSelectedDrawing()) {
       this.temporaryMagnetUsed = false;
     }

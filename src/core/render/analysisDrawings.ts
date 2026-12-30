@@ -575,6 +575,7 @@ function cachedRangeProfile(
       if (sourceMode === "estimated") {
         accumulateOrderFlowProfileBar(acc, { ...bar, cells: new Map() }, profileOptions);
       } else if (bar.cells.size > 0) {
+        if (typeof series.noteBarCellsAccessed === "function") series.noteBarCellsAccessed(bar.startTime);
         accumulateOrderFlowProfileBar(acc, bar, profileOptions);
         prefixCoveredBars++;
       }

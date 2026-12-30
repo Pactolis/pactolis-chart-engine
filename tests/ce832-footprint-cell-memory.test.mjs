@@ -16,9 +16,12 @@ import {
 } from "../dist/features/indicators/seriesMutationSummary.js";
 import { HistoryLoadCoordinator } from "../dist/features/chart/pipeline/historyLoad.js";
 import { configureChartDataSource, chartDataSource } from "../dist/features/chart/chartDataSource.js";
-import { updateTpoOrderFlowProfileCache } from "../dist/core/analysis/tpoOrderFlowProfile.js";
+import { calculateTpoSessionOrderFlowProfile, updateTpoOrderFlowProfileCache } from "../dist/core/analysis/tpoOrderFlowProfile.js";
 import { volumeProfileIndicatorDefinition } from "../dist/features/indicators/builtins/volumeProfile.js";
 import { tradeCountIndicatorDefinition } from "../dist/features/indicators/builtins/tradeCount.js";
+import { rsiIndicatorDefinition } from "../dist/features/indicators/builtins/rsi.js";
+import { tradeBarBuilderKit } from "../dist/core/tradeBars/tradeBarBuilder.js";
+import { ChartFootprintCellDemand } from "../dist/features/chart/ChartFootprintCellDemand.js";
 
 // Source: Binance Vision futures/um/daily, BTCUSDT 2026-11-10 1m archive
 // (tests/fixtures/binance-btcusdt-2026-11-10-1m.json).
@@ -329,4 +332,322 @@ test("CE#832: priceRevision skips price indicator scans on cell-only updates and
   assert.equal(vpRestored.meta.result.vah, vpBefore.meta.result.vah);
   assert.equal(vpRestored.meta.result.val, vpBefore.meta.result.val);
   assert.equal(vpRestored.meta.result.totalVolume, vpBefore.meta.result.totalVolume);
+});
+
+test("CE#832 review 1: tick bar price updates advance priceRevision and update RSI", () => {
+  const series = new FootprintSeries({ intervalMs: ONE_MIN, priceStep: 1 });
+  series.setTradeBarType({ kind: "tick", count: 3 }, tradeBarBuilderKit);
+  series.startTradeBarsWithoutHistory();
+
+  const t0 = FIXTURE.rows[0][0];
+  const trade = (id, time, price, qty = 1, isBuy = true) => ({
+    id: String(id),
+    time,
+    price,
+    qty,
+    isBuy,
+    market: MARKET,
+    source: "live",
+  });
+
+  // Seed 20 closed 3-tick bars with oscillating closes so RSI is strictly in (0, 100).
+  let id = 1;
+  let ts = t0;
+  for (let b = 0; b < 20; b++) {
+    const p = BASE_PRICE + (b % 2 === 0 ? 40 : -40);
+    series.addTrade(trade(id++, ts++, p));
+    series.addTrade(trade(id++, ts++, p + 2));
+    series.addTrade(trade(id++, ts++, p + 4));
+  }
+  assert.equal(indicatorPriceSeriesMutation(series).kind, "initial");
+
+  const rsiInst = { id: "rsi-tb", type: "rsi", visible: true, settings: { period: 14 } };
+  const rsiCtx = {
+    instance: rsiInst,
+    settings: rsiInst.settings,
+    series,
+    range: [0, 30],
+    view: { area: { left: 0, top: 0, width: 800, height: 400 }, indexOfX: () => 0 },
+  };
+  const rsiBefore = rsiIndicatorDefinition.prepareData(rsiCtx);
+  const lastRsiBefore = rsiBefore.points.at(-1)?.value;
+  assert.ok(Number.isFinite(lastRsiBefore) && lastRsiBefore > 0 && lastRsiBefore < 100);
+
+  // Same open bar sharp move down -> structure (new bar), then tail (same bar), and RSI drops.
+  series.addTrade(trade(id++, ts++, BASE_PRICE - 300));
+  const afterNewBar = indicatorPriceSeriesMutation(series);
+  assert.equal(afterNewBar.kind, "structure");
+
+  series.addTrade(trade(id++, ts++, BASE_PRICE - 600));
+  const afterSameBar = indicatorPriceSeriesMutation(series);
+  assert.equal(afterSameBar.kind, "tail");
+
+  const rsiAfter = rsiIndicatorDefinition.prepareData({ ...rsiCtx, range: [0, series.length] });
+  const lastRsiAfter = rsiAfter.points.at(-1)?.value;
+  assert.ok(Number.isFinite(lastRsiAfter));
+  assert.notEqual(lastRsiAfter, lastRsiBefore, "RSI must update on tick-bar price movement");
+});
+
+test("CE#832 review 2: restoreEvictedCells aggregates 3m and 10m bars without mutating OHLCV or endTime", async () => {
+  for (const minutes of [3, 10]) {
+    const intervalMs = minutes * ONE_MIN;
+    const baseMs = minutes === 3 ? ONE_MIN : 5 * ONE_MIN;
+    const factor = intervalMs / baseMs;
+    const startBase = Math.floor((Date.now() - 2 * DAY_MS) / intervalMs) * intervalMs;
+    const totalBars = 220;
+    const baseBarsByTime = new Map();
+    const aggBars = [];
+
+    for (let i = 0; i < totalBars; i++) {
+      const start = startBase + i * intervalMs;
+      let totalVol = 0;
+      const mergedCells = new Map();
+      for (let k = 0; k < factor; k++) {
+        const subStart = start + k * baseMs;
+        const price = BASE_PRICE + k;
+        const cellVol = 100 + k * 5;
+        const cells = new Map([[price, { priceBin: price, buyVol: cellVol, sellVol: cellVol, count: 2, buyCount: 1, sellCount: 1 }]]);
+        baseBarsByTime.set(subStart, {
+          startTime: subStart,
+          open: BASE_PRICE + 1,
+          high: BASE_PRICE + 5 + k,
+          low: BASE_PRICE,
+          close: BASE_PRICE + 3,
+          volume: cellVol * 2,
+          delta: 0,
+          count: 2,
+          cells,
+          hasRef: true,
+          completeness: "complete",
+          sources: ["history"],
+        });
+        totalVol += cellVol * 2;
+        mergedCells.set(price, { priceBin: price, buyVol: cellVol, sellVol: cellVol, count: 2, buyCount: 1, sellCount: 1 });
+      }
+      aggBars.push({
+        startTime: start,
+        open: BASE_PRICE + 2,
+        high: BASE_PRICE + 120,
+        low: BASE_PRICE - 10,
+        close: BASE_PRICE + 50,
+        volume: totalVol,
+        delta: 0,
+        count: factor * 2,
+        cells: mergedCells,
+        hasRef: true,
+        completeness: "complete",
+        sources: ["history"],
+      });
+    }
+
+    const expectedVol = [...aggBars[0].cells.values()].reduce((s, c) => s + c.buyVol + c.sellVol, 0);
+    const series = new FootprintSeries({ intervalMs, priceStep: 1 });
+    series.setMaxFootprintCells(200 * factor);
+    series.loadBars(aggBars);
+    assert.ok(series.evictFootprintCellsToBudget() > 0);
+    assert.equal(series.isBarCellsEvicted(aggBars[0].startTime), true);
+
+    let prevDs = null;
+    try { prevDs = chartDataSource(); } catch { /* ignore */ }
+    configureChartDataSource({
+      startRefresh: async () => {},
+      fetchRefreshStatus: async () => ({ state: "idle" }),
+      streamHistory: async (query, onBatch) => {
+        const selected = [];
+        for (const [t, b] of baseBarsByTime) {
+          if (t >= query.from && t <= query.to) {
+            selected.push({ ...b, cells: new Map([...b.cells].map(([p, c]) => [p, { ...c }])) });
+          }
+        }
+        await onBatch({ bars: selected, cellCount: selected.reduce((s, b) => s + b.cells.size, 0) });
+      },
+    });
+    try {
+      const coord = new HistoryLoadCoordinator({
+        isDisposed: () => false,
+        getMarket: () => MARKET,
+        getIntervalMs: () => intervalMs,
+        getGeneration: () => 1,
+        getSessionWindows: () => null,
+        getTradeBarType: () => null,
+        emitUpdate: () => {},
+        onMeta: () => {},
+        onError: () => {},
+      }, series);
+      const ok = await coord.restoreEvictedCells(aggBars[0].startTime, aggBars[0].startTime);
+      assert.equal(ok, true, `${minutes}m restore should succeed`);
+      const restored = series.get(aggBars[0].startTime);
+      assert.equal(restored.open, BASE_PRICE + 2);
+      assert.equal(restored.high, BASE_PRICE + 120);
+      assert.equal(restored.low, BASE_PRICE - 10);
+      assert.equal(restored.close, BASE_PRICE + 50);
+      assert.equal(restored.volume, factor === 3 ? 630 : 410);
+      const restoredCellSum = [...restored.cells.values()].reduce((s, c) => s + c.buyVol + c.sellVol, 0);
+      assert.equal(restoredCellSum, expectedVol, `${minutes}m restored cell volume total must match pre-eviction`);
+    } finally {
+      if (prevDs) configureChartDataSource(prevDs);
+    }
+  }
+});
+
+test("CE#832 review 5 & 6: restoreEvictedCells dedups, bounds retries, aborts, requests only evicted sub-ranges, and preserveCells keeps evicted mark", async () => {
+  const { bars } = makeSeriesBars(260, 4);
+  const series = new FootprintSeries({ intervalMs: ONE_MIN, priceStep: 1 });
+  series.setMaxFootprintCells(200 * 4);
+  series.loadBars(bars);
+  series.evictFootprintCellsToBudget();
+
+  // preserveCells: true OHLC-only replaceRange must NOT clear evicted mark.
+  const targetStart = bars[5].startTime;
+  assert.equal(series.isBarCellsEvicted(targetStart), true);
+  series.replaceRange(targetStart, targetStart + ONE_MIN, [{
+    ...bars[5],
+    close: bars[5].close + 1,
+    cells: new Map(),
+  }], { preserveCells: true });
+  assert.equal(series.isBarCellsEvicted(targetStart), true);
+
+  const coord = new HistoryLoadCoordinator({
+    isDisposed: () => false,
+    getMarket: () => MARKET,
+    getIntervalMs: () => ONE_MIN,
+    getGeneration: () => 1,
+    getSessionWindows: () => null,
+    getTradeBarType: () => null,
+    emitUpdate: () => {},
+    onMeta: () => {},
+    onError: () => {},
+  }, series);
+  assert.equal(coord.hasUnsyncedBars(targetStart, targetStart + ONE_MIN), false);
+
+  // Check evictedCellRangesIn only emits evicted sub-ranges.
+  const ranges = series.evictedCellRangesIn(bars[0].startTime, bars[259].startTime);
+  assert.equal(ranges.length, 1);
+  assert.equal(ranges[0].from, bars[0].startTime);
+  assert.equal(ranges[0].to, bars[59].startTime);
+
+  // In-flight dedup: 5 concurrent calls trigger exactly 1 streamHistory request.
+  let prevDs = null;
+  try { prevDs = chartDataSource(); } catch { /* ignore */ }
+  let calls = 0;
+  let aborted = false;
+  configureChartDataSource({
+    startRefresh: async () => {},
+    fetchRefreshStatus: async () => ({ state: "idle" }),
+    streamHistory: async (query) => {
+      calls++;
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 25);
+        query.signal?.addEventListener("abort", () => {
+          aborted = true;
+          clearTimeout(timer);
+          reject(new Error("aborted"));
+        });
+      });
+    },
+  });
+  try {
+    const p1 = coord.restoreEvictedCells(bars[0].startTime, bars[10].startTime);
+    const p2 = coord.restoreEvictedCells(bars[0].startTime, bars[10].startTime);
+    const p3 = coord.restoreEvictedCells(bars[0].startTime, bars[10].startTime);
+    const p4 = coord.restoreEvictedCells(bars[0].startTime, bars[10].startTime);
+    const p5 = coord.restoreEvictedCells(bars[0].startTime, bars[10].startTime);
+    const results = await Promise.all([p1, p2, p3, p4, p5]);
+    assert.equal(calls, 1, "5 concurrent checks must send 1 request");
+    assert.ok(results.every((r) => r === false), "empty response must return false safely");
+
+    // Empty response cooldown prevents immediate re-request.
+    const immediateRetry = await coord.restoreEvictedCells(bars[0].startTime, bars[10].startTime);
+    assert.equal(immediateRetry, false);
+    assert.equal(calls, 1, "cooldown must block immediate retry after empty response");
+
+    // Rejecting streamHistory never throws unhandledRejection.
+    configureChartDataSource({
+      startRefresh: async () => {},
+      fetchRefreshStatus: async () => ({ state: "idle" }),
+      streamHistory: async (query) => {
+        calls++;
+        if (query.signal) {
+          await new Promise((_res, rej) => {
+            query.signal.addEventListener("abort", () => {
+              aborted = true;
+              rej(new Error("aborted"));
+            });
+          });
+        }
+        throw new Error("boom");
+      },
+    });
+    const abortPromise = coord.restoreEvictedCells(bars[20].startTime, bars[30].startTime);
+    coord.resetForConfigChange(true);
+    assert.equal(await abortPromise, false);
+    assert.equal(aborted, true, "resetForConfigChange must abort in-flight restore");
+  } finally {
+    coord.dispose();
+    if (prevDs) configureChartDataSource(prevDs);
+  }
+});
+
+test("CE#832 review 4 & 7: ChartFootprintCellDemand gates zoomed-out chart-type and protects long FRVP drawings", () => {
+  const { bars } = makeSeriesBars(260, 4);
+  const series = new FootprintSeries({ intervalMs: ONE_MIN, priceStep: 1 });
+  series.setMaxFootprintCells(200 * 4);
+  series.loadBars(bars);
+
+  let colWidth = 8;
+  let visibleRange = { from: bars[240].startTime, to: bars[259].startTime };
+  const restoreCalls = [];
+  const longFrvpDrawing = {
+    id: "frvp-long",
+    type: "fixed-range-volume-profile",
+    visible: true,
+    points: [{ time: bars[0].startTime, price: BASE_PRICE }, { time: bars[10].startTime, price: BASE_PRICE + 5 }],
+  };
+  const demand = new ChartFootprintCellDemand({
+    disposed: false,
+    state: { market: MARKET, chartType: "footprint" },
+    svc: {},
+    pipeline: {
+      footprintCellsDeferred: false,
+      deferredCellRanges: () => [],
+      intervalMs: ONE_MIN,
+      series,
+      restoreEvictedCells: async (from, to) => { restoreCalls.push({ from, to }); return true; },
+    },
+    indicatorController: { listInstances: () => [] },
+    historyController: { loadDeferredFootprintCells: async () => false },
+    replayCoordinator: { isActive: () => false },
+    syncController: { getVisibleTimeRange: () => visibleRange },
+    view: { get colWidth() { return colWidth; } },
+    analysisContextForChart: () => ({
+      drawings: {
+        hasFootprintCellDrawings: () => true,
+        listForMarket: () => [longFrvpDrawing],
+        activeTool: null,
+        hasSelectedDrawing: () => false,
+      },
+    }),
+    getTpoOrderFlowProfile: () => ({ enabled: false }),
+  });
+
+  // Zoomed out via user zoom -> chart-type suppressed.
+  colWidth = 0.49;
+  demand.noteUserZoomSpacing(colWidth);
+  assert.equal(demand.consumers().includes("chart-type"), false);
+
+  // Zoomed in -> chart-type active again.
+  colWidth = 8;
+  demand.noteUserZoomSpacing(colWidth);
+  assert.equal(demand.consumers().includes("chart-type"), true);
+
+  // Long FRVP drawing range [bars[0], bars[10]] stays protected during eviction.
+  const evicted = series.evictFootprintCellsToBudget(
+    visibleRange.from,
+    visibleRange.to,
+    { protectedRanges: [{ from: bars[0].startTime, to: bars[10].startTime }] },
+  );
+  assert.ok(evicted > 0);
+  assert.equal(series.isBarCellsEvicted(bars[0].startTime), false, "FRVP bar 0 must stay protected");
+  assert.equal(series.isBarCellsEvicted(bars[10].startTime), false, "FRVP bar 10 must stay protected");
+  assert.equal(series.isBarCellsEvicted(bars[20].startTime), true, "unprotected bar 20 should evict");
 });

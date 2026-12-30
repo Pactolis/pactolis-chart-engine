@@ -476,6 +476,7 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
   const all = series.listReadonly();
   if (
     firstBar && lastBar
+    && typeof series.evictedCellBarCount === "number"
     && series.evictedCellBarCount > 0
     && typeof series.hasEvictedCellsInRange === "function"
     && series.hasEvictedCellsInRange(firstBar.startTime, lastBar.startTime)
@@ -504,6 +505,7 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
       return cached.prepared;
     }
     if (cached.prefix) {
+      if (typeof series.noteBarCellsAccessed === "function") series.noteBarCellsAccessed(lastBar.startTime);
       const acc = cloneOrderFlowProfileAccumulator(cached.prefix);
       accumulateOrderFlowProfileBar(acc, lastBar, options);
       cached.visibleAcc = acc;
