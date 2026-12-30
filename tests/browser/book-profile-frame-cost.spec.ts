@@ -8,7 +8,9 @@ import { buildBars, installHistory, openHarness, PRICE_STEP } from "./support/hi
 // snapshots still arriving), "sonra" has it on at each edge. The profile's own counters show
 // how often grouping, layout and painting ran against the frames drawn. Absolute times depend
 // on the runner, so they are logged and attached only. The test also checks the pixels: the
-// strip changes only its own edge of the annotation canvas.
+// strip changes only its own edge of the annotation canvas. #834 adds the two layers over the
+// strip (added/reduced column, wall highlight) as conditions of their own, and times one rebuild
+// of the strip (grouping, layout and painting for a new snapshot) with the layers off and on.
 const BAR_COUNT = 600;
 const VISIBLE_BARS = 300;
 const PAN_FRAMES = 120;
@@ -23,6 +25,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
   await openHarness(page, "?gpu=canvas2d");
 
   const report = await page.evaluate(async ({ barCount, visibleBars, panFrames, warmupFrames, snapshotIntervalMs, priceStep }) => {
+    const bookProfile = await import("/src/features/orderbook/bookProfile.ts");
     const harness = await import("/harness/chart.ts");
     const { createHarnessServices } = await import("/harness/services.ts");
     const telemetry = await import("/src/core/performanceTelemetry.ts");
@@ -51,7 +54,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       type: "chart", market: "FIXTURE:sample", timeframe: "15m", scaleMode: "linear", chartType: "candlestick", candles: true,
     } as ChartPanelState;
     const handle = harness.mountChart(root, state, createHarnessServices(), "book-profile-bench", harness.createChartSurfaceModel());
-    type Snapshot = { bids: Array<[number, number]>; asks: Array<[number, number]>; ts: number; unit: "base" | "usd" };
+    type Snapshot = { bids: Array<[number, number]>; asks: Array<[number, number]>; ts: number; unit: "base" | "usd"; flow: { bids: Array<[number, number, number]>; asks: Array<[number, number, number]> } };
     type Runtime = {
       pipeline: { series: { length: number; timeOfIndex(index: number): number; at(index: number): { close: number } | undefined } };
       view: { colWidth: number; pixelRatio: number | null; area: { left: number; top: number; width: number; height: number }; panX(dx: number): void };
@@ -71,19 +74,26 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
     chart.setVisibleTimeRange({ from: s.timeOfIndex(s.length - visibleBars), to: s.timeOfIndex(s.length - 1) });
     telemetry.configurePerformanceTelemetry({ enabled: true });
 
-    // 400 levels a side around the last close, sizes moving a little per snapshot.
+    // 400 levels a side around the last close, sizes moving a little per snapshot, with one far
+    // larger level a side and added/reduced amounts on every level.
     const mid = s.at(s.length - 1)!.close;
     let seq = 0;
     const makeSnapshot = (): Snapshot => {
       seq += 1;
       const bids: Array<[number, number]> = [];
       const asks: Array<[number, number]> = [];
+      const flow: Snapshot["flow"] = { bids: [], asks: [] };
       for (let i = 0; i < 400; i++) {
         const wobble = 1 + 0.3 * Math.sin(seq * 0.7 + i * 0.13);
-        bids.push([mid - priceStep * (0.5 + i * 0.5), (1 + (i % 17)) * wobble]);
-        asks.push([mid + priceStep * (0.5 + i * 0.5), (1 + (i % 13)) * wobble]);
+        const bid = mid - priceStep * (0.5 + i * 0.5);
+        const ask = mid + priceStep * (0.5 + i * 0.5);
+        const wall = i === 12 ? 12 : 1;
+        bids.push([bid, (1 + (i % 17)) * wobble * wall]);
+        asks.push([ask, (1 + (i % 13)) * wobble * wall]);
+        flow.bids.push([bid, (i % 5) * wobble, (i % 7) * wobble]);
+        flow.asks.push([ask, (i % 7) * wobble, (i % 4) * wobble]);
       }
-      return { bids, asks, ts: Date.now(), unit: "base" };
+      return { bids, asks, ts: Date.now(), unit: "base", flow };
     };
 
     const annotationCanvas = Array.from(root.querySelectorAll("canvas")).find((c) => (c as HTMLCanvasElement).dataset.chartSurface === "annotation") as HTMLCanvasElement | undefined;
@@ -137,15 +147,17 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
     };
 
     const results: Array<Record<string, unknown>> = [];
-    const pixels: Record<string, { ownEdge: number; otherEdge: number; otherBox: unknown; firstEnable: unknown }> = {};
+    const pixels: Record<string, { ownEdge: number; flowColumn: number; otherEdge: number; otherBox: unknown; firstEnable: unknown }> = {};
     const settledFrames: Record<string, { off: number; on: number; settled: boolean }> = {};
     const conditions = [
       { label: "önce: profil kapalı", settings: { enabled: false } },
       { label: "sonra: price-axis (sağ)", settings: { enabled: true, position: "price-axis", width: 140, unit: "usd", labelTopN: 3 } },
       { label: "sonra: toolbar (sol)", settings: { enabled: true, position: "toolbar", width: 140, unit: "usd", labelTopN: 3 } },
+      { label: "sonra: iki katman açık (sağ)", settings: { enabled: true, position: "price-axis", width: 140, unit: "usd", labelTopN: 3, showFlow: true, highlightWalls: true } },
+      { label: "sonra: iki katman açık (sol)", settings: { enabled: true, position: "toolbar", width: 140, unit: "usd", labelTopN: 3, showFlow: true, highlightWalls: true } },
     ];
     for (const condition of conditions) {
-      chart.setBookProfileSettings({ enabled: false });
+      chart.setBookProfileSettings({ enabled: false, showFlow: false, highlightWalls: false });
       chart.setBookProfile(makeSnapshot());
       const firstOff = (await settle()).image;
       chart.setBookProfileSettings(condition.settings);
@@ -172,6 +184,10 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
         const otherDiff = diffBox(off, on, other[0], other[1]);
         pixels[condition.label] = {
           ownEdge: changedPixels(off, on, own[0], own[1]),
+          // The added/reduced column takes the 44 px next to the strip's inner edge.
+          flowColumn: condition.settings.position === "toolbar"
+            ? changedPixels(off, on, own[1] + 1, own[1] + 44)
+            : changedPixels(off, on, own[0] - 44, own[0] - 1),
           otherEdge: otherDiff.changed,
           otherBox: otherDiff.box,
           firstEnable: diffBox(firstOff, off, other[0], other[1]),
@@ -207,8 +223,31 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
         frame: summarize(frameMs),
       });
     }
+
+    // One rebuild per new snapshot, apart from the rest of the frame: grouping, layout and
+    // painting into the strip's raster, then one read-back so that the painting is included.
+    const rebuildMs: Record<string, ReturnType<typeof summarize>> = {};
+    const target = document.createElement("canvas");
+    target.width = 1600;
+    target.height = 900;
+    const targetContext = target.getContext("2d", { willReadFrequently: true })!;
+    for (const [label, layers] of [["katmanlar kapalı", {}], ["iki katman açık", { showFlow: true, highlightWalls: true }]] as const) {
+      const renderer = new bookProfile.BookProfileRenderer();
+      renderer.setSettings({ enabled: true, width: 140, ...layers });
+      const times: number[] = [];
+      for (let i = 0; i < 120; i++) {
+        const snapshot = makeSnapshot();
+        const start = performance.now();
+        renderer.setSnapshot(snapshot);
+        renderer.draw(targetContext, chart.view as never, priceStep);
+        targetContext.getImageData(1500, 400, 1, 1);
+        if (i >= 20) times.push(performance.now() - start);
+      }
+      renderer.dispose();
+      rebuildMs[label] = summarize(times);
+    }
     handle.dispose();
-    return { results, pixels, settledFrames };
+    return { results, pixels, settledFrames, rebuildMs };
   }, { barCount: BAR_COUNT, visibleBars: VISIBLE_BARS, panFrames: PAN_FRAMES, warmupFrames: WARMUP_FRAMES, snapshotIntervalMs: SNAPSHOT_INTERVAL_MS, priceStep: PRICE_STEP });
 
   console.log(`BOOK_PROFILE_FRAME_COST ${JSON.stringify(report)}`);
@@ -229,6 +268,10 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
       expect(row.counters.blit + row.counters.direct, "the strip is drawn on frames").toBeGreaterThan(0);
     }
   }
+  for (const [label, row] of Object.entries(report.rebuildMs)) {
+    testInfo.annotations.push({ type: `rebuild ${label}`, description: `yeni snapshot başına p50 ${row.p50Ms} ms, p95 ${row.p95Ms} ms (${row.count} ölçüm)` });
+    expect(row.count).toBe(100);
+  }
   for (const [label, frames] of Object.entries(report.settledFrames)) {
     expect(frames.settled, `${label}: the canvas stops changing before the pixel check`).toBe(true);
   }
@@ -236,5 +279,7 @@ test("#537: order book profile frame cost with 4 Hz snapshots while panning", as
     testInfo.annotations.push({ type: `pixels ${label}`, description: `kendi kenarı ${p.ownEdge} piksel değişti, karşı kenar ${p.otherEdge}; karşı kenar kutusu ${JSON.stringify(p.otherBox)}; ilk açılıştan önceki kareye göre karşı kenar ${JSON.stringify(p.firstEnable)}` });
     expect(p.ownEdge, `${label}: the strip draws on its own edge`).toBeGreaterThan(0);
     expect(p.otherEdge, `${label}: the other edge is untouched`).toBe(0);
+    if (label.includes("iki katman")) expect(p.flowColumn, `${label}: the column is drawn beside the strip`).toBeGreaterThan(0);
+    else expect(p.flowColumn, `${label}: nothing is drawn beside the strip`).toBe(0);
   }
 });

@@ -826,8 +826,16 @@ test("CE#537: main-thread and worker runtimes lay out the same profile", async (
     for (const settings of [
       { enabled: true, position: "price-axis", width: 140, unit: "usd", cumulative: false, labelTopN: 2 },
       { enabled: true, position: "toolbar", width: 90, unit: "base", cumulative: true, labelTopN: 0 },
+      // CE #834: the flow column and the wall highlight travel through the worker messages too.
+      { enabled: true, position: "price-axis", width: 100, unit: "usd", cumulative: false, labelTopN: 0, showFlow: true, highlightWalls: true },
     ]) {
-      const snapshot = makeSnapshot({ ts: settings.width });
+      const snapshot = makeSnapshot({
+        ts: settings.width,
+        ...(settings.showFlow ? {
+          bids: Array.from({ length: 10 }, (_, i) => [99.5 - i, i === 4 ? 60 : 2]),
+          flow: { bids: [[99.5, 3, 1], [96.5, 0, 4]], asks: [[101.5, 2, 0]] },
+        } : {}),
+      });
       main.runtime.setBookProfileSettings(settings);
       main.runtime.setBookProfile(snapshot);
       worker.bridge.sendBookProfileSettings(settings);
@@ -843,6 +851,10 @@ test("CE#537: main-thread and worker runtimes lay out the same profile", async (
       const workerBars = worker.runtime.bookProfile.renderer.lastBars();
       assert.ok(mainBars.length > 0, "main draws the profile");
       assert.deepEqual(workerBars, mainBars, `same bars for ${settings.position}`);
+      const mainFlow = main.runtime.bookProfile.renderer.lastFlowBars();
+      assert.deepEqual(worker.runtime.bookProfile.renderer.lastFlowBars(), mainFlow);
+      assert.equal(mainFlow.length, settings.showFlow ? 3 : 0);
+      assert.equal(mainBars.filter((bar) => bar.wall).length, settings.highlightWalls ? 1 : 0);
       assert.deepEqual(worker.runtime.getBookProfileSettings(), main.runtime.getBookProfileSettings());
     }
   } finally {

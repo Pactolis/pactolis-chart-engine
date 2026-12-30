@@ -63,12 +63,24 @@ Grafiğin bir kenarına anlık emir defterinin fiyat seviyesi başına derinliğ
 kapalıyken gelen snapshot'lar yalnız saklanır, çizim ve çizim kodunun yüklenmesi olmaz. Tipler
 `@pactolis/chart-engine/features/orderbook/bookProfileContracts`'tadır.
 
-- `runtime.setBookProfile({ bids, asks, ts, unit })`: seviyeler `[fiyat, miktar]`, `unit` miktarın birimi
+- `runtime.setBookProfile({ bids, asks, ts, unit, flow? })`: seviyeler `[fiyat, miktar]`, `unit` miktarın birimi
   (`base` ya da `usd`). `null` profili temizler. Her çağrı yalnız profil katmanını yeniden çizdirir.
+  İsteğe bağlı `flow: { bids, asks }`, `[fiyat, eklenen, azalan]` seviyelerini aynı birimde taşır; miktarlar 0 ya da
+  pozitiftir. Motor bu farkı kendisi hesaplamaz: hesap her borsanın kendi defterini ister, o da yalnız host'ta vardır.
 - `runtime.setBookProfileSettings(partial)`: `enabled`, `position` (`price-axis`: sağ, fiyat ekseninin yanı;
   `toolbar`: sol), `width` (24–400 px), `opacity` (0,05–1), `unit` (gösterim birimi), `cumulative` (en iyi
-  fiyattan dışa doğru toplam), `labelTopN` (en büyük N görünür seviyeye etiket, 0–20). Ayarlar birleştirilir;
+  fiyattan dışa doğru toplam), `labelTopN` (en büyük N görünür seviyeye etiket, 0–20), `showFlow` ve `highlightWalls` (ikisi de varsayılan kapalı,
+  CE #834; aşağıda). Ayarlar birleştirilir;
   `enabled: true` çizim modülünü dinamik olarak yükler.
+- `showFlow`: şeridin iç kenarının yanına, şeridin dışına 40 px'lik bir sütun çizer. Her fiyat kovasında eklenen
+  miktar orta çizgiden profile doğru, azalan miktar ters yöne uzar; `toolbar` konumunda yön aynalanır. İki tarafın
+  akışı kova başına toplanır, kovalar ve birim çevrimi profil çubuklarıyla aynıdır, `cumulative` akışı etkilemez.
+  Ölçek görünen en büyük akıştır, profil çubuklarının ölçeği değişmez. Görünen akış yoksa ya da çizim alanında şeridin
+  yanında en az 20 px yer kalmıyorsa sütun çizilmez.
+- `highlightWalls`: kendi tarafındaki görünen kovaların medyanının 4 katını
+  (`BOOK_PROFILE_WALL_MEDIAN_MULTIPLE`) aşan kovayı tam opak ve kenar çizgili çizer. Tarafta 8'den az görünen kova
+  varsa hiçbiri işaretlenmez. Duvarın değeri `labelTopN`'den bağımsız yazılır; ayar açıkken etiketler üst üste binmez,
+  yer bulamayan etiket yazılmaz. `cumulative` açıkken karar da etiket de kovanın kendi miktarıdır.
 - Fiyatlar heatmap'in bucket adımına gruplanır; heatmap kapalıysa heatmap ayarındaki sabit adım, o da yoksa
   serinin fiyat adımı kullanılır.
 - Gruplama yalnız yeni snapshot gelince, yerleşim ve boyama yalnız fiyat ekseni ya da ayar değişince çalışır;
