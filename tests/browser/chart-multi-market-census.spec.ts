@@ -2368,6 +2368,7 @@ nativeTest("native lifecycle qualification: repeated mounted owner census", asyn
     finally { try { await cdp.detach(); } catch (error) { cleanupErrors.push(error); } }
     await setupCensusBlankPage(page, { targetBars: 32 });
     result = await page.evaluate(async (markets) => {
+      const meta = document.head.querySelector('meta[name="footprint-config"]');
       const { mountChart } = await import("/harness/chart.ts");
       const { createChartSurfaceModel } = await import("/harness/chart.ts");
       const registry = await import("/harness/chart.ts");
@@ -2459,7 +2460,7 @@ nativeTest("native lifecycle qualification: repeated mounted owner census", asyn
         if (nativeLate.length || issues.length) failures.push([...nativeLate, ...issues]);
         const active = activeResources(); // final observations BEFORE any patch is restored; maps are never cleared
         while (restores.length) try { restores.pop()!(); } catch (e) { failures.push(e); }
-        try { meta.remove(); } catch (e) { failures.push(e); }
+        try { meta?.remove(); } catch (e) { failures.push(e); }
         delete (window as any).__qualification326;
         const evidence = { reports, nativeLate, issues, teardownCallbacks, active, unknownBaseline,
           historyDiagnostic: historyFailures.length ? historyDiagnostic("terminal") : null,
