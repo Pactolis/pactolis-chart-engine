@@ -24,6 +24,7 @@ import { WebGl2Surface } from "./webgl2/webgl2Surface.js";
 import type { WebGpuDeviceHandle, WebGpuLimits } from "./webgpu/webgpuDevice.js";
 import type { WebGpuSurface } from "./webgpu/webgpuSurface.js";
 import type { ChartPowerPreference } from "../model/chartDisplayOptions.js";
+import { createOwnerElement, ownerCreatesElements } from "../surface/domSurface.js";
 
 type PendingFallback = { from: string; to: string; reason: string };
 
@@ -207,9 +208,7 @@ function allocateReplacementCanvas(
       return createCanvas() ?? null;
     }
     const ownerDoc = getCanvasOwnerDocument(baseCanvas);
-    if (ownerDoc && typeof ownerDoc.createElement === "function") {
-      return ownerDoc.createElement("canvas");
-    }
+    if (ownerCreatesElements(ownerDoc)) return createOwnerElement(ownerDoc, "canvas");
     // Never allocate a detached OffscreenCanvas: it is not connected to any
     // displayed canvas, so the host must recreate and transfer a fresh one.
     return null;

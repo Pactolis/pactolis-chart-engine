@@ -39,9 +39,19 @@ const PAGE_DELTA_PX = 120;
 const HORIZONTAL_PAN_SPEED = 0.5;
 
 /** Convert a raw wheel delta into CSS pixels, honouring deltaMode and platform scaling. */
-function normalizeDelta(delta: number, input: ChartWheelInput): number {
+function normalizeDelta(delta: number, input: Pick<ChartWheelInput, "deltaMode" | "deltaScale">): number {
   const modeScale = input.deltaMode === 1 ? LINE_DELTA_PX : input.deltaMode === 2 ? PAGE_DELTA_PX : 1;
   return delta * modeScale * (input.deltaScale ?? 1);
+}
+
+/**
+ * True while a wheel delta zooms in proportion to its size. Two events may be handled as one only
+ * then: past a full step the cap would swallow part of their sum (CE #842).
+ */
+export function isWithinWheelStep(input: Pick<ChartWheelInput, "deltaX" | "deltaY" | "deltaMode">): boolean {
+  const { deltaMode } = input;
+  return [input.deltaX, input.deltaY].every((delta) =>
+    Math.abs(normalizeDelta(delta, { deltaMode })) <= FULL_STEP_DELTA_PX);
 }
 
 /**

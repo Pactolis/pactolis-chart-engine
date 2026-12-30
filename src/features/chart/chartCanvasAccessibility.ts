@@ -1,5 +1,6 @@
 import type { ChartPanelState } from "../../core/chartPanelState.js";
 import { uiColor } from "../../core/ui/seriesPalette.js";
+import { createOwnerElement, ownerCreatesElements } from "../../core/surface/domSurface.js";
 
 export const CHART_INTERACTION_CANVAS_CLASS = "chart-interaction-canvas";
 export const CHART_INTERACTION_CANVAS_STYLE_ID = "pactolis-chart-interaction-canvas-style";
@@ -173,7 +174,7 @@ export function acquireInteractionCanvasFocusStyle(
   doc: Document | null | undefined,
   fallbackContainer?: HTMLElement | null,
 ): () => void {
-  if (!doc || typeof doc.createElement !== "function") {
+  if (!ownerCreatesElements(doc)) {
     return () => undefined;
   }
 
@@ -190,7 +191,7 @@ export function acquireInteractionCanvasFocusStyle(
       if (!target || typeof target.appendChild !== "function") {
         return () => undefined;
       }
-      const style = doc.createElement("style");
+      const style = createOwnerElement(doc, "style");
       style.id = CHART_INTERACTION_CANVAS_STYLE_ID;
       style.textContent = CHART_INTERACTION_FOCUS_STYLE;
       target.appendChild(style);

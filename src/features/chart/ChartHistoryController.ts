@@ -33,6 +33,7 @@ import {
   type LiveBarSeedRetryReason,
 } from "./liveBarSeedRetryPolicy.js";
 import type { InitialCandlePrefetch } from "./pipeline/initialCandlePrefetch.js";
+import { pageRealm } from "../../core/surface/domSurface.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LIVE_OHLC_REFRESH_MS = 20_000;
@@ -148,8 +149,9 @@ export class ChartHistoryController {
   /** What the armed retry timers will run, so a return from a hidden tab can run them now (#315). */
   private liveRepairRetryRun: (() => void) | null = null;
   private recentCoverageRetryRun: (() => void) | null = null;
+  private readonly stopVisibilityWatch: (() => void) | null;
   private readonly onVisibilityChange = (): void => {
-    if (typeof document === "undefined" || document.visibilityState !== "visible" || this.host.isDisposed()) return;
+    if (pageRealm()?.visibilityState !== "visible" || this.host.isDisposed()) return;
     this.runArmedRetriesNow();
   };
   private candleGapRetryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -159,7 +161,7 @@ export class ChartHistoryController {
   constructor(private readonly host: ChartHistoryControllerHost) {
     this.host.pipeline?.setRecentCoverageRetryScheduler?.((attempt, retry, reason) => this.queueLiveRepairRetry(attempt, retry, reason));
     this.bindPipelineUpdates();
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", this.onVisibilityChange);
+    this.stopVisibilityWatch = pageRealm()?.onVisibilityChange(this.onVisibilityChange) ?? null;
   }
 
   start(): void {
@@ -539,7 +541,7 @@ export class ChartHistoryController {
   }
 
   dispose(): void {
-    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    this.stopVisibilityWatch?.();
     this.host.pipeline?.setRecentCoverageRetryScheduler?.(null);
     this.cancelRecentCoverageRetry();
     this.cancelLiveRepairRetry();
@@ -707,7 +709,7 @@ export class ChartHistoryController {
     const state = this.host.getState();
     if (state.market !== market || state.timeframe !== timeframe || this.host.pipeline.intervalMs !== intervalMs) return "stop";
     if (this.loadInFlight > 0) return "retry";
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return "hidden";
+    if (pageRealm()?.visibilityState === "hidden") return "hidden";
 
     const cutoff = Date.now();
     const from = Math.max(0, bucketStart(Math.max(0, cutoff - RECENT_FOOTPRINT_RETRY_LOOKBACK_MS), intervalMs));
@@ -1067,7 +1069,7 @@ export class ChartHistoryController {
     if (this.host.isDisposed() || this.host.pipeline.intervalMs < DAY_MS || this.tradeBarMode()) return;
     this.liveOhlcTimer = setInterval(() => {
       if (this.host.isDisposed() || this.host.replay.isActive()) return;
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (pageRealm()?.visibilityState === "hidden") return;
       if (this.loadInFlight > 0 || this.host.svc.isFootprintSyncBusy?.() || this.liveOhlcRefreshInFlight) return;
       this.liveOhlcRefreshInFlight = true;
       void this.host.pipeline.refreshLiveBarOHLC().finally(() => { this.liveOhlcRefreshInFlight = false; });

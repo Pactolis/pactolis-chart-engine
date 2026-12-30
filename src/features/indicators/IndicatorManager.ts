@@ -33,12 +33,10 @@ import {
   type IndicatorPaneHeaderView,
   type IndicatorPaneHeadersModel,
 } from "./indicatorPaneHeaders.js";
-import {
-  INDICATOR_SETTINGS_MODAL_DISMISS_EVENT,
-  INDICATOR_SETTINGS_MODAL_REQUEST_EVENT,
-  type IndicatorSettingsModalCloseReason,
-  type IndicatorSettingsModalDismissDetail,
-  type IndicatorSettingsModalRequestDetail,
+import type {
+  IndicatorSettingsModalCloseReason,
+  IndicatorSettingsModalDismissDetail,
+  IndicatorSettingsModalRequestDetail,
 } from "./indicatorSettingsModalContract.js";
 import type {
   IndicatorChartContext,
@@ -53,6 +51,8 @@ import type {
   IndicatorPlacement,
   IndicatorPreparedData,
 } from "./types.js";
+import { domIndicatorSurface } from "./indicatorDomSurface.js";
+import type { IndicatorSurface, PaneDragStart } from "./indicatorSurface.js";
 
 const HEADER_H = 24;
 const COLLAPSED_PANE_H = 28;
@@ -90,6 +90,8 @@ function loadDefinition(type: string): Promise<IndicatorDefinition | undefined> 
 }
 
 interface IndicatorManagerOptions {
+  /** Where the headers live; defaults to the page around `ownerDocument` and `root`. */
+  surface?: IndicatorSurface;
   ownerDocument?: Document;
   root?: HTMLElement;
   initial?: IndicatorInstance[];
@@ -318,8 +320,7 @@ function effectiveSettings(definition: IndicatorDefinition, settings: IndicatorS
 }
 
 export class IndicatorManager {
-  private ownerDocument?: Document;
-  private readonly root?: HTMLElement;
+  private surface: IndicatorSurface;
   private readonly onChange: (instances: IndicatorInstance[]) => void;
   private readonly onLayoutChange: () => void;
   private readonly onInvalidate: (changes?: ChartChange) => void;
@@ -382,8 +383,7 @@ export class IndicatorManager {
   private cachedPriceOverlayRenders: IndicatorPaneRender[] = [];
 
   constructor(options: IndicatorManagerOptions) {
-    this.ownerDocument = options.ownerDocument;
-    this.root = options.root;
+    this.surface = options.surface ?? domIndicatorSurface(options);
     this.instances = cloneInstances(options.initial);
     this.onChange = options.onChange;
     this.onLayoutChange = options.onLayoutChange;
@@ -437,10 +437,11 @@ export class IndicatorManager {
     this.headers.commands = null;
   }
 
-  updateOwnerDocument(ownerDocument?: Document): void {
-    if (!ownerDocument || ownerDocument === this.ownerDocument) return;
+  /** The chart moved to another window: its headers and dialogs live there from now on. */
+  updateSurface(surface: IndicatorSurface): void {
+    if (!surface.owner || surface.owner === this.surface.owner) return;
     this.dismissSettingsSession("dispose");
-    this.ownerDocument = ownerDocument;
+    this.surface = surface;
     this.renderHeaders();
   }
 
@@ -1467,13 +1468,10 @@ export class IndicatorManager {
     if (this.latestView) this.positionHeaders(this.latestView);
   }
 
-  private beginPaneResize(event: PointerEvent, id: string): void {
+  private beginPaneResize(event: PaneDragStart, id: string): void {
     if (event.button !== 0) return;
-    const target = (typeof HTMLElement !== "undefined" && event.currentTarget instanceof HTMLElement)
-      ? event.currentTarget
-      : null;
-    const doc = target?.ownerDocument ?? this.root?.ownerDocument ?? this.ownerDocument;
-    if (!doc) return;
+    const drag = this.surface.paneDrag(event);
+    if (!drag) return;
     event.preventDefault();
     event.stopPropagation();
     const instance = this.instances.find((item) => item.id === id);
@@ -1481,33 +1479,23 @@ export class IndicatorManager {
     const startY = event.clientY;
     const startHeight = Math.max(MIN_PANE_H, paneHeightForInstance(instance));
     const maxHeight = this.maxPaneHeightFor(id);
-    const win = doc.defaultView;
-    try { target?.setPointerCapture(event.pointerId); } catch { /* synthetic/browser edge case */ }
-
-    const onMove = (move: PointerEvent): void => {
-      const nextHeight = Math.max(MIN_PANE_H, Math.min(maxHeight, startHeight - (move.clientY - startY)));
-      this.setPaneHeight(id, nextHeight, false);
-    };
 
     let ended = false;
-    const onUp = (): void => {
+    drag.follow((clientY) => {
+      const nextHeight = Math.max(MIN_PANE_H, Math.min(maxHeight, startHeight - (clientY - startY)));
+      this.setPaneHeight(id, nextHeight, false);
+    }, () => {
       if (ended) return;
       ended = true;
-      doc.removeEventListener("pointermove", onMove);
-      doc.removeEventListener("pointerup", onUp);
-      win?.removeEventListener("pointerup", onUp);
+      drag.stop();
       this.dismissRemoveUndo();
       this.emit(true);
-    };
-
-    doc.addEventListener("pointermove", onMove);
-    doc.addEventListener("pointerup", onUp, { once: true });
-    win?.addEventListener("pointerup", onUp, { once: true });
+    });
   }
 
   private maxPaneHeightFor(id: string): number {
-    if (!this.root) return Math.max(MIN_PANE_H, 360);
-    const rootHeight = this.root.getBoundingClientRect().height;
+    const rootHeight = this.surface.rootHeight();
+    if (rootHeight === null) return Math.max(MIN_PANE_H, 360);
     const otherPanes = this.separateInstances()
       .filter((item) => item.id !== id)
       .reduce((sum, item) => sum + paneHeightForInstance(item), 0);
@@ -1516,16 +1504,8 @@ export class IndicatorManager {
     return Math.max(MIN_PANE_H, Math.round(Number.isFinite(available) ? available : 360));
   }
 
-  private currentSettingsTrigger(instanceId: string, fallback: HTMLElement | null): HTMLElement | null {
-    if (!this.root || !this.ownerDocument) return null;
-    for (const candidate of this.root.querySelectorAll<HTMLElement>("[data-indicator-settings-trigger]")) {
-      if (candidate.dataset.indicatorSettingsTrigger === instanceId) return candidate;
-    }
-    return fallback?.ownerDocument === this.ownerDocument ? fallback : null;
-  }
-
   private requestSettings(instance: IndicatorInstance, trigger: HTMLElement | null): void {
-    if (!this.ownerDocument) return;
+    if (!this.surface.owner) return;
     const definition = getIndicatorDefinition(instance.type);
     if (!definition) return;
     const previous = this.activeSettingsSession;
@@ -1540,10 +1520,10 @@ export class IndicatorManager {
   }
 
   private dispatchSettingsRequest(instance: IndicatorInstance, trigger: HTMLElement | null, token: number): void {
-    if (!this.ownerDocument) return;
+    if (!this.surface.owner) return;
     const session = this.activeSettingsSession;
     if (!session || session.instanceId !== instance.id || session.token !== token || session.disposed) return;
-    const liveTrigger = trigger?.ownerDocument === this.ownerDocument ? trigger : null;
+    const liveTrigger = this.surface.liveTrigger(trigger);
     const definition = getIndicatorDefinition(instance.type);
     if (!definition) return;
     const detail: IndicatorSettingsModalRequestDetail = {
@@ -1552,10 +1532,7 @@ export class IndicatorManager {
       schema: structuredClone(definition.settingsSchema),
       initialSettings: structuredClone(instance.settings),
       trigger: liveTrigger,
-      restoreFocus: () => {
-        const currentTrigger = this.currentSettingsTrigger(instance.id, liveTrigger);
-        if (currentTrigger?.isConnected && !currentTrigger.matches(":disabled")) currentTrigger.focus({ preventScroll: true });
-      },
+      restoreFocus: () => this.surface.restoreSettingsFocus(instance.id, liveTrigger),
       token,
       commands: {
         preview: (settings) => {
@@ -1573,11 +1550,8 @@ export class IndicatorManager {
         },
       },
     };
-    const CustomEventCtor = this.ownerDocument.defaultView?.CustomEvent ?? (typeof CustomEvent === "function" ? CustomEvent : null);
-    if (!CustomEventCtor) return;
-    const event = new CustomEventCtor(INDICATOR_SETTINGS_MODAL_REQUEST_EVENT, { bubbles: false, cancelable: true, detail });
-    this.ownerDocument.dispatchEvent(event);
-    if (!event.defaultPrevented && this.activeSettingsSession?.token === token) this.invalidateSettingsSession(session);
+    const taken = this.surface.requestSettings(detail);
+    if (taken === false && this.activeSettingsSession?.token === token) this.invalidateSettingsSession(session);
   }
 
   private isLiveSettingsSession(session: { instanceId: string; token: number; disposed: boolean }): boolean {
@@ -1595,12 +1569,8 @@ export class IndicatorManager {
     const session = this.activeSettingsSession;
     if (!session) return;
     const detail: IndicatorSettingsModalDismissDetail = { instanceId: session.instanceId, token: session.token, reason };
-    const doc = this.ownerDocument;
     this.invalidateSettingsSession(session);
-    if (!doc) return;
-    const CustomEventCtor = doc.defaultView?.CustomEvent ?? (typeof CustomEvent === "function" ? CustomEvent : null);
-    if (!CustomEventCtor) return;
-    doc.dispatchEvent(new CustomEventCtor(INDICATOR_SETTINGS_MODAL_DISMISS_EVENT, { bubbles: false, cancelable: true, detail }));
+    this.surface.dismissSettings(detail);
   }
 }
 

@@ -62,7 +62,7 @@ export class ChartGestureController {
   inspect: InspectGesture | null = null;
   menuPress: MenuPressGesture | null = null;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {}
+  constructor(private readonly canvas: Pick<HTMLCanvasElement, "hasPointerCapture" | "releasePointerCapture">) {}
 
   releasePointer(pointerId: number): void {
     if (!this.canvas.hasPointerCapture(pointerId)) return;

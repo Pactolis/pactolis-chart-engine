@@ -7,6 +7,7 @@ import {
 import { MOVE_STREAK_DIRECT_THRESHOLD } from "../axisLayerCache.js";
 import { ChartChange } from "../scene/chartScene.js";
 import { CHART_RASTER_BUDGET } from "../sharedRasterBudget.js";
+import { canCreateScratchCanvas } from "../../surface/domSurface.js";
 
 /** A pass names its semantic dependencies independently of its physical canvas. */
 export interface ChartRenderPass {
@@ -111,10 +112,7 @@ export class AnnotationPassCache<T> {
     // high DPR, earlier static layers must not consume its whole cache budget.
     const reserve = pass.id === "axis" || this.entries.has("axis") ? 0 : required;
     const ownerDoc = getCanvasOwnerDocument(canvas);
-    const canCreateScratch = Boolean(
-      (ownerDoc && typeof ownerDoc.createElement === "function") || typeof OffscreenCanvas === "function",
-    );
-    if (!canCreateScratch || !ctx.getTransform || required + reserve > CHART_RASTER_BUDGET.allowance(this, MAX_RETAINED_BYTES) - this.bytes + previousBytes) return false;
+    if (!canCreateScratchCanvas(ownerDoc) || !ctx.getTransform || required + reserve > CHART_RASTER_BUDGET.allowance(this, MAX_RETAINED_BYTES) - this.bytes + previousBytes) return false;
     // Reuse each pass's own backing store during full/history frames. Repeated
     // streaming-history invalidations must not allocate fresh full-size canvases.
     const bitmap = retained?.canvas ?? createScratchCanvas(canvas.width, canvas.height, ownerDoc);

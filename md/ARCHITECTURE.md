@@ -14,7 +14,8 @@ src/
 │   ├── timeframes.ts               timeframe ayrıştırma ve base-interval seçimi
 │   └── model/, analysis/ (positionLadder, expectedMove vb.), gpu/, orderbookHeatmap/
 └── features/ chart runtime, worker, input, history pipeline, drawings, indicators, orderbook, replay
-    ├── chart/ChartRuntime.ts       per-panel lifecycle facade (main-thread)
+    ├── chart/ChartRuntime.ts       per-panel lifecycle facade (ana thread'de ve engine worker'da aynı dosya)
+    ├── chart/engineWorker/         ChartRuntime'ı worker'da çalıştıran iki uç: sayfa ve worker (CE #842)
     ├── chart/worker/               OffscreenCanvas + DedicatedWorker runtime ve köprüler
     └── indicators/builtins/        yerleşik indikatörler (ör. liveTradeBubbles)
 ```
@@ -23,6 +24,27 @@ src/
 mutasyon içeren state makineleri capability controller'larda yaşar (`ChartSession`, `ChartDataPipeline`,
 `ChartHistoryController`, `ChartInputController`, `ChartRenderCoordinator`, `ChartSyncController`).
 Fonksiyonel iş birimleri `src/core/` altında tutulur.
+
+### Tek motor, iki çalışma yeri (CE #842)
+
+`ChartRuntime`, `ChartSession` ve `ChartInputController` hem ana thread'de hem worker'da aynı kaynaktan
+çalışır ve hangisinde olduklarını bilmez. Sayfadan gereken her şeyi yüzey arayüzlerinden isterler:
+
+| Arayüz | Ne sorar | Sayfadaki cevap | Worker'daki cevap |
+|---|---|---|---|
+| `SurfaceRealm` ([surfaceRealm.ts](../src/core/surface/surfaceRealm.ts)) | kare, piksel oranı, görünürlük, adres | `core/surface/domSurface.ts` | `engineWorker/workerPanelSurface.ts` |
+| `ChartPanelSurface`, `ChartInputSurface` ([chartPanelSurface.ts](../src/features/chart/chartPanelSurface.ts)) | canvas'lar, panel boyutu, girdi, imleç, odak | `chart/chartDomSurface.ts` | aynı dosya |
+| `IndicatorSurface` ([indicatorSurface.ts](../src/features/indicators/indicatorSurface.ts)) | ayar penceresi, bölme sürükleme | `indicators/indicatorDomSurface.ts` | aynı dosya |
+
+- `document`, `window`, `createElement`, `ownerDocument` ve `defaultView` yalnız tablodaki üç sayfa dosyasında ve
+  `engineWorkerHost.ts`'te geçer. Kuralı [tests/surfaceBoundary842.test.mjs](../tests/surfaceBoundary842.test.mjs) korur.
+- Sayfa tarafı (`engineWorkerHost.ts`, `enginePanelInput.ts`) öğeleri tutar, tarayıcıya anında cevap verir
+  (`preventDefault`, pointer capture, dokunmada odak) ve girdiyi düz veri olarak yollar. Jest kararı vermez.
+- `engineInputQueue.ts` sırayı korur. Worker meşgulken yalnız art arda gelen `pointermove`'lar ve bir zoom adımını
+  aşmayan `wheel`'ler birleşir; basma, bırakma, iptal ve tuşlar hiç birleşmez.
+- Mesajlar [engineWorkerProtocol.ts](../src/features/chart/engineWorker/engineWorkerProtocol.ts)'tedir: girdi, yüzey,
+  çıktı olayları ve yaşam döngüsü. Durum okuma, komut ve veri mesajları burada yoktur (CE #843).
+- `chart/worker/` altındaki eski worker motoru ayrıdır ve bu yoldan etkilenmez.
 
 ### Worker-First Mimari ve Yeni Public Modüller
 

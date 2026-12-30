@@ -4,6 +4,7 @@ import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { AnalysisIndicatorSnapshot } from "../../core/analysisSnapshot.js";
 import { IndicatorManager } from "../indicators/IndicatorManager.js";
 import { getIndicatorDefinition } from "../indicators/registry.js";
+import type { IndicatorSurface } from "../indicators/indicatorSurface.js";
 import type { IndicatorPaneHeadersModel } from "../indicators/indicatorPaneHeaders.js";
 import type {
   IndicatorChartContext,
@@ -16,8 +17,9 @@ import type {
 } from "../indicators/types.js";
 
 interface IndicatorControllerOptions {
-  ownerDocument: Document;
-  root: HTMLElement;
+  surface?: IndicatorSurface;
+  ownerDocument?: Document;
+  root?: HTMLElement;
   initial: IndicatorInstance[] | undefined;
   onChange(instances: IndicatorInstance[]): void;
   onLayoutChange(): void;
@@ -48,7 +50,7 @@ export class ChartIndicatorController {
   /** Higher-timeframe candles the visible, loaded indicators read (CE #541). */
   higherTimeframeRequests(): ReturnType<IndicatorManager["higherTimeframeRequests"]> { return this.manager.higherTimeframeRequests(); }
   getCacheStats(): { entries: number; samples: number } { return this.manager.getCacheStats(); }
-  updateOwnerDocument(ownerDocument: Document): void { this.manager.updateOwnerDocument(ownerDocument); }
+  updateSurface(surface: IndicatorSurface): void { this.manager.updateSurface(surface); }
   getAnalysisSnapshots(series: FootprintSeries, closedRange: [number, number], maxSamples = 20): AnalysisIndicatorSnapshot[] {
     const chart = this.options.getChartContext();
     const closed = this.manager.getAnalysisSnapshots(series, chart, closedRange, maxSamples);

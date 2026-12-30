@@ -5,6 +5,8 @@
  * renders it. The manager never builds header DOM itself.
  */
 
+import type { PaneDragStart } from "./indicatorSurface.js";
+
 export interface IndicatorPaneHeaderView {
   id: string;
   type: string;
@@ -32,7 +34,7 @@ export interface IndicatorPaneHeaderCommands {
   remove(id: string): void;
   undoRemove(): void;
   dismissUndo(): void;
-  beginResize(event: PointerEvent, id: string): void;
+  beginResize(event: PaneDragStart, id: string): void;
 }
 
 export interface IndicatorPaneHeaderLayer {

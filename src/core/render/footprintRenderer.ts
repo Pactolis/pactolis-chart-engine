@@ -56,6 +56,7 @@ import {
   cellTotalVolume,
   cellTradeCounts,
 } from "../model/footprintCellMetrics.js";
+import { canvasRealm, pagePixelRatio } from "../surface/domSurface.js";
 
 const BUY: RGBA = { r: 0.13, g: 0.62, b: 0.45, a: 1 }; // green
 const SELL: RGBA = { r: 0.85, g: 0.25, b: 0.3, a: 1 }; // red
@@ -512,9 +513,8 @@ export class FootprintRenderer {
    */
   private devicePixelRatio(view: View): number {
     if (view.pixelRatio !== null && view.pixelRatio > 0) return view.pixelRatio;
-    const canvas = this.surface.canvas as Partial<HTMLCanvasElement> | undefined;
-    const owner = canvas?.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : null);
-    return owner?.devicePixelRatio || 1;
+    const realm = canvasRealm(this.surface.canvas);
+    return (realm?.frames ? realm.devicePixelRatio : pagePixelRatio()) || 1;
   }
 
   clear(): void {
@@ -763,9 +763,7 @@ export class FootprintRenderer {
     if (!this.surface.supportsNativeScene?.() || typeof this.surface.renderNativeScene !== "function") {
       return false;
     }
-    const canvas = this.surface.canvas as Partial<HTMLCanvasElement> | undefined;
-    const ownerWin = canvas?.ownerDocument?.defaultView ?? null;
-    const gpuSettings = readGpuSettings(ownerWin);
+    const gpuSettings = readGpuSettings(canvasRealm(this.surface.canvas));
     if (gpuSettings.nativeWebGpu === false) {
       return false;
     }

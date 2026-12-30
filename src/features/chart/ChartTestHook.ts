@@ -11,11 +11,12 @@ import type { ChartReplayCoordinator } from "./ChartReplayCoordinator.js";
 import type { ChartSyncController } from "./ChartSyncController.js";
 import type { ChartLevelContextController } from "./ChartLevelContextController.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
+import type { ChartHookElement } from "./chartPanelSurface.js";
 
 /** What the test hook reads from its chart. */
 export interface ChartTestHookHost {
   readonly disposed: boolean;
-  readonly hook: HTMLElement;
+  readonly hook: ChartHookElement;
   readonly state: Pick<ChartPanelState, "market" | "timeframe" | "linkGroup">;
   readonly svc: Pick<ChartRuntimeServices, "getAnalysisRevisionSnapshot">;
   readonly view: View;
@@ -170,40 +171,4 @@ export class ChartTestHook {
     this.set("data-replay-visible", replay ? String(replay.visibleBars) : "");
     this.set("data-replay-total", replay ? String(replay.totalBars) : "");
   }
-}
-
-/** The hook element with every attribute present, so tests can wait on values. */
-export function createChartTestHook(doc: Document, panelId: string): HTMLElement {
-  const hook = doc.createElement("div");
-  hook.setAttribute("data-testid", "chart-hook");
-  hook.setAttribute("aria-hidden", "true");
-  hook.setAttribute("data-panel-id", panelId);
-  hook.setAttribute("data-hud", "");
-  hook.setAttribute("data-series-len", "0");
-  hook.setAttribute("data-series-first", "");
-  hook.setAttribute("data-series-last", "");
-  hook.setAttribute("data-series-interval", "");
-  hook.setAttribute("data-series-cells", "0");
-  hook.setAttribute("data-bars-with-cells", "0");
-  hook.setAttribute("data-series-tail", "[]");
-  hook.setAttribute("data-active-tool", "");
-  hook.setAttribute("data-selected", "");
-  hook.setAttribute("data-selected-count", "0");
-  hook.setAttribute("data-drawing-count", "0");
-  hook.setAttribute("data-drawing-types", "");
-  hook.setAttribute("data-sync-time", "");
-  hook.setAttribute("data-visible-range", "");
-  hook.setAttribute("data-follow-latest", "true");
-  hook.setAttribute("data-history-loading", "false");
-  hook.setAttribute("data-history-overlay", "false");
-  hook.setAttribute("data-history-background", "false");
-  hook.setAttribute("data-timeframe", "");
-  hook.setAttribute("data-link-group", "");
-  hook.setAttribute("data-replay-state", "");
-  hook.setAttribute("data-replay-visible", "");
-  hook.setAttribute("data-replay-total", "");
-  hook.setAttribute("data-gpu-backend", "webgl2");
-  hook.setAttribute("data-heatmap-path", "off");
-  hook.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;opacity:0;pointer-events:none;";
-  return hook;
 }
