@@ -76,6 +76,8 @@ export interface FootprintCellDemandInput {
   replayActive?: boolean;
   analysisSnapshotRequested?: boolean;
   hostAnalysisReadsCells?: boolean;
+  /** False when the chart is zoomed out below footprint LOD (`colWidth < FOOTPRINT_MIN_COL_WIDTH`). */
+  footprintCellsVisible?: boolean;
 }
 
 function isCellDrawingType(type: DrawingType | null | undefined): boolean {
@@ -85,7 +87,9 @@ function isCellDrawingType(type: DrawingType | null | undefined): boolean {
 /** The consumers that read cells right now; empty when the chart only needs candles. */
 export function footprintCellConsumers(input: FootprintCellDemandInput): FootprintCellConsumer[] {
   const consumers: FootprintCellConsumer[] = [];
-  if (chartTypeReadsFootprintCells(input.chartType)) consumers.push("chart-type");
+  if (chartTypeReadsFootprintCells(input.chartType) && input.footprintCellsVisible !== false) {
+    consumers.push("chart-type");
+  }
   if (input.chartType === "tpo" && input.tpoOrderFlowProfile?.enabled === true) consumers.push("tpo-order-flow-profile");
   const readsCells = input.indicatorReadsCells;
   if (readsCells && input.indicators?.some((indicator) => indicator.visible !== false && readsCells(indicator.type))) {

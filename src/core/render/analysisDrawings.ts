@@ -80,6 +80,7 @@ interface CachedRangeProfileCalculation {
   sourceMode: RangeProfileSourceMode;
   resetEpoch: number;
   nonTailRevision: number;
+  cellsRevision: number;
   structureRevision: number;
   revision: number;
   firstIndex: number;
@@ -410,6 +411,7 @@ function cachedRangeProfile(
     && cached.configKey === configKey
     && cached.resetEpoch === series.resetEpoch
     && cached.nonTailRevision === series.nonTailRevision
+    && cached.cellsRevision === series.cellsRevision
     && cached.structureRevision === series.structureRevision
   ) {
     if (cached.revision === series.revision) {
@@ -458,6 +460,7 @@ function cachedRangeProfile(
   ) {
     cached.resetEpoch = series.resetEpoch;
     cached.nonTailRevision = series.nonTailRevision;
+    cached.cellsRevision = series.cellsRevision;
     cached.structureRevision = series.structureRevision;
     cached.revision = series.revision;
     cached.firstIndex = firstIndex;
@@ -468,14 +471,18 @@ function cachedRangeProfile(
   }
 
   const selectedBars = bars.slice(firstIndex, afterLastIndex);
-  const sourceMode = rangeProfileSourceMode(selectedBars);
+  const hasEvictedCells =
+    !oiContext
+    && selectedBars.length > 0
+    && series.hasEvictedCellsInRange(selectedBars[0]!.startTime, selectedBars[selectedBars.length - 1]!.startTime);
+  const sourceMode = hasEvictedCells ? "none" : rangeProfileSourceMode(selectedBars);
   const profileOptions: OrderFlowProfileOptions = {
     profileMetric: settings.profileMetric,
     profileSide: settings.profileSide,
     valueAreaPercent,
     developing,
     priceStep: series.config.priceStep,
-    allowOhlcvEstimate: true,
+    allowOhlcvEstimate: !hasEvictedCells,
   };
 
   if (
@@ -505,6 +512,7 @@ function cachedRangeProfile(
       ));
     cached.resetEpoch = series.resetEpoch;
     cached.nonTailRevision = series.nonTailRevision;
+    cached.cellsRevision = series.cellsRevision;
     cached.structureRevision = series.structureRevision;
     cached.revision = series.revision;
     cached.firstIndex = firstIndex;
@@ -548,6 +556,14 @@ function cachedRangeProfile(
     let maxMagnitude = 0;
     for (const level of oiResult.levels) maxMagnitude = Math.max(maxMagnitude, level.magnitude ?? 0);
     result = { profile: oiResult, maxMagnitude, oiMeta: oiResult.oiMeta };
+  } else if (hasEvictedCells) {
+    const profile = {
+      ...calculateOrderFlowRangeProfile([], from, end, { ...profileOptions, allowOhlcvEstimate: false }),
+      availability: "unavailable" as const,
+      evictedCells: true,
+      missingData: true,
+    };
+    result = { profile, maxMagnitude: 0 };
   } else if (selectedBars.length >= 2) {
     const closedPrefix = selectedBars.slice(0, selectedBars.length - 1);
     const tailBar = selectedBars[selectedBars.length - 1]!;
@@ -589,6 +605,7 @@ function cachedRangeProfile(
     sourceMode,
     resetEpoch: series.resetEpoch,
     nonTailRevision: series.nonTailRevision,
+    cellsRevision: series.cellsRevision,
     structureRevision: series.structureRevision,
     revision: series.revision,
     firstIndex,

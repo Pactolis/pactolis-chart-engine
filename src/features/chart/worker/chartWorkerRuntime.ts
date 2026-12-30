@@ -87,6 +87,7 @@ import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
 import type { HigherTimeframe, HigherTimeframeCandle } from "../../indicators/higherTimeframeOhlc.js";
 import { indicatorReadsFootprintCells } from "../../indicators/registry.js";
+import { chartLodForSpacing } from "../../../core/render/chartLod.js";
 import { footprintCellConsumers, type FootprintCellConsumer } from "../../../core/footprintCellDemand.js";
 import type {
   OrderbookHeatmapRequest,
@@ -1310,11 +1311,16 @@ export class ChartWorkerPanelRuntime {
    * history adds those.
    */
   getFootprintCellConsumers(): FootprintCellConsumer[] {
+    const colWidth = this.view.colWidth;
+    const footprintCellsVisible = Number.isFinite(colWidth) && colWidth > 0
+      ? chartLodForSpacing(colWidth) === "footprint"
+      : undefined;
     return footprintCellConsumers({
       chartType: this.chartType,
       tpoOrderFlowProfile: this.chartType === "tpo" ? this.tpoOrderFlowProfile : null,
       indicators: this.indicatorManager?.peekInstances() ?? [],
       indicatorReadsCells: indicatorReadsFootprintCells,
+      footprintCellsVisible,
     });
   }
 
@@ -2589,6 +2595,7 @@ export class ChartWorkerPanelRuntime {
         if (wheelAction.kind === "zoom-x" || wheelAction.kind === "zoom-pan-x") {
           this.view.zoomX(wheelAction.factor, event.x);
           this.view.clampOffsetX(this.series.length);
+          this.reportFootprintCellDemand();
         }
         if (wheelAction.kind === "pan-x" || wheelAction.kind === "zoom-pan-x") {
           this.view.panX(-wheelAction.deltaPx);

@@ -1181,6 +1181,7 @@ export class IndicatorManager {
       timeBucket,
       generation: this.managerGeneration,
       nonTailRevision: series.nonTailRevision,
+      cellsRevision: definition.readsFootprintCells ? series.cellsRevision : 0,
       resetEpoch: series.resetEpoch,
       settingsRevision: this.getSettingsRevision(instance.id),
     };

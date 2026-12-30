@@ -1454,7 +1454,12 @@ export class HistoryLoadCoordinator {
       const dayEnd = dayStart + DAY_MS;
       while (barIndex < bars.length && bars[barIndex].startTime < dayEnd) {
         const bar = bars[barIndex++];
-        if (retryDue && bar.cells.size === 0 && (bar.volume > 0 || bar.count > 0)) return dayStart;
+        if (
+          retryDue
+          && bar.cells.size === 0
+          && !this.series.isBarCellsEvicted(bar.startTime)
+          && (bar.volume > 0 || bar.count > 0)
+        ) return dayStart;
       }
     }
     return null;
@@ -1474,9 +1479,50 @@ export class HistoryLoadCoordinator {
     const bars = this.series.listReadonly();
     for (let i = lowerBoundByStartTime(bars, from); i < bars.length && bars[i].startTime < to; i++) {
       const bar = bars[i];
-      if (bar.cells.size === 0 && (bar.volume > 0 || bar.count > 0)) return true;
+      if (bar.cells.size === 0 && !this.series.isBarCellsEvicted(bar.startTime) && (bar.volume > 0 || bar.count > 0)) return true;
     }
     return false;
+  }
+
+  /**
+   * Restores memory-evicted footprint cells for `[from, to]` via normal history reads
+   * (`includeFootprint: true`) without triggering upstream `startRefresh`.
+   */
+  async restoreEvictedCells(from: number, to: number): Promise<boolean> {
+    if (this.host.isDisposed() || !(to >= from) || !this.series.hasEvictedCellsInRange(from, to)) return false;
+    if (this.historyController || this.explicitHistoryReconcile) return false;
+    const market = this.host.getMarket();
+    const intervalMs = this.host.getIntervalMs();
+    const generation = this.host.getGeneration();
+    const baseSpec = selectBaseTimeframe(intervalMs);
+    const fetchIntervalMs = baseSpec?.baseMs ?? intervalMs;
+    const restored: FootprintBar[] = [];
+    const controller = new AbortController();
+    await chartDataSource().streamHistory({
+      markets: [market],
+      from,
+      to,
+      interval: fetchIntervalMs,
+      priceStep: this.series.config.priceStep,
+      reference: market,
+      includeFootprint: true,
+      rebuild: false,
+      preferCache: true,
+      candleCoverage: "required",
+      signal: controller.signal,
+    }, async ({ bars }: HistoryBatch) => {
+      if (this.host.isDisposed() || generation !== this.host.getGeneration()) return;
+      for (const bar of bars) {
+        if (this.series.isBarCellsEvicted(bar.startTime) && bar.cells.size > 0) {
+          restored.push(bar);
+        }
+      }
+    });
+    if (restored.length === 0 || this.host.isDisposed() || generation !== this.host.getGeneration()) return false;
+    const previous = snapshotFromSeries(this.series);
+    this.series.upsertBars(restored);
+    this.host.emitUpdate("history-patched", "history", previous, { priceChanged: false });
+    return true;
   }
 
   private _resetExplicitHistoryWatermark(generation: number): void {

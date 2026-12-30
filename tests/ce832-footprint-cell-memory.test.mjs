@@ -1,0 +1,323 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  FootprintSeries,
+  MAX_SERIES_FOOTPRINT_CELLS,
+  FOOTPRINT_EVICTION_PROTECTED_TAIL_BARS,
+} from "../dist/core/model/footprint.js";
+import { footprintCellConsumers } from "../dist/core/footprintCellDemand.js";
+import { chartLodForSpacing } from "../dist/core/render/chartLod.js";
+import {
+  indicatorPriceSeriesMutation,
+  indicatorSeriesMutation,
+} from "../dist/features/indicators/seriesMutationSummary.js";
+import { HistoryLoadCoordinator } from "../dist/features/chart/pipeline/historyLoad.js";
+import { configureChartDataSource, chartDataSource } from "../dist/features/chart/chartDataSource.js";
+import { updateTpoOrderFlowProfileCache } from "../dist/core/analysis/tpoOrderFlowProfile.js";
+import { volumeProfileIndicatorDefinition } from "../dist/features/indicators/builtins/volumeProfile.js";
+import { tradeCountIndicatorDefinition } from "../dist/features/indicators/builtins/tradeCount.js";
+
+// Source: Binance Vision futures/um/daily, BTCUSDT 2026-11-10 1m archive
+// (tests/fixtures/binance-btcusdt-2026-11-10-1m.json).
+const FIXTURE = JSON.parse(
+  fs.readFileSync(new URL("./fixtures/binance-btcusdt-2026-11-10-1m.json", import.meta.url), "utf8"),
+);
+const ONE_MIN = 60_000;
+const DAY_MS = 86_400_000;
+const MARKET = "BINANCE_FUTURES:btcusdt";
+const BASE_PRICE = 57_500;
+
+function makeBar(index, cellsPerBar = 10, startBase = FIXTURE.rows[0][0]) {
+  const row = FIXTURE.rows[index % FIXTURE.rows.length];
+  const buyTotal = Math.max(1, Number(row[3]));
+  const sellTotal = Math.max(1, Number(row[4]));
+  const tradeTotal = Math.max(cellsPerBar, Number(row[5]));
+  const low = BASE_PRICE + (index % 50);
+  const cells = new Map();
+  let maxVol = -1;
+  let expectedPoc = low;
+  for (let c = 0; c < cellsPerBar; c++) {
+    const priceBin = low + c;
+    const weight = c === 3 ? 4 : 1;
+    const buyVol = (buyTotal * weight) / (cellsPerBar + 3);
+    const sellVol = (sellTotal * weight) / (cellsPerBar + 3);
+    cells.set(priceBin, {
+      priceBin,
+      buyVol,
+      sellVol,
+      count: Math.max(1, Math.floor(tradeTotal / cellsPerBar)),
+      buyCount: 1,
+      sellCount: 1,
+    });
+    if (buyVol + sellVol > maxVol) {
+      maxVol = buyVol + sellVol;
+      expectedPoc = priceBin;
+    }
+  }
+  return {
+    bar: {
+      startTime: startBase + index * ONE_MIN,
+      open: low + 2,
+      high: low + Math.max(4, cellsPerBar - 1),
+      low,
+      close: low + 3,
+      volume: buyTotal + sellTotal,
+      delta: buyTotal - sellTotal,
+      count: tradeTotal,
+      cells,
+      hasRef: true,
+      completeness: "complete",
+      sources: ["history"],
+    },
+    expectedPoc,
+  };
+}
+
+function makeSeriesBars(count, cellsPerBar = 10, startBase = FIXTURE.rows[0][0]) {
+  const bars = [];
+  const pocs = [];
+  for (let i = 0; i < count; i++) {
+    const { bar, expectedPoc } = makeBar(i, cellsPerBar, startBase);
+    bars.push(bar);
+    pocs.push(expectedPoc);
+  }
+  return { bars, pocs };
+}
+
+test("CE#832: footprint memory benchmark runs under --expose-gc and prints table", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/bench-footprint-memory.mjs", import.meta.url));
+  const output = execFileSync(process.execPath, ["--expose-gc", scriptPath], {
+    encoding: "utf8",
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  console.log(output);
+  assert.match(output, /\| 43200 \| bounded\(/);
+  assert.match(output, /\| 4000 \| bounded\(/);
+});
+
+test("CE#832: LOD gate suppresses chart-type cell demand when zoomed out and requests once zoomed in", () => {
+  assert.equal(chartLodForSpacing(2), "candlestick");
+  assert.equal(chartLodForSpacing(6), "footprint");
+
+  const zoomedOutConsumers = footprintCellConsumers({
+    chartType: "footprint",
+    footprintCellsVisible: chartLodForSpacing(2) === "footprint",
+  });
+  assert.deepEqual(zoomedOutConsumers, []);
+
+  // Without layout yet (`footprintCellsVisible: undefined`), behavior stays eager (CE#549).
+  const unlaidOutConsumers = footprintCellConsumers({
+    chartType: "footprint",
+  });
+  assert.deepEqual(unlaidOutConsumers, ["chart-type"]);
+
+  // Other cell consumers still win even while zoomed out.
+  const indicatorConsumers = footprintCellConsumers({
+    chartType: "footprint",
+    footprintCellsVisible: false,
+    indicators: [{ type: "volume-profile", visible: true }],
+    indicatorReadsCells: (type) => type === "volume-profile",
+  });
+  assert.deepEqual(indicatorConsumers, ["indicator"]);
+
+  // Zooming in enables chart-type demand.
+  const zoomedInConsumers = footprintCellConsumers({
+    chartType: "footprint",
+    footprintCellsVisible: chartLodForSpacing(8) === "footprint",
+  });
+  assert.deepEqual(zoomedInConsumers, ["chart-type"]);
+});
+
+test("CE#832: global cell budget keeps 4,000-bar chart intact, evicts LRU beyond cap, preserves OHLCV/POC, and avoids startRefresh", async () => {
+  // 4,000 bars * 100 cells = 400,000 <= MAX_SERIES_FOOTPRINT_CELLS (480,000) -> 0 evictions.
+  const { bars: fourK } = makeSeriesBars(4_000, 100);
+  const series4k = new FootprintSeries({ intervalMs: ONE_MIN, priceStep: 1 });
+  series4k.loadBars(fourK);
+  assert.equal(series4k.totalFootprintCells, 400_000);
+  assert.equal(series4k.evictFootprintCellsToBudget(), 0);
+  assert.equal(series4k.evictedCellBarCount, 0);
+  series4k.clear();
+
+  // Over-budget eviction preserves tail 200 bars, visible range, OHLCV, delta, count, and POC.
+  const totalBars = 300;
+  const cellsPerBar = 10;
+  const dayStart = Math.floor((Date.now() - 2 * DAY_MS) / DAY_MS) * DAY_MS;
+  const { bars, pocs } = makeSeriesBars(totalBars, cellsPerBar, dayStart);
+  const series = new FootprintSeries({ intervalMs: ONE_MIN, priceStep: 1 });
+  series.setMaxFootprintCells(2_200); // 200 tail bars = 2,000 cells + 20 older bars
+  series.loadBars(bars);
+  const priceRevBeforeEvict = series.priceRevision;
+  const cellsRevBeforeEvict = series.cellsRevision;
+
+  // Mark bar 0 as recently accessed so bar 1 is evicted before bar 0.
+  series.noteBarCellsAccessed(bars[0].startTime);
+  const visibleStart = bars[10].startTime;
+  const visibleEnd = bars[20].startTime;
+  const evicted = series.evictFootprintCellsToBudget(visibleStart, visibleEnd);
+
+  assert.ok(evicted > 0);
+  assert.ok(series.totalFootprintCells <= 2_200);
+  assert.equal(series.isBarCellsEvicted(bars[0].startTime), false, "LRU-accessed bar stays retained");
+  assert.equal(series.isBarCellsEvicted(bars[1].startTime), true, "oldest unaccessed bar evicted");
+  assert.equal(series.hasEvictedCellsInRange(bars[1].startTime, bars[1].startTime), true);
+  assert.equal(series.isBarCellsEvicted(bars[15].startTime), false, "visible bar stays protected");
+  assert.equal(
+    series.isBarCellsEvicted(bars[totalBars - FOOTPRINT_EVICTION_PROTECTED_TAIL_BARS].startTime),
+    false,
+    "newest 200 bars stay protected",
+  );
+
+  // OHLCV, delta, count, and POC remain intact after eviction.
+  const evictedBar = series.get(bars[1].startTime);
+  assert.equal(evictedBar.cells.size, 0);
+  assert.equal(evictedBar.open, bars[1].open);
+  assert.equal(evictedBar.high, bars[1].high);
+  assert.equal(evictedBar.low, bars[1].low);
+  assert.equal(evictedBar.close, bars[1].close);
+  assert.equal(evictedBar.volume, bars[1].volume);
+  assert.equal(evictedBar.delta, bars[1].delta);
+  assert.equal(evictedBar.count, bars[1].count);
+  assert.equal(evictedBar.pocPrice, pocs[1]);
+
+  // Eviction bumps cellsRevision without bumping priceRevision.
+  assert.ok(series.cellsRevision > cellsRevBeforeEvict);
+  assert.equal(series.priceRevision, priceRevBeforeEvict);
+
+  // HistoryLoadCoordinator must NOT treat memory-evicted bars as unsynced / trigger startRefresh.
+  let prevDs = null;
+  try { prevDs = chartDataSource(); } catch { /* ignore */ }
+  let startRefreshCalls = 0;
+  let streamHistoryCalls = 0;
+  const originalBarsByTime = new Map(bars.map((b) => [b.startTime, b]));
+  configureChartDataSource({
+    startRefresh: async () => { startRefreshCalls++; },
+    fetchRefreshStatus: async () => ({ state: "idle" }),
+    streamHistory: async (query, onBatch) => {
+      streamHistoryCalls++;
+      const selected = [];
+      for (const b of originalBarsByTime.values()) {
+        if (b.startTime >= query.from && b.startTime <= query.to) {
+          selected.push({ ...b, cells: new Map([...b.cells].map(([p, c]) => [p, { ...c }])) });
+        }
+      }
+      await onBatch({ bars: selected, cellCount: selected.reduce((s, b) => s + b.cells.size, 0) });
+    },
+  });
+
+  try {
+    const coord = new HistoryLoadCoordinator({
+      isDisposed: () => false,
+      getMarket: () => MARKET,
+      getIntervalMs: () => ONE_MIN,
+      getGeneration: () => 1,
+      getSessionWindows: () => null,
+      getTradeBarType: () => null,
+      emitUpdate: () => {},
+      onMeta: () => {},
+      onError: () => {},
+    }, series);
+    assert.equal(coord.hasUnsyncedBars(bars[1].startTime, bars[2].startTime), false);
+    coord.fillMissingCells(bars[1].startTime, bars[2].startTime);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(startRefreshCalls, 0, "evicted bars must never trigger startRefresh");
+
+    // Restoring evicted cells brings back exact cell payloads and clears evicted mark.
+    const restored = await coord.restoreEvictedCells(bars[1].startTime, bars[2].startTime);
+    assert.equal(restored, true);
+    assert.equal(streamHistoryCalls, 1);
+    assert.equal(series.isBarCellsEvicted(bars[1].startTime), false);
+    assert.equal(series.get(bars[1].startTime).cells.size, cellsPerBar);
+    assert.equal(series.priceRevision, priceRevBeforeEvict, "cell-only restore must keep priceRevision stable");
+  } finally {
+    if (prevDs) configureChartDataSource(prevDs);
+  }
+});
+
+test("CE#832: priceRevision skips price indicator scans on cell-only updates and cell readers flag evicted ranges", () => {
+  const { bars } = makeSeriesBars(260, 8);
+  const series = new FootprintSeries({ intervalMs: ONE_MIN, priceStep: 1 });
+  series.loadBars(bars);
+
+  const priceBefore = indicatorPriceSeriesMutation(series);
+  const fullBefore = indicatorSeriesMutation(series);
+  assert.equal(priceBefore.kind, "initial");
+  assert.equal(fullBefore.kind, "initial");
+
+  // Capture reference VolumeProfile and TPO OrderFlow results before eviction.
+  const vpInst = { id: "vp-1", type: "volume-profile", visible: true, settings: { mode: "visible", valueAreaPercent: 70 } };
+  const vpCtx = {
+    instance: vpInst,
+    settings: vpInst.settings,
+    series,
+    range: [0, 20],
+    view: { area: { left: 0, top: 0, width: 800, height: 400 }, indexOfX: () => 0 },
+  };
+  const vpBefore = volumeProfileIndicatorDefinition.prepareData(vpCtx);
+  assert.equal(vpBefore.status, "ok");
+
+  const tcInst = { id: "tc-1", type: "trade-count", visible: true, settings: { mode: "count", directional: true } };
+  const tcCtx = {
+    instance: tcInst,
+    settings: tcInst.settings,
+    series,
+    range: [0, 20],
+    view: { area: { left: 0, top: 0, width: 800, height: 400 }, indexOfX: () => 0 },
+  };
+  const tcBefore = tradeCountIndicatorDefinition.prepareData(tcCtx);
+  assert.equal(tcBefore.status, "ok");
+
+  // Evict bars[0..59] -> priceRevision stays fixed, cellsRevision advances.
+  series.setMaxFootprintCells(200 * 8);
+  const evictedCount = series.evictFootprintCellsToBudget();
+  assert.ok(evictedCount > 0);
+  const priceAfterEvict = indicatorPriceSeriesMutation(series);
+  assert.equal(priceAfterEvict, priceBefore, "price mutation summary must reuse cached O(1) entry");
+
+  // VolumeProfile and directional TradeCount must report missing/no-data instead of silent wrong profiles.
+  const vpEvicted = volumeProfileIndicatorDefinition.prepareData(vpCtx);
+  assert.equal(vpEvicted.status, "no-data");
+  assert.equal(vpEvicted.meta.evictedCells, true);
+
+  const tcEvicted = tradeCountIndicatorDefinition.prepareData(tcCtx);
+  assert.equal(tcEvicted.status, "no-data");
+  assert.equal(tcEvicted.meta.evictedCells, true);
+
+  // TPO OrderFlow marks session with evicted cells as unavailable (no silent OHLCV estimate).
+  const group = {
+    sessionStarts: [bars[0].startTime],
+    firstBracketIndex: 0,
+    lastBracketIndex: 0,
+    firstIdx: 0,
+    lastIdx: 19,
+  };
+  const bracket = { firstIdx: 0, lastIdx: 19, startTime: bars[0].startTime };
+  const tpoCache = updateTpoOrderFlowProfileCache(
+    null,
+    series,
+    [group],
+    () => bracket,
+    "daily",
+    { enabled: true, metric: "volume", side: "total", allowOhlcvEstimate: true },
+    0.7,
+  );
+  assert.ok(tpoCache && tpoCache.profiles.length === 1);
+  assert.equal(tpoCache.profiles[0].unavailable, true);
+  assert.equal(tpoCache.profiles[0].hasMissingFootprint, true);
+
+  // Restore exact cells via cell-only upsert -> priceRevision unchanged, VolumeProfile matches bit-for-bit.
+  const priceRevBeforeRestore = series.priceRevision;
+  const cellsRevBeforeRestore = series.cellsRevision;
+  series.upsertBars(bars.slice(0, 60));
+  assert.equal(series.priceRevision, priceRevBeforeRestore);
+  assert.ok(series.cellsRevision > cellsRevBeforeRestore);
+
+  const vpRestored = volumeProfileIndicatorDefinition.prepareData(vpCtx);
+  assert.equal(vpRestored.status, "ok");
+  assert.equal(vpRestored.meta.result.poc, vpBefore.meta.result.poc);
+  assert.equal(vpRestored.meta.result.vah, vpBefore.meta.result.vah);
+  assert.equal(vpRestored.meta.result.val, vpBefore.meta.result.val);
+  assert.equal(vpRestored.meta.result.totalVolume, vpBefore.meta.result.totalVolume);
+});

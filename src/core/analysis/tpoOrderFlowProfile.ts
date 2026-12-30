@@ -47,7 +47,9 @@ export interface TpoOrderFlowSeriesLike {
   readonly revision: number;
   readonly structureRevision?: number;
   readonly nonTailRevision?: number;
+  readonly cellsRevision?: number;
   readonly resetEpoch?: number;
+  hasEvictedCellsInRange?(from: number, to: number): boolean;
   listReadonly(): readonly FootprintBar[];
 }
 
@@ -127,6 +129,7 @@ export interface TpoOrderFlowCacheState {
   readonly period: TpoProfilePeriod;
   readonly settingsKey: string;
   readonly nonTailRevision: number | undefined;
+  readonly cellsRevision: number | undefined;
   readonly structureRevision: number | undefined;
   readonly resetEpoch: number | undefined;
   readonly entries: ReadonlyMap<string, CachedOrderFlowSession>;
@@ -392,6 +395,7 @@ export function updateTpoOrderFlowProfileCache(
   // one window leaves the profiles of the other windows cached.
   const windowKeyByStart = windows ? new Map(windows.map((w) => [w.start, `${w.id}@${w.start}-${w.end}`])) : null;
   const nonTailRevision = series.nonTailRevision;
+  const cellsRevision = series.cellsRevision;
   const structureRevision = series.structureRevision;
   const resetEpoch = series.resetEpoch;
   const lastBarIdx = bars.length - 1;
@@ -403,7 +407,11 @@ export function updateTpoOrderFlowProfileCache(
     && previous.resetEpoch === resetEpoch;
 
   const hasNumericNonTailRev = typeof nonTailRevision === "number" && typeof previous?.nonTailRevision === "number";
-  const nonTailUnchanged = canReuseCache && hasNumericNonTailRev && previous.nonTailRevision === nonTailRevision;
+  const hasNumericCellsRev = typeof cellsRevision === "number" && typeof previous?.cellsRevision === "number";
+  const nonTailUnchanged = canReuseCache
+    && hasNumericNonTailRev
+    && previous.nonTailRevision === nonTailRevision
+    && (!hasNumericCellsRev || previous.cellsRevision === cellsRevision);
 
   const profileOptions: OrderFlowProfileOptions = {
     profileMetric: resolved.metric,
@@ -426,7 +434,14 @@ export function updateTpoOrderFlowProfileCache(
         ? group.sessionStarts.map((start) => windowKeyByStart.get(start) ?? String(start)).join("|")
         : sessionId;
     const isTailSession = group.lastIdx === lastBarIdx && lastBarIdx >= 0;
-    const cached = canReuseCache ? previous.entries.get(cacheId) : undefined;
+    const sessionStartBar = bars[group.firstIdx];
+    const sessionEndBar = bars[group.lastIdx];
+    const sessionHasEvictedCells = Boolean(
+      sessionStartBar
+      && sessionEndBar
+      && series.hasEvictedCellsInRange?.(sessionStartBar.startTime, sessionEndBar.startTime),
+    );
+    const cached = canReuseCache && !sessionHasEvictedCells ? previous.entries.get(cacheId) : undefined;
 
     let entry: CachedOrderFlowSession | null = null;
 
@@ -549,6 +564,43 @@ export function updateTpoOrderFlowProfileCache(
       }
     }
 
+    if (!entry && sessionHasEvictedCells) {
+      const emptyAcc = createOrderFlowProfileAccumulator();
+      const emptyRes = finishOrderFlowProfile(emptyAcc, { ...profileOptions, allowOhlcvEstimate: false });
+      const missingIndices: number[] = [];
+      for (let bi = group.firstBracketIndex; bi <= group.lastBracketIndex; bi++) {
+        missingIndices.push(bi - group.firstBracketIndex);
+      }
+      const profile = summarizeProfileResult(
+        sessionId,
+        group,
+        resolved.metric,
+        resolved.side,
+        { ...emptyRes, availability: "unavailable" },
+        missingIndices,
+        emptyAcc,
+        vaPercent,
+      );
+      entry = {
+        cacheId,
+        firstIdx: group.firstIdx,
+        lastIdx: group.lastIdx,
+        firstBracketIndex: group.firstBracketIndex,
+        lastBracketIndex: group.lastBracketIndex,
+        firstBar: bars[group.firstIdx],
+        lastBar: bars[group.lastIdx],
+        isTailSession,
+        prefixEndIdx: group.lastIdx - 1,
+        prefixAcc: null,
+        prefixMissingBracketIndices: missingIndices,
+        prefixCheckedThroughBracket: group.lastBracketIndex,
+        tailSnap: null,
+        sourceBars: null,
+        sourceCellRevs: null,
+        profile,
+      };
+    }
+
     if (!entry) {
       // Full session accumulation over raw series bars [group.firstIdx, group.lastIdx].
       const prefixAcc = createOrderFlowProfileAccumulator();
@@ -635,6 +687,7 @@ export function updateTpoOrderFlowProfileCache(
     period,
     settingsKey,
     nonTailRevision,
+    cellsRevision,
     structureRevision,
     resetEpoch,
     entries: nextEntries,

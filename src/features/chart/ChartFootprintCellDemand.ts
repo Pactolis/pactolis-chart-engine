@@ -9,6 +9,7 @@ import type { ChartHistoryController } from "./ChartHistoryController.js";
 import type { ChartSyncController } from "./ChartSyncController.js";
 import type { ChartIndicatorController } from "./ChartIndicatorController.js";
 import { footprintCellConsumers, type FootprintCellConsumer } from "../../core/footprintCellDemand.js";
+import { chartLodForSpacing } from "../../core/render/chartLod.js";
 import { indicatorReadsFootprintCells } from "../indicators/registry.js";
 
 /** Least deferred-cell buffer on each side of the visible range, in bars (CE #549). */
@@ -19,11 +20,15 @@ export interface ChartFootprintCellDemandHost {
   readonly disposed: boolean;
   readonly state: Pick<ChartPanelState, "market" | "chartType">;
   readonly svc: Pick<ChartRuntimeServices, "analysisReadsFootprintCells">;
-  readonly pipeline: Pick<ChartDataPipeline, "footprintCellsDeferred" | "deferredCellRanges" | "intervalMs">;
+  readonly pipeline: Pick<ChartDataPipeline, "footprintCellsDeferred" | "deferredCellRanges" | "intervalMs"> & {
+    readonly series?: Pick<ChartDataPipeline["series"], "evictFootprintCellsToBudget" | "hasEvictedCellsInRange">;
+    restoreEvictedCells?(from: number, to: number): Promise<boolean>;
+  };
   readonly indicatorController: Pick<ChartIndicatorController, "listInstances">;
   readonly historyController: Pick<ChartHistoryController, "loadDeferredFootprintCells">;
   readonly replayCoordinator: Pick<ChartReplayCoordinator, "isActive">;
   readonly syncController: Pick<ChartSyncController, "getVisibleTimeRange">;
+  readonly view?: { readonly colWidth: number };
   analysisContextForChart(): AnalysisContext;
   getTpoOrderFlowProfile(): ResolvedTpoOrderFlowProfileSettings;
 }
@@ -42,6 +47,10 @@ export class ChartFootprintCellDemand {
   consumers(): FootprintCellConsumer[] {
     const drawings = this.host.analysisContextForChart().drawings;
     const market = this.host.state.market;
+    const colWidth = this.host.view?.colWidth;
+    const footprintCellsVisible = typeof colWidth === "number" && Number.isFinite(colWidth) && colWidth > 0
+      ? chartLodForSpacing(colWidth) === "footprint"
+      : undefined;
     return footprintCellConsumers({
       chartType: this.host.state.chartType,
       tpoOrderFlowProfile: this.host.state.chartType === "tpo" ? this.host.getTpoOrderFlowProfile() : null,
@@ -54,6 +63,7 @@ export class ChartFootprintCellDemand {
       replayActive: this.host.replayCoordinator.isActive(),
       analysisSnapshotRequested: this.analysisSnapshotRequested,
       hostAnalysisReadsCells: this.host.svc.analysisReadsFootprintCells?.(market) === true,
+      footprintCellsVisible,
     });
   }
 
@@ -105,9 +115,29 @@ export class ChartFootprintCellDemand {
    * left asks again for the older bars.
    */
   private check(): void {
-    if (this.host.disposed || !this.host.pipeline.footprintCellsDeferred) return;
-    // Replay loads every deferred cell into its own bars; the series is replay's until exit.
+    if (this.host.disposed) return;
+    // Replay owns the series and loads every deferred cell into its own bars until exit.
     if (this.host.replayCoordinator.isActive()) return;
+    const visible = this.host.syncController.getVisibleTimeRange();
+    const intervalMs = Math.max(1, this.host.pipeline.intervalMs);
+    const buffer = visible
+      ? Math.max(visible.to - visible.from, FOOTPRINT_DEMAND_MIN_BUFFER_BARS * intervalMs)
+      : 0;
+    const series = this.host.pipeline.series;
+    if (series && typeof series.evictFootprintCellsToBudget === "function") {
+      series.evictFootprintCellsToBudget(
+        visible ? visible.from - buffer : undefined,
+        visible ? visible.to + buffer : undefined,
+      );
+    }
+    if (visible && series && typeof series.hasEvictedCellsInRange === "function" && this.needsCells()) {
+      const restoreFrom = visible.from - buffer;
+      const restoreTo = visible.to + buffer;
+      if (series.hasEvictedCellsInRange(restoreFrom, restoreTo)) {
+        void this.host.pipeline.restoreEvictedCells?.(restoreFrom, restoreTo);
+      }
+    }
+    if (!this.host.pipeline.footprintCellsDeferred) return;
     if (!this.deferEnabled) {
       void this.loadAll();
       return;

@@ -80,6 +80,8 @@ export interface FootprintBar {
   sources?: ("history" | "live" | "recovery")[];
   /** Last local mutation time. */
   updatedAt?: number;
+  /** Preserved point-of-control price bin when `cells` are evicted to honor the memory budget. */
+  pocPrice?: number;
   /**
    * Bumped whenever this bar's cells change. Render caches key on it instead of
    * `updatedAt`, which is a wall clock taken from the trade and so can repeat within
