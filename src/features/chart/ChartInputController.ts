@@ -132,6 +132,8 @@ export interface ChartInputHost extends ChartCommandTarget {
   getReplaySnapshot(): { virtualTime: number } | null;
   /** Re-entrancy guard owned by ChartRuntime (link-group sync); input reads only. */
   readonly applyingExternal: boolean;
+  /** Optional hook invoked after explicit user wheel/pinch zoom updates `view.colWidth`. */
+  onUserZoomSpacing?(colWidth: number): void;
 
   /** `withoutMagnet` returns the plain position even while the magnet is on (moving whole drawings and time-only box sides). */
   screenToDrawingPoint(cx: number, cy: number, temporaryMagnet?: boolean, withoutMagnet?: boolean): { time: number; price: number };
@@ -482,6 +484,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       const total = host.pipeline.series.length;
       view.setPriceAutoScale(false);
       host.timeViewport.applyWheelZoom(action.factorX, localX, total);
+      host.onUserZoomSpacing?.(view.colWidth);
       if (action.kind === "zoom-xy-pan-x") {
         host.timeViewport.applyWheelPan(action.deltaPx, total);
       }
@@ -496,6 +499,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     const total = host.pipeline.series.length;
     if (action.kind === "zoom-x" || action.kind === "zoom-pan-x") {
       host.timeViewport.applyWheelZoom(action.factor, localX, total);
+      host.onUserZoomSpacing?.(view.colWidth);
     }
     if (action.kind === "pan-x" || action.kind === "zoom-pan-x") {
       host.timeViewport.applyWheelPan(action.deltaPx, total);
@@ -686,6 +690,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     view.panX(step.dMidX);
     if (!view.isPriceAutoScale()) view.priceTop += step.dMidY * view.pricePerPx;
     host.timeViewport.applyWheelZoom(step.factor, next.midX, host.pipeline.series.length);
+    host.onUserZoomSpacing?.(view.colWidth);
     if (tracksInteractionMotion()) {
       const pinchDist = Math.hypot(step.dMidX, step.dMidY) + Math.abs(Math.log(Math.max(0.01, step.factor)) * 200);
       if (pinchDist > 0) lastMotionAtMs = reportMotion(pinchDist, lastMotionAtMs, nowMs());
@@ -955,6 +960,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
 
     if (gestures.pan.target === "time-axis") {
       host.timeViewport.dragTimeAxisScaleTo(cx, host.pipeline.series.length);
+      host.onUserZoomSpacing?.(view.colWidth);
       applyHorizontalViewportChange();
       return;
     }

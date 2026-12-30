@@ -87,6 +87,7 @@ import type { HeatmapGpuCellFrame } from "../heatmap/gpu/heatmapGpuRenderer.js";
 import { IndicatorManager, drawIndicatorPaneBackground } from "../../indicators/IndicatorManager.js";
 import type { HigherTimeframe, HigherTimeframeCandle } from "../../indicators/higherTimeframeOhlc.js";
 import { indicatorReadsFootprintCells } from "../../indicators/registry.js";
+import { chartLodForSpacing } from "../../../core/render/chartLod.js";
 import { footprintCellConsumers, type FootprintCellConsumer } from "../../../core/footprintCellDemand.js";
 import type {
   OrderbookHeatmapRequest,
@@ -710,6 +711,9 @@ export class ChartWorkerPanelRuntime {
   private bookProfile: BookProfileController | null = null;
   private bookProfileSettings: Partial<BookProfileSettings> = {};
   private bookProfileSnapshot: BookProfileSnapshot | null = null;
+  private replayActive = false;
+  private replayTime: number | null = null;
+  private userZoomedOut = false;
   /** Higher-timeframe seeds waiting for their module (CE #574), applied in arrival order. */
   private readonly pendingHigherTimeframeSeeds: Array<{
     market: string;
@@ -1308,11 +1312,16 @@ export class ChartWorkerPanelRuntime {
    * history adds those.
    */
   getFootprintCellConsumers(): FootprintCellConsumer[] {
+    const colWidth = this.view.colWidth;
+    const footprintCellsVisible = this.userZoomedOut && Number.isFinite(colWidth) && colWidth > 0
+      ? chartLodForSpacing(colWidth) === "footprint"
+      : undefined;
     return footprintCellConsumers({
       chartType: this.chartType,
       tpoOrderFlowProfile: this.chartType === "tpo" ? this.tpoOrderFlowProfile : null,
       indicators: this.indicatorManager?.peekInstances() ?? [],
       indicatorReadsCells: indicatorReadsFootprintCells,
+      footprintCellsVisible,
     });
   }
 
@@ -1738,6 +1747,21 @@ export class ChartWorkerPanelRuntime {
       this.bookProfileSnapshot = patch.bookProfile ?? null;
       this.bookProfile?.setSnapshot(patch.bookProfile);
     }
+    if (patch.replayActive !== undefined || patch.replayTime !== undefined) {
+      const prevActive = this.replayActive;
+      const prevTime = this.replayTime;
+      if (patch.replayActive !== undefined) this.replayActive = patch.replayActive === true;
+      if (patch.replayTime !== undefined) {
+        this.replayTime = typeof patch.replayTime === "number" && Number.isFinite(patch.replayTime)
+          ? patch.replayTime
+          : null;
+      }
+      if (!this.replayActive) this.replayTime = null;
+      if (this.replayActive !== prevActive || this.replayTime !== prevTime) {
+        this.orderbookHeatmap?.syncReplayState();
+        this.bookProfile?.syncReplayState();
+      }
+    }
     // After the period and session windows of the same patch are in place.
     if (viewModeSwitch) this.switchHorizontalMode(viewModeSwitch.from, viewModeSwitch.to);
 
@@ -1837,6 +1861,7 @@ export class ChartWorkerPanelRuntime {
         this.heatmapBucketStepSetting(),
         series,
       ),
+      isReplayActive: () => this.replayActive,
     });
     controller.setSettings(this.bookProfileSettings);
     controller.setSnapshot(this.bookProfileSnapshot);
@@ -1880,7 +1905,8 @@ export class ChartWorkerPanelRuntime {
           getMarket: () => this.marketId,
           getPanelId: () => this.panelId,
           getIntervalMs: () => this.series.config.intervalMs,
-          isReplayActive: () => false,
+          isReplayActive: () => this.replayActive,
+          getReplayTime: () => (this.replayActive ? this.replayTime : null),
         });
         this.orderbookHeatmap.setCustomPalette(this.heatmapCustomPalette);
         for (const chunk of this.pendingHeatmapChunks.splice(0)) {
@@ -2345,6 +2371,7 @@ export class ChartWorkerPanelRuntime {
         } else {
           this.keepCenterBarInPlace(() => this.series.upsertBars(batch));
         }
+        this.maintainFootprintCellBudget();
       }
 
       if (this.series.length > 0) {
@@ -2434,6 +2461,20 @@ export class ChartWorkerPanelRuntime {
         : { barSpacing: this.view.colWidth };
     }
     return views;
+  }
+
+  private maintainFootprintCellBudget(): void {
+    if (this.series.totalFootprintCells <= this.series.maxFootprintCells) return;
+    if (this.series.length === 0 || !(this.view.colWidth > 0)) return;
+    const rawFrom = Math.max(0, Math.floor(this.view.indexOfX(this.view.area.left)));
+    const rawTo = Math.min(this.series.length - 1, Math.ceil(this.view.indexOfX(this.view.area.left + this.view.area.width)));
+    if (rawTo < rawFrom) return;
+    const protectAll = this.chartType === "tpo" && this.tpoOrderFlowProfile.enabled === true;
+    const visFrom = this.series.timeOfIndex(rawFrom);
+    const visTo = this.series.timeOfIndex(rawTo);
+    const intervalMs = Math.max(1, this.series.config.intervalMs);
+    const buffer = Math.max(visTo - visFrom, 50 * intervalMs);
+    this.series.evictFootprintCellsToBudget(visFrom - buffer, visTo + buffer, { protectAll });
   }
 
   private invalidateAutoFitCache(): void {
@@ -2570,6 +2611,9 @@ export class ChartWorkerPanelRuntime {
         if (wheelAction.kind === "zoom-x" || wheelAction.kind === "zoom-pan-x") {
           this.view.zoomX(wheelAction.factor, event.x);
           this.view.clampOffsetX(this.series.length);
+          this.userZoomedOut = chartLodForSpacing(this.view.colWidth) !== "footprint";
+          this.maintainFootprintCellBudget();
+          this.reportFootprintCellDemand();
         }
         if (wheelAction.kind === "pan-x" || wheelAction.kind === "zoom-pan-x") {
           this.view.panX(-wheelAction.deltaPx);

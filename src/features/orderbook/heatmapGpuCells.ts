@@ -10,6 +10,7 @@ import { isPerformanceTelemetryEnabled, recordPerformanceDuration } from "../../
 import type { OrderbookHeatmapBar, OrderbookHeatmapCell } from "./heatmapContracts.js";
 import {
   getHeatmapThresholdSparseBar,
+  heatmapSubBarEndForReplay,
   lastHeatmapSubBar,
   liveHeatmapSubBar,
   visibleHeatmapCellBounds,
@@ -65,6 +66,7 @@ export interface HeatmapGpuCellsHost {
   readonly autoScale: HeatmapAutoScale;
   readonly gpuMotion: HeatmapGpuMotion;
   isReplayActive(): boolean;
+  getReplayTime?(): number | null;
   beginFrame(series: FootprintSeries, range: [number, number]): HeatmapFramePreamble | null;
   subBarTimesFor(series: FootprintSeries, tier: HeatmapTier): readonly number[] | undefined;
   paletteSpecFor(settingsPalette: unknown): HeatmapPaletteSpec;
@@ -204,10 +206,15 @@ export class HeatmapGpuCells {
     const areaTop = view.area.top;
     const priceTop = view.priceTop;
     const pricePerPx = view.pricePerPx;
+    const replayTime = replayActive ? (this.host.getReplayTime?.() ?? null) : null;
     countLoop: for (let index = countStart; index <= cellLast; index++) {
       const live = index === liveIndex;
+      const barStart = series.timeOfIndex(index);
+      const barEnd = replayActive
+        ? heatmapSubBarEndForReplay(barStart, series.timeOfIndex(index + 1), preamble.tier, replayTime)
+        : series.timeOfIndex(index + 1);
       const bar = (live ? liveHeatmapSubBar : lastHeatmapSubBar)(
-        this.host.bars, series.timeOfIndex(index), series.timeOfIndex(index + 1), preamble.tier, sortedTimes);
+        this.host.bars, barStart, barEnd, preamble.tier, sortedTimes);
       if (!bar || bar.cells.length === 0) continue;
       let cells: readonly OrderbookHeatmapCell[] = bar.cells;
       if (preamble.threshold > 0) {

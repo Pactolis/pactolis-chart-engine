@@ -24,6 +24,7 @@ import {
   heatmapCellColor,
   heatmapIntensity,
   heatmapStepDecimalPlaces,
+  heatmapSubBarEndForReplay,
   heatmapValueInUnit,
   lastHeatmapSubBar,
   liveHeatmapSubBar,
@@ -59,6 +60,7 @@ export interface HeatmapHoverHost {
   getMarket(): string;
   active(): boolean;
   isReplayActive(): boolean;
+  getReplayTime?(): number | null;
   isViewportMoving(): boolean;
   paletteSpecFor(settingsPalette: unknown): HeatmapPaletteSpec;
   baseRequest(tier: HeatmapTier): Pick<OrderbookHeatmapRequest, "source" | "sources" | "resolution" | "bucketStep">;
@@ -96,13 +98,14 @@ export class HeatmapHover {
     const windowFrom = series.timeOfIndex(columns[0]);
     const windowTo = series.timeOfIndex(columns[columns.length - 1] + 1);
     const replayActive = this.host.isReplayActive();
+    const replayTime = replayActive ? (this.host.getReplayTime?.() ?? null) : null;
     const liveSlot = !replayActive && columns[columns.length - 1] === series.length - 1
       ? Math.floor(this.host.now() / LIVE_REFRESH_MS)
       : 0;
     const sourcesKey = settings.mode === "custom"
       ? normalizeOrderbookHeatmapSources(settings.customSources ?? []).join(",")
       : "";
-    const hoverKey = `${this.host.dataKey}|${sourcesKey}|${windowFrom}|${windowTo}|${bucket}|${replayActive}|${liveSlot}`;
+    const hoverKey = `${this.host.dataKey}|${sourcesKey}|${windowFrom}|${windowTo}|${bucket}|${replayActive}|${replayTime ?? ""}|${liveSlot}`;
     const isHistoryMarket = isOrderbookHeatmapHistoryMarket(this.host.getMarket());
     const hover = isHistoryMarket ? this.windows.get(hoverKey) : undefined;
     if (isHistoryMarket && this.host.fetchHeatmap) {
@@ -119,8 +122,12 @@ export class HeatmapHover {
     const columnBars = columns.map((index) => {
       if (!sourceBars) return undefined;
       const live = !replayActive && index === series.length - 1;
+      const barStart = series.timeOfIndex(index);
+      const barEnd = replayActive
+        ? heatmapSubBarEndForReplay(barStart, series.timeOfIndex(index + 1), tier, replayTime)
+        : series.timeOfIndex(index + 1);
       return (live ? liveHeatmapSubBar : lastHeatmapSubBar)(
-        sourceBars, series.timeOfIndex(index), series.timeOfIndex(index + 1), tier);
+        sourceBars, barStart, barEnd, tier);
     });
     const findCell = (bar: OrderbookHeatmapBar | undefined, price: number) => {
       const cells = bar?.cells;

@@ -91,6 +91,9 @@ export class ChartReplayCoordinator {
     if (this.host.pipeline.footprintCellsDeferred) {
       void this.host.pipeline.loadDeferredCellsInto?.((cellBars) => this.mergeReplayCells(controller, bars, cellBars))
         .catch(() => undefined);
+    } else if (series.evictedCellBarCount > 0) {
+      void this.host.pipeline.restoreEvictedCellsInto?.((cellBars) => this.mergeReplayCells(controller, bars, cellBars))
+        .catch(() => undefined);
     }
   }
 

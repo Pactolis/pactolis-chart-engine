@@ -23,6 +23,7 @@ interface MutationState {
 
 interface PriceMutationState {
   revision: number;
+  priceRevision: number;
   structureRevision: number;
   nonTailRevision: number;
   times: Float64Array;
@@ -169,11 +170,30 @@ export function indicatorSeriesMutation(series: FootprintSeries): IndicatorSerie
  */
 export function indicatorPriceSeriesMutation(series: FootprintSeries): IndicatorSeriesMutationSummary {
   const cached = priceMutationStates.get(series);
+  const currentPriceRevision = (series as { priceRevision?: number }).priceRevision ?? -1;
   if (
-    cached?.revision === series.revision
+    cached
+    && cached.revision === series.revision
     && cached.structureRevision === series.structureRevision
     && cached.nonTailRevision === series.nonTailRevision
   ) {
+    return cached.summary;
+  }
+  if (
+    cached
+    && currentPriceRevision >= 0
+    && cached.priceRevision === currentPriceRevision
+    && cached.structureRevision === series.structureRevision
+  ) {
+    cached.revision = series.revision;
+    cached.structureRevision = series.structureRevision;
+    cached.nonTailRevision = series.nonTailRevision;
+    cached.summary = {
+      kind: "metadata",
+      revision: series.revision,
+      structureRevision: series.structureRevision,
+      tailIndex: series.length - 1,
+    };
     return cached.summary;
   }
 
@@ -198,6 +218,7 @@ export function indicatorPriceSeriesMutation(series: FootprintSeries): Indicator
     }
     return {
       revision: series.revision,
+      priceRevision: currentPriceRevision,
       structureRevision: series.structureRevision,
       nonTailRevision: series.nonTailRevision,
       times,
@@ -249,6 +270,7 @@ export function indicatorPriceSeriesMutation(series: FootprintSeries): Indicator
       cached.volume[tailIndex] = bar.volume;
     }
     cached.revision = series.revision;
+    cached.priceRevision = currentPriceRevision;
     cached.structureRevision = series.structureRevision;
     cached.nonTailRevision = series.nonTailRevision;
     cached.summary = {
@@ -291,6 +313,7 @@ export function indicatorPriceSeriesMutation(series: FootprintSeries): Indicator
       ? "tail"
       : "non-tail";
   cached.revision = series.revision;
+  cached.priceRevision = currentPriceRevision;
   cached.structureRevision = series.structureRevision;
   cached.nonTailRevision = series.nonTailRevision;
   cached.summary = { kind, revision: series.revision, structureRevision: series.structureRevision, tailIndex };

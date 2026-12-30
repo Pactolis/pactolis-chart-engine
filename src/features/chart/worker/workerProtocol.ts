@@ -162,6 +162,10 @@ export interface WorkerChartStatePatch {
   bookProfile?: BookProfileSnapshot | null;
   /** Order book profile settings, merged into the current ones. */
   bookProfileSettings?: Partial<BookProfileSettings>;
+  /** Replay mode state so orderbook heatmap and book profile isolate live updates in the worker. */
+  replayActive?: boolean;
+  /** Current replay clock (`virtualTime` in ms), or `null` when unavailable/inactive. */
+  replayTime?: number | null;
 }
 
 export interface WorkerChartInit {

@@ -4,6 +4,7 @@ export interface IndicatorPrepareCacheKey {
   series: {
     readonly revision: number;
     readonly nonTailRevision?: number;
+    readonly cellsRevision?: number;
     readonly resetEpoch?: number;
   };
   rangeFrom: number;
@@ -14,6 +15,7 @@ export interface IndicatorPrepareCacheKey {
   timeBucket?: number;
   generation?: number;
   nonTailRevision?: number;
+  cellsRevision?: number;
   resetEpoch?: number;
   settingsRevision?: number;
 }
@@ -34,6 +36,7 @@ interface CacheEntry<T> {
   series: IndicatorPrepareCacheKey["series"];
   seriesRevision: number;
   nonTailRevision: number;
+  cellsRevision: number;
   resetEpoch: number;
   generation: number;
   settingsRevision: number;
@@ -75,6 +78,7 @@ export class IndicatorPrepareCache {
       series: key.series,
       seriesRevision: key.series.revision,
       nonTailRevision: resolveNonTailRevision(key),
+      cellsRevision: resolveCellsRevision(key),
       resetEpoch: resolveResetEpoch(key),
       generation: key.generation ?? 0,
       settingsRevision: key.settingsRevision ?? 0,
@@ -103,6 +107,7 @@ export class IndicatorPrepareCache {
     const nextSettingsRevision = key.settingsRevision ?? 0;
     const nextTimeBucket = key.timeBucket ?? 0;
     const nextNonTailRevision = resolveNonTailRevision(key);
+    const nextCellsRevision = resolveCellsRevision(key);
 
     const compatible = cached.find((entry) =>
       entry.definitionType === key.definitionType
@@ -117,7 +122,7 @@ export class IndicatorPrepareCache {
       && entry.timeBucket === nextTimeBucket,
     );
     if (!compatible) return "cold";
-    if (compatible.nonTailRevision !== nextNonTailRevision) return "non-tail";
+    if (compatible.nonTailRevision !== nextNonTailRevision || compatible.cellsRevision !== nextCellsRevision) return "non-tail";
     if (compatible.seriesRevision !== key.series.revision) return "tail";
     return "non-tail";
   }
@@ -132,6 +137,7 @@ export class IndicatorPrepareCache {
     const nextSettingsRevision = key.settingsRevision ?? 0;
     const nextTimeBucket = key.timeBucket ?? 0;
     const nextNonTailRevision = resolveNonTailRevision(key);
+    const nextCellsRevision = resolveCellsRevision(key);
 
     const compatible = cached.find((entry) =>
       entry.definitionType === key.definitionType
@@ -145,6 +151,7 @@ export class IndicatorPrepareCache {
       && entry.intervalMs === key.intervalMs
       && entry.timeBucket === nextTimeBucket
       && entry.nonTailRevision === nextNonTailRevision
+      && entry.cellsRevision === nextCellsRevision
       && entry.seriesRevision !== key.series.revision,
     );
     if (!compatible) return undefined;
@@ -217,6 +224,10 @@ function resolveNonTailRevision(key: IndicatorPrepareCacheKey): number {
   return key.nonTailRevision ?? key.series.nonTailRevision ?? 0;
 }
 
+function resolveCellsRevision(key: IndicatorPrepareCacheKey): number {
+  return key.cellsRevision ?? 0;
+}
+
 function resolveResetEpoch(key: IndicatorPrepareCacheKey): number {
   return key.resetEpoch ?? key.series.resetEpoch ?? 0;
 }
@@ -227,6 +238,7 @@ function sameData(a: CacheEntry<unknown>, b: CacheEntry<unknown>): boolean {
     && a.series === b.series
     && a.seriesRevision === b.seriesRevision
     && a.nonTailRevision === b.nonTailRevision
+    && a.cellsRevision === b.cellsRevision
     && a.resetEpoch === b.resetEpoch
     && a.generation === b.generation
     && a.settingsRevision === b.settingsRevision
@@ -242,6 +254,7 @@ function sameKey<T>(cached: CacheEntry<T>, key: IndicatorPrepareCacheKey): boole
     && cached.series === key.series
     && cached.seriesRevision === key.series.revision
     && cached.nonTailRevision === resolveNonTailRevision(key)
+    && cached.cellsRevision === resolveCellsRevision(key)
     && cached.resetEpoch === resolveResetEpoch(key)
     && cached.generation === (key.generation ?? 0)
     && cached.settingsRevision === (key.settingsRevision ?? 0)

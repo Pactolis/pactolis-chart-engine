@@ -59,6 +59,7 @@ export class ChartAnalysisSnapshots {
     readonly timeframe: string;
     readonly intervalMs: number;
     readonly seriesRevision: number;
+    readonly cellsRevision: number;
     readonly seriesResetEpoch: number;
     readonly closedCount: number;
     readonly selectionGeneration: number;
@@ -136,6 +137,7 @@ export class ChartAnalysisSnapshots {
       && cached.timeframe === this.host.state.timeframe
       && cached.intervalMs === this.host.pipeline.intervalMs
       && cached.seriesRevision === series.revision
+      && cached.cellsRevision === series.cellsRevision
       && cached.seriesResetEpoch === series.resetEpoch
       && cached.closedCount === closedCount
       && cached.selectionGeneration === this.selectionGeneration
@@ -178,13 +180,23 @@ export class ChartAnalysisSnapshots {
     const tpoProfiles = tpoSnapshot && tpoGroupSet
       ? tpoGroupSet.groups.map((group): AnalysisTpoProfileSnapshot => {
         // CE #571: the order-flow profile's own volume levels, in their own field.
+        const evictedInGroup = Boolean(
+          series.evictedCellBarCount > 0
+          && typeof series.hasEvictedCellsInRange === "function"
+          && series.listReadonly()[group.firstIdx]
+          && series.listReadonly()[group.lastIdx]
+          && series.hasEvictedCellsInRange(
+            series.listReadonly()[group.firstIdx]!.startTime,
+            series.listReadonly()[group.lastIdx]!.startTime,
+          ),
+        );
         const ofp = tpoSnapshot.orderFlow.enabled
           ? calculateTpoSessionOrderFlowProfile(series.listReadonly(), group, (index) => tpoGroupSet.brackets[index], {
             metric: tpoSnapshot.orderFlow.metric,
             side: tpoSnapshot.orderFlow.side,
             priceStep: tpoSnapshot.priceStep,
             valueAreaPercent: tpoSnapshot.valueAreaPercent,
-            allowOhlcvEstimate: tpoSnapshot.orderFlow.allowOhlcvEstimate,
+            allowOhlcvEstimate: evictedInGroup ? false : tpoSnapshot.orderFlow.allowOhlcvEstimate,
             ...(tpoSnapshot.period === "session" ? { sessionWindows: tpoSnapshot.sessionWindows ?? [] } : {}),
           }).volumeLevels
           : null;
@@ -197,10 +209,10 @@ export class ChartAnalysisSnapshots {
           val: group.result.val,
           ...(ofp ? {
             orderFlowLevels: {
-              poc: ofp.poc,
-              vah: ofp.vah,
-              val: ofp.val,
-              status: ofp.estimated ? "estimated" as const : ofp.missingData ? "missing" as const : "complete" as const,
+              poc: evictedInGroup ? null : ofp.poc,
+              vah: evictedInGroup ? null : ofp.vah,
+              val: evictedInGroup ? null : ofp.val,
+              status: evictedInGroup ? "missing" as const : ofp.estimated ? "estimated" as const : ofp.missingData ? "missing" as const : "complete" as const,
             },
           } : {}),
         };
@@ -236,6 +248,7 @@ export class ChartAnalysisSnapshots {
       timeframe: this.host.state.timeframe,
       intervalMs: this.host.pipeline.intervalMs,
       seriesRevision: series.revision,
+      cellsRevision: series.cellsRevision,
       seriesResetEpoch: series.resetEpoch,
       closedCount,
       selectionGeneration: this.selectionGeneration,

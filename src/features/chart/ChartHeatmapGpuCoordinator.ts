@@ -156,6 +156,7 @@ export class ChartHeatmapGpuCoordinator {
   private explicitOverride = false;
   private heatmapTexturePrototypeLastEnabled: boolean | null = null;
   private heatmapGpuRenderer: HeatmapGpuRenderer | null = null;
+  private heatmapGpuRendererCtor: (new () => HeatmapGpuRenderer) | null = null;
   private heatmapGpuRendererPromise: Promise<typeof import("./heatmap/gpu/heatmapGpuRenderer.js")> | null = null;
   private heatmapGpuRendererGl: WebGL2RenderingContext | null = null;
   private cachedGlRendererName: string | null = null;
@@ -406,6 +407,12 @@ export class ChartHeatmapGpuCoordinator {
 
   setGl(gl: WebGL2RenderingContext | null): void {
     const glChanged = this.heatmapGpuRendererGl !== gl;
+    const existingRenderer = this.heatmapGpuRenderer;
+    const boundGl = typeof existingRenderer?.getGl === "function" ? existingRenderer.getGl() : null;
+    const rendererBoundToDifferentGl = existingRenderer !== null && boundGl !== null && boundGl !== gl;
+    if (rendererBoundToDifferentGl) {
+      this.disposeHeatmapGpuRenderer();
+    }
     if (glChanged) {
       this.heatmapGpuFrame = null;
       this.pendingResidentFrame = null;
@@ -427,7 +434,18 @@ export class ChartHeatmapGpuCoordinator {
       this.cachedGlRendererName = detection.renderer;
     }
     if (gl) {
-      this.ensureHeatmapGpuRendererLoaded();
+      if (
+        rendererBoundToDifferentGl
+        && !this.heatmapGpuRenderer
+        && this.heatmapTexturePrototypeEnabled
+        && this.heatmapGpuRendererCtor
+        && this.supportsHeatmapGpu()
+      ) {
+        this.heatmapGpuRenderer = new this.heatmapGpuRendererCtor();
+        this.host.invalidateSession();
+      } else {
+        this.ensureHeatmapGpuRendererLoaded();
+      }
     }
   }
 
@@ -584,6 +602,7 @@ export class ChartHeatmapGpuCoordinator {
   private loadHeatmapGpuRenderer(): Promise<typeof import("./heatmap/gpu/heatmapGpuRenderer.js")> {
     if (!this.heatmapGpuRendererPromise) {
       this.heatmapGpuRendererPromise = import("./heatmap/gpu/heatmapGpuRenderer.js").then((module) => {
+        this.heatmapGpuRendererCtor = module.HeatmapGpuRenderer;
         if (this.heatmapTexturePrototypeEnabled) {
           this.heatmapGpuRenderer ??= new module.HeatmapGpuRenderer();
           this.host.invalidateSession();

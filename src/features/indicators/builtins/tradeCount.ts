@@ -55,9 +55,26 @@ function prepareTradeCount(ctx: IndicatorDrawContext<TradeCountSettings>) {
   const formatter = averageSize ? avgSizeFormatter : undefined;
 
   if (directional) {
+    if (
+      bars.length > 0
+      && end > start
+      && typeof ctx.series.hasEvictedCellsInRange === "function"
+      && ctx.series.hasEvictedCellsInRange(bars[start].startTime, bars[Math.min(bars.length - 1, end - 1)].startTime)
+    ) {
+      return {
+        status: "no-data" as const,
+        points: [],
+        range: { min: 0, max: 1 },
+        message: "Footprint cells pending reload",
+        meta: { evictedCells: true, missingData: true },
+      };
+    }
     // Çift-taraflı histogram: buy pozitif (yukarı), sell negatif (aşağı), baseline 0.
     // Only the visible [start, end) bars are evaluated (no full-series arrays).
     const buyValueAt = (bar: FootprintBar): number => {
+      if (bar.cells && bar.cells.size > 0 && typeof ctx.series.noteBarCellsAccessed === "function") {
+        ctx.series.noteBarCellsAccessed(bar.startTime);
+      }
       const agg = barBuySell(bar);
       // Avg size notional (USD) olarak gösterilir — uygulamanın geri kalanı (footprint
       // hücreleri, HUD) hacimleri notional gösteriyor; base bırakmak ~fiyat kadar sapardı.

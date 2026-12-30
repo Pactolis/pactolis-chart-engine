@@ -37,6 +37,10 @@ export interface OrderFlowRangeProfileResult extends OrderFlowProfileResult {
   coverage: number;
   missingDays: number[];
   complete: boolean;
+  /** True when bars in the requested range had footprint cells evicted for memory bounds. */
+  evictedCells?: boolean;
+  /** True when the range is missing required footprint cells. */
+  missingData?: boolean;
 }
 
 export interface OiDeltaRangeMeta {

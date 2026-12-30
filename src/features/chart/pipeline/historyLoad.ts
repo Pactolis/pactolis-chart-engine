@@ -402,6 +402,12 @@ export class HistoryLoadCoordinator {
   private deferredCellsController: AbortController | null = null;
   private deferredCellsPromise: Promise<boolean> | null = null;
   private deferredCellsWanted: { from: number; to: number } | null = null;
+  private restoreCellsController: AbortController | null = null;
+  private restoreCellsInFlight: Promise<boolean> | null = null;
+  private restoreCellsWantedPriority: Array<{ from: number; to: number }> | null = null;
+  private restoreCellsWantedBudgeted: Array<{ from: number; to: number }> | null = null;
+  private restoreCellsPendingSink: ((bars: readonly FootprintBar[]) => void) | null = null;
+  private readonly restoreCellsAttempts = new Map<string, { count: number; retryAfter: number }>();
   private readonly seenRequestRanges = new Set<string>();
   private lastAggregatedPartialDiagAt = 0;
 
@@ -584,6 +590,7 @@ export class HistoryLoadCoordinator {
 
   resetForConfigChange(abortOnly: boolean): void {
     this.clearDeferredCells();
+    this.cancelRestoreEvictedCells();
     if (abortOnly) {
       this.cancelHistoryLoad();
       this.cancelIndicatorWarmup();
@@ -606,6 +613,7 @@ export class HistoryLoadCoordinator {
 
   resetForPriceStep(): void {
     this.clearDeferredCells();
+    this.cancelRestoreEvictedCells();
     this.historyController?.abort();
     this.cancelIndicatorWarmup();
     this.explicitHistoryReconcile = null;
@@ -619,6 +627,7 @@ export class HistoryLoadCoordinator {
 
   dispose(): void {
     this.clearDeferredCells();
+    this.cancelRestoreEvictedCells();
     this.historyController?.abort();
     this.historyController = null;
     this.cancelIndicatorWarmup();
@@ -629,6 +638,34 @@ export class HistoryLoadCoordinator {
     this.resetPatchDayQueue();
     this.fillCellsController?.abort();
     this.fillCellsController = null;
+  }
+
+  private cancelRestoreEvictedCells(): void {
+    this.restoreCellsWantedPriority = null;
+    this.restoreCellsWantedBudgeted = null;
+    this.restoreCellsPendingSink = null;
+    this.restoreCellsController?.abort();
+    this.restoreCellsController = null;
+    this.restoreCellsInFlight = null;
+    this.restoreCellsAttempts.clear();
+  }
+
+  private queueRestoreRange(from: number, to: number, respectBudget: boolean): void {
+    const list = (respectBudget ? this.restoreCellsWantedBudgeted : this.restoreCellsWantedPriority) ?? [];
+    let mergedFrom = from;
+    let mergedTo = to;
+    const next: Array<{ from: number; to: number }> = [];
+    for (const entry of list) {
+      if (entry.to >= mergedFrom && entry.from <= mergedTo) {
+        mergedFrom = Math.min(mergedFrom, entry.from);
+        mergedTo = Math.max(mergedTo, entry.to);
+      } else {
+        next.push(entry);
+      }
+    }
+    next.push({ from: mergedFrom, to: mergedTo });
+    if (respectBudget) this.restoreCellsWantedBudgeted = next;
+    else this.restoreCellsWantedPriority = next;
   }
 
   private resetPatchDayQueue(): void {
@@ -1454,7 +1491,12 @@ export class HistoryLoadCoordinator {
       const dayEnd = dayStart + DAY_MS;
       while (barIndex < bars.length && bars[barIndex].startTime < dayEnd) {
         const bar = bars[barIndex++];
-        if (retryDue && bar.cells.size === 0 && (bar.volume > 0 || bar.count > 0)) return dayStart;
+        if (
+          retryDue
+          && bar.cells.size === 0
+          && !this.series.isBarCellsEvicted(bar.startTime)
+          && (bar.volume > 0 || bar.count > 0)
+        ) return dayStart;
       }
     }
     return null;
@@ -1474,9 +1516,235 @@ export class HistoryLoadCoordinator {
     const bars = this.series.listReadonly();
     for (let i = lowerBoundByStartTime(bars, from); i < bars.length && bars[i].startTime < to; i++) {
       const bar = bars[i];
-      if (bar.cells.size === 0 && (bar.volume > 0 || bar.count > 0)) return true;
+      if (bar.cells.size === 0 && !this.series.isBarCellsEvicted(bar.startTime) && (bar.volume > 0 || bar.count > 0)) return true;
     }
     return false;
+  }
+
+  /**
+   * Restores memory-evicted footprint cells for `[from, to]` via normal history reads
+   * (`includeFootprint: true`) without triggering upstream `startRefresh`.
+   * - Single-flight: never aborts an in-flight restore on pan/zoom; new ranges merge into
+   *   `restoreCellsWanted` and run right after the active request settles.
+   *   Aborts only on `dispose`, market, interval, or price-step change.
+   * - Requests only evicted sub-ranges (`evictedCellRangesIn`)
+   * - Bounds retries with cooldown on empty responses or errors (never rejects)
+   * - Aggregates base timeframe responses with `prepareAggregatedBars`
+   * - Writes cells only (`restoreBarCells`), keeping OHLCV and `endTime` untouched
+   */
+  restoreEvictedCells(from: number, to: number, options?: { respectBudget?: boolean }): Promise<boolean> {
+    if (this.host.isDisposed() || !(to >= from) || this.series.evictedCellBarCount === 0) {
+      return Promise.resolve(false);
+    }
+    if (this.historyController || this.explicitHistoryReconcile) return Promise.resolve(false);
+    const respectBudget = options?.respectBudget === true;
+    if (this.restoreCellsInFlight) {
+      if (this.series.hasEvictedCellsInRange(from, to)) {
+        this.queueRestoreRange(from, to, respectBudget);
+      }
+      return this.restoreCellsInFlight;
+    }
+    return this.runRestoreEvictedCells([{ from, to }], undefined, respectBudget);
+  }
+
+  /**
+   * Replay variant: restores memory-evicted cells into `sink` without mutating the series.
+   */
+  restoreEvictedCellsInto(sink: (bars: readonly FootprintBar[]) => void): Promise<boolean> {
+    const len = this.series.length;
+    if (this.host.isDisposed() || len === 0 || this.series.evictedCellBarCount === 0) return Promise.resolve(false);
+    if (this.restoreCellsInFlight) {
+      this.restoreCellsPendingSink = sink;
+      return this.restoreCellsInFlight;
+    }
+    const first = this.series.timeOfIndex(0);
+    const last = this.series.timeOfIndex(len - 1);
+    return this.runRestoreEvictedCells([{ from: first, to: last }], sink, false);
+  }
+
+  private collectEligibleEvictedPieces(
+    ranges: ReadonlyArray<{ from: number; to: number }>,
+    market: string,
+    intervalMs: number,
+    priceStep: number,
+    now: number,
+  ): Array<{ from: number; to: number }> {
+    const MAX_RESTORE_ATTEMPTS = 3;
+    const seen = new Set<string>();
+    const pieces: Array<{ from: number; to: number }> = [];
+    for (const r of ranges) {
+      if (!(r.to >= r.from)) continue;
+      for (const p of this.series.evictedCellRangesIn(r.from, r.to)) {
+        const key = `${market}|${intervalMs}|${priceStep}|${p.from}|${p.to}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const prev = this.restoreCellsAttempts.get(key);
+        if (prev && (prev.count >= MAX_RESTORE_ATTEMPTS || now < prev.retryAfter)) continue;
+        pieces.push(p);
+      }
+    }
+    pieces.sort((a, b) => a.from - b.from);
+    return pieces;
+  }
+
+  private runRestoreEvictedCells(
+    ranges: ReadonlyArray<{ from: number; to: number }>,
+    sink: ((bars: readonly FootprintBar[]) => void) | undefined,
+    respectBudget: boolean,
+  ): Promise<boolean> {
+    if (this.host.isDisposed() || this.series.evictedCellBarCount === 0) {
+      return Promise.resolve(false);
+    }
+    if (!sink && (this.historyController || this.explicitHistoryReconcile)) return Promise.resolve(false);
+
+    const market = this.host.getMarket();
+    const intervalMs = this.host.getIntervalMs();
+    const priceStep = this.series.config.priceStep;
+    const generation = this.host.getGeneration();
+    const RESTORE_RETRY_COOLDOWN_MS = 15_000;
+
+    const pieces = this.collectEligibleEvictedPieces(ranges, market, intervalMs, priceStep, Date.now());
+    if (pieces.length === 0) return Promise.resolve(false);
+
+    const baseSpec = selectBaseTimeframe(intervalMs);
+    const fetchIntervalMs = baseSpec?.baseMs ?? intervalMs;
+    const aggregationFactor = baseSpec?.factor ?? 1;
+    const isAggregated = aggregationFactor > 1 && fetchIntervalMs < intervalMs;
+
+    const controller = new AbortController();
+    this.restoreCellsController = controller;
+    const signal = controller.signal;
+
+    const task = (async (): Promise<boolean> => {
+      const restoredBars: FootprintBar[] = [];
+      for (const piece of pieces) {
+        if (this.host.isDisposed() || signal.aborted || generation !== this.host.getGeneration()) {
+          return false;
+        }
+        const key = `${market}|${intervalMs}|${priceStep}|${piece.from}|${piece.to}`;
+        const queryTo = isAggregated ? bucketEnd(piece.to, intervalMs) - 1 : piece.to;
+        const received: FootprintBar[] = [];
+        let windowMeta: EnvelopeMeta | undefined;
+        try {
+          await chartDataSource().streamHistory({
+            markets: [market],
+            from: piece.from,
+            to: queryTo,
+            interval: fetchIntervalMs,
+            priceStep,
+            reference: market,
+            includeFootprint: true,
+            rebuild: false,
+            preferCache: true,
+            candleCoverage: "required",
+            signal,
+            onMeta: (meta) => { windowMeta = meta; },
+          }, async ({ bars }: HistoryBatch) => {
+            if (this.host.isDisposed() || signal.aborted || generation !== this.host.getGeneration()) return;
+            received.push(...bars);
+          });
+        } catch {
+          if (signal.aborted || this.host.isDisposed() || generation !== this.host.getGeneration()) {
+            return false;
+          }
+          const prev = this.restoreCellsAttempts.get(key) ?? { count: 0, retryAfter: 0 };
+          this.restoreCellsAttempts.set(key, {
+            count: prev.count + 1,
+            retryAfter: Date.now() + RESTORE_RETRY_COOLDOWN_MS,
+          });
+          continue;
+        }
+
+        if (this.host.isDisposed() || signal.aborted || generation !== this.host.getGeneration()) {
+          return false;
+        }
+
+        let candidateBars: FootprintBar[];
+        if (isAggregated) {
+          const prepared = this.prepareAggregatedBars(
+            received,
+            intervalMs,
+            fetchIntervalMs,
+            aggregationFactor,
+            market,
+            windowMeta,
+            true,
+            queryTo,
+          );
+          candidateBars = prepared.bars.filter(
+            (bar) => !prepared.protectedBuckets.has(bar.startTime) && bar.cells.size > 0,
+          );
+        } else {
+          candidateBars = received.filter((bar) => bar.cells.size > 0);
+        }
+
+        const matched = candidateBars.filter((bar) => this.series.isBarCellsEvicted(bar.startTime));
+        if (matched.length === 0) {
+          const prev = this.restoreCellsAttempts.get(key) ?? { count: 0, retryAfter: 0 };
+          this.restoreCellsAttempts.set(key, {
+            count: prev.count + 1,
+            retryAfter: Date.now() + RESTORE_RETRY_COOLDOWN_MS,
+          });
+          continue;
+        }
+        this.restoreCellsAttempts.delete(key);
+        restoredBars.push(...matched);
+      }
+
+      if (restoredBars.length === 0 || this.host.isDisposed() || signal.aborted || generation !== this.host.getGeneration()) {
+        return false;
+      }
+      if (sink) {
+        sink(restoredBars);
+        return true;
+      }
+      const previous = snapshotFromSeries(this.series);
+      const count = this.series.restoreBarCells(
+        restoredBars,
+        respectBudget ? { maxCells: this.series.maxFootprintCells } : undefined,
+      );
+      if (count === 0) return false;
+      this.host.emitUpdate("history-patched", "history", previous, { priceChanged: false });
+      return true;
+    })().catch(() => false).finally(() => {
+      if (this.restoreCellsController === controller) this.restoreCellsController = null;
+      if (this.restoreCellsInFlight === task) this.restoreCellsInFlight = null;
+      if (signal.aborted || this.host.isDisposed() || generation !== this.host.getGeneration()) return;
+      if (this.series.evictedCellBarCount === 0) {
+        this.restoreCellsWantedPriority = null;
+        this.restoreCellsWantedBudgeted = null;
+        this.restoreCellsPendingSink = null;
+        return;
+      }
+      const pendingSink = this.restoreCellsPendingSink;
+      this.restoreCellsPendingSink = null;
+      if (pendingSink) {
+        const len = this.series.length;
+        if (len > 0) {
+          void this.runRestoreEvictedCells(
+            [{ from: this.series.timeOfIndex(0), to: this.series.timeOfIndex(len - 1) }],
+            pendingSink,
+            false,
+          );
+        }
+        return;
+      }
+      if (this.historyController || this.explicitHistoryReconcile) return;
+      const priority = this.restoreCellsWantedPriority;
+      if (priority && priority.length > 0) {
+        this.restoreCellsWantedPriority = null;
+        void this.runRestoreEvictedCells(priority, undefined, false);
+        return;
+      }
+      const budgeted = this.restoreCellsWantedBudgeted;
+      if (budgeted && budgeted.length > 0) {
+        this.restoreCellsWantedBudgeted = null;
+        void this.runRestoreEvictedCells(budgeted, undefined, true);
+      }
+    });
+
+    this.restoreCellsInFlight = task;
+    return task;
   }
 
   private _resetExplicitHistoryWatermark(generation: number): void {
