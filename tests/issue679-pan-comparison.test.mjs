@@ -8,6 +8,7 @@ import {
   benchmarkInputsMatch,
   compareReports,
   comparisonTable,
+  measureAndCompare,
   parseArgs,
   phaseTimes,
 } from "../scripts/pan-regression-check.mjs";
@@ -37,6 +38,33 @@ test("CE#679: noise, small changes and speedups pass", () => {
   assert.deepEqual(regressed(base, [report(6.8), report(6.9), report(7)]), [], "below the ratio");
   assert.deepEqual(regressed(base, [report(3), report(3), report(3)]), [], "faster");
   assert.deepEqual(regressed([report(0.3), report(0.3)], [report(0.6), report(0.6)]), [], "a doubling of 0.3 ms");
+});
+
+/** Runs the check on made-up pan times and returns its verdict and how often it measured. */
+const check = (runs, baseMs, headMs) => {
+  const order = [];
+  const outcome = measureAndCompare(runs, (side, run) => {
+    order.push(`${side}-${run}`);
+    return report((side === "base" ? baseMs : headMs)[run - 1]);
+  });
+  return { regressed: outcome.regressed, runs: outcome.runs, order };
+};
+
+test("CE#845: a deliberately slowed version still fails, on three turns", () => {
+  assert.deepEqual(check(2, [6, 6.2, 5.9], [9, 8.8, 9.3]), {
+    regressed: true, runs: 3, order: ["base-1", "head-1", "base-2", "head-2", "base-3", "head-3"],
+  });
+});
+
+test("CE#845: two turns are enough to pass, and a third can clear a first \"slower\" answer", () => {
+  assert.deepEqual(check(2, [6, 6.2], [6.1, 6]), { regressed: false, runs: 2, order: ["base-1", "head-1", "base-2", "head-2"] });
+  const cleared = check(2, [6, 6.2, 5.9], [9, 8.8, 6]);
+  assert.equal(cleared.regressed, false);
+  assert.equal(cleared.runs, 3);
+});
+
+test("CE#845: a check that starts with three turns measures no more", () => {
+  assert.equal(check(3, [6, 6.2, 5.9], [9, 8.8, 9.3]).runs, 3);
 });
 
 test("CE#679: missing measurements are an error, not a pass", () => {

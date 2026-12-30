@@ -131,12 +131,21 @@ jobs:
           retention-days: 3
 
   census:
-    # Runs beside the browser shards on its own hosted runner, so it no longer adds its
-    # ~4 min after them on the PR's critical path.
+    # Runs beside the browser shards on its own hosted runners, so it no longer adds its
+    # ~4 min after them on the PR's critical path. The burst scenario alone takes about half
+    # of the census, so it has its own part (CE #845); both parts together run every census test.
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.census == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: burst
+            filter: --grep
+          - part: rest
+            filter: --grep-invert
     steps:
       # checkout runs `git init` on this fresh hosted runner; without a default branch name
       # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
@@ -150,17 +159,17 @@ jobs:
           node-version: 24
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npm run test:browser -- --project=census --workers=1
+      - run: npm run test:browser -- --project=census --workers=1 ${{ matrix.filter }} "#308 burst"
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: census-results
+          name: census-results-${{ matrix.part }}
           path: test-results/
           retention-days: 3
       - if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: census-evidence
+          name: census-evidence-${{ matrix.part }}
           path: test-results/**/census-evidence.json
           retention-days: 3
           if-no-files-found: error
@@ -168,6 +177,7 @@ jobs:
   pan:
     # Pan and zoom frame times of this PR against its base, in turns on one runner (CE #679).
     # Hosted runners have no GPU: this catches main-thread regressions, not shader cost.
+    # Two turns can pass a change; a "slower" answer adds a third turn before the job fails (CE #845).
     needs: changes
     if: github.event_name == 'pull_request' && needs.changes.outputs.pan == 'true'
     runs-on: ubuntu-24.04
@@ -193,7 +203,7 @@ jobs:
           cd "$RUNNER_TEMP/base"
           npm ci --no-audit --no-fund
           npx --no-install playwright install chromium
-      - run: node scripts/pan-regression-check.mjs --base "$RUNNER_TEMP/base"
+      - run: node scripts/pan-regression-check.mjs --base "$RUNNER_TEMP/base" --runs 2
       - if: always()
         uses: actions/upload-artifact@v7
         with:
