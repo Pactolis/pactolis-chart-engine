@@ -347,6 +347,78 @@ test("CE#834: walls are labelled beyond labelTopN and no two labels overlap", ()
   }
 });
 
+/** Rows of `row` px with the best bid in the middle of the 400 px plot. */
+const rowsAround = (best, step, row) => linearView({ priceTop: best + (200 / row) * step, pricePerPx: step / row });
+
+test("CE#834: a wall leaves the shorter bar of the other side in its bucket visible", () => {
+  // At 100 USD the aggregated book has both sides in the 48,800 bucket: a bid wall and a 4 px ask.
+  const settings = { highlightWalls: true, labelTopN: 0, opacity: 0.4 };
+  for (const position of ["price-axis", "toolbar"]) {
+    for (const row of [3, 12]) {
+      const { ops, renderer } = draw({ ...settings, position }, aggregateSnapshot(), rowsAround(48_850, 100, row), 100);
+      const bars = renderer.lastBars();
+      const [wall] = bars.filter((bar) => bar.wall && bar.price === 48_800);
+      const [short] = bars.filter((bar) => !bar.wall && bar.price === 48_800);
+      assert.deepEqual([wall.side, short.side], ["bid", "ask"]);
+      assert.ok(short.length > 4 && short.length < 5);
+      const covering = ops.findIndex((op) => op.op === "fillRect" && op.style === uiColor.buy && op.args[1] === wall.y);
+      const onTop = ops.findIndex((op, i) => i > covering && op.op === "fillRect" && op.style === uiColor.sell && op.args[1] === wall.y);
+      assert.ok(onTop > covering, `${position}, ${row} px rows: painted after the wall`);
+      const [x, , width, height] = ops[onTop].args;
+      assert.deepEqual([x, width], [position === "toolbar" ? 0 : 600 - short.length, short.length]);
+      assert.equal(height, ops[covering].args[3], "as tall as the wall under it");
+      assert.equal(ops[onTop].alpha, 1, "its colour does not mix with the wall's");
+      const outline = ops.findIndex((op, i) => i > covering && op.op === "strokeRect");
+      if (row === 12) assert.ok(outline > onTop, "and the wall's outline stays whole");
+    }
+  }
+});
+
+test("CE#834: of two walls in one bucket the shorter one stays visible, and a longer ordinary bar is left alone", () => {
+  const view = linearView({ priceTop: 115, pricePerPx: 0.1 });
+  const sides = (bid, ask) => ({ bids: side(10, 100, -1, { 0: bid }), asks: side(10, 100, 1, { 0: ask }), ts: 1, unit: "base" });
+  const fills = (snapshot, settings = {}) => draw({ highlightWalls: true, labelTopN: 0, unit: "base", ...settings }, snapshot, view, 1).ops
+    .filter((op) => op.op === "fillRect" && op.args[1] === view.yOfPrice(101)).map((op) => [op.style, Math.round(op.args[2])]);
+  assert.deepEqual(fills(sides(100, 400)), [[uiColor.sell, 120], [uiColor.buy, 30]]);
+  assert.deepEqual(fills(sides(400, 100)), [[uiColor.buy, 120], [uiColor.sell, 30]]);
+  // Cumulative lengths follow the running total: the far side of the wall's bucket may be the longer bar.
+  const running = { bids: side(10, 109, -1), asks: side(10, 100, 1, { 0: 45 }), ts: 1, unit: "base" };
+  assert.deepEqual(fills(running, { cumulative: true }).map(([style]) => style), [uiColor.sell]);
+});
+
+test("CE#834: an ordinary label keeps clear of the walls around it", () => {
+  // Real books in 6 px rows with ten labels, where the edge of a label used to end up under a wall.
+  let kept = 0;
+  let views = 0;
+  for (const [book, step] of [[BTC, 1], [BTC, 5]]) {
+    const best = book.bids[0][0];
+    for (const position of ["price-axis", "toolbar"]) {
+      for (const row of [6, 8, 10, 14]) {
+        const settings = { position, unit: "usd", width: 120, labelTopN: 10, highlightWalls: true };
+        const view = rowsAround(best, step, row);
+        const bars = layoutBookProfileBars(groupBookLevels(book, step, "usd", false), step, view, settings);
+        const strip = bookProfileStrip(view.area, settings);
+        const labels = layoutBookProfileLabels(bars, strip, view.area, settings);
+        const walls = bars.filter((bar) => bar.wall);
+        if (walls.length > 0) views += 1;
+        assert.equal(labels.filter((label) => label.wall).length, walls.length, "every wall keeps its own label");
+        for (const label of labels.filter((entry) => !entry.wall)) {
+          kept += 1;
+          const reach = position === "toolbar" ? label.x : strip.x + strip.width - label.x;
+          for (const wall of walls) {
+            const apart = reach >= wall.length || label.y + 5.5 <= wall.y || label.y - 5.5 >= wall.y + wall.height - 1;
+            assert.ok(apart, `step ${step}, ${row} px rows, ${position}: ${label.text} at ${label.y} and the wall at ${wall.y}`);
+          }
+          // It may give way by a few pixels, but still sits on its own row.
+          assert.ok(bars.some((bar) => bar.label && label.y >= bar.y && label.y <= bar.y + bar.height), `${label.text} left its row`);
+        }
+      }
+    }
+  }
+  assert.ok(views >= 8, `${views} views with a wall`);
+  assert.ok(kept > 20, `${kept} ordinary labels are still drawn`);
+});
+
 test("CE#834: each new setting changes the cache key and repaints the raster at once", () => {
   const renderer = new BookProfileRenderer();
   const view = linearView({ priceTop: 49_100, pricePerPx: 1 });
