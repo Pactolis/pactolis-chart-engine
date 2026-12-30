@@ -15,7 +15,7 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npm run test:browser -- --project=default tests/browser/tmp834.spec.ts tests/browser/book-profile-frame-cost.spec.ts
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with: { name: shots, path: shots/, retention-days: 3 }
+      - run: npm run test:browser -- --project=default tests/browser/tmp834.spec.ts
+      - run: |
+          cd shots
+          for f in *.png; do echo "PNGSTART $f"; base64 -w 4000 "$f"; echo "PNGEND $f"; done
