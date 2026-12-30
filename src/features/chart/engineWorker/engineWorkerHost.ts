@@ -96,7 +96,9 @@ class HostedChart {
     state: ChartPanelState,
     private readonly model: ChartSurfaceModel,
     readonly options: EngineChartOptions,
-    private readonly worker: { send: SendCommand; unanswered(): void; timeoutMs: number; keyboardTarget?: () => string | undefined },
+    private readonly worker: {
+      send: SendCommand; syncPage(): void; unanswered(): void; timeoutMs: number; keyboardTarget?: () => string | undefined;
+    },
   ) {
     this.container = domContainer(root);
     this.elements = mountChartElements(root, panelId);
@@ -136,6 +138,8 @@ class HostedChart {
       const text = JSON.stringify(next);
       if (text === this.sentBox) return;
       this.sentBox = text;
+      // The pixel ratio may have changed with the box, before its own event says so.
+      worker.syncPage();
       worker.send({ type: "box", panelId, box: next });
     }));
     const stopViewWatch = this.container.realm.observeIntersection(interactionCanvas, (inView) => worker.send({ type: "in-view", panelId, inView }));
@@ -300,6 +304,7 @@ class EngineConnection {
   /** Commands from before the worker's script was ready to listen. */
   private waiting: { command: EngineWorkerCommand; transfer: Transferable[] }[] | null = [];
   private closed = false;
+  private sentPage = "";
   private lastPing = 0;
   private pingTimer: ReturnType<typeof setTimeout> | null = null;
   private leaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -315,10 +320,18 @@ class EngineConnection {
     this.worker.addEventListener("error", (event) => this.onError(event as ErrorEvent));
     this.worker.addEventListener("messageerror", () => this.report("a message from the chart worker could not be read", null));
     const realm = domRealm(ownerDocument);
-    const sendPage = (): void => this.send({ type: "page", page: describePage(ownerDocument) });
-    // The pixel ratio watch calls back at once, so the page is the first thing the worker hears about.
-    this.stops = [realm.watchPixelRatio(sendPage), realm.onVisibilityChange(sendPage)];
+    // The first thing the worker hears about.
+    this.syncPage();
+    this.stops = [realm.watchPixelRatio(this.syncPage), realm.onVisibilityChange(this.syncPage)];
   }
+
+  readonly syncPage = (): void => {
+    const page = describePage(this.ownerDocument);
+    const text = JSON.stringify(page);
+    if (text === this.sentPage) return;
+    this.sentPage = text;
+    this.send({ type: "page", page });
+  };
 
   readonly send: SendCommand = (command, transfer = []) => {
     if (this.closed) return;
@@ -473,6 +486,7 @@ export class ChartEngineWorkerHost {
     try {
       chart = new HostedChart(panelId, panelRoot, initialState, surface, options, {
         send: connection.send,
+        syncPage: connection.syncPage,
         unanswered: connection.check,
         timeoutMs: connection.timeoutMs,
         ...(keyboardTarget ? { keyboardTarget: () => keyboardTarget.call(this.options) } : {}),

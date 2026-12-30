@@ -2,7 +2,7 @@
 // stands a plain texture in for the canvas, so specs can run and read back WebGPU frames there,
 // on the page and in a worker alike. What it cannot show is the frame reaching the screen.
 
-/** Name that tells the harness's engine worker to install the stand-in. */
+/** Name that tells the harness's engine worker to install the stand-in; see `createEngineWorker`. */
 export const OFFSCREEN_PRESENT_WORKER = "webgpu-offscreen-present";
 
 interface PresentedCanvas { device: GPUDevice; texture: GPUTexture }

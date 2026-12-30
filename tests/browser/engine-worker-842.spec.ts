@@ -199,8 +199,8 @@ test("a worker chart follows its panel's size and the pixel ratio", async ({ pag
   await page.setViewportSize({ width: 700, height: 500 });
   await expect.poll(canvas).toEqual({ width: 700, height: 500 });
   const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 700, height: 500, deviceScaleFactor: 2, mobile: false });
-  await expect.poll(canvas).toEqual({ width: 1400, height: 1000 });
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 720, height: 500, deviceScaleFactor: 2, mobile: false });
+  await expect.poll(canvas).toEqual({ width: 1440, height: 1000 });
   expect(await problems(page)).toEqual([]);
 });
 

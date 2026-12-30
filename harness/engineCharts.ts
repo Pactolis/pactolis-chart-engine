@@ -5,7 +5,7 @@ import type { ChartSurfaceModel } from "../src/features/chart/chartSurfaceModel.
 import { ChartEngineWorkerHost } from "../src/features/chart/engineWorker/engineWorkerHost.js";
 import type { EngineWorkerCommand, EngineWorkerEvent } from "../src/features/chart/engineWorker/engineWorkerProtocol.js";
 import { createChartSurfaceModel, mountChart } from "./chart.js";
-import { OFFSCREEN_PRESENT_WORKER, installWebGpuOffscreenPresent } from "./webgpuOffscreenPresent.js";
+import { installWebGpuOffscreenPresent } from "./webgpuOffscreenPresent.js";
 import {
   PROBE_CHANNEL, notePaintOf, runProbe, services,
   type ProbeAnswer, type ProbeArgument, type ProbeName, type ProbeQuestion, type ProbeResult,
@@ -42,7 +42,10 @@ const grid = document.createElement("div");
 const unanswered = new WeakMap<Worker, Set<string>>();
 
 function createEngineWorker(presentOffscreen: boolean): Worker {
-  const worker = new Worker(new URL("./engineWorker.ts", import.meta.url), { type: "module", ...(presentOffscreen ? { name: OFFSCREEN_PRESENT_WORKER } : {}) });
+  // Vite reads the options without running the code, so each worker spells its own out.
+  const worker = presentOffscreen
+    ? new Worker(new URL("./engineWorker.ts", import.meta.url), { type: "module", name: "webgpu-offscreen-present" })
+    : new Worker(new URL("./engineWorker.ts", import.meta.url), { type: "module" });
   const waiting = new Set<string>();
   unanswered.set(worker, waiting);
   const post = worker.postMessage.bind(worker);

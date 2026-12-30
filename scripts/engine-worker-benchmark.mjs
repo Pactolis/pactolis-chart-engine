@@ -20,7 +20,7 @@ Options:
   --seconds N       Length of one measurement (default: 10)
   --gpu NAME        webgl2 | webgpu | canvas2d (default: webgl2)
   --trades N        Live trades per second and chart (default: 100)
-  --channel NAME    Installed browser to use, e.g. chrome or msedge (default: Playwright's Chromium)
+  --channel NAME    Installed browser to use, e.g. chrome or msedge (default: the Chromium Playwright installs)
   --output PATH     Folder for results.json and summary.md (default: benchmark-results/engine-worker)
   --headed          Show the browser window
   --software        Allow drawing without a graphics card; checks the command, measures nothing
@@ -283,7 +283,8 @@ async function main() {
     const base = /** @type {string} */ (server.resolvedUrls?.local[0]);
     browser = await chromium.launch({
       headless: !options.headed,
-      ...(options.channel ? { channel: options.channel } : process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+      // The full browser, headless or not: Playwright's separate headless shell cannot read the memory of a page and its workers.
+      ...(process.env.CHROMIUM_PATH && !options.channel ? { executablePath: process.env.CHROMIUM_PATH } : { channel: options.channel ?? "chromium" }),
       args: [
         ...(options.software
           ? ["--use-gl=angle", "--use-angle=swiftshader-webgl", "--enable-unsafe-swiftshader", "--use-vulkan=swiftshader"]

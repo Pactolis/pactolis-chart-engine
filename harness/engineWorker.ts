@@ -6,7 +6,7 @@ import "./ports.js";
 import { OFFSCREEN_PRESENT_WORKER, installWebGpuOffscreenPresent } from "./webgpuOffscreenPresent.js";
 import { PROBE_CHANNEL, notePaintOf, runProbe, services, type ProbeAnswer, type ProbeQuestion } from "./engineProbe.js";
 
-if (name === OFFSCREEN_PRESENT_WORKER) installWebGpuOffscreenPresent();
+if (self.name === OFFSCREEN_PRESENT_WORKER) installWebGpuOffscreenPresent();
 startChartEngineWorker({ services: () => services });
 
 // Registered after the engine's own listener, so the engine has handled the input when this runs.
