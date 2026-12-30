@@ -5,6 +5,7 @@ import type { DrawingType } from "../src/features/drawings/drawingManager.js";
 import type { ChartRuntime } from "../src/features/chart/ChartRuntime.js";
 import type { AggTrade } from "../src/core/types.js";
 import { getChartRuntime } from "./ports.js";
+import { readPresentedPixels } from "./webgpuOffscreenPresent.js";
 import { createHarnessServices, type HarnessServices } from "./services.js";
 
 /** The runtime's own parts, which its public contract does not list. */
@@ -101,6 +102,8 @@ export const probes = {
     view.offsetX = 0;
     session.invalidate();
   },
+  /** The scene canvas's last WebGPU frame, where `installWebGpuOffscreenPresent` stands in for the screen. */
+  scenePixels: (panelId: string) => readPresentedPixels(partsOf(panelId).session.gpuCanvas),
   /** Loses the WebGL2 context of the scene canvas for good, as a crashed GPU process does. */
   loseContext(panelId: string) {
     const gl = partsOf(panelId).session.gpuCanvas.getContext("webgl2") as WebGL2RenderingContext | null;

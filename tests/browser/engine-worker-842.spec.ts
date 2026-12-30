@@ -24,13 +24,13 @@ const BARS = 240;
 type View = ProbeResult<"view">;
 declare global { interface Window { __charts: EngineChart[] } }
 
-async function open(page: Page, mode: EngineMode, { gpu = "webgl2", count = 1, answerTimeoutMs }: { gpu?: string; count?: number; answerTimeoutMs?: number } = {}): Promise<void> {
+async function open(page: Page, mode: EngineMode, { gpu = "webgl2", count = 1, ...options }: { gpu?: string; count?: number; answerTimeoutMs?: number; presentOffscreen?: boolean } = {}): Promise<void> {
   await installHistory(page, { bars: buildBars(BARS) });
   await openHarness(page, `?gpu=${gpu}`);
-  await page.evaluate(async ({ mode, count, market, answerTimeoutMs }) => {
+  await page.evaluate(async ({ mode, count, market, options }) => {
     const { openCharts } = await import("/harness/engineCharts.ts");
-    window.__charts = openCharts({ mode, states: Array.from({ length: count }, () => ({ market })), ...(answerTimeoutMs ? { answerTimeoutMs } : {}) });
-  }, { mode, count, market: MARKET, answerTimeoutMs });
+    window.__charts = openCharts({ mode, states: Array.from({ length: count }, () => ({ market })), ...options });
+  }, { mode, count, market: MARKET, options });
   for (let index = 0; index < count; index++) await ready(page, index);
 }
 
@@ -148,27 +148,49 @@ async function difference(page: Page, a: Buffer, b: Buffer): Promise<number> {
   }, [a.toString("base64"), b.toString("base64")]);
 }
 
-for (const gpu of ["webgl2", "webgpu", "canvas2d"]) {
+const backendOf = (page: Page) => page.locator('[data-testid="chart-hook"]').getAttribute("data-gpu-backend");
+
+for (const gpu of ["webgl2", "canvas2d"]) {
   test(`${gpu} draws the same chart in a worker as on the page`, async ({ page }, testInfo) => {
     const shots: Buffer[] = [];
-    const backends: (string | null)[] = [];
     for (const mode of ["page", "shared"] as const) {
       await open(page, mode, { gpu });
-      await probe(page, "settled");
+      expect(await backendOf(page)).toBe(gpu);
+      let shot!: Buffer;
       // What is on screen, not in the canvas: the page shows a worker's frame a moment later.
       await expect.poll(async () => {
-        const [first, second] = [await page.screenshot(), await page.screenshot()];
-        shots[backends.length] = second;
-        return first.equals(second);
+        const first = await page.screenshot();
+        shot = await page.screenshot();
+        return first.equals(shot);
       }).toBe(true);
-      backends.push(await page.locator('[data-testid="chart-hook"]').getAttribute("data-gpu-backend"));
-      await testInfo.attach(`${gpu}-${mode}.png`, { body: shots.at(-1)!, contentType: "image/png" });
+      shots.push(shot);
+      await testInfo.attach(`${gpu}-${mode}.png`, { body: shot, contentType: "image/png" });
       expect(await problems(page)).toEqual([]);
     }
-    expect(backends).toEqual([gpu, gpu]);
     expect(await difference(page, shots[0]!, shots[1]!)).toBeLessThan(0.002);
   });
 }
+
+test("webgpu draws the same scene in a worker as on the page", async ({ page }) => {
+  const scenes: number[][] = [];
+  for (const mode of ["page", "shared"] as const) {
+    await open(page, mode, { gpu: "webgpu", presentOffscreen: true });
+    expect(await backendOf(page)).toBe("webgpu");
+    scenes.push(await probe(page, "scenePixels"));
+    expect(await problems(page)).toEqual([]);
+  }
+  const [main, worker] = scenes as [number[], number[]];
+  expect(worker).toHaveLength(900 * 600 * 4);
+  const background = main.slice(0, 4).join();
+  let painted = 0;
+  let different = 0;
+  for (let i = 0; i < main.length; i += 4) {
+    if (main.slice(i, i + 4).join() !== background) painted += 1;
+    if ([0, 1, 2, 3].some((channel) => Math.abs(main[i + channel]! - worker[i + channel]!) > 2)) different += 1;
+  }
+  expect(painted).toBeGreaterThan(5_000);
+  expect(different / (main.length / 4)).toBeLessThan(0.002);
+});
 
 test("a worker chart follows its panel's size and the pixel ratio", async ({ page }) => {
   await open(page, "shared");

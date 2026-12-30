@@ -3,7 +3,9 @@
 import type { ChartPanelState } from "../src/core/chartPanelState.js";
 import type { ChartSurfaceModel } from "../src/features/chart/chartSurfaceModel.js";
 import { ChartEngineWorkerHost } from "../src/features/chart/engineWorker/engineWorkerHost.js";
+import type { EngineWorkerCommand, EngineWorkerEvent } from "../src/features/chart/engineWorker/engineWorkerProtocol.js";
 import { createChartSurfaceModel, mountChart } from "./chart.js";
+import { OFFSCREEN_PRESENT_WORKER, installWebGpuOffscreenPresent } from "./webgpuOffscreenPresent.js";
 import {
   PROBE_CHANNEL, notePaintOf, runProbe, services,
   type ProbeAnswer, type ProbeArgument, type ProbeName, type ProbeQuestion, type ProbeResult,
@@ -29,10 +31,34 @@ export interface OpenChartsOptions {
   readonly mode: EngineMode;
   readonly states: readonly Partial<ChartPanelState>[];
   readonly answerTimeoutMs?: number;
+  /** Draw WebGPU into a texture instead of the canvas; headless Chromium cannot present it. */
+  readonly presentOffscreen?: boolean;
 }
 
 let probeId = 0;
 const grid = document.createElement("div");
+
+/** Input batches each worker still has to answer; a question must not overtake them. */
+const unanswered = new WeakMap<Worker, Set<string>>();
+
+function createEngineWorker(presentOffscreen: boolean): Worker {
+  const worker = new Worker(new URL("./engineWorker.ts", import.meta.url), { type: "module", ...(presentOffscreen ? { name: OFFSCREEN_PRESENT_WORKER } : {}) });
+  const waiting = new Set<string>();
+  unanswered.set(worker, waiting);
+  const post = worker.postMessage.bind(worker);
+  worker.postMessage = (message: EngineWorkerCommand, transfer?: Transferable[] | StructuredSerializeOptions) => {
+    if (message.type === "input") waiting.add(message.panelId);
+    post(message, transfer as Transferable[]);
+  };
+  worker.addEventListener("message", ({ data }: MessageEvent<EngineWorkerEvent>) => {
+    if (data.type === "input-done") waiting.delete(data.panelId);
+  });
+  return worker;
+}
+
+const inputHandled = async (worker: Worker): Promise<void> => {
+  while (unanswered.get(worker)?.size) await new Promise((resolve) => setTimeout(resolve, 5));
+};
 
 function askWorker(worker: Worker, name: ProbeName, panelId: string, argument: unknown): Promise<unknown> {
   const id = ++probeId;
@@ -50,13 +76,14 @@ function askWorker(worker: Worker, name: ProbeName, panelId: string, argument: u
   });
 }
 
-export function openCharts({ mode, states, answerTimeoutMs }: OpenChartsOptions): EngineChart[] {
+export function openCharts({ mode, states, answerTimeoutMs, presentOffscreen = false }: OpenChartsOptions): EngineChart[] {
+  if (presentOffscreen && mode === "page") installWebGpuOffscreenPresent();
   const columns = Math.ceil(Math.sqrt(states.length));
   grid.style.cssText = `position:fixed;inset:0;display:grid;gap:2px;grid-template-columns:repeat(${columns},1fr);`
     + `grid-template-rows:repeat(${Math.ceil(states.length / columns)},1fr);`;
   document.body.append(grid);
   const createHost = (): ChartEngineWorkerHost => new ChartEngineWorkerHost({
-    createWorker: () => new Worker(new URL("./engineWorker.ts", import.meta.url), { type: "module" }),
+    createWorker: () => createEngineWorker(presentOffscreen),
     ...(answerTimeoutMs ? { answerTimeoutMs } : {}),
     onError: (message) => { for (const chart of charts) if (chart.host === shared || !shared) chart.problems.push(message); },
   });
@@ -91,6 +118,7 @@ export function openCharts({ mode, states, answerTimeoutMs }: OpenChartsOptions)
         if (!host) return runProbe(name, panelId, argument);
         const worker = host.worker as Worker | null;
         if (!worker) throw new Error("the worker is gone");
+        await inputHandled(worker);
         return askWorker(worker, name, panelId, argument);
       }) as EngineChart["probe"],
     });
