@@ -280,7 +280,10 @@ test("CE#832: priceRevision skips price indicator scans on cell-only updates and
   const evictedCount = series.evictFootprintCellsToBudget();
   assert.ok(evictedCount > 0);
   const priceAfterEvict = indicatorPriceSeriesMutation(series);
-  assert.equal(priceAfterEvict, priceBefore, "price mutation summary must reuse cached O(1) entry");
+  assert.equal(priceAfterEvict.kind, "metadata", "cell-only eviction must report O(1) metadata mutation");
+  assert.equal(priceAfterEvict.structureRevision, priceBefore.structureRevision);
+  assert.equal(priceAfterEvict.tailIndex, priceBefore.tailIndex);
+  assert.equal(priceAfterEvict.revision, series.revision);
 
   // VolumeProfile and directional TradeCount must report missing/no-data instead of silent wrong profiles.
   const vpEvicted = volumeProfileIndicatorDefinition.prepareData(vpCtx);
