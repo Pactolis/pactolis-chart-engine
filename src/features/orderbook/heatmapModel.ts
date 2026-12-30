@@ -139,6 +139,24 @@ function upperBoundTime(sortedTimes: readonly number[], target: number): number 
 }
 
 /**
+ * Caps a chart bar's `[start, end)` sub-bar lookup upper bound during replay so a
+ * partially elapsed candle only reads tier sub-bars fully completed by `replayTime`
+ * (`subBarStart + tier.periodMs <= replayTime`). Returns `start` when none completed.
+ */
+export function heatmapSubBarEndForReplay(
+  barStart: number,
+  barEnd: number,
+  tier: HeatmapTier,
+  replayTime: number | null | undefined,
+): number {
+  if (typeof replayTime !== "number" || !Number.isFinite(replayTime) || replayTime >= barEnd) {
+    return barEnd;
+  }
+  const completedEnd = Math.floor(replayTime / tier.periodMs) * tier.periodMs;
+  return completedEnd > barStart ? Math.min(barEnd, completedEnd) : barStart;
+}
+
+/**
  * The newest tier bar inside the chart bar `[start, end)`: its values are the
  * book at the chart bar's close (or now, for the live bar).
  */

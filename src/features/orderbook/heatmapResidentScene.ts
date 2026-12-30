@@ -10,6 +10,7 @@ import { isPerformanceTelemetryEnabled, recordPerformanceDuration } from "../../
 import type { OrderbookHeatmapBar } from "./heatmapContracts.js";
 import {
   heatmapCellUsd,
+  heatmapSubBarEndForReplay,
   heatmapValueInUnit,
   lastHeatmapSubBar,
   liveHeatmapSubBar,
@@ -31,6 +32,7 @@ export interface HeatmapResidentSceneHost {
   readonly shown: HeatmapShownRange;
   readonly autoScale: HeatmapAutoScale;
   isReplayActive(): boolean;
+  getReplayTime?(): number | null;
   subBarTimesFor(series: FootprintSeries, tier: HeatmapTier): readonly number[] | undefined;
   paletteSpecFor(settingsPalette: unknown): HeatmapPaletteSpec;
 }
@@ -65,6 +67,7 @@ export class HeatmapResidentScene {
   private lastUnit: OrderbookHeatmapUnit | null = null;
   private coverageThreshold = Number.NaN;
   private lastReplayActive: boolean | null = null;
+  private lastReplayTime: number | null = null;
   private lastSeries: FootprintSeries | null = null;
   private lastStructureRevision = -1;
   private lastBarTime = Number.NaN;
@@ -222,6 +225,7 @@ export class HeatmapResidentScene {
       const step = preamble.bucketStep;
       const threshold = preamble.threshold;
       const replayActive = this.host.isReplayActive();
+      const replayTime = replayActive ? (this.host.getReplayTime?.() ?? null) : null;
       const seriesStartTime = series.length > 0 ? series.timeOfIndex(0) : Number.NaN;
       const seriesStructRev = (series as { structureRevision?: number }).structureRevision ?? 0;
       const prevLastBarTime = series.length >= 2 ? series.timeOfIndex(series.length - 2) : Number.NaN;
@@ -248,7 +252,8 @@ export class HeatmapResidentScene {
         || this.lastUnit !== unit
         || !Number.isFinite(this.coverageThreshold)
         || threshold < this.coverageThreshold
-        || this.lastReplayActive !== replayActive;
+        || this.lastReplayActive !== replayActive
+        || (replayActive && this.lastReplayTime !== replayTime);
       const addedInFront = datasetReset ? 0 : this.barsAddedInFront(series);
       const structureReset = datasetReset || (addedInFront === 0 && (
         this.lastSeriesStartTime !== seriesStartTime
@@ -289,6 +294,7 @@ export class HeatmapResidentScene {
       this.lastBarTime = series.length > 0 ? series.timeOfIndex(series.length - 1) : Number.NaN;
       this.lastUnit = unit;
       this.lastReplayActive = replayActive;
+      this.lastReplayTime = replayTime;
       this.lastSeriesStartTime = seriesStartTime;
       this.lastSeriesLength = series.length;
 
@@ -378,8 +384,12 @@ export class HeatmapResidentScene {
         readBarCells: (barIndex: number): readonly GpuNativeHeatmapResidentCell[] => {
           if (barIndex < 0 || barIndex >= series.length) return [];
           const isLive = barIndex === liveIndex;
+          const barStart = series.timeOfIndex(barIndex);
+          const barEnd = replayActive
+            ? heatmapSubBarEndForReplay(barStart, series.timeOfIndex(barIndex + 1), tier, replayTime)
+            : series.timeOfIndex(barIndex + 1);
           const bar = (isLive ? liveHeatmapSubBar : lastHeatmapSubBar)(
-            bars, series.timeOfIndex(barIndex), series.timeOfIndex(barIndex + 1), tier, sortedTimes);
+            bars, barStart, barEnd, tier, sortedTimes);
           if (!bar || bar.cells.length === 0) return [];
           const out: GpuNativeHeatmapResidentCell[] = [];
           for (const cell of bar.cells) {
@@ -396,8 +406,12 @@ export class HeatmapResidentScene {
         ): number => {
           if (barIndex < 0 || barIndex >= series.length) return 0;
           const isLive = barIndex === liveIndex;
+          const barStart = series.timeOfIndex(barIndex);
+          const barEnd = replayActive
+            ? heatmapSubBarEndForReplay(barStart, series.timeOfIndex(barIndex + 1), tier, replayTime)
+            : series.timeOfIndex(barIndex + 1);
           const bar = (isLive ? liveHeatmapSubBar : lastHeatmapSubBar)(
-            bars, series.timeOfIndex(barIndex), series.timeOfIndex(barIndex + 1), tier, sortedTimes);
+            bars, barStart, barEnd, tier, sortedTimes);
           if (!bar || bar.cells.length === 0) return 0;
           let count = 0;
           for (const cell of bar.cells) {

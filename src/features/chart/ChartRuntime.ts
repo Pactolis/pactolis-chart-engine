@@ -493,6 +493,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
           getPanelId: () => this.panelId,
           getIntervalMs: () => this.pipeline.intervalMs,
           isReplayActive: () => this.replayCoordinator.isActive(),
+          getReplayTime: () => this.replayCoordinator.isActive()
+            ? (this.replayCoordinator.getSnapshot()?.virtualTime ?? null)
+            : null,
           subscribeLiveTail: subscribeHeatmapLiveTail,
         });
       }
@@ -890,6 +893,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       if (snapshot === null) {
         this.analysisContextForChart().drawings?.clearReplayCreatedIds?.();
       }
+      this.orderbookHeatmap?.syncReplayState();
+      this.bookProfile?.syncReplayState();
     });
 
     this.syncController = new ChartSyncController({
@@ -1281,6 +1286,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this.heatmapBucketStepSetting(),
         series,
       ),
+      isReplayActive: () => this.replayCoordinator.isActive(),
     });
     controller.setSettings(this.bookProfileSettings);
     controller.setSnapshot(this.bookProfileSnapshot);

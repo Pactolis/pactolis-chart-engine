@@ -213,6 +213,11 @@ export class HeatmapGpuRenderer {
     return this.disposed;
   }
 
+  /** The WebGL2 context that owns this renderer's allocated resources, or null before first bind/dispose. */
+  public getGl(): WebGL2RenderingContext | null {
+    return this.gl;
+  }
+
   /** Uploads since the renderer was built, from the run path and the data-texture path together. */
   public getUploadStats(): {
     uploadCalls: number;

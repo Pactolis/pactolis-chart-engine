@@ -394,6 +394,14 @@ export class WorkerChartHostBridge {
     this.sendStateUpdate({ bookProfileSettings: settings });
   }
 
+  /** Synchronizes replay state and virtual clock (`virtualTime`) with the worker chart. */
+  sendReplayState(active: boolean, replayTime: number | null = null): void {
+    this.sendStateUpdate({
+      replayActive: active === true,
+      replayTime: active ? replayTime : null,
+    });
+  }
+
   sendLifecycle(
     action: "pause" | "resume" | "rehome" | "dispose" | "epoch-bump" | "abort",
     reason?: string,

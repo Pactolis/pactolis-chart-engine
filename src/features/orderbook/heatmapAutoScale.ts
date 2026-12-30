@@ -14,6 +14,7 @@ import type { OrderbookHeatmapBar } from "./heatmapContracts.js";
 import {
   HEATMAP_MIN_CEILING_RATIO,
   heatmapCellUsd,
+  heatmapSubBarEndForReplay,
   heatmapValueInUnit,
   lastHeatmapSubBar,
   liveHeatmapSubBar,
@@ -33,6 +34,7 @@ export interface HeatmapAutoScaleHost {
   readonly historicalBarsRevision: number;
   now(): number;
   active(): boolean;
+  getReplayTime?(): number | null;
   subBarTimesFor(series: FootprintSeries, tier: HeatmapTier): readonly number[] | undefined;
   invalidate(): void;
 }
@@ -191,8 +193,9 @@ export class HeatmapAutoScale {
     const needsRange = this.needsRangeValues(threshold, fixedCeiling);
     const contrast = needsRange ? (settings.contrast ?? "medium") : "medium";
     const seriesStructRev = (series as { structureRevision?: number }).structureRevision ?? 0;
+    const replayTime = replayActive ? (this.host.getReplayTime?.() ?? null) : null;
     const scaleInputSig =
-      `${this.host.dataKey}|${settings.unit}|${threshold}|${settings.scaleMode ?? "auto"}|${fixedCeiling ?? ""}|${contrast}|${replayActive}|${seriesIdentityId(series)}|${seriesStructRev}`;
+      `${this.host.dataKey}|${settings.unit}|${threshold}|${settings.scaleMode ?? "auto"}|${fixedCeiling ?? ""}|${contrast}|${replayActive}|${replayTime ?? ""}|${seriesIdentityId(series)}|${seriesStructRev}`;
     const now = this.host.now();
     if (this.viewportKey !== "" && this.viewportKey !== viewportKey) {
       this.viewportChangedAt = now;
@@ -365,12 +368,17 @@ export class HeatmapAutoScale {
     this.liveScratchValueCount = 0;
     let histCells = 0;
     let liveCells = 0;
+    const replayTime = replayActive ? (this.host.getReplayTime?.() ?? null) : null;
     for (let index = frame.first; index <= frame.last; index++) {
       const live = index === liveIndex;
+      const barStart = series.timeOfIndex(index);
+      const barEnd = replayActive
+        ? heatmapSubBarEndForReplay(barStart, series.timeOfIndex(index + 1), frame.tier, replayTime)
+        : series.timeOfIndex(index + 1);
       const bar = (live ? liveHeatmapSubBar : lastHeatmapSubBar)(
         this.host.bars,
-        series.timeOfIndex(index),
-        series.timeOfIndex(index + 1),
+        barStart,
+        barEnd,
         frame.tier,
         sortedTimes,
       );

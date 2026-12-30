@@ -22,6 +22,8 @@ export interface BookProfileControllerOptions {
   invalidate(): void;
   /** Bucket step used to group levels: the heatmap's step, or the price step when none. */
   resolveStep(series: FootprintSeries): number;
+  /** Reads replay state so the live order book profile stays hidden during replay. */
+  isReplayActive?: () => boolean;
   /** Test seam; defaults to a dynamic import of `bookProfile.js`. */
   load?(): Promise<BookProfileModule>;
 }
@@ -38,8 +40,25 @@ export class BookProfileController {
   private loading: Promise<void> | null = null;
   private disposed = false;
   private lastStep = 0;
+  private readonly isReplayActive: () => boolean;
+  private lastReplayActive: boolean;
 
-  constructor(private readonly options: BookProfileControllerOptions) {}
+  constructor(private readonly options: BookProfileControllerOptions) {
+    this.isReplayActive = options.isReplayActive ?? (() => false);
+    this.lastReplayActive = this.isReplayActive();
+  }
+
+  /** Invalidates the annotation surface when replay turns on or off. */
+  syncReplayState(): void {
+    if (this.disposed) return;
+    const active = this.isReplayActive();
+    if (active === this.lastReplayActive) return;
+    this.lastReplayActive = active;
+    if (this.settings.enabled === true) {
+      if (!active) this.ensureLoaded();
+      this.options.invalidate();
+    }
+  }
 
   setSnapshot(snapshot: BookProfileSnapshot | null): void {
     if (this.disposed) return;
@@ -47,7 +66,9 @@ export class BookProfileController {
     if (next === this.snapshot) return;
     this.snapshot = next;
     this.renderer?.setSnapshot(this.snapshot);
-    if (this.settings.enabled === true) {
+    const replayActive = this.isReplayActive();
+    this.lastReplayActive = replayActive;
+    if (this.settings.enabled === true && !replayActive) {
       this.ensureLoaded();
       this.options.invalidate();
     }
@@ -66,8 +87,10 @@ export class BookProfileController {
     const wasEnabled = this.settings.enabled === true;
     this.settings = { ...this.settings, ...partial };
     this.renderer?.setSettings(this.settings);
-    if (this.settings.enabled === true) this.ensureLoaded();
-    if (wasEnabled || this.settings.enabled === true) this.options.invalidate();
+    const replayActive = this.isReplayActive();
+    this.lastReplayActive = replayActive;
+    if (this.settings.enabled === true && !replayActive) this.ensureLoaded();
+    if ((wasEnabled || this.settings.enabled === true) && !replayActive) this.options.invalidate();
   }
 
   /** Settings as last set by the host (unset fields take the defaults when drawn). */
@@ -76,15 +99,18 @@ export class BookProfileController {
   }
 
   isActive(): boolean {
+    if (this.isReplayActive()) return false;
     return this.renderer?.isActive() ?? false;
   }
 
   cacheKey(): string {
+    if (this.isReplayActive()) return "";
     const key = this.renderer?.cacheKey();
     return key === undefined ? "" : `${key}|${this.lastStep}`;
   }
 
   draw(ctx: DrawContext, view: DrawView, series: FootprintSeries): void {
+    if (this.isReplayActive()) return;
     const renderer = this.renderer;
     if (!renderer?.isActive()) return;
     this.lastStep = this.options.resolveStep(series);
@@ -112,7 +138,7 @@ export class BookProfileController {
       renderer.setSettings(this.settings);
       renderer.setSnapshot(this.snapshot);
       this.renderer = renderer;
-      this.options.invalidate();
+      if (!this.isReplayActive()) this.options.invalidate();
     }, () => {
       // A failed chunk load leaves the profile off; the next enable or snapshot tries again.
       this.loading = null;
