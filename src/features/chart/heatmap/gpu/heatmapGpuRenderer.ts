@@ -24,7 +24,8 @@ import {
   recordPerformanceDuration,
 } from "../../../../core/performanceTelemetry.js";
 import { HEATMAP_MIN_CEILING_RATIO } from "../../../orderbook/heatmapModel.js";
-import { getCanvasOwnerDocument, type CanvasTarget } from "../../../../core/gpu/canvasTarget.js";
+import type { CanvasTarget } from "../../../../core/gpu/canvasTarget.js";
+import { canvasRealm } from "../../../../core/surface/domSurface.js";
 import {
   HEATMAP_PALETTE_LUT_BYTES,
   HEATMAP_PALETTE_LUT_SIZE,
@@ -303,8 +304,7 @@ export class HeatmapGpuRenderer {
     }
     this.gl = gl;
     const canvas = gl.canvas as CanvasTarget | undefined;
-    const ownerWindow = getCanvasOwnerDocument(canvas)?.defaultView;
-    const pixelRatio = plot.pixelRatio ?? (ownerWindow?.devicePixelRatio || 1);
+    const pixelRatio = plot.pixelRatio ?? (canvasRealm(canvas)?.devicePixelRatio || 1);
     // The same stage metric as renderFrame, so `chart.gpu.heatmap.render.ms`
     // covers the WebGL2 heatmap whichever storage draws it.
     const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
@@ -437,8 +437,7 @@ export class HeatmapGpuRenderer {
     if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) return false;
     if (!(plot.width > 0) || !(plot.height > 0)) return false;
     const canvas = gl.canvas as CanvasTarget | undefined;
-    const ownerWindow = getCanvasOwnerDocument(canvas)?.defaultView;
-    const dpr = plot.pixelRatio ?? (ownerWindow?.devicePixelRatio || 1);
+    const dpr = plot.pixelRatio ?? (canvasRealm(canvas)?.devicePixelRatio || 1);
     const bufferWidth = gl.drawingBufferWidth;
     const bufferHeight = gl.drawingBufferHeight;
     if (!(bufferWidth > 0) || !(bufferHeight > 0) || !(dpr > 0)) return false;
@@ -1058,8 +1057,7 @@ export class HeatmapGpuRenderer {
 
   private draw(gl: WebGL2RenderingContext, frame: HeatmapGpuCellFrame, plot: HeatmapGpuPlot): void {
     const canvas = gl.canvas as CanvasTarget | undefined;
-    const ownerWindow = getCanvasOwnerDocument(canvas)?.defaultView;
-    const dpr = plot.pixelRatio ?? (ownerWindow?.devicePixelRatio || 1);
+    const dpr = plot.pixelRatio ?? (canvasRealm(canvas)?.devicePixelRatio || 1);
     const bufferWidth = gl.drawingBufferWidth;
     const bufferHeight = gl.drawingBufferHeight;
     if (!(bufferWidth > 0) || !(bufferHeight > 0) || !(dpr > 0)) throw new Error("Heatmap GPU draw: invalid buffer");

@@ -1,6 +1,9 @@
 import type { ChartWebGlOptions } from "../../core/model/chartDisplayOptions.js";
 import { flipRgbaRows as flipRgbaRowsCore } from "../../core/render/rgbaPixels.js";
 import type { ChartCaptureReadiness } from "./captureReadiness.js";
+import { createScratchCanvas, encodeCanvasPng } from "../../core/surface/domSurface.js";
+import type { SurfaceCanvas } from "../../core/surface/surfaceRealm.js";
+import type { Canvas2dContext } from "../../core/gpu/canvasTarget.js";
 
 export const MAX_CAPTURE_WIDTH = 4096;
 export const MAX_CAPTURE_HEIGHT = 4096;
@@ -33,7 +36,7 @@ export function chartWebGlContextAttributes(options: ChartWebGlOptions): WebGLCo
  * A canvas keeps the attributes of its first `getContext` call; a later call (a context restore)
  * returns the same context, so only the first one needs the host's `options`.
  */
-export function getChartWebGl2Context(canvas: HTMLCanvasElement, options?: ChartWebGlOptions): WebGL2RenderingContext | null {
+export function getChartWebGl2Context(canvas: SurfaceCanvas, options?: ChartWebGlOptions): WebGL2RenderingContext | null {
   if (options === undefined) return canvas.getContext("webgl2", CHART_WEBGL_CONTEXT_ATTRIBUTES);
   return canvas.getContext("webgl2", chartWebGlContextAttributes(options));
 }
@@ -150,17 +153,15 @@ export function flipRgbaRows(source: Uint8Array, width: number, height: number):
 }
 
 export async function encodeGpuAndAnnotationPng(
-  ownerDocument: Document,
+  ownerDocument: Document | null,
   rgbaTopLeft: Uint8ClampedArray,
   width: number,
   height: number,
-  annotationCanvas: HTMLCanvasElement,
+  annotationCanvas: SurfaceCanvas,
 ): Promise<NativeCaptureFrame> {
-  const scratch = ownerDocument.createElement("canvas");
-  scratch.width = width;
-  scratch.height = height;
-  const ctx = scratch.getContext("2d");
-  if (!ctx) throw new ChartCaptureError("CAPTURE_FAILED", "scratch Canvas2D context is unavailable");
+  const scratch = createScratchCanvas(width, height, ownerDocument);
+  const ctx = scratch?.getContext("2d") as Canvas2dContext | null | undefined;
+  if (!scratch || !ctx) throw new ChartCaptureError("CAPTURE_FAILED", "scratch Canvas2D context is unavailable");
 
   const image = ctx.createImageData(width, height);
   image.data.set(rgbaTopLeft);
@@ -168,12 +169,8 @@ export async function encodeGpuAndAnnotationPng(
   // Deliberately compose annotation only. Interaction/crosshair/temp UI is excluded.
   ctx.drawImage(annotationCanvas, 0, 0);
 
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    scratch.toBlob((value) => {
-      if (value) resolve(value);
-      else reject(new ChartCaptureError("CAPTURE_FAILED", "PNG encoder returned no data"));
-    }, "image/png");
-  });
+  const blob = await encodeCanvasPng(scratch);
+  if (!blob) throw new ChartCaptureError("CAPTURE_FAILED", "PNG encoder returned no data");
   validateEncodedPngSize(blob.size);
   return { blob, width, height, bytes: blob.size };
 }

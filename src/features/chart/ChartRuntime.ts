@@ -26,12 +26,8 @@ import {
 import { ChartDataPipeline, PRICE_STEP_RESOLVE_TIMEOUT_MS } from "./ChartDataPipeline.js";
 import { InitialCandlePrefetch } from "./pipeline/initialCandlePrefetch.js";
 import { ChartSession } from "./ChartSession.js";
-import {
-  acquireInteractionCanvasFocusStyle,
-  configureInteractionCanvasAttributes,
-  syncInteractionCanvasAriaLabel,
-} from "./chartCanvasAccessibility.js";
-import { requestChartPanelMaximize } from "./chartPanelFocus.js";
+import { chartPanelSurface } from "./chartDomSurface.js";
+import type { ChartHookElement, ChartPanelElements, ChartPanelSurface } from "./chartPanelSurface.js";
 import { ChartInputController, type ChartInputHost } from "./ChartInputController.js";
 import { captureRawSource, resolveRawCursor } from "./rawViewContract.js";
 import { View } from "../../core/engine/view.js";
@@ -168,8 +164,10 @@ import { ChartAutoFit, type ChartAutoFitHost } from "./ChartAutoFit.js";
 import { ChartFixedRangeOi, type ChartFixedRangeOiHost } from "./ChartFixedRangeOi.js";
 import { ChartFootprintCellDemand, type ChartFootprintCellDemandHost } from "./ChartFootprintCellDemand.js";
 import { ChartHigherTimeframeSync, type ChartHigherTimeframeSyncHost } from "./ChartHigherTimeframeSync.js";
-import { ChartTestHook, createChartTestHook, type ChartTestHookHost } from "./ChartTestHook.js";
+import { ChartTestHook, type ChartTestHookHost } from "./ChartTestHook.js";
 import type { ChartSurfaceModel } from "./chartSurfaceModel.js";
+import { detachCanvas, markSceneCanvas } from "../../core/surface/domSurface.js";
+import type { SurfaceCanvas, SurfaceRealm } from "../../core/surface/surfaceRealm.js";
 
 export type { MagnetSnapTarget, HeatmapGpuRenderFrame, OrderbookHeatmapRuntimeStatus };
 export type {
@@ -199,13 +197,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private renderer: FootprintRenderer;
   private readonly indicatorController: ChartIndicatorController;
   private readonly renderCoordinator: ChartRenderCoordinator;
-  private readonly panelRoot: HTMLElement;
+  private readonly panel: ChartPanelSurface;
   private _lastKnownSize: { width: number; height: number } | null = null;
   private readonly surface: ChartSurfaceModel;
   private currentGpuSurface: GpuSurface;
-  private readonly ownedElements: readonly HTMLElement[];
-  private readonly _hook: HTMLElement;
-  private readonly interactionCanvas: HTMLCanvasElement;
+  private readonly ownedCanvases: readonly SurfaceCanvas[];
+  private readonly _hook: ChartHookElement;
+  private readonly interactionCanvas: SurfaceCanvas;
   private readonly crosshair: Crosshair;
   /** What `ChartHost.displayOptions()` last answered, resolved; WebGL attributes only apply at mount. */
   displayOptions: ResolvedChartDisplayOptions;
@@ -213,16 +211,17 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private disposeExtendedDrawingsListener: () => void = () => undefined;
   private disposeReplayDrawingsListener: () => void = () => undefined;
   private disposeDebugGlobals: (() => void) | null = null;
-  private focusStyleDocument: Document | null = null;
+  private focusStyleRealm: SurfaceRealm | null = null;
   private releaseFocusStyle: () => void = () => undefined;
   private initialPlacementRafId: number | null = null;
   private disposed = false;
   /** Indicator warm-up mode (CE #541); off by default. */
   private indicatorWarmupEnabled = false;
-  private visibilityDocument: Document | null = null;
+  private visibilityRealm: SurfaceRealm | null = null;
+  private stopVisibilityWatch: (() => void) | null = null;
   private readonly onVisibilityChange = (): void => {
-    const doc = this.visibilityDocument ?? this.panelRoot.ownerDocument;
-    if (doc?.visibilityState !== "visible" || this.disposed) return;
+    const realm = this.visibilityRealm ?? this.panel.realm;
+    if (realm.visibilityState !== "visible" || this.disposed) return;
     this.higherTimeframes.checkRollover();
   };
   /** Aborted on dispose so background waits started for this chart end with it. */
@@ -286,6 +285,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private readonly heatmapGpuCoordinator: ChartHeatmapGpuCoordinator;
   private readonly levelContextController: ChartLevelContextController;
   private pendingFirstCandleMark = false;
+  /** The first history window is loading behind the full cover. */
+  private historyLoading = false;
   private panelPriority: ChartRenderPriority;
   private interactionQualityController: InteractionQualityController | null = null;
 
@@ -340,7 +341,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       this.autoFitter.fit();
       this.session?.invalidate(ChartChange.Viewport);
     }
-    syncInteractionCanvasAriaLabel(this.interactionCanvas, this.state);
+    this.panel.syncInteractionCanvasAriaLabel(this.interactionCanvas, this.state);
   }
 
   /**
@@ -378,11 +379,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   private syncFocusStyle(): void {
-    const nextDoc = this.panelRoot.ownerDocument;
-    if (nextDoc === this.focusStyleDocument) return;
+    const realm = this.panel.realm;
+    if (realm === this.focusStyleRealm) return;
     this.releaseFocusStyle();
-    this.focusStyleDocument = nextDoc;
-    this.releaseFocusStyle = acquireInteractionCanvasFocusStyle(nextDoc, this.panelRoot);
+    this.focusStyleRealm = realm;
+    this.releaseFocusStyle = this.panel.acquireFocusStyle();
   }
 
   onStateChange?: (next: ChartPanelState) => void;
@@ -390,17 +391,15 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   constructor(
     initialState: ChartPanelState,
     services: ChartRuntimeServices,
-    gpuCanvas: HTMLCanvasElement,
-    annotationCanvas: HTMLCanvasElement,
-    interactionCanvas: HTMLCanvasElement,
+    gpuCanvas: SurfaceCanvas,
+    { hook, annotationCanvas, interactionCanvas }: Omit<ChartPanelElements, "gpuCanvas">,
     gl: WebGL2RenderingContext | null,
     annotationCtx2d: CanvasRenderingContext2D,
     interactionCtx2d: CanvasRenderingContext2D,
-    panelRoot: HTMLElement,
+    panel: ChartPanelSurface,
     surface: ChartSurfaceModel,
     pipeline: ChartDataPipeline,
     panelId: string,
-    hook: HTMLElement,
     display: ResolvedChartDisplayOptions,
     gpuSurface: GpuSurface,
     mountOptions?: MountChartRuntimeOptions,
@@ -413,12 +412,12 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     };
     this.svc = services;
     this.pipeline = pipeline;
-    this.panelRoot = panelRoot;
+    this.panel = panel;
     this.surface = surface;
     this.currentGpuSurface = gpuSurface;
     this.panelId = panelId;
     this._hook = hook;
-    this.ownedElements = [hook, gpuCanvas, annotationCanvas, interactionCanvas];
+    this.ownedCanvases = [gpuCanvas, annotationCanvas, interactionCanvas];
     this.disposeFootprintSupport = subscribeFootprintSupport((market) => {
       if (market !== normalizeMarket(this.state.market)) return;
       this.pipeline.syncHostFootprintSupport();
@@ -435,7 +434,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     const crosshair: Crosshair = { x: 0, y: 0, visible: false };
     this.interactionCanvas = interactionCanvas;
     this.syncFocusStyle();
-    configureInteractionCanvasAttributes(this.interactionCanvas, this.state);
+    panel.configureInteractionCanvasAttributes(this.interactionCanvas, this.state);
     this.crosshair = crosshair;
     this.displayOptions = display;
     this.view = new View(display.timeScale, display.layout);
@@ -448,8 +447,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
     const series = this.pipeline.series;
     this.indicatorController = new ChartIndicatorController({
-      ownerDocument: panelRoot.ownerDocument,
-      root: panelRoot,
+      surface: panel.indicators(),
       initial: this.state.indicators,
       onChange: (instances) => {
         if (this.disposed) return;
@@ -742,12 +740,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     let activeInteractionCtx2d = interactionCtx2d;
 
     this.session = new ChartSession({
-      container: panelRoot,
+      container: panel,
       gpuCanvas,
       gpuSurface,
       annotationCanvas,
       interactionCanvas,
-      ownerDocument: panelRoot.ownerDocument,
       gl,
       annotationCtx2d,
       interactionCtx2d,
@@ -1021,8 +1018,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         this.higherTimeframes.checkRollover();
       }
     };
-    this.visibilityDocument = panelRoot.ownerDocument;
-    this.visibilityDocument?.addEventListener?.("visibilitychange", this.onVisibilityChange);
+    this.visibilityRealm = panel.realm;
+    this.stopVisibilityWatch = this.visibilityRealm.onVisibilityChange(this.onVisibilityChange);
     pipeline.onHistoryCandlesReady = () => {
       if (!this.disposed) this.svc.notifyInteractiveCandlesReady(this.state.market, series.config.priceStep);
     };
@@ -1039,9 +1036,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this._beginNpocRequest(this.state.market);
 
     if (series.length > 0) {
-      const win = panelRoot.ownerDocument.defaultView;
-      const scheduleRaf = win?.requestAnimationFrame
-        ? (cb: FrameRequestCallback) => win.requestAnimationFrame(cb)
+      const frames = panel.realm.frames;
+      const scheduleRaf = frames?.requestAnimationFrame
+        ? (cb: FrameRequestCallback) => frames.requestAnimationFrame(cb)
         : (typeof requestAnimationFrame === "function" ? requestAnimationFrame : null);
       if (scheduleRaf) {
         this.initialPlacementRafId = scheduleRaf(() => {
@@ -1810,16 +1807,16 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   private bindInputController(): void {
-    configureInteractionCanvasAttributes(this.interactionCanvas, this.state);
-    const inputController = new ChartInputController(this.interactionCanvas, this.crosshair, this);
+    this.panel.configureInteractionCanvasAttributes(this.interactionCanvas, this.state);
+    const inputController = new ChartInputController(this.panel.input(this.interactionCanvas), this.crosshair, this);
     this.disposeInput = () => inputController.dispose();
   }
 
   refreshHostLifecycle(): void {
     if (this.disposed) return;
     this.disposeInput();
-    this.session.updateContainer(this.panelRoot);
-    this.indicatorController.updateOwnerDocument(this.panelRoot.ownerDocument);
+    this.session.updateContainer(this.panel);
+    this.indicatorController.updateSurface(this.panel.indicators());
     this.syncFocusStyle();
     this.bindInputController();
     this.session.invalidate();
@@ -1860,11 +1857,12 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.levelContextController.dispose();
     this.disposeHeatmapGpuRenderer();
     this.higherTimeframes.dispose();
-    this.visibilityDocument?.removeEventListener?.("visibilitychange", this.onVisibilityChange);
-    this.visibilityDocument = null;
+    this.stopVisibilityWatch?.();
+    this.stopVisibilityWatch = null;
+    this.visibilityRealm = null;
     if (this.initialPlacementRafId !== null) {
-      const win = this.panelRoot.ownerDocument.defaultView;
-      if (win?.cancelAnimationFrame) win.cancelAnimationFrame(this.initialPlacementRafId);
+      const frames = this.panel.realm.frames;
+      if (frames?.cancelAnimationFrame) frames.cancelAnimationFrame(this.initialPlacementRafId);
       else if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.initialPlacementRafId);
       this.initialPlacementRafId = null;
     }
@@ -1895,7 +1893,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.disposeReplayDrawingsListener();
     this.releaseFocusStyle();
     this.releaseFocusStyle = () => undefined;
-    this.focusStyleDocument = null;
+    this.focusStyleRealm = null;
     this.session.setInteractionQualityController(null);
     this.interactionQualityController?.dispose();
     this.interactionQualityController = null;
@@ -1905,10 +1903,9 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.renderer.dispose();
     this.pipeline.dispose();
     this.indicatorController.dispose();
-    for (const element of this.ownedElements) element.remove();
-    if ("remove" in this.currentGpuSurface.canvas) {
-      this.currentGpuSurface.canvas.remove?.();
-    }
+    this.panel.removeHook(this._hook);
+    for (const canvas of this.ownedCanvases) detachCanvas(canvas);
+    detachCanvas(this.currentGpuSurface.canvas);
     this.surface.historyOverlay = false;
     this.surface.historyBackground = false;
     // The host-wide drawing manager remembers the last chart that drew; let go of this one.
@@ -2037,8 +2034,8 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   hasIndicatorPanes(): boolean { return this.indicatorController.hasSeparatePanes(); }
   toggleIndicatorPanes(): void { this.indicatorController.toggleChartPaneMaximized(); }
   togglePanelMaximize(): void {
-    const panel = requestChartPanelMaximize(this.interactionCanvas, "query");
-    requestChartPanelMaximize(this.interactionCanvas, panel.maximized ? "exit" : "enter");
+    const { maximized } = this.panel.panelMaximize(this.interactionCanvas, "query");
+    this.panel.panelMaximize(this.interactionCanvas, maximized ? "exit" : "enter");
   }
   getPriceStep(): number { return this.pipeline.series.config.priceStep; }
   getBarCount(): number { return this.pipeline.series.length; }
@@ -2164,7 +2161,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
   private _layoutFromCurrentSize(): void {
     const cached = this._lastKnownSize;
-    const size = cached ?? this.panelRoot.getBoundingClientRect();
+    const size = cached ?? this.panel.measure();
     if (size.width <= 0 || size.height <= 0) return;
     this._applyLayout(size.width, size.height);
     this.timeViewport.applyResize(this.pipeline.series.length);
@@ -2178,6 +2175,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     if (loading) this.pendingFirstCandleMark = true;
     this.surface.historyOverlay = loading;
     this.surface.historyBackground = false;
+    this.historyLoading = loading;
     this._hook.setAttribute("data-history-loading", String(loading));
     this._hook.setAttribute("data-history-overlay", String(loading));
     this._hook.setAttribute("data-history-background", "false");
@@ -2185,7 +2183,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   private _revealHistoryCandles(): void {
-    if (this._hook.getAttribute("data-history-loading") !== "true") return;
+    if (!this.historyLoading) return;
     // Candles are on screen; older history may still be streaming in. Swap the
     // blocking cover for the corner badge until _setHistoryLoading(false).
     this.surface.historyOverlay = false;
@@ -2256,7 +2254,7 @@ async function withMetadataFallback<T>(promise: Promise<T>, fallback: T, timeout
 const FALLBACK_TIMEFRAME = TIMEFRAMES[2];
 
 async function buildChartRuntime(
-  panelRoot: HTMLElement,
+  panel: ChartPanelSurface,
   initialState: ChartPanelState,
   services: ChartRuntimeServices,
   panelId: string,
@@ -2265,7 +2263,6 @@ async function buildChartRuntime(
   options?: MountChartRuntimeOptions,
   mountSignal?: AbortSignal,
 ): Promise<ChartRuntimeImpl> {
-  const doc = panelRoot.ownerDocument;
   const tf = resolveTimeframeSpec(initialState.timeframe);
   if (!tf) {
     // An unknown saved timeframe opens on the fallback, and the state says so too; otherwise
@@ -2280,37 +2277,19 @@ async function buildChartRuntime(
   }
   const timeframe = tf ?? FALLBACK_TIMEFRAME;
 
-  const hook = createChartTestHook(doc, panelId);
-  panelRoot.appendChild(hook);
-
-  let gpuCanvas = doc.createElement("canvas");
-  const annotationCanvas = doc.createElement("canvas");
-  const interactionCanvas = doc.createElement("canvas");
-  gpuCanvas.dataset.chartSurface = "gpu-scene";
-  gpuCanvas.setAttribute("aria-hidden", "true");
-  annotationCanvas.dataset.chartSurface = "annotation";
-  annotationCanvas.setAttribute("aria-hidden", "true");
-  configureInteractionCanvasAttributes(interactionCanvas, initialState);
-  gpuCanvas.style.cssText = "position:absolute;inset:0;z-index:1;width:100%;height:100%;pointer-events:none;";
-  annotationCanvas.style.cssText = "position:absolute;inset:0;z-index:2;width:100%;height:100%;pointer-events:none;";
-  // touch-action:none hands every touch to the pointer handlers (pan, pinch, long press); without it
-  // the browser claims the gesture and cancels it, or zooms the whole page on a pinch.
-  interactionCanvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:auto;"
-    + "touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;"
-    + "-webkit-tap-highlight-color:transparent;";
-  interactionCanvas.style.zIndex = String(Number(annotationCanvas.style.zIndex) + 1);
-  panelRoot.append(gpuCanvas, annotationCanvas, interactionCanvas);
+  const elements = panel.mount(panelId);
+  const { hook, annotationCanvas, interactionCanvas } = elements;
+  let gpuCanvas = elements.gpuCanvas;
+  panel.configureInteractionCanvasAttributes(interactionCanvas, initialState);
 
   const display = resolveChartDisplayOptions(chartHost().displayOptions?.());
-  const gpuSettings = readGpuSettings(doc.defaultView);
-  const annotationCtx2d = annotationCanvas.getContext("2d");
-  const interactionCtx2d = interactionCanvas.getContext("2d");
+  const gpuSettings = readGpuSettings(panel.realm);
+  const annotationCtx2d = annotationCanvas.getContext("2d") as CanvasRenderingContext2D | null;
+  const interactionCtx2d = interactionCanvas.getContext("2d") as CanvasRenderingContext2D | null;
 
   const cleanupMountDom = (): void => {
-    hook.remove();
-    gpuCanvas.remove();
-    annotationCanvas.remove();
-    interactionCanvas.remove();
+    panel.removeHook(hook);
+    for (const canvas of [gpuCanvas, annotationCanvas, interactionCanvas]) detachCanvas(canvas);
   };
 
   if (!annotationCtx2d || !interactionCtx2d) {
@@ -2369,15 +2348,15 @@ async function buildChartRuntime(
       gpuSurface = createGpuSurface(gpuCanvas, "canvas2d");
     } else if (gpuSettings.backend === "webgl2" || (gpuSettings.backend === "auto" && !isWebGpuSupported())) {
       gl = getChartWebGl2Context(gpuCanvas, display.webgl);
-      gpuSurface = createGpuSurface(gpuCanvas, gpuSettings.backend, gl);
+      gpuSurface = createGpuSurface(gpuCanvas, gpuSettings.backend, gl, undefined, { createCanvas: () => panel.createSceneCanvas() });
       gl = gpuSurface.kind === "webgl2" ? (gpuSurface.getGlContext?.() ?? gl) : null;
     } else {
       gpuSurface = await createGpuSurfaceAsync(
         gpuCanvas,
         gpuSettings.backend,
         undefined,
-        (c) => getChartWebGl2Context(c as HTMLCanvasElement, display.webgl),
-        { powerPreference: display.webgl.powerPreference },
+        (c) => getChartWebGl2Context(c, display.webgl),
+        { powerPreference: display.webgl.powerPreference, createCanvas: () => panel.createSceneCanvas() },
       );
       gl = gpuSurface.kind === "webgl2" ? (gpuSurface.getGlContext?.() ?? null) : null;
       if (!gl && gpuSurface.kind === "webgl2") {
@@ -2402,17 +2381,9 @@ async function buildChartRuntime(
   stopIfDisposed();
 
   if (gpuSurface.canvas !== gpuCanvas) {
-    const resolvedGpuCanvas = gpuSurface.canvas as HTMLCanvasElement;
-    resolvedGpuCanvas.dataset.chartSurface = "gpu-scene";
-    resolvedGpuCanvas.setAttribute?.("aria-hidden", "true");
-    if (gpuCanvas.style?.cssText) {
-      resolvedGpuCanvas.style.cssText = gpuCanvas.style.cssText;
-    }
-    if (gpuCanvas.parentNode) {
-      gpuCanvas.replaceWith(resolvedGpuCanvas);
-    } else {
-      panelRoot.insertBefore(resolvedGpuCanvas, annotationCanvas);
-    }
+    const resolvedGpuCanvas = gpuSurface.canvas;
+    markSceneCanvas(resolvedGpuCanvas, gpuCanvas);
+    panel.showSceneCanvas(gpuCanvas, resolvedGpuCanvas);
     gpuCanvas.width = 0;
     gpuCanvas.height = 0;
     gpuCanvas = resolvedGpuCanvas;
@@ -2442,8 +2413,8 @@ async function buildChartRuntime(
 
   const runtime = new ChartRuntimeImpl(
     initialState, services,
-    gpuCanvas, annotationCanvas, interactionCanvas, gl, annotationCtx2d, interactionCtx2d,
-    panelRoot, surface, pipeline, panelId, hook, display,
+    gpuCanvas, { hook, annotationCanvas, interactionCanvas }, gl, annotationCtx2d, interactionCtx2d,
+    panel, surface, pipeline, panelId, display,
     gpuSurface,
     options,
   );
@@ -2456,13 +2427,11 @@ async function buildChartRuntime(
     if (!canvas) return;
     try { canvas.width = 0; } catch {}
     try { canvas.height = 0; } catch {}
-    if ("remove" in canvas) {
-      try { canvas.remove?.(); } catch {}
-    }
+    try { detachCanvas(canvas); } catch {}
   };
   const unbindGpuSettings = onGpuSettingsChange(async () => {
     if (runtime.getDiagnostics().disposed) return;
-    const nextSettings = readGpuSettings(doc.defaultView);
+    const nextSettings = readGpuSettings(panel.realm);
     runtime.setHeatmapStorage(normalizeHeatmapStorage(nextSettings.heatmapStorage));
     runtime.setResidentHeatmapEnabled(nextSettings.residentHeatmap, nextSettings.residentHeatmapExplicit === true);
 
@@ -2473,15 +2442,15 @@ async function buildChartRuntime(
     }
 
     const requestId = ++swapRequestId;
-    const nextCanvas = doc.createElement("canvas");
+    const nextCanvas = panel.createSceneCanvas();
     let nextSurface: GpuSurface | null = null;
     try {
       nextSurface = await createGpuSurfaceAsync(
         nextCanvas,
         nextSettings.backend,
         undefined,
-        (c) => getChartWebGl2Context(c as HTMLCanvasElement, display.webgl),
-        { powerPreference: runtime.displayOptions.webgl.powerPreference },
+        (c) => getChartWebGl2Context(c, display.webgl),
+        { powerPreference: runtime.displayOptions.webgl.powerPreference, createCanvas: () => panel.createSceneCanvas() },
       );
       if (runtime.getDiagnostics().disposed || requestId !== swapRequestId) {
         const createdCanvas = nextSurface.canvas;
@@ -2490,8 +2459,8 @@ async function buildChartRuntime(
         if (nextCanvas !== createdCanvas) cleanupDetachedCanvas(nextCanvas);
         return;
       }
-      runtime.session.replaceSurface(nextSurface, (canvasNext: HTMLCanvasElement, canvasPrev: HTMLCanvasElement) => {
-        canvasPrev.replaceWith(canvasNext);
+      runtime.session.replaceSurface(nextSurface, (canvasNext, canvasPrev) => {
+        panel.showSceneCanvas(canvasPrev, canvasNext);
         canvasPrev.width = 0;
         canvasPrev.height = 0;
         hook.setAttribute("data-gpu-backend", nextSurface!.kind);
@@ -2588,10 +2557,11 @@ async function buildChartRuntime(
 /**
  * Mount a chart runtime into `panelRoot`, the root element of the Svelte
  * ChartSurface. The runtime appends its canvases and test hook there and
- * reports visible UI state through `surface`.
+ * reports visible UI state through `surface`. In an engine worker (CE #842)
+ * the panel comes as a `ChartPanelSurface` instead of an element.
  */
 export function mountChartRuntime(
-  panelRoot: HTMLElement,
+  panelRoot: HTMLElement | ChartPanelSurface,
   initialState: ChartPanelState,
   services: ChartRuntimeServices,
   panelId: string,
@@ -2609,7 +2579,7 @@ export function mountChartRuntime(
   // Disposing the panel while it mounts cancels the requests the mount already started.
   const mountAbort = new AbortController();
 
-  void buildChartRuntime(panelRoot, initialState, services, panelId, surface, onStateChange, options, mountAbort.signal).then((built) => {
+  void buildChartRuntime(chartPanelSurface(panelRoot), initialState, services, panelId, surface, onStateChange, options, mountAbort.signal).then((built) => {
     if (disposed) {
       built.dispose();
       return;

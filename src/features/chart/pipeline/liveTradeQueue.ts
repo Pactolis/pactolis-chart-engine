@@ -22,6 +22,7 @@ import {
   nextLiveTradeSubBatchSize,
 } from "../liveTradeFlushBudget.js";
 import type { ExplicitHistoryReconcileState } from "./historyLoad.js";
+import { pageRealm } from "../../../core/surface/domSurface.js";
 
 export const PENDING_TRADE_BUFFER_CAP = 10_000;
 const HIDDEN_FLUSH_DELAY_MS = 250;
@@ -47,9 +48,9 @@ export function defaultTradeFlushScheduler(): TradeFlushScheduler {
   const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : null;
   const caf = typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : null;
   if (!raf) return { request: (cb) => { cb(); return 0; }, cancel: () => undefined };
-  const doc = typeof document !== "undefined" ? document : null;
+  const page = pageRealm();
   let nextHandle = 1;
-  let visibilityAttached = false;
+  let stopVisibilityWatch: (() => void) | null = null;
   const pending = new Map<number, { cb: () => void; rafHandle: number | null; timer: ReturnType<typeof setTimeout> | null }>();
   const clearNative = (entry: { rafHandle: number | null; timer: ReturnType<typeof setTimeout> | null }): void => {
     if (entry.rafHandle !== null) caf?.(entry.rafHandle);
@@ -58,16 +59,16 @@ export function defaultTradeFlushScheduler(): TradeFlushScheduler {
     entry.timer = null;
   };
   const detachVisibilityIfIdle = (): void => {
-    if (pending.size === 0 && doc && visibilityAttached) {
-      visibilityAttached = false;
-      doc.removeEventListener("visibilitychange", onVisibility);
+    if (pending.size === 0 && stopVisibilityWatch) {
+      stopVisibilityWatch();
+      stopVisibilityWatch = null;
     }
   };
   const schedule = (handle: number): void => {
     const entry = pending.get(handle);
     if (!entry) return;
     clearNative(entry);
-    if (doc?.visibilityState === "hidden") entry.timer = setTimeout(() => finish(handle), HIDDEN_FLUSH_DELAY_MS);
+    if (page?.visibilityState === "hidden") entry.timer = setTimeout(() => finish(handle), HIDDEN_FLUSH_DELAY_MS);
     else entry.rafHandle = raf(() => finish(handle));
   };
   const onVisibility = (): void => {
@@ -88,10 +89,7 @@ export function defaultTradeFlushScheduler(): TradeFlushScheduler {
     request: (cb) => {
       const handle = nextHandle++;
       pending.set(handle, { cb, rafHandle: null, timer: null });
-      if (doc && !visibilityAttached) {
-        visibilityAttached = true;
-        doc.addEventListener("visibilitychange", onVisibility);
-      }
+      if (page) stopVisibilityWatch ??= page.onVisibilityChange(onVisibility);
       schedule(handle);
       return handle;
     },
@@ -102,7 +100,7 @@ export function defaultTradeFlushScheduler(): TradeFlushScheduler {
       clearNative(entry);
       detachVisibilityIfIdle();
     },
-    isThrottled: () => doc?.visibilityState === "hidden",
+    isThrottled: () => page?.visibilityState === "hidden",
   };
 }
 

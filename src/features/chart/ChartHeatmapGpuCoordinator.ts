@@ -8,6 +8,7 @@ import { recordGpuFeatureFallback, setGpuFeaturePath } from "../../core/gpu/gpuD
 import { isSoftwareRendererName } from "../../core/gpu/selectBackend.js";
 import { incrementPerformanceCounter } from "../../core/performanceTelemetry.js";
 import { HEATMAP_TEXTURE_CHUNK_BARS, HEATMAP_TEXTURE_CHUNKS_PER_FRAME } from "./heatmap/gpu/heatmapTextureChunks.js";
+import { createProbeCanvas, pagePixelRatio } from "../../core/surface/domSurface.js";
 
 const HEATMAP_GPU_FEATURE = "orderbook-heatmap";
 
@@ -27,11 +28,7 @@ function probeMajorPerformanceCaveat(): boolean {
   }
   let canvas: HTMLCanvasElement | OffscreenCanvas | null = null;
   try {
-    if (typeof document !== "undefined" && typeof document.createElement === "function") {
-      canvas = document.createElement("canvas");
-    } else if (typeof OffscreenCanvas === "function") {
-      canvas = new OffscreenCanvas(1, 1);
-    }
+    canvas = createProbeCanvas();
   } catch {
     canvas = null;
   }
@@ -365,7 +362,7 @@ export class ChartHeatmapGpuCoordinator {
     if (Math.abs(view.xOfIndex(0) - x0) > tolerance || Math.abs(view.xOfIndex(100) - x100) > tolerance) return false;
     const pixelRatio = view.pixelRatio !== null && view.pixelRatio > 0
       ? view.pixelRatio
-      : (typeof globalThis.devicePixelRatio === "number" && globalThis.devicePixelRatio > 0 ? globalThis.devicePixelRatio : 1);
+      : (pagePixelRatio() || 1);
     return renderer.supportsTextureScene(view.colWidth, pixelRatio);
   }
 
@@ -707,7 +704,7 @@ export class ChartHeatmapGpuCoordinator {
     // Below 1 px the cells are reduced to the largest value per pixel column on
     // the CPU, on WebGPU's log axis too (CE #750).
     const runPixelRatio = !isWebGpu || v.colWidth < 1
-      ? (v.pixelRatio && v.pixelRatio > 0 ? v.pixelRatio : globalThis.devicePixelRatio || 1)
+      ? (v.pixelRatio && v.pixelRatio > 0 ? v.pixelRatio : pagePixelRatio() || 1)
       : undefined;
     const rawCacheKey = hasCacheKeyFn ? overlay.getPrepareCacheKey(v, s, range, false, motionReuse) : null;
     if (hasCacheKeyFn && rawCacheKey === null) {

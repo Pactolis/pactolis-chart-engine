@@ -115,7 +115,8 @@ function fetchRepairHistory(q: RepairHistoryQuery): Promise<FootprintBar[]> {
 // `<meta name="footprint-config" content="targetBars=N">`, read once at import like a
 // host's runtime config, sets how many bars a chart loads when it opens.
 function configuredTargetBars(): number {
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="footprint-config"]');
+  // An engine worker has no document; it opens charts with the default.
+  const meta = typeof document === "undefined" ? null : document.querySelector<HTMLMetaElement>('meta[name="footprint-config"]');
   const value = Number(new URLSearchParams(meta?.content ?? "").get("targetBars"));
   return Number.isFinite(value) && value > 0 ? value : 4000;
 }

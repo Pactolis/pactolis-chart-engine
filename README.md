@@ -55,6 +55,8 @@ For zero-jank multi-panel layouts, run chart rendering and data aggregation insi
 - **Zero-relay rule:** The main thread only wires `MessageChannel` ports (`mainPort`, `historyPort`, `ingressPort`). Market ticks and history chunks flow directly worker ↔ worker with zero main-thread relay.
 - **Single-transfer recovery:** `transferControlToOffscreen()` can only be called once per `<canvas>`. On context loss or re-homing, `OffscreenCanvasOwnershipManager.recreateAndTransfer` replaces the DOM `<canvas>` node and transfers a fresh `OffscreenCanvas` to the worker.
 
+To run the full main-thread chart (`ChartRuntime`, with drawings, indicators and every input gesture) in a worker instead, use `ChartEngineWorkerHost` and `startChartEngineWorker`; see [md/INTEGRATION.md](md/INTEGRATION.md). The classes in this section are a separate, smaller engine.
+
 ### Main-thread example
 
 ```ts

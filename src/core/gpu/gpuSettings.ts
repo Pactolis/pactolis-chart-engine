@@ -1,3 +1,5 @@
+import { pageLocation } from "../surface/domSurface.js";
+
 export type GpuBackendPreference = "auto" | "webgpu" | "webgl2" | "canvas2d";
 export type WebGpuRolloutMode = "off" | "canary" | "auto";
 /**
@@ -129,7 +131,7 @@ function parseUrlOverrides(search: string | undefined): Partial<GpuSettings> | n
   return Object.keys(settings).length > 0 ? settings : null;
 }
 
-export function readGpuSettings(win?: { location?: { search?: string } } | null): GpuSettings {
+export function readGpuSettings(win?: { readonly location?: { readonly search?: string } | null } | null): GpuSettings {
   if (!cachedBaseSettings) {
     cachedBaseSettings = configuredSource ? configuredSource.read() : DEFAULT_GPU_SETTINGS;
   }
@@ -138,8 +140,9 @@ export function readGpuSettings(win?: { location?: { search?: string } } | null)
   let search: string | undefined;
   if (win && win.location && typeof win.location.search === "string") {
     search = win.location.search;
-  } else if (typeof window !== "undefined" && window.location && typeof window.location.search === "string") {
-    search = window.location.search;
+  } else {
+    const pageSearch = pageLocation()?.search;
+    if (typeof pageSearch === "string") search = pageSearch;
   }
 
   if (!urlOverrides || urlOverrides.search !== search) {

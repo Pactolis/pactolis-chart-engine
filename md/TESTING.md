@@ -13,6 +13,7 @@ Komut kaynakları: [package.json](../package.json) scripts, [scripts/run-tests.m
 | `npm run check:default-import-graph` | [scripts/check-default-import-graph.mjs](../scripts/check-default-import-graph.mjs), `dist/features/chart/ChartRuntime.js` ve `dist/features/chart/worker/chartWorkerRuntime.js` statik import grafiklerinde opsiyonel GPU/heatmap modüllerinin (`heatmap(Gpu)Renderer`/`heatmap(Gpu)Shaders`, `webgpuDevice`/`webgpuSurface`, `heatmapOverlay`), varsayılan kapalı özellik modüllerinin (`heikinAshi`, `bookProfileController`, `higherTimeframeOhlc`, `chartMemoryDiagnostics`; CE #574, ve `features/drawings/extendedDrawingTools` ile `patternTools`; CE #785, ilk kullanımda `import()` ile yüklenir) ve `FORBIDDEN_TRADE_BAR_MODULES` modüllerinin (CE #533: `core/tradeBars/{tradeBarBuilder,tradeBarContract,tradeBarHistory,tradeBarSupport,barDuration}`, `features/chart/ChartTradeBarController`, `features/indicators/{tradeBarIndicatorGate,builtins/barDuration}`) bulunmadığını, `dist/core/**` altından `dist/features/**` içine sıfır statik runtime import olduğunu ve `features/indicators/registry.js` dosyasının `builtins/` modüllerini talep üzerine yüklediğini doğrular. Modül ve bayt sayılarını raporlar. |
 | `npm run check:browser` | `tsc -p tsconfig.browser.json` |
 | `npm run test:browser` | Playwright ([playwright.config.ts](../playwright.config.ts)); 5 proje tanımlar: `default` (`chart-multi-market-census.spec.ts`, `heatmap-pan-benchmark.spec.ts` ve `chart-hidden-tab-recovery.spec.ts` hariç tüm `tests/browser/*.spec.ts`), `lifecycle` (`chart-hidden-tab-recovery.spec.ts`), `heatmap-pan-benchmark` (`heatmap-pan-benchmark.spec.ts`), `census` (core census spec'leri, `/#308 (L[2-9]\|Tam)/` hariç) ve `census-load` (yüklü senaryolar: `/#308 (L[2-9]\|Tam)/`) |
+| `npm run benchmark:engine-worker` | [scripts/engine-worker-benchmark.mjs](../scripts/engine-worker-benchmark.mjs): 1, 4 ve 8 grafiği ana thread'de, worker başına en çok üç grafikle ve grafik başına bir worker'da üçer kez ölçer; `benchmark-results/engine-worker/results.json` ve `summary.md` yazar. Ekran kartı ister: yazılımsal çizimde ölçmeden çıkar (kod 3), `--software` yalnız komutu dener ve sonucu "hız kanıtı değil" diye işaretler |
 | `npm run harness` | Vite ile `harness/index.html`'i servis eder |
 
 ## Unit testler
@@ -30,6 +31,9 @@ ownership, dokunma (kayıt tutan hostla sentetik pointer event'leri ve Chromium 
 gerçek `touch-action`/pinch/uzun basma), ekrana uyarlama seçenekleri (`chart-display-options.spec.ts`: compact
 yerleşim, piksel oranı sınırı, WebGL öznitelikleri, WebGL2 alınamayan mount'un sayacı, telefonda bar özetinin sarılması), dispose timer,
 hidden-tab recovery ve native capture davranışlarını sınar.
+`engine-worker-842.spec.ts` aynı gerçek girdiyi ana thread'deki ve worker'daki grafiğe verir ve aynı sonucu bekler
+(kaydırma, eksen, tekerlek, dokunma, çizim, klavye, üç GPU arka ucunun görüntüsü), ayrıca boyut, DPR, gizli sayfa,
+bağlam kaybı, kapatma ve çökme yollarını dener.
 `chart-multi-market-census.spec.ts` çoklu-market census ve endurance profillerini içerir; endurance
 `CHART_ENDURANCE_MINUTES`/`CHART_ENDURANCE_PROFILE` ile koşar.
 

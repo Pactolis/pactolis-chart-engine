@@ -26,6 +26,7 @@ import {
 } from "./heatmapFrame.js";
 import type { HeatmapAutoScale } from "./heatmapAutoScale.js";
 import { HeatmapPixelPeaks } from "./heatmapPixelPeaks.js";
+import { canCreateScratchCanvas } from "../../core/surface/domSurface.js";
 
 /** Maximum RGBA byte footprint for a single chart's CPU heatmap offscreen raster cache (32 MiB). */
 export const HEATMAP_CPU_RASTER_CHART_BUDGET_BYTES = 32 * 1024 * 1024;
@@ -170,7 +171,7 @@ export class HeatmapScreenRaster {
       !this.host.rasterCacheDisabledForTest &&
       canvasWidth > 0 &&
       canvasHeight > 0 &&
-      (typeof ownerDoc?.createElement === "function" || typeof OffscreenCanvas === "function") &&
+      canCreateScratchCanvas(ownerDoc) &&
       typeof ctx.drawImage === "function";
 
     const canUseRasterCache = rasterEligible && !viewportMoving;
