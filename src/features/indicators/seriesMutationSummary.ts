@@ -67,7 +67,6 @@ export function indicatorSeriesMutation(series: FootprintSeries): IndicatorSerie
     }
     return {
       revision: series.revision,
-      priceRevision: currentPriceRevision,
       structureRevision: series.structureRevision,
       nonTailRevision: series.nonTailRevision,
       cellRevisions,
@@ -92,7 +91,6 @@ export function indicatorSeriesMutation(series: FootprintSeries): IndicatorSerie
   if (cached.nonTailRevision === series.nonTailRevision) {
     if (tailIndex < 0) {
       cached.revision = series.revision;
-      cached.priceRevision = currentPriceRevision;
       cached.structureRevision = series.structureRevision;
       cached.nonTailRevision = series.nonTailRevision;
       cached.summary = { kind: "metadata", revision: series.revision, structureRevision: series.structureRevision, tailIndex };
@@ -156,7 +154,6 @@ export function indicatorSeriesMutation(series: FootprintSeries): IndicatorSerie
       ? "tail"
       : "non-tail";
   cached.revision = series.revision;
-  cached.priceRevision = currentPriceRevision;
   cached.structureRevision = series.structureRevision;
   cached.nonTailRevision = series.nonTailRevision;
   cached.summary = { kind, revision: series.revision, structureRevision: series.structureRevision, tailIndex };
@@ -238,7 +235,6 @@ export function indicatorPriceSeriesMutation(series: FootprintSeries): Indicator
   if (cached.structureRevision === series.structureRevision && cached.nonTailRevision === series.nonTailRevision) {
     if (tailIndex < 0) {
       cached.revision = series.revision;
-      cached.priceRevision = currentPriceRevision;
       cached.structureRevision = series.structureRevision;
       cached.nonTailRevision = series.nonTailRevision;
       cached.summary = { kind: "metadata", revision: series.revision, structureRevision: series.structureRevision, tailIndex };

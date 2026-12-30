@@ -61,7 +61,7 @@ function prepareTradeCount(ctx: IndicatorDrawContext<TradeCountSettings>) {
       && ctx.series.hasEvictedCellsInRange(bars[start].startTime, bars[Math.min(bars.length - 1, end - 1)].startTime)
     ) {
       return {
-        status: "no-data",
+        status: "no-data" as const,
         points: [],
         range: { min: 0, max: 1 },
         message: "Footprint cells pending reload",
