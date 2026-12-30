@@ -1,0 +1,35 @@
+name: tmp-842
+on: { push: { branches: ["tmp/842-worker-deneme"] } }
+permissions: { contents: read }
+concurrency: { group: tmp-842, cancel-in-progress: true }
+jobs:
+  spec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npx playwright test tests/browser/engine-worker-842.spec.ts tests/browser/tmp-walls.spec.ts --project=default --reporter=list,html
+        env: { PLAYWRIGHT_HTML_OPEN: never }
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: report
+          path: |
+            playwright-report
+            shots
+          retention-days: 3
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npm run benchmark:engine-worker -- --software --repeats 1 --seconds 3 --charts 1,4 && cat benchmark-results/engine-worker/summary.md
+      - run: npm run benchmark:engine-worker -- --repeats 1 --seconds 3 --charts 1 || echo "exit $?"
