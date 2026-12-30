@@ -128,19 +128,6 @@ test("PNG compositor draws only the annotation canvas over GPU pixels", async ()
   assert.equal(calls.filter((entry) => entry[0] === "drawImage").length, 1);
 });
 
-test("ChartCaptureCoordinator wraps native capture with pre/post state token validation", async () => {
-  const fs = await import("node:fs/promises");
-  const [runtimeSource, coordinatorSource] = await Promise.all([
-    fs.readFile(new URL("../src/features/chart/ChartRuntime.ts", import.meta.url), "utf8"),
-    fs.readFile(new URL("../src/features/chart/ChartCaptureCoordinator.ts", import.meta.url), "utf8"),
-  ]);
-  assert.match(runtimeSource, /captureNativePng\(\): Promise<NativeChartCapture> \{ return this\.captureCoordinator\.captureNativePng\(\); \}/);
-  assert.match(coordinatorSource, /const token = createCaptureStateToken\(this\.getReadiness\(\)\)/);
-  assert.match(coordinatorSource, /await this\.host\.session\.captureCompositePng\(\)/);
-  assert.match(coordinatorSource, /captureStateMatches\(token, post\)/);
-  assert.match(coordinatorSource, /STATE_SUPERSEDED/);
-});
-
 test("redundant analysis paints do not emit readiness or supersede native capture", async () => {
   configureChartHost({ setDataDegraded() {} });
   const market = "BINANCE_FUTURES:btcusdt";
@@ -192,6 +179,52 @@ test("redundant analysis paints do not emit readiness or supersede native captur
   assert.equal(readiness.length, afterRevisionChange, "the changed revision emits once");
 
   unsubscribe();
+  coordinator.dispose();
+});
+
+test("ChartCaptureCoordinator rejects with STATE_SUPERSEDED when selection changes during capture", async () => {
+  configureChartHost({ setDataDegraded() {} });
+  let market = "BINANCE_FUTURES:btcusdt";
+  let timeframe = "1m";
+  let resolveFrame;
+  const coordinator = new ChartCaptureCoordinator({
+    pipeline: { series: { config: { priceStep: 1 } } },
+    session: {
+      captureCompositePng: () => new Promise((resolve) => { resolveFrame = resolve; }),
+    },
+    svc: {
+      getAnalysisRevisionSnapshot(target) {
+        return {
+          market: target,
+          revision: 7,
+          canonical: {
+            status: "complete",
+            market: target,
+            runKey: `${target}|1`,
+            generation: 1,
+            revision: 7,
+            failedPeriods: [],
+          },
+        };
+      },
+    },
+    isDisposed: () => false,
+    getMarket: () => market,
+    getTimeframe: () => timeframe,
+  }, market, timeframe);
+  const historyGeneration = coordinator.beginHistoryLoad(market, timeframe);
+  coordinator.settleHistoryLoad(historyGeneration, market, timeframe, true);
+
+  const capture = coordinator.captureNativePng();
+  timeframe = "5m";
+  market = "BINANCE_FUTURES:ethusdt";
+  coordinator.noteSelectionChange();
+  resolveFrame({ blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }), bytes: 3 });
+
+  await assert.rejects(
+    capture,
+    (error) => error instanceof ChartCaptureError && error.code === "STATE_SUPERSEDED",
+  );
   coordinator.dispose();
 });
 

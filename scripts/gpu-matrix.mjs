@@ -6,7 +6,7 @@ import { createServer } from "vite";
 import { matrix, issues, presets } from "../harness/gpuMatrix/plan.mjs";
 import { buildCells } from "../harness/gpuMatrix/cells.mjs";
 import { buildHeatmapPanBars } from "../harness/heatmapPanBenchmark.mjs";
-import { applyPixelParity, rowFailure } from "../harness/gpuMatrix/verdict.mjs";
+import { applyPixelParity, baselineRow, rowFailure } from "../harness/gpuMatrix/verdict.mjs";
 import { variants } from "./gpu-matrix-variants.mjs";
 
 const { values } = parseArgs({ options: {
@@ -25,15 +25,18 @@ const hardware = Boolean(values.hardware || (measuring && !values.software));
 const expectRejected = (values["expect-rejected"] ?? "").split(",").filter(Boolean).map(Number);
 if (values.issue && !issues.includes(Number(values.issue))) throw Error("Unknown issue");
 if (values.dpr && !["1", "2"].includes(values.dpr)) throw Error("DPR must be 1 or 2");
-const plan = matrix(full || values.quick).filter(row => (!preset || preset.keep(row)) &&
+const keep = values.quick && preset?.keepQuick ? preset.keepQuick : preset?.keep;
+const plan = matrix(full || values.quick).filter(row => (!keep || keep(row)) &&
   (!values.issue || row.issue === Number(values.issue)) && (!values.study || values.study.split(",").includes(row.study)) && (!values.dpr || row.dpr === Number(values.dpr)));
 if (!plan.length) throw Error("No matching rows");
 if (values.list) { console.log(JSON.stringify(plan, null, 2)); process.exit(0); }
-const options = measuring ? { hardware, duration: Number(values.seconds ?? preset?.seconds ?? 30) * 1000, warmup: 60, repeats: Number(values.repeats ?? preset?.repeats ?? 3) } : { hardware, duration: 150, warmup: 4, repeats: 1 };
+const options = measuring ? { hardware, duration: Number(values.seconds ?? preset?.seconds ?? 30) * 1000, warmup: preset?.warmup ?? 60, repeats: Number(values.repeats ?? preset?.repeats ?? 3) } : { hardware, duration: 150, warmup: 4, repeats: 1 };
 const out = values.output ?? "benchmark-results/matrix-" + Date.now();
 await mkdir(out, { recursive: true });
 // An isolated page has a finer clock (5 µs, not 100 µs). The other rows keep the clock of their earlier runs.
 const isWholeFrame = row => ["redraw", "lines"].includes(row.study);
+const isFootprintWide = row => row.study === "footprint-wide";
+const hasFootprintWide = plan.some(isFootprintWide);
 const isolated = plan.every(isWholeFrame);
 const server = await createServer({
   configFile: false, plugins: [variants()], server: { host: "127.0.0.1", port: 0,
@@ -71,19 +74,37 @@ async function fixture(page, issue) {
   });
 }
 
+function compareRgba(actual, expected) {
+  let painted = 0;
+  let wrong = 0;
+  const len = Math.min(actual.length, expected.length);
+  for (let i = 0; i < len; i += 4) {
+    if (!actual[i + 3] && !expected[i + 3]) continue;
+    painted++;
+    for (let c = 0; c < 4; c++) {
+      if (Math.abs(actual[i + c] - expected[i + c]) > 2) { wrong++; break; }
+    }
+  }
+  return painted > 0 ? (100 * wrong) / painted : 0;
+}
+
 async function execute(row, repeat) {
-  const page = await browser.newPage({ viewport: isWholeFrame(row) ? { width: 1600, height: 900 } : { width: 1280, height: 720 }, deviceScaleFactor: row.dpr });
+  const viewport = isFootprintWide(row)
+    ? { width: row.viewportWidth, height: row.viewportHeight }
+    : isWholeFrame(row) ? { width: 1600, height: 900 } : { width: 1280, height: 720 };
+  const page = await browser.newPage({ viewport, deviceScaleFactor: row.dpr });
   const errors = [];
   page.on("pageerror", err => errors.push(err.message));
-  const module = row.study ? { panels: "charts", layouts: "layouts", upload: "layouts", compute: "compute", redraw: "redraw", lines: "redraw" }[row.study] : [509, 532].includes(row.issue) ? "charts" : [566, 604].includes(row.issue) ? "webgl" : "webgpu";
+  const module = row.study ? { panels: "charts", layouts: "layouts", upload: "layouts", compute: "compute", redraw: "redraw", lines: "redraw", "footprint-wide": "footprintWide" }[row.study] : [509, 532].includes(row.issue) ? "charts" : [566, 604].includes(row.issue) ? "webgl" : "webgpu";
   try {
     if (module === "charts") await fixture(page, row.issue);
     await page.goto(base + "harness/?gpu=webgl2");
+    const runRow = isFootprintWide(row) && repeat === 1 ? { ...row, captureParity: true } : row;
     const result = await page.evaluate(async ({ module, row, options }) => {
       const bench = await import("/harness/gpuMatrix/" + module + ".mjs");
       return Promise.race([bench.run(row, options), new Promise((_, reject) =>
         setTimeout(() => reject(Error("Benchmark timeout")), 60000 + options.duration))]);
-    }, { module, row, options });
+    }, { module, row: runRow, options });
     if (errors.length) throw Error(errors.join(" / "));
     if (result.png) {
       result.image = `532-${row.mode}-dpr${row.dpr}.png`;
@@ -97,19 +118,46 @@ async function execute(row, repeat) {
 try {
   browser = await chromium.launch({ headless: !values.headed, executablePath: process.env.CHROMIUM_PATH, args });
   meta.chromium = browser.version();
+  const parityBuffers = new Map();
+  const parityByRow = new Map();
   for (let repeat = 1; repeat <= options.repeats; repeat++) {
     // Every other pass runs backwards, so that warm-up does not favour the same rows each time.
-    for (const row of repeat % 2 ? plan : plan.toReversed()) {
+    // On repeat 1 with footprint-wide, run baseline control rows first so parity compares immediately.
+    const ordered = repeat % 2
+      ? (repeat === 1 && hasFootprintWide ? [...plan].sort((a, b) => (baselineRow(a) ? 1 : 0) - (baselineRow(b) ? 1 : 0)) : plan)
+      : plan.toReversed();
+    for (const row of ordered) {
       if (repeat > 1 && row.issue === 532) continue;
       let result;
       try { result = await execute(row, repeat); }
       catch (error) { result = { status: "error", reason: error.message }; }
+      if (isFootprintWide(row)) {
+        const rowKey = JSON.stringify(row);
+        if (repeat === 1 && result.rgbaBase64) {
+          const buf = Buffer.from(result.rgbaBase64, "base64");
+          const base = baselineRow(row);
+          if (!base) {
+            parityBuffers.set(rowKey, buf);
+          } else {
+            const ref = parityBuffers.get(JSON.stringify(base));
+            if (ref) {
+              const wrongPixelPct = compareRgba(buf, ref);
+              result.wrongPixelPct = wrongPixelPct;
+              parityByRow.set(rowKey, wrongPixelPct);
+            }
+          }
+          delete result.rgbaBase64;
+        } else if (repeat > 1 && parityByRow.has(rowKey)) {
+          result.wrongPixelPct = parityByRow.get(rowKey);
+        }
+      }
       results.push({ row, repeat, ...result });
       applyPixelParity(results);
       const { status, reason, device, pixelMatch } = results.at(-1);
       console.log(`${results.length}/${total}`, JSON.stringify(row), status, reason ?? device ?? "", pixelMatch ?? "");
       await writeFile(out + "/results.json", JSON.stringify({ ...meta, results }, null, 2));
     }
+    if (repeat === 1) parityBuffers.clear();
   }
   // After the last row, so that parity does not depend on the order rows ran in.
   for (const result of results) {
@@ -123,15 +171,19 @@ try {
   await server.close();
   const lines = ["# GPU matrix", "", "Profile " + meta.profile + " · " + meta.sha, "",
     "Device requested: " + (hardware ? "hardware" : "software (no performance evidence)"), "",
-    "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p50 chart ms | p50 charts drawn | p95 submit ms | p95 GPU ms | p50 GPU ms | p50 bytes | Texture MB | Wrong pixels % | p95 upload ms | p50 done ms | p95 done ms | p50 full copies |",
-    "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"];
-  for (const { row, repeat, device, status, reason, pixelMatch, metrics, image, textureBytes, wrongPixelPct } of results) {
+    ...(hasFootprintWide ? ["Note: memoryBytes on sparse and indirect rows tracks only the isolated benchmark pipeline buffers and excludes the engine's other buffers; do not compare it directly with today rows.", ""] : []),
+    "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p50 frame ms | p50 chart ms | p50 charts drawn | p95 submit ms | p95 GPU ms | p50 GPU ms | p95 CPU ms | p50 CPU ms | p50 bytes | Texture MB | Memory MB | JS Heap MB | Row merges | Render path | Wrong pixels % | p95 upload ms | p50 done ms | p95 done ms | p50 full copies |",
+    "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|"];
+  for (const { row, repeat, device, status, reason, pixelMatch, metrics, image, textureBytes, memoryBytes, jsHeapBytes, rowMerges, renderPath, wrongPixelPct } of results) {
     const { issue, ...scenario } = row;
     const detail = Object.entries(scenario).map(([k, v]) => k + "=" + v).join(" ");
     const outcome = image ? "[" + status + "](" + image + ")" : status + (reason ? " " + reason.split("\n")[0] : "");
-    lines.push("| " + [issue, repeat, detail, device, outcome, pixelMatch, metrics?.frameMs?.p95, metrics?.chartMs?.p50, metrics?.chartsDrawn?.p50,
-      metrics?.submitMs?.p95, metrics?.gpuMs?.p95, metrics?.gpuMs?.p50, metrics?.uploadBytes?.p50,
-      textureBytes === undefined ? undefined : textureBytes / 1048576, wrongPixelPct, metrics?.uploadMs?.p95,
+    lines.push("| " + [issue, repeat, detail, device, outcome, pixelMatch, metrics?.frameMs?.p95, metrics?.frameMs?.p50, metrics?.chartMs?.p50, metrics?.chartsDrawn?.p50,
+      metrics?.submitMs?.p95, metrics?.gpuMs?.p95, metrics?.gpuMs?.p50, metrics?.cpuMs?.p95, metrics?.cpuMs?.p50, metrics?.uploadBytes?.p50,
+      textureBytes === undefined ? undefined : textureBytes / 1048576,
+      memoryBytes === undefined ? undefined : memoryBytes / 1048576,
+      jsHeapBytes === undefined || jsHeapBytes === null ? undefined : jsHeapBytes / 1048576,
+      rowMerges, renderPath, wrongPixelPct, metrics?.uploadMs?.p95,
       metrics?.doneMs?.p50, metrics?.doneMs?.p95, metrics?.fullCopies?.p50]
       .map(v => typeof v === "number" ? Math.round(v * 1000) / 1000 : v ?? "—").join(" | ") + " |");
   }

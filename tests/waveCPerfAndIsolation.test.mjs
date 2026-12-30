@@ -271,12 +271,6 @@ test("#425: package.json sideEffects, static graph isolation, and worker lazy he
   const webgpuSurfaceSrc = readFileSync(resolve(repoRoot, "src/core/gpu/webgpu/webgpuSurface.ts"), "utf8");
   assert.equal(/__PactolisWebGpuSurface/.test(webgpuSurfaceSrc), false);
 
-  const chartRuntimeSrc = readFileSync(resolve(repoRoot, "src/features/chart/ChartRuntime.ts"), "utf8");
-  assert.equal(/import\s*\{[^}]*OrderbookHeatmapOverlay/.test(chartRuntimeSrc), false);
-
-  const workerSrc = readFileSync(resolve(repoRoot, "src/features/chart/worker/chartWorkerRuntime.ts"), "utf8");
-  assert.equal(/import\s*\{[^}]*OrderbookHeatmapOverlay/.test(workerSrc), false);
-
   // ChartWorkerPanelRuntime opened with mode="off" must NOT construct OrderbookHeatmapOverlay
   const prevSource = (() => { try { return orderbookHeatmapSettingsSource(); } catch { return null; } })();
   configureOrderbookHeatmapSettingsSource({

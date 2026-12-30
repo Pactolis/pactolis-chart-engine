@@ -6,6 +6,15 @@ export function variants() {
     enforce: "pre",
     transform(code, id) {
       const [path, query] = id.split("?");
+      if (path.endsWith("/webgpuNativeScenePipeline.ts")) {
+        const cap = new URLSearchParams(query).get("cap");
+        if (!cap) return;
+        const condition = "MERGED_ROW_BUFFER_MAX_BYTES = 4 * 1024 * 1024;";
+        if (code.split(condition).length !== 2) throw Error("Unexpected MERGED_ROW_BUFFER_MAX_BYTES condition");
+        if (cap === "4") return;
+        if (!["16", "32"].includes(cap)) throw Error("Unknown merged-row cap experiment: " + cap);
+        return code.replace(condition, `MERGED_ROW_BUFFER_MAX_BYTES = ${cap} * 1024 * 1024;`);
+      }
       if (!path.endsWith("/webgpuNativeHeatmapPipeline.ts")) return;
       const variant = new URLSearchParams(query).get("experiment");
       if (!variant) return;

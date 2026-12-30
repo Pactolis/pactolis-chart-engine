@@ -35,3 +35,10 @@ jobs:
           name: gpu-matrix-smoke
           path: benchmark-results/smoke
           retention-days: 3
+      - run: npm run benchmark:gpu-matrix -- --preset footprint-wide --software --quick --output benchmark-results/smoke-footprint-wide
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gpu-matrix-smoke-footprint-wide
+          path: benchmark-results/smoke-footprint-wide
+          retention-days: 3

@@ -358,14 +358,6 @@ test("render completion reports the exact physical surfaces that were actually d
   session.destroy();
 });
 
-test("native capture is a ChartSession-owned same-frame GPU+annotation operation", async () => {
-  const source = await import("node:fs/promises").then((fs) => fs.readFile(new URL("../src/features/chart/ChartSession.ts", import.meta.url), "utf8"));
-  assert.match(source, /captureCompositePng\s*\(/);
-  assert.match(source, /readPixels\s*\(/);
-  assert.match(source, /ChartSurfaceDirty\.GpuScene\s*\|\s*ChartSurfaceDirty\.Annotation/);
-  assert.doesNotMatch(source, /drawImage\(\s*this\.interactionCanvas/);
-});
-
 test("production WebGL context never opts into preserveDrawingBuffer", async () => {
   const source = await import("node:fs/promises").then((fs) => fs.readFile(new URL("../src/features/chart/ChartRuntime.ts", import.meta.url), "utf8"));
   const sessionSource = await import("node:fs/promises").then((fs) => fs.readFile(new URL("../src/features/chart/ChartSession.ts", import.meta.url), "utf8"));

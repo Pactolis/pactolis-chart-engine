@@ -1,6 +1,250 @@
 import { openHarness } from "./support/history.js";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { chromiumLaunchOptions } from "./support/launch.js";
+
+type NativeFixtureOwner = {
+  market: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  left: number;
+  width: number;
+};
+
+type NativeHistoryEvidence = {
+  aligned: boolean;
+  queries: number;
+  returned: number;
+  populatedCells: number;
+  ohlc: boolean;
+  volume: boolean;
+  delta: boolean;
+  count: boolean;
+  cells: boolean;
+  order: boolean;
+  closedBars: boolean;
+};
+
+/**
+ * Shared fixture route + app-shell-free same-origin document setup for the
+ * native runtime Playwright specs (CE #828).
+ */
+async function setupNativeFixturePage(
+  page: Page,
+  testInfo: TestInfo,
+  options: {
+    interval: number;
+    owners: Record<"A" | "B", NativeFixtureOwner>;
+    expectedCells: Map<string, number[][]>;
+    provenance: string;
+    fixtureDocumentPath: string;
+    fixtureSentinel: string;
+    fixtureComment: string;
+    requireLoseContext?: boolean;
+    assertAppShellAbsent?: boolean;
+    assertFixtureOrigin?: boolean;
+  },
+): Promise<{ historyEvidence: NativeHistoryEvidence; expectedFixtureOrigin?: string }> {
+  const {
+    interval,
+    owners,
+    expectedCells,
+    provenance,
+    fixtureDocumentPath,
+    fixtureSentinel,
+    fixtureComment,
+    requireLoseContext = false,
+    assertAppShellAbsent = false,
+    assertFixtureOrigin = false,
+  } = options;
+  const fixtureOwner = new Map(Object.values(owners).map((owner) => [owner.market, owner]));
+  const fixtureTrades = (owner: NativeFixtureOwner) => [
+    { price: owner.open, side: "buy" },
+    { price: owner.high, side: "buy" },
+    { price: owner.low, side: "sell" },
+    { price: owner.close, side: "buy" },
+  ];
+  for (const owner of fixtureOwner.values()) {
+    const fills = fixtureTrades(owner);
+    if (fills[0].price !== owner.open || fills[fills.length - 1].price !== owner.close
+      || Math.min(...fills.map((fill) => fill.price)) !== owner.low
+      || Math.max(...fills.map((fill) => fill.price)) !== owner.high
+      || fills.some((fill) => fill.price < owner.low || fill.price > owner.high)) {
+      throw new Error("BLOCKED: fixture fills inconsistent with owner OHLC for " + owner.market);
+    }
+  }
+  const historyEvidence: NativeHistoryEvidence = {
+    aligned: true, queries: 0, returned: 0, populatedCells: 0,
+    ohlc: true, volume: true, delta: true, count: true, cells: true, order: true, closedBars: true,
+  };
+  await page.route(/\/history(?:\?|$)/, (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const market = (params.get("markets") ?? "").split(",")[0] ?? "";
+    const owner = fixtureOwner.get(market);
+    const from = Number(params.get("from"));
+    const to = Number(params.get("to"));
+    historyEvidence.queries++;
+    if (!owner || Number(params.get("interval")) !== interval || !(Number(params.get("priceStep")) > 0)) {
+      historyEvidence.aligned = false;
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, data: { bars: [] } }) });
+    }
+    const firstBar = Math.ceil(from / interval) * interval;
+    const lastBar = Math.min(Math.floor(to / interval) * interval, Math.floor(Date.now() / interval) * interval - interval);
+    const bars = [];
+    for (let startTime = firstBar; startTime <= lastBar; startTime += interval) {
+      const cells = fixtureTrades(owner)
+        .map((fill) => [fill.price, fill.side === "buy" ? 1 : 0, fill.side === "sell" ? 1 : 0, 0, 0, 1,
+          fill.side === "buy" ? 1 : 0, fill.side === "sell" ? 1 : 0])
+        .sort((left, right) => left[0] - right[0]);
+      bars.push({
+        t: startTime,
+        o: owner.open,
+        h: owner.high,
+        l: owner.low,
+        c: owner.close,
+        v: 4,
+        d: 2,
+        n: 4,
+        cells,
+        completeness: "complete",
+        updatedAt: startTime + interval - 1,
+      });
+    }
+    let previousStart = -Infinity;
+    for (const bar of bars) {
+      historyEvidence.returned++;
+      historyEvidence.populatedCells += bar.cells.length;
+      if (bar.t % interval !== 0 || bar.t < from || bar.t > to) historyEvidence.aligned = false;
+      if (bar.t <= previousStart) historyEvidence.order = false;
+      previousStart = bar.t;
+      if (bar.t + interval > Date.now()) historyEvidence.closedBars = false;
+      if (bar.o !== owner.open || bar.h !== owner.high || bar.l !== owner.low || bar.c !== owner.close
+        || !Number.isFinite(bar.o + bar.h + bar.l + bar.c)) historyEvidence.ohlc = false;
+      if (bar.v !== 4) historyEvidence.volume = false;
+      if (bar.d !== 2) historyEvidence.delta = false;
+      if (bar.n !== 4) historyEvidence.count = false;
+      if (bar.cells.length !== 4) historyEvidence.cells = false;
+      const expectedBarCells = expectedCells.get(owner.market);
+      if (!expectedBarCells || expectedBarCells.length !== bar.cells.length) historyEvidence.cells = false;
+      for (let index = 0; index < bar.cells.length; index++) {
+        const cell = bar.cells[index];
+        const expectedCell = expectedBarCells?.[index];
+        if (!cell || cell.length !== 8 || !expectedCell || cell.some((value, slot) => value !== expectedCell[slot])) {
+          historyEvidence.cells = false;
+          break;
+        }
+        const [price, buyQty, sellQty, liquidationBuy, liquidationSell, count, buyCount, sellCount] = cell;
+        if (price < owner.low || price > owner.high
+          || [buyQty, sellQty, liquidationBuy, liquidationSell, count, buyCount, sellCount]
+            .some((value) => !Number.isFinite(value) || value < 0)
+          || buyQty + sellQty !== count || buyCount + sellCount !== count) historyEvidence.cells = false;
+      }
+      const cellQty = bar.cells.reduce((sum, cell) => sum + cell[1] + cell[2], 0);
+      const cellDelta = bar.cells.reduce((sum, cell) => sum + cell[1] - cell[2], 0);
+      const cellCount = bar.cells.reduce((sum, cell) => sum + cell[5], 0);
+      if (cellQty !== bar.v || cellDelta !== bar.d || cellCount !== bar.n) historyEvidence.cells = false;
+    }
+    const meta = {
+      schemaVersion: 1,
+      generatedAt: Date.now(),
+      provenance: [{ source: provenance, completeness: "complete" }],
+      footprintCoverage: {
+        schemaVersion: 1,
+        source: "binance-usdm-aggTrade",
+        instrument: market,
+        authority: "provisional",
+        status: "complete",
+        requestedFrom: from,
+        requestedTo: to,
+        coveredFrom: from,
+        coveredThrough: to,
+        reasonCode: null,
+        authorityToken: provenance,
+        projectionThroughId: "0",
+      },
+    };
+    const format = params.get("format");
+    if (format === "ndjson-v1" || format === "binary-v2") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/x-ndjson; charset=utf-8",
+        body: [
+          JSON.stringify({ type: "header", schemaVersion: 1, interval, meta }),
+          JSON.stringify({ type: "bars", sequence: 0, bars }),
+          JSON.stringify({ type: "complete", count: bars.length, cellCount: bars.reduce((sum, bar) => sum + bar.cells.length, 0) }),
+          "",
+        ].join("\n"),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ ok: true, data: { bars }, meta }),
+    });
+  });
+
+  await page.route(fixtureDocumentPath, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "text/html; charset=utf-8",
+      body: `<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><title>${fixtureSentinel}</title></head>\n<body data-fixture="${fixtureSentinel}">\n<!-- ${fixtureSentinel}: ${fixtureComment} -->\n</body>\n</html>\n`,
+    });
+  });
+  let gotoThrown = false;
+  let gotoError: unknown = undefined;
+  try {
+    await page.goto(fixtureDocumentPath);
+  } catch (error) {
+    gotoThrown = true;
+    gotoError = error;
+  } finally {
+    try {
+      await page.unroute(fixtureDocumentPath);
+    } catch (cleanupError) {
+      if (!gotoThrown) {
+        throw cleanupError;
+      }
+    }
+  }
+  if (gotoThrown) {
+    throw gotoError;
+  }
+  let expectedFixtureOrigin: string | undefined;
+  if (assertFixtureOrigin) {
+    const fixtureBaseURL = testInfo.project.use.baseURL;
+    expect(fixtureBaseURL, "project baseURL must be configured for the same-origin fixture comparison").toBeTruthy();
+    expectedFixtureOrigin = new URL(fixtureBaseURL!).origin;
+    const fixtureState = await page.evaluate(({ sentinel, expectedOrigin, expectedPath }) => ({
+      navigated: location.pathname === expectedPath,
+      sameOrigin: location.origin === expectedOrigin,
+      sentinel: document.documentElement.outerHTML.includes(sentinel),
+      entryScripts: document.querySelectorAll("script").length,
+      appShellNode: document.documentElement.dataset.appSurface !== undefined || document.body.children.length > 0,
+    }), { sentinel: fixtureSentinel, expectedOrigin: expectedFixtureOrigin, expectedPath: fixtureDocumentPath });
+    expect(fixtureState.navigated).toBe(true);
+    expect(fixtureState.sameOrigin).toBe(true);
+    expect(fixtureState.sentinel).toBe(true);
+    expect(fixtureState.entryScripts).toBe(0);
+    if (assertAppShellAbsent) {
+      expect(fixtureState.appShellNode).toBe(false);
+    }
+  }
+  const capability = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: false });
+    return { webgl2: Boolean(gl), loseContext: Boolean(gl?.getExtension("WEBGL_lose_context")) };
+  });
+  if (requireLoseContext ? (!capability.webgl2 || !capability.loseContext) : !capability.webgl2) {
+    test.skip(
+      true,
+      requireLoseContext
+        ? "BLOCKED: native WebGL2/WEBGL_lose_context unavailable in this runtime (mandatory case, never counted green)"
+        : "BLOCKED: native WebGL2 unavailable in this runtime (mandatory case, never counted green)",
+    );
+  }
+  return { historyEvidence, expectedFixtureOrigin };
+}
 
 const FUNCTIONAL_WEBGL_ARGS = [
   "--use-gl=angle",
@@ -183,29 +427,6 @@ test("real Runtime preserves native lifecycle, owner isolation, and candle pixel
     A: { market: "BINANCE:BTCUSDT", open: 100, high: 102, low: 99, close: 101, left: 8, width: 560 },
     B: { market: "BINANCE:ETHUSDT", open: 200, high: 202, low: 199, close: 201, left: 590, width: 620 },
   };
-  const fixtureOwner = new Map(Object.values(owners).map((owner) => [owner.market, owner]));
-  // Coherent manually specified fills for every served bar, in increasing time order:
-  // open buy, high buy, low sell, close buy; each raw qty 1 with tradeCount 1 (3 buys,
-  // 1 sell). Served cells below are aggregated from THESE literal fills, while the per-bar
-  // checks compare against the separately hand-written expectedCells oracle, never against
-  // the same aggregation that produced the bars.
-  const fixtureTrades = (owner) => [
-    { price: owner.open, side: "buy" },
-    { price: owner.high, side: "buy" },
-    { price: owner.low, side: "sell" },
-    { price: owner.close, side: "buy" },
-  ];
-  for (const owner of fixtureOwner.values()) {
-    const fills = fixtureTrades(owner);
-    if (fills[0].price !== owner.open || fills[fills.length - 1].price !== owner.close
-      || Math.min(...fills.map((fill) => fill.price)) !== owner.low
-      || Math.max(...fills.map((fill) => fill.price)) !== owner.high
-      || fills.some((fill) => fill.price < owner.low || fill.price > owner.high)) {
-      throw new Error("BLOCKED: fixture fills inconsistent with owner OHLC for " + owner.market);
-    }
-  }
-  // Hand-computed expected price cells (price, buyQty, sellQty, liquidationBuy,
-  // liquidationSell, count, buyCount, sellCount) ascending by price, one per fill.
   const expectedCells = new Map([
     ["BINANCE:BTCUSDT", [
       [99, 0, 1, 0, 0, 1, 0, 1],
@@ -220,181 +441,18 @@ test("real Runtime preserves native lifecycle, owner isolation, and candle pixel
       [202, 1, 0, 0, 0, 1, 1, 0],
     ]],
   ]);
-  const historyEvidence = {
-    aligned: true, queries: 0, returned: 0, populatedCells: 0,
-    ohlc: true, volume: true, delta: true, count: true, cells: true, order: true, closedBars: true,
-  };
-  await page.route(/\/history(?:\?|$)/, (route) => {
-    const params = new URL(route.request().url()).searchParams;
-    const market = (params.get("markets") ?? "").split(",")[0] ?? "";
-    const owner = fixtureOwner.get(market);
-    const from = Number(params.get("from"));
-    const to = Number(params.get("to"));
-    historyEvidence.queries++;
-    if (!owner || Number(params.get("interval")) !== interval || !(Number(params.get("priceStep")) > 0)) {
-      historyEvidence.aligned = false;
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, data: { bars: [] } }) });
-    }
-    const firstBar = Math.ceil(from / interval) * interval;
-    const lastBar = Math.min(Math.floor(to / interval) * interval, Math.floor(Date.now() / interval) * interval - interval);
-    const bars = [];
-    for (let startTime = firstBar; startTime <= lastBar; startTime += interval) {
-      const cells = fixtureTrades(owner)
-        .map((fill) => [fill.price, fill.side === "buy" ? 1 : 0, fill.side === "sell" ? 1 : 0, 0, 0, 1,
-          fill.side === "buy" ? 1 : 0, fill.side === "sell" ? 1 : 0])
-        .sort((left, right) => left[0] - right[0]);
-      bars.push({
-        t: startTime,
-        o: owner.open,
-        h: owner.high,
-        l: owner.low,
-        c: owner.close,
-        v: 4,
-        d: 2,
-        n: 4,
-        cells,
-        completeness: "complete",
-        updatedAt: startTime + interval - 1,
-      });
-    }
-    let previousStart = -Infinity;
-    for (const bar of bars) {
-      historyEvidence.returned++;
-      historyEvidence.populatedCells += bar.cells.length;
-      if (bar.t % interval !== 0 || bar.t < from || bar.t > to) historyEvidence.aligned = false;
-      if (bar.t <= previousStart) historyEvidence.order = false;
-      previousStart = bar.t;
-      if (bar.t + interval > Date.now()) historyEvidence.closedBars = false;
-      if (bar.o !== owner.open || bar.h !== owner.high || bar.l !== owner.low || bar.c !== owner.close
-        || !Number.isFinite(bar.o + bar.h + bar.l + bar.c)) historyEvidence.ohlc = false;
-      if (bar.v !== 4) historyEvidence.volume = false;
-      if (bar.d !== 2) historyEvidence.delta = false;
-      if (bar.n !== 4) historyEvidence.count = false;
-      if (bar.cells.length !== 4) historyEvidence.cells = false;
-      const expectedBarCells = expectedCells.get(owner.market);
-      if (!expectedBarCells || expectedBarCells.length !== bar.cells.length) historyEvidence.cells = false;
-      for (let index = 0; index < bar.cells.length; index++) {
-        const cell = bar.cells[index];
-        const expectedCell = expectedBarCells?.[index];
-        if (!cell || cell.length !== 8 || !expectedCell || cell.some((value, slot) => value !== expectedCell[slot])) {
-          historyEvidence.cells = false;
-          break;
-        }
-        const [price, buyQty, sellQty, liquidationBuy, liquidationSell, count, buyCount, sellCount] = cell;
-        if (price < owner.low || price > owner.high
-          || [buyQty, sellQty, liquidationBuy, liquidationSell, count, buyCount, sellCount]
-            .some((value) => !Number.isFinite(value) || value < 0)
-          || buyQty + sellQty !== count || buyCount + sellCount !== count) historyEvidence.cells = false;
-      }
-      const cellQty = bar.cells.reduce((sum, cell) => sum + cell[1] + cell[2], 0);
-      const cellDelta = bar.cells.reduce((sum, cell) => sum + cell[1] - cell[2], 0);
-      const cellCount = bar.cells.reduce((sum, cell) => sum + cell[5], 0);
-      if (cellQty !== bar.v || cellDelta !== bar.d || cellCount !== bar.n) historyEvidence.cells = false;
-    }
-    const meta = {
-      schemaVersion: 1,
-      generatedAt: Date.now(),
-      provenance: [{ source: "native-runtime-route-fixture", completeness: "complete" }],
-      footprintCoverage: {
-        schemaVersion: 1,
-        source: "binance-usdm-aggTrade",
-        instrument: market,
-        authority: "provisional",
-        status: "complete",
-        requestedFrom: from,
-        requestedTo: to,
-        coveredFrom: from,
-        coveredThrough: to,
-        reasonCode: null,
-        authorityToken: "native-runtime-route-fixture",
-        projectionThroughId: "0",
-      },
-    };
-    const format = params.get("format");
-    if (format === "ndjson-v1" || format === "binary-v2") {
-      return route.fulfill({
-        status: 200,
-        contentType: "application/x-ndjson; charset=utf-8",
-        body: [
-          JSON.stringify({ type: "header", schemaVersion: 1, interval, meta }),
-          JSON.stringify({ type: "bars", sequence: 0, bars }),
-          JSON.stringify({ type: "complete", count: bars.length, cellCount: bars.reduce((sum, bar) => sum + bar.cells.length, 0) }),
-          "",
-        ].join("\n"),
-      });
-    }
-    return route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ ok: true, data: { bars }, meta }),
-    });
+  const { historyEvidence } = await setupNativeFixturePage(page, testInfo, {
+    interval,
+    owners,
+    expectedCells,
+    provenance: "native-runtime-route-fixture",
+    fixtureDocumentPath: "/__pactolis-native-runtime-lifecycle-fixture__",
+    fixtureSentinel: "pactolis-native-runtime-lifecycle-fixture",
+    fixtureComment: "app-shell-free native runtime lifecycle fixture; no entry script",
+    requireLoseContext: true,
+    assertFixtureOrigin: true,
+    assertAppShellAbsent: true,
   });
-
-  // App-shell-free same-origin fixture document (issue 325): navigating any Vite-served
-  // URL (previously "/@vite/client") can boot the app shell, whose OWN main-window
-  // keydown / main-document visibilitychange listeners (App.svelte onMount registers,
-  // onDestroy removes; ChartA/B dispose never owns them) pollute the owner-global
-  // registration ledger below. Fulfill a DEDICATED same-origin document URL with minimal
-  // sentinel HTML and no entry script instead; the dynamic imports below still load the
-  // real runtime modules from the same Vite origin.
-  const fixtureDocumentPath = "/__pactolis-native-runtime-lifecycle-fixture__";
-  const fixtureSentinel = "pactolis-native-runtime-lifecycle-fixture";
-  await page.route(fixtureDocumentPath, async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "text/html; charset=utf-8",
-      body: `<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><title>${fixtureSentinel}</title></head>\n<body data-fixture="${fixtureSentinel}">\n<!-- ${fixtureSentinel}: app-shell-free native runtime lifecycle fixture; no entry script -->\n</body>\n</html>\n`,
-    });
-  });
-  // A thrown value may itself be null or undefined, so primary presence is an independent
-  // boolean flag, never inferred from the stored value (no null/undefined sentinel).
-  let gotoThrown = false;
-  let gotoError = undefined;
-  try {
-    await page.goto(fixtureDocumentPath);
-  } catch (error) {
-    gotoThrown = true;
-    gotoError = error;
-  } finally {
-    // The route exists only to answer the fixture document navigation; unroute immediately
-    // so every later request (history API, Vite module JS, Worker) hits the real stack.
-    // Cleanup is always attempted; a cleanup failure surfaces only when the primary goto
-    // error is absent (primary preserved as its original null/undefined), so goto never
-    // masks itself and cleanup-only failures stay visible.
-    try {
-      await page.unroute(fixtureDocumentPath);
-    } catch (cleanupError) {
-      if (!gotoThrown) {
-        throw cleanupError;
-      }
-    }
-  }
-  if (gotoThrown) {
-    throw gotoError;
-  }
-  const fixtureBaseURL = testInfo.project.use.baseURL;
-  expect(fixtureBaseURL, "project baseURL must be configured for the same-origin fixture comparison").toBeTruthy();
-  const expectedFixtureOrigin = new URL(fixtureBaseURL).origin;
-  const fixtureState = await page.evaluate(({ sentinel, expectedOrigin, expectedPath }) => ({
-    navigated: location.pathname === expectedPath,
-    sameOrigin: location.origin === expectedOrigin,
-    sentinel: document.documentElement.outerHTML.includes(sentinel),
-    entryScripts: document.querySelectorAll("script").length,
-    appShellNode: document.documentElement.dataset.appSurface !== undefined || document.body.children.length > 0,
-  }), { sentinel: fixtureSentinel, expectedOrigin: expectedFixtureOrigin, expectedPath: fixtureDocumentPath });
-  expect(fixtureState.navigated).toBe(true);
-  expect(fixtureState.sameOrigin).toBe(true);
-  expect(fixtureState.sentinel).toBe(true);
-  expect(fixtureState.entryScripts).toBe(0);
-  expect(fixtureState.appShellNode).toBe(false);
-  const capability = await page.evaluate(() => {
-    const canvas = document.createElement("canvas");
-    const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: false });
-    return { webgl2: Boolean(gl), loseContext: Boolean(gl?.getExtension("WEBGL_lose_context")) };
-  });
-  if (!capability.webgl2 || !capability.loseContext) {
-    test.skip(true, "BLOCKED: native WebGL2/WEBGL_lose_context unavailable in this runtime (mandatory case, never counted green)");
-  }
 
   const evidence = await page.evaluate(async (spec) => {
     const owners = spec.owners;
@@ -1492,16 +1550,6 @@ test("real Runtime cancels a pending native owner RAF on adoption and destroy", 
     A: { market: "BINANCE:BTCUSDT", open: 100, high: 102, low: 99, close: 101, left: 8, width: 560 },
     B: { market: "BINANCE:ETHUSDT", open: 200, high: 200.02, low: 199.99, close: 200.01, left: 590, width: 620 },
   };
-  const fixtureOwner = new Map(Object.values(owners).map((owner) => [owner.market, owner]));
-  // Coherent literal fills per served bar (open buy, high buy, low sell, close buy; qty 1,
-  // tradeCount 1) — A literals unchanged; B literals are policy-safe independent oracle inputs; expectedCells is a separate
-  // hand-written oracle, never the aggregation that produced the bars.
-  const fixtureTrades = (owner) => [
-    { price: owner.open, side: "buy" },
-    { price: owner.high, side: "buy" },
-    { price: owner.low, side: "sell" },
-    { price: owner.close, side: "buy" },
-  ];
   const expectedCells = new Map([
     ["BINANCE:BTCUSDT", [
       [99, 0, 1, 0, 0, 1, 0, 1],
@@ -1516,96 +1564,15 @@ test("real Runtime cancels a pending native owner RAF on adoption and destroy", 
       [200.02, 1, 0, 0, 0, 1, 1, 0],
     ]],
   ]);
-  const historyEvidence = {
-    aligned: true, queries: 0, returned: 0, populatedCells: 0,
-    ohlc: true, volume: true, delta: true, count: true, cells: true, order: true, closedBars: true,
-  };
-  await page.route(/\/history(?:\?|$)/, (route) => {
-    const params = new URL(route.request().url()).searchParams;
-    const market = (params.get("markets") ?? "").split(",")[0] ?? "";
-    const owner = fixtureOwner.get(market);
-    const from = Number(params.get("from"));
-    const to = Number(params.get("to"));
-    historyEvidence.queries++;
-    if (!owner || Number(params.get("interval")) !== interval || !(Number(params.get("priceStep")) > 0)) {
-      historyEvidence.aligned = false;
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, data: { bars: [] } }) });
-    }
-    const firstBar = Math.ceil(from / interval) * interval;
-    const lastBar = Math.min(Math.floor(to / interval) * interval, Math.floor(Date.now() / interval) * interval - interval);
-    const bars = [];
-    for (let startTime = firstBar; startTime <= lastBar; startTime += interval) {
-      const cells = fixtureTrades(owner)
-        .map((fill) => [fill.price, fill.side === "buy" ? 1 : 0, fill.side === "buy" ? 0 : 1, 0, 0, 1,
-          fill.side === "buy" ? 1 : 0, fill.side === "buy" ? 0 : 1])
-        .sort((left, right) => left[0] - right[0]);
-      bars.push({ t: startTime, o: owner.open, h: owner.high, l: owner.low, c: owner.close, v: 4, d: 2, n: 4, cells, completeness: "complete", updatedAt: startTime + interval - 1 });
-    }
-    let previousStart = -Infinity;
-    for (const bar of bars) {
-      historyEvidence.returned++;
-      historyEvidence.populatedCells += bar.cells.length;
-      if (bar.t % interval !== 0 || bar.t < from || bar.t > to) historyEvidence.aligned = false;
-      if (bar.t <= previousStart) historyEvidence.order = false;
-      previousStart = bar.t;
-      if (bar.t + interval > Date.now()) historyEvidence.closedBars = false;
-      if (bar.v !== 4) historyEvidence.volume = false;
-      if (bar.d !== 2) historyEvidence.delta = false;
-      if (bar.n !== 4) historyEvidence.count = false;
-      if (bar.cells.length !== 4) historyEvidence.cells = false;
-      const expectedBarCells = expectedCells.get(owner.market);
-      for (let index = 0; index < bar.cells.length; index++) {
-        const cell = bar.cells[index];
-        const expectedCell = expectedBarCells?.[index];
-        if (!cell || cell.length !== 8 || !expectedCell || cell.some((value, slot) => value !== expectedCell[slot])) historyEvidence.cells = false;
-      }
-    }
-    const meta = {
-      schemaVersion: 1,
-      generatedAt: Date.now(),
-      provenance: [{ source: "native-runtime-route-fixture", completeness: "complete" }],
-      footprintCoverage: {
-        schemaVersion: 1, source: "binance-usdm-aggTrade", instrument: market, authority: "provisional",
-        status: "complete", requestedFrom: from, requestedTo: to, coveredFrom: from, coveredThrough: to,
-        reasonCode: null, authorityToken: "native-runtime-route-fixture", projectionThroughId: "0",
-      },
-    };
-    const format = params.get("format");
-    if (format === "ndjson-v1" || format === "binary-v2") {
-      return route.fulfill({
-        status: 200,
-        contentType: "application/x-ndjson; charset=utf-8",
-        body: [
-          JSON.stringify({ type: "header", schemaVersion: 1, interval, meta }),
-          JSON.stringify({ type: "bars", sequence: 0, bars }),
-          JSON.stringify({ type: "complete", count: bars.length, cellCount: bars.reduce((sum, bar) => sum + bar.cells.length, 0) }),
-          "",
-        ].join("\n"),
-      });
-    }
-    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, data: { bars }, meta }) });
+  const { historyEvidence } = await setupNativeFixturePage(page, testInfo, {
+    interval,
+    owners,
+    expectedCells,
+    provenance: "native-runtime-route-fixture",
+    fixtureDocumentPath: "/__pactolis-native-pending-red-fixture__",
+    fixtureSentinel: "pactolis-native-pending-red-fixture",
+    fixtureComment: "no entry script",
   });
-
-  // App-shell-free same-origin fixture document (same approach as the frozen native test).
-  const fixtureDocumentPath = "/__pactolis-native-pending-red-fixture__";
-  const fixtureSentinel = "pactolis-native-pending-red-fixture";
-  await page.route(fixtureDocumentPath, async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: "text/html; charset=utf-8",
-      body: "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>" + fixtureSentinel + "</title></head>\n<body data-fixture=\"" + fixtureSentinel + "\"><!-- " + fixtureSentinel + ": no entry script --></body>\n</html>\n",
-    });
-  });
-  await page.goto(fixtureDocumentPath);
-  await page.unroute(fixtureDocumentPath);
-  const capability = await page.evaluate(() => {
-    const canvas = document.createElement("canvas");
-    const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: false });
-    return { webgl2: Boolean(gl) };
-  });
-  if (!capability.webgl2) {
-    test.skip(true, "BLOCKED: native WebGL2 unavailable in this runtime (mandatory case, never counted green)");
-  }
 
   // FE325 observability bridge: the two approved bounded browser diagnostic lines inside
   // page.evaluate (native-b-live-wait-diagnostic / native-b-live-wait-target-bar) are
@@ -2545,99 +2512,20 @@ test("real Runtime native DPR lifecycle: device-scale sweep, hidden zero-geometr
     A: { market: "BINANCE:BTCUSDT", open: 100, high: 102, low: 99, close: 101, left: 8, width: 560 },
     B: { market: "BINANCE:ETHUSDT", open: 2000, high: 2002, low: 1999, close: 2001, left: 590, width: 620 },
   };
-  const fixtureOwner = new Map(Object.values(owners).map((owner) => [owner.market, owner]));
-  const fixtureTrades = (owner) => [
-    { price: owner.open, side: "buy" }, { price: owner.high, side: "buy" },
-    { price: owner.low, side: "sell" }, { price: owner.close, side: "buy" },
-  ];
-  for (const owner of fixtureOwner.values()) {
-    const fills = fixtureTrades(owner);
-    if (fills[0].price !== owner.open || fills[fills.length - 1].price !== owner.close
-      || Math.min(...fills.map((fill) => fill.price)) !== owner.low
-      || Math.max(...fills.map((fill) => fill.price)) !== owner.high
-      || fills.some((fill) => fill.price < owner.low || fill.price > owner.high)) {
-      throw new Error("BLOCKED: fixture fills inconsistent with owner OHLC for " + owner.market);
-    }
-  }
   const expectedCells = new Map([
     ["BINANCE:BTCUSDT", [[99, 0, 1, 0, 0, 1, 0, 1], [100, 1, 0, 0, 0, 1, 1, 0], [101, 1, 0, 0, 0, 1, 1, 0], [102, 1, 0, 0, 0, 1, 1, 0]]],
     ["BINANCE:ETHUSDT", [[1999, 0, 1, 0, 0, 1, 0, 1], [2000, 1, 0, 0, 0, 1, 1, 0], [2001, 1, 0, 0, 0, 1, 1, 0], [2002, 1, 0, 0, 0, 1, 1, 0]]],
   ]);
-  const historyEvidence = { aligned: true, queries: 0, returned: 0, ohlc: true, volume: true, delta: true, count: true, cells: true, order: true, closedBars: true };
-  await page.route(/\/history(?:\?|$)/, (route) => {
-    const params = new URL(route.request().url()).searchParams;
-    const market = (params.get("markets") ?? "").split(",")[0] ?? "";
-    const owner = fixtureOwner.get(market);
-    const from = Number(params.get("from"));
-    const to = Number(params.get("to"));
-    historyEvidence.queries++;
-    if (!owner || Number(params.get("interval")) !== interval || !(Number(params.get("priceStep")) > 0)) {
-      historyEvidence.aligned = false;
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, data: { bars: [] } }) });
-    }
-    const firstBar = Math.ceil(from / interval) * interval;
-    const lastBar = Math.min(Math.floor(to / interval) * interval, Math.floor(Date.now() / interval) * interval - interval);
-    const bars = [];
-    for (let startTime = firstBar; startTime <= lastBar; startTime += interval) {
-      const cells = fixtureTrades(owner)
-        .map((fill) => [fill.price, fill.side === "buy" ? 1 : 0, fill.side === "sell" ? 1 : 0, 0, 0, 1, fill.side === "buy" ? 1 : 0, fill.side === "sell" ? 1 : 0])
-        .sort((left, right) => left[0] - right[0]);
-      bars.push({ t: startTime, o: owner.open, h: owner.high, l: owner.low, c: owner.close, v: 4, d: 2, n: 4, cells, completeness: "complete", updatedAt: startTime + interval - 1 });
-    }
-    let previousStart = -Infinity;
-    for (const bar of bars) {
-      historyEvidence.returned++;
-      if (bar.t % interval !== 0 || bar.t < from || bar.t > to) historyEvidence.aligned = false;
-      if (bar.t <= previousStart) historyEvidence.order = false;
-      previousStart = bar.t;
-      if (bar.t + interval > Date.now()) historyEvidence.closedBars = false;
-      if (bar.o !== owner.open || bar.h !== owner.high || bar.l !== owner.low || bar.c !== owner.close) historyEvidence.ohlc = false;
-      if (bar.v !== 4) historyEvidence.volume = false;
-      if (bar.d !== 2) historyEvidence.delta = false;
-      if (bar.n !== 4) historyEvidence.count = false;
-      const expectedBarCells = expectedCells.get(owner.market);
-      if (!expectedBarCells || bar.cells.length !== expectedBarCells.length
-        || bar.cells.some((cell, index) => cell.length !== 8 || cell.some((value, slot) => value !== expectedBarCells[index][slot]))
-        || bar.cells.some(([price, buyQty, sellQty, , , count, buyCount, sellCount]) => price < owner.low || price > owner.high || buyQty + sellQty !== count || buyCount + sellCount !== count)
-        || bar.cells.reduce((sum, cell) => sum + cell[1] + cell[2], 0) !== bar.v
-        || bar.cells.reduce((sum, cell) => sum + cell[1] - cell[2], 0) !== bar.d
-        || bar.cells.reduce((sum, cell) => sum + cell[5], 0) !== bar.n) historyEvidence.cells = false;
-    }
-    const meta = { schemaVersion: 1, generatedAt: Date.now(), provenance: [{ source: "native-dpr-route-fixture", completeness: "complete" }], footprintCoverage: { schemaVersion: 1, source: "binance-usdm-aggTrade", instrument: market, authority: "provisional", status: "complete", requestedFrom: from, requestedTo: to, coveredFrom: from, coveredThrough: to, reasonCode: null, authorityToken: "native-dpr-route-fixture", projectionThroughId: "0" } };
-    const format = params.get("format");
-    if (format === "ndjson-v1" || format === "binary-v2") {
-      return route.fulfill({ status: 200, contentType: "application/x-ndjson; charset=utf-8", body: [JSON.stringify({ type: "header", schemaVersion: 1, interval, meta }), JSON.stringify({ type: "bars", sequence: 0, bars }), JSON.stringify({ type: "complete", count: bars.length, cellCount: bars.reduce((sum, bar) => sum + bar.cells.length, 0) }), ""].join("\n") });
-    }
-    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, data: { bars }, meta }) });
+  const { historyEvidence } = await setupNativeFixturePage(page, testInfo, {
+    interval,
+    owners,
+    expectedCells,
+    provenance: "native-dpr-route-fixture",
+    fixtureDocumentPath: "/__pactolis-native-dpr-lifecycle-fixture__",
+    fixtureSentinel: "pactolis-native-dpr-lifecycle-fixture",
+    fixtureComment: "app-shell-free native DPR lifecycle fixture; no entry script",
+    assertFixtureOrigin: true,
   });
-  const fixtureDocumentPath = "/__pactolis-native-dpr-lifecycle-fixture__";
-  const fixtureSentinel = "pactolis-native-dpr-lifecycle-fixture";
-  await page.route(fixtureDocumentPath, async (route) => {
-    await route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: `<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><title>${fixtureSentinel}</title></head>\n<body data-fixture="${fixtureSentinel}">\n<!-- ${fixtureSentinel}: app-shell-free native DPR lifecycle fixture; no entry script -->\n</body>\n</html>\n` });
-  });
-  let gotoThrown = false;
-  let gotoError = undefined;
-  try {
-    await page.goto(fixtureDocumentPath);
-  } catch (error) {
-    gotoThrown = true;
-    gotoError = error;
-  } finally {
-    try {
-      await page.unroute(fixtureDocumentPath);
-    } catch (cleanupError) {
-      if (!gotoThrown) throw cleanupError;
-    }
-  }
-  if (gotoThrown) throw gotoError;
-  const fixtureBaseURL = testInfo.project.use.baseURL;
-  expect(fixtureBaseURL, "project baseURL must be configured for the same-origin fixture comparison").toBeTruthy();
-  const fixtureState = await page.evaluate(({ sentinel, expectedOrigin, expectedPath }) => ({ navigated: location.pathname === expectedPath, sameOrigin: location.origin === expectedOrigin, sentinel: document.documentElement.outerHTML.includes(sentinel), entryScripts: document.querySelectorAll("script").length }), { sentinel: fixtureSentinel, expectedOrigin: new URL(fixtureBaseURL).origin, expectedPath: fixtureDocumentPath });
-  expect([fixtureState.navigated, fixtureState.sameOrigin, fixtureState.sentinel]).toEqual([true, true, true]);
-  expect(fixtureState.entryScripts).toBe(0);
-  if (!(await page.evaluate(() => Boolean(document.createElement("canvas").getContext("webgl2", { antialias: false, alpha: false, preserveDrawingBuffer: false }))))) {
-    test.skip(true, "BLOCKED: native WebGL2 unavailable in this runtime (mandatory case, never counted green)");
-  }
   let setup: any = null;
   let setupThrown = false;
   let setupPrimary: unknown = undefined;

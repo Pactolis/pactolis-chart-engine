@@ -2,6 +2,34 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { chromiumLaunchOptions } from "./support/launch.js";
 
 /**
+ * Shared blank-page setup helper for census and endurance browser tests (CE #828).
+ */
+async function setupCensusBlankPage(
+  page: Page,
+  options: { targetBars?: number; assertAppAbsent?: boolean; stubDefaultRoutes?: boolean } = {},
+): Promise<void> {
+  if (options.stubDefaultRoutes) {
+    await page.route("**/fapi/v1/klines*", (route) => route.fulfill({ json: [] }));
+    await page.route("**/api/**", (route) => route.abort());
+  }
+  await page.goto("/harness/blank.html");
+  const appAbsent = await page.evaluate((targetBars) => {
+    document.body.replaceChildren();
+    document.body.style.margin = "0";
+    if (typeof targetBars === "number") {
+      const meta = document.createElement("meta");
+      meta.name = "footprint-config";
+      meta.content = `targetBars=${targetBars}`;
+      document.head.append(meta);
+    }
+    return document.querySelector(".dv-root") === null;
+  }, options.targetBars ?? null);
+  if (options.assertAppAbsent) {
+    expect(appAbsent).toBe(true);
+  }
+}
+
+/**
  * Issues #377 and #392 - four and eight visible charts: capacity and financial
  * census (diagnostic).
  *
@@ -1144,12 +1172,7 @@ async function runScenario(scenario: Scenario, page: Page, testInfo?: TestInfo) 
     // A same-origin document that does not run the app: "/@vite/client" is
     // answered with the full app shell for a navigation, whose dockview
     // watermark covers the charts and would take every pointer event.
-    await page.goto("/harness/blank.html");
-    await page.evaluate(() => {
-      document.body.replaceChildren();
-      document.body.style.margin = "0";
-      return document.querySelector(".dv-root") === null;
-    }).then((appAbsent) => expect(appAbsent).toBe(true));
+    await setupCensusBlankPage(page, { assertAppAbsent: true });
 
     // Frame probe and owned state live on one window key; teardown reads it back.
     await page.evaluate(async ({ markets, panelIds, columns, cellWidth, cellHeight, bars, indicatorCount, drawingCount, burst, renderTelemetryMetrics, collectPhaseTelemetry }) => {
@@ -2184,8 +2207,6 @@ test("census heap trend accurately tracks slope and detects excessive drift (#50
 });
 
 test("#482 census fixtureBar provides deltaBySize buckets so CVD preset evaluates ok", async ({ page }) => {
-  await page.route("**/fapi/v1/klines*", (route) => route.fulfill({ status: 200, contentType: "application/json", body: "[]" }));
-  await page.route("**/api/**", (route) => route.abort());
   await page.route(/\/history(?:\?|$)/, (route) => {
     const url = new URL(route.request().url());
     const market = url.searchParams.get("markets") ?? FOOTPRINT_MARKETS[0];
@@ -2205,12 +2226,8 @@ test("#482 census fixtureBar provides deltaBySize buckets so CVD preset evaluate
       }),
     });
   });
-  await page.goto("/harness/blank.html");
+  await setupCensusBlankPage(page, { targetBars: 64, stubDefaultRoutes: true });
   const cvdStatus = await page.evaluate(async (market) => {
-    const meta = document.createElement("meta");
-    meta.name = "footprint-config";
-    meta.content = "targetBars=64";
-    document.head.append(meta);
     const { mountChart, createChartSurfaceModel, getChartRuntime } = await import("/harness/chart.ts");
     const { createHarnessServices } = await import("/harness/services.ts");
     const { createIndicatorInstanceAsync } = await import("/src/features/indicators/registry.ts");
@@ -2349,11 +2366,9 @@ nativeTest("native lifecycle qualification: repeated mounted owner census", asyn
         [...FUNCTIONAL_WEBGL_ARGS, ...HEAP_ARGS, "--enable-automation"]));
     } catch (error) { primary = error; throw error; }
     finally { try { await cdp.detach(); } catch (error) { cleanupErrors.push(error); } }
-    await page.goto("/harness/blank.html");
+    await setupCensusBlankPage(page, { targetBars: 32 });
     result = await page.evaluate(async (markets) => {
-      document.body.replaceChildren();
-      const meta = document.createElement("meta");
-      meta.name = "footprint-config"; meta.content = "targetBars=32"; document.head.append(meta);
+      const meta = document.head.querySelector('meta[name="footprint-config"]');
       const { mountChart } = await import("/harness/chart.ts");
       const { createChartSurfaceModel } = await import("/harness/chart.ts");
       const registry = await import("/harness/chart.ts");
@@ -2445,7 +2460,7 @@ nativeTest("native lifecycle qualification: repeated mounted owner census", asyn
         if (nativeLate.length || issues.length) failures.push([...nativeLate, ...issues]);
         const active = activeResources(); // final observations BEFORE any patch is restored; maps are never cleared
         while (restores.length) try { restores.pop()!(); } catch (e) { failures.push(e); }
-        try { meta.remove(); } catch (e) { failures.push(e); }
+        try { meta?.remove(); } catch (e) { failures.push(e); }
         delete (window as any).__qualification326;
         const evidence = { reports, nativeLate, issues, teardownCallbacks, active, unknownBaseline,
           historyDiagnostic: historyFailures.length ? historyDiagnostic("terminal") : null,
