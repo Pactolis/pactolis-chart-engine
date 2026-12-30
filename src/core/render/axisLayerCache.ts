@@ -19,6 +19,7 @@ import {
   type PriceAxisKeepOut,
 } from "./priceAxisRenderer.js";
 import { drawTimeAxis, type TimeMarker } from "./timeAxisRenderer.js";
+import { canCreateScratchCanvas } from "../surface/domSurface.js";
 
 /** Extra CSS px kept on the left of the price-axis offscreen strip so long labels never clip. */
 const PRICE_LABEL_OVERFLOW_PX = 48;
@@ -375,9 +376,7 @@ function resolveOffscreenEnvironment(
   const canvasW = ctx.canvas?.width ?? 0;
   const canvasH = ctx.canvas?.height ?? 0;
   const doc = getCanvasOwnerDocument(ctx.canvas);
-  const canCreateScratch = Boolean(
-    (doc && typeof doc.createElement === "function") || typeof OffscreenCanvas === "function",
-  );
+  const canCreateScratch = canCreateScratchCanvas(doc);
   if (
     !(canvasW > 0) ||
     !(canvasH > 0) ||

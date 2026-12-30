@@ -7,7 +7,9 @@
  *    below it: GPU resources, RAF, resize, DPR.
  *  - chart/viewport/frame state never enters Svelte stores — needsRender stays here.
  *  - resize source is the panel container, NOT window.innerWidth/innerHeight.
- *  - DPR is read from ownerDocument.defaultView on every resize/activate/restore, and held
+ *  - The page is reached only through the surface boundary (`core/surface`), so the same session
+ *    runs on the main thread and in a worker.
+ *  - DPR is read from the owning window on every resize/activate/restore, and held
  *    down to the host's `maxDevicePixelRatio` when it set one.
  *  - 0×0 measurements are never applied to canvases; last valid size is kept.
  *  - webglcontextlost → RAF cancelled, GPU invalidated, CPU state preserved.
@@ -62,6 +64,8 @@ import {
   getGlobalRenderSchedulerConfig,
   type ChartRenderPriority,
 } from "./globalRenderScheduler.js";
+import { canvasCssBox, detachCanvas, getCanvasOwnerDocument, markSceneCanvas, surfaceContainer } from "../../core/surface/domSurface.js";
+import type { FrameSource, SurfaceCanvas, SurfaceContainer, SurfaceRealm } from "../../core/surface/surfaceRealm.js";
 
 const CONTEXT_RESTORE_TIMEOUT_MS = 5000;
 
@@ -126,14 +130,14 @@ interface PendingLiveUpdate {
 }
 
 export interface ChartSessionOptions {
-  /** Outer container element whose measured size drives canvas dimensions. */
-  container: HTMLElement;
+  /** Outer container element (or worker panel) whose measured size drives canvas dimensions. */
+  container: HTMLElement | SurfaceContainer;
   /** Three fixed physical surfaces: GPU scene < annotation < interaction. */
-  gpuCanvas: HTMLCanvasElement;
-  annotationCanvas: HTMLCanvasElement;
-  interactionCanvas: HTMLCanvasElement;
-  /** document that owns the canvases — used for DPR, events, popout support. */
-  ownerDocument: Document;
+  gpuCanvas: SurfaceCanvas;
+  annotationCanvas: SurfaceCanvas;
+  interactionCanvas: SurfaceCanvas;
+  /** Document that owns the canvases when it is not the container's own. */
+  ownerDocument?: Document;
   /** Current production GPU context. Optional when gpuSurface is provided. */
   gl?: WebGL2RenderingContext | null;
   /** GPU surface abstraction (WebGL2, Canvas2D, or WebGPU). */
@@ -187,18 +191,19 @@ export class ChartSession {
   // Mutable reference — replaced on context restore.
   private gl: WebGL2RenderingContext;
   private gpuSurface: GpuSurface;
-  private ro: ResizeObserver | null = null;
+  private stopSizeWatch: (() => void) | null = null;
   private devicePixelBitmapWidth: number | null = null;
   private devicePixelBitmapHeight: number | null = null;
 
-  private container: HTMLElement;
-  private gpuCanvas: HTMLCanvasElement;
+  private surface: SurfaceContainer;
+  /** The window the session draws in: DPR, frames, visibility, popout support. */
+  private realm: SurfaceRealm;
+  private gpuCanvas: SurfaceCanvas;
   private restoreTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private cleanupContextListeners: (() => void) | null = null;
   private lastRenderTimestamp: number | null = null;
-  private readonly annotationCanvas: HTMLCanvasElement;
-  private readonly interactionCanvas: HTMLCanvasElement;
-  private ownerDocument: Document;
+  private readonly annotationCanvas: SurfaceCanvas;
+  private readonly interactionCanvas: SurfaceCanvas;
   private annotationCtx2d: CanvasRenderingContext2D;
   private interactionCtx2d: CanvasRenderingContext2D;
   private annotationContextLost = false;
@@ -232,7 +237,7 @@ export class ChartSession {
   private readonly useGlobalSchedulerOption?: boolean;
   private renderPriority: ChartRenderPriority;
   private readonly workerMode: ChartWorkerMode;
-  private scheduledOnWindow: Window | null = null;
+  private scheduledOnWindow: FrameSource | null = null;
 
   private dirtySurfaces = ChartSurfaceDirty.All;
   /** Semantic changes waiting for the next frame; travels with `dirtySurfaces`, never narrows it. */
@@ -282,17 +287,26 @@ export class ChartSession {
     return this.dirtySurfaces !== ChartSurfaceDirty.None;
   }
 
+  /** What the chart is mounted in: the element on the page, or the panel an engine worker built. */
+  get container(): HTMLElement | SurfaceContainer {
+    return this.surface.element ?? this.surface;
+  }
+
+  get ownerDocument(): Document | null {
+    return getCanvasOwnerDocument(this.annotationCanvas);
+  }
+
   /** What the next frame will redraw and why. */
   get pendingInvalidation(): ChartInvalidationScope {
     return { changes: this.pendingChanges, surfaces: this.dirtySurfaces };
   }
 
   constructor(opts: ChartSessionOptions) {
-    this.container = opts.container;
+    this.surface = surfaceContainer(opts);
+    this.realm = this.surface.realm;
     this.gpuCanvas = opts.gpuCanvas;
     this.annotationCanvas = opts.annotationCanvas;
     this.interactionCanvas = opts.interactionCanvas;
-    this.ownerDocument = opts.ownerDocument;
     if (opts.gpuSurface) {
       this.gpuSurface = opts.gpuSurface;
       this.gl = (opts.gl ?? (opts.gpuSurface.kind === "webgl2" ? opts.gpuSurface.getGlContext?.() : null)) as WebGL2RenderingContext;
@@ -451,7 +465,7 @@ export class ChartSession {
 
   replaceSurface(
     nextSurface: GpuSurface,
-    onCanvasReplaced?: (nextCanvas: HTMLCanvasElement, prevCanvas: HTMLCanvasElement) => void,
+    onCanvasReplaced?: (nextCanvas: SurfaceCanvas, prevCanvas: SurfaceCanvas) => void,
   ): void {
     if (this.destroyed) {
       // A surface that finished preparing after the chart closed has no owner left.
@@ -466,19 +480,12 @@ export class ChartSession {
     }
 
     const prevCanvas = this.gpuCanvas;
-    const nextCanvas = nextSurface.canvas as HTMLCanvasElement;
+    const nextCanvas = nextSurface.canvas;
 
-    nextCanvas.dataset.chartSurface = "gpu-scene";
-    nextCanvas.setAttribute?.("aria-hidden", "true");
-    if (prevCanvas.style && prevCanvas.style.cssText) {
-      nextCanvas.style.cssText = prevCanvas.style.cssText;
-    }
+    markSceneCanvas(nextCanvas, prevCanvas);
 
-    if (onCanvasReplaced) {
-      onCanvasReplaced(nextCanvas, prevCanvas);
-    } else if (prevCanvas.parentNode) {
-      prevCanvas.replaceWith(nextCanvas);
-    }
+    if (onCanvasReplaced) onCanvasReplaced(nextCanvas, prevCanvas);
+    else this.surface.showSceneCanvas(prevCanvas, nextCanvas);
 
     this.gpuSurface.dispose();
     if (prevCanvas !== nextCanvas) {
@@ -503,8 +510,9 @@ export class ChartSession {
 
     const target = this.measureContainerSize();
     if (target) {
-      nextCanvas.style.width = target.cssWidth;
-      nextCanvas.style.height = target.cssHeight;
+      const box = canvasCssBox(nextCanvas);
+      box.width = target.cssWidth;
+      box.height = target.cssHeight;
       nextCanvas.width = target.bitmapWidth;
       nextCanvas.height = target.bitmapHeight;
       nextSurface.resize(target.bitmapWidth, target.bitmapHeight, target.dpr);
@@ -572,7 +580,7 @@ export class ChartSession {
     this.interactionQualityController?.dispose();
     this.interactionQualityController = null;
     this.cancelRaf();
-    getGlobalRenderScheduler(this.ownerDocument.defaultView)?.clearFocus(this);
+    getGlobalRenderScheduler(this.realm.frames)?.clearFocus(this);
     this.rejectPendingCapture("chart session was destroyed during capture");
     this.lifecycle.dispose();
     this.disposeDprWatcher?.();
@@ -590,7 +598,7 @@ export class ChartSession {
 
   setRenderPriority(priority: ChartRenderPriority): void {
     this.renderPriority = priority;
-    const win = this.scheduledOnWindow ?? (this.isUsingGlobalScheduler() ? this.ownerDocument.defaultView : null);
+    const win = this.scheduledOnWindow ?? (this.isUsingGlobalScheduler() ? this.realm.frames : null);
     if (win !== null) {
       getGlobalRenderScheduler(win)?.setPriority(this, priority);
     }
@@ -599,7 +607,7 @@ export class ChartSession {
   /** The user points at, drags or scrolls this chart: draw it first in every shared frame. */
   noteUserInput(): void {
     if (this.destroyed || !this.isUsingGlobalScheduler()) return;
-    getGlobalRenderScheduler(this.ownerDocument.defaultView)?.setFocus(this);
+    getGlobalRenderScheduler(this.realm.frames)?.setFocus(this);
   }
 
   private isUsingGlobalScheduler(): boolean {
@@ -607,7 +615,7 @@ export class ChartSession {
   }
 
   private startRaf(): void {
-    const win = this.ownerDocument.defaultView;
+    const win = this.realm.frames;
     if (!win) return;
 
     if (this.isUsingGlobalScheduler()) {
@@ -723,7 +731,7 @@ export class ChartSession {
     this.pendingChanges = ChartChange.None;
     let capturePixels: Uint8ClampedArray | null = null;
     let captureSize: { width: number; height: number } | null = null;
-    const useAsyncCapture = this.pendingCapture !== null && Boolean(readGpuSettings(this.ownerDocument.defaultView).asyncCapture || this.gpuSurface.kind === "webgpu");
+    const useAsyncCapture = this.pendingCapture !== null && Boolean(readGpuSettings(this.realm).asyncCapture || this.gpuSurface.kind === "webgpu");
     if (dirty & ChartSurfaceDirty.GpuScene) {
       incrementPerformanceCounter("chart.surface.gpu.draw");
       const drawStartedAt = telemetryEnabled ? performance.now() : null;
@@ -794,7 +802,7 @@ export class ChartSession {
     this.onRenderedCb?.(dirty, changes);
     const frameEndedAt = performance.now();
     const renderMs = frameStartedAt !== null ? frameEndedAt - frameStartedAt : undefined;
-    const isVisible = this.ownerDocument.visibilityState !== "hidden";
+    const isVisible = this.realm.visibilityState !== "hidden";
     const visibility: "foreground" | "background" = isVisible ? "foreground" : "background";
     let liveUpdateTrace: LiveUpdateFrameTrace | null = null;
     if (frameStartedAt !== null) {
@@ -894,7 +902,7 @@ export class ChartSession {
               throw new ChartCaptureError("CAPTURE_FAILED", "annotation Canvas2D context was lost during capture");
             }
             const captureFrame = await encodeGpuAndAnnotationPng(
-              this.ownerDocument,
+              getCanvasOwnerDocument(this.annotationCanvas),
               frame.data,
               frame.width,
               frame.height,
@@ -910,7 +918,7 @@ export class ChartSession {
         })();
       } else if (capturePixels && captureSize) {
         void encodeGpuAndAnnotationPng(
-          this.ownerDocument,
+          getCanvasOwnerDocument(this.annotationCanvas),
           capturePixels,
           captureSize.width,
           captureSize.height,
@@ -927,13 +935,13 @@ export class ChartSession {
       this.scheduledOnWindow = null;
     }
     if (this.rafId !== null) {
-      this.ownerDocument.defaultView?.cancelAnimationFrame(this.rafId);
+      this.realm.frames?.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
   }
 
   private dpr(): number {
-    return effectivePixelRatio(this.ownerDocument.defaultView?.devicePixelRatio ?? 1, this.maxDevicePixelRatio);
+    return effectivePixelRatio(this.realm.devicePixelRatio ?? 1, this.maxDevicePixelRatio);
   }
 
   /** Change the pixel-ratio cap on a live session; the canvases resize on the next frame if it moves them. */
@@ -953,11 +961,11 @@ export class ChartSession {
     bitmapWidth: number;
     bitmapHeight: number;
   } | null {
-    const rect = this.container.getBoundingClientRect();
+    const rect = this.surface.measure();
     const w = rect.width;
     const h = rect.height;
     if (w <= 0 || h <= 0) return null;
-    const rawDpr = this.ownerDocument.defaultView?.devicePixelRatio ?? 1;
+    const rawDpr = this.realm.devicePixelRatio ?? 1;
     const dpr = this.dpr();
     const dprCapped = Number.isFinite(rawDpr) && rawDpr > 0 && dpr < rawDpr;
     const dpbW = this.devicePixelBitmapWidth;
@@ -996,8 +1004,9 @@ export class ChartSession {
     bitmapWidth: number;
     bitmapHeight: number;
   }): boolean {
-    return this.gpuCanvas.style.width !== target.cssWidth ||
-      this.gpuCanvas.style.height !== target.cssHeight ||
+    const box = canvasCssBox(this.gpuCanvas);
+    return box.width !== target.cssWidth ||
+      box.height !== target.cssHeight ||
       this.gpuCanvas.width !== target.bitmapWidth ||
       this.gpuCanvas.height !== target.bitmapHeight;
   }
@@ -1013,8 +1022,9 @@ export class ChartSession {
       this.unfinishedResize = { w: target.w, h: target.h, dpr: target.dpr };
       const { cssWidth, cssHeight, bitmapWidth, bitmapHeight } = target;
       for (const c of [this.gpuCanvas, this.annotationCanvas, this.interactionCanvas]) {
-        if (c.style.width !== cssWidth) c.style.width = cssWidth;
-        if (c.style.height !== cssHeight) c.style.height = cssHeight;
+        const box = canvasCssBox(c);
+        if (box.width !== cssWidth) box.width = cssWidth;
+        if (box.height !== cssHeight) box.height = cssHeight;
         if (c.width !== bitmapWidth) c.width = bitmapWidth;
         if (c.height !== bitmapHeight) c.height = bitmapHeight;
       }
@@ -1044,8 +1054,9 @@ export class ChartSession {
     }
     const { cssWidth, cssHeight, bitmapWidth, bitmapHeight, dpr } = target;
     for (const c of [this.gpuCanvas, this.annotationCanvas, this.interactionCanvas]) {
-      if (c.style.width !== cssWidth) c.style.width = cssWidth;
-      if (c.style.height !== cssHeight) c.style.height = cssHeight;
+      const box = canvasCssBox(c);
+      if (box.width !== cssWidth) box.width = cssWidth;
+      if (box.height !== cssHeight) box.height = cssHeight;
       if (c.width !== bitmapWidth) c.width = bitmapWidth;
       if (c.height !== bitmapHeight) c.height = bitmapHeight;
     }
@@ -1086,53 +1097,36 @@ export class ChartSession {
   }
 
   private bindContainerResizeObserver(): void {
-    const ResizeObserverCtor = this.ownerDocument.defaultView?.ResizeObserver ?? ResizeObserver;
-    this.ro = new ResizeObserverCtor((entries: ResizeObserverEntry[]) => {
-      const entry = entries?.find((e) => e.target === this.container) ?? entries?.[0];
-      const box = entry?.devicePixelContentBoxSize?.[0];
-      if (
-        box &&
-        Number.isFinite(box.inlineSize) &&
-        box.inlineSize > 0 &&
-        Number.isFinite(box.blockSize) &&
-        box.blockSize > 0
-      ) {
-        this.devicePixelBitmapWidth = Math.round(box.inlineSize);
-        this.devicePixelBitmapHeight = Math.round(box.blockSize);
-      } else {
-        this.devicePixelBitmapWidth = null;
-        this.devicePixelBitmapHeight = null;
-      }
+    this.stopSizeWatch = this.surface.observeSize((box) => {
+      this.devicePixelBitmapWidth = box?.width ?? null;
+      this.devicePixelBitmapHeight = box?.height ?? null;
       if (!this.active) return;
       this.requestContainerResize();
     });
-    try {
-      this.ro.observe(this.container, { box: "device-pixel-content-box" });
-    } catch {
-      this.ro.observe(this.container);
-    }
   }
 
   private setupResizeObserver(): void {
     this.bindContainerResizeObserver();
-    this.lifecycle.add(() => this.ro?.disconnect());
+    this.lifecycle.add(() => this.stopSizeWatch?.());
   }
 
-  updateContainer(container: HTMLElement): void {
-    this.ro?.disconnect();
+  updateContainer(container: HTMLElement | SurfaceContainer): void {
+    const surface = surfaceContainer({ container });
+    const realm = surface.realm;
+    this.stopSizeWatch?.();
     this.devicePixelBitmapWidth = null;
     this.devicePixelBitmapHeight = null;
     // Whether this owner actually owed a frame (pending paint/capture/resize intent). The
     // swap re-homes that intent on the new owner as exactly one callback; an idle or
     // inactive session must not invent paint debt on adoption.
     const transferPendingWork = (this.rafId !== null || this.scheduledOnWindow !== null) && this.active && this.gpuValid;
-    if (container.ownerDocument !== this.ownerDocument) {
+    if (realm !== this.realm) {
       // Cancel a pending frame on its actual old scheduling window before the owner swap;
       // raf ids are realm-local, so a post-swap cancel could hit an unrelated new frame.
       this.cancelRaf();
     }
-    this.container = container;
-    this.ownerDocument = container.ownerDocument;
+    this.surface = surface;
+    this.realm = realm;
     this.disposeDprWatcher?.();
     this.disposeDprWatcher = null;
     this.bindContainerResizeObserver();
@@ -1146,20 +1140,11 @@ export class ChartSession {
   }
 
   private setupDprWatcher(): void {
-    const win = this.ownerDocument.defaultView;
-    if (!win) return;
-
-    let mql: MediaQueryList | null = null;
-    const update = (): void => {
-      mql?.removeEventListener("change", update);
-      mql = win.matchMedia(`(resolution: ${win.devicePixelRatio}dppx)`);
-      mql.addEventListener("change", update);
+    this.disposeDprWatcher = this.realm.watchPixelRatio(() => {
       this.devicePixelBitmapWidth = null;
       this.devicePixelBitmapHeight = null;
       if (this.active) this.requestContainerResize();
-    };
-    update();
-    this.disposeDprWatcher = () => mql?.removeEventListener("change", update);
+    });
   }
 
   private setupContextLossHandling(): void {
@@ -1169,14 +1154,14 @@ export class ChartSession {
     }
 
     if (this.gpuSurface.kind === "webgpu") {
-      const replaceWithCanvas2d = (primaryCanvas?: HTMLCanvasElement): void => {
-        const candidate = primaryCanvas ?? this.ownerDocument.createElement("canvas");
+      const replaceWithCanvas2d = (primaryCanvas?: SurfaceCanvas): void => {
+        const candidate = primaryCanvas ?? this.surface.createSceneCanvas();
         try {
           this.replaceSurface(new Canvas2dSurface(candidate));
           this.onBackendChangedCb?.("canvas2d");
         } catch (err) {
           try { candidate.width = 0; candidate.height = 0; } catch {}
-          try { candidate.remove?.(); } catch {}
+          try { detachCanvas(candidate); } catch {}
           if (primaryCanvas) {
             replaceWithCanvas2d();
             return;
@@ -1199,7 +1184,7 @@ export class ChartSession {
 
         recordGpuFallback("webgpu", "webgl2", reason);
         try {
-          const fallbackCanvas = this.ownerDocument.createElement("canvas");
+          const fallbackCanvas = this.surface.createSceneCanvas();
           const fallbackGl = getChartWebGl2Context(fallbackCanvas, this.webglOptions);
           if (fallbackGl) {
             try {
@@ -1208,7 +1193,7 @@ export class ChartSession {
               return;
             } catch {
               try { fallbackCanvas.width = 0; fallbackCanvas.height = 0; } catch {}
-              try { fallbackCanvas.remove?.(); } catch {}
+              try { detachCanvas(fallbackCanvas); } catch {}
               recordGpuFallback("webgl2", "canvas2d", "surface_init_failed");
               replaceWithCanvas2d();
               return;
@@ -1296,7 +1281,7 @@ export class ChartSession {
       this.restoreTimeoutId = setTimeout(() => {
         this.restoreTimeoutId = null;
         recordGpuFallback("webgl2", "canvas2d", "restore_timeout");
-        const fallbackCanvas = this.ownerDocument.createElement("canvas");
+        const fallbackCanvas = this.surface.createSceneCanvas();
         const fallbackSurface = new Canvas2dSurface(fallbackCanvas);
         this.replaceSurface(fallbackSurface);
         this.onBackendChangedCb?.("canvas2d");
@@ -1347,7 +1332,7 @@ export class ChartSession {
 
     const bindOverlaySurface = (
       surface: "annotation" | "interaction",
-      canvas: HTMLCanvasElement,
+      canvas: SurfaceCanvas,
       setLostFlag: (lost: boolean) => void,
       onFreshContext: (ctx: CanvasRenderingContext2D) => void,
       onLostExtra?: () => void,

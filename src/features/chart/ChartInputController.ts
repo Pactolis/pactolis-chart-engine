@@ -14,7 +14,7 @@
 import { resolveChartWheelAction } from "./wheelPolicy.js";
 import { DEFAULT_CHART_INTERACTION_POLICY, canUseContextMenu } from "./interactionPolicy.js";
 import { hitTestChartAxis, type ChartAxisTarget } from "./axisInteraction.js";
-import type { ChartContextMenuAction, ChartContextMenuDetail } from "./contextMenuModel.js";
+import type { ChartContextMenuDetail } from "./contextMenuModel.js";
 import type { Crosshair } from "../../core/render/overlay.js";
 import { ChartChange, ChartSurfaceDirty } from "../../core/render/scene/chartScene.js";
 import type { View } from "../../core/engine/view.js";
@@ -29,7 +29,9 @@ import { isDrawingMagnetTransientActive, setDrawingMagnetTransient } from "./dra
 import { executeChartAction, type ChartCommandServices, type ChartCommandTarget } from "./chartCommands.js";
 import { ChartGestureController, type ChartPanGesture, type IndicatorScaleGesture } from "./ChartGestureController.js";
 import { matchesChartCanvasShortcut } from "./chartCanvasAccessibility.js";
-import { requestChartPanelMaximize } from "./chartPanelFocus.js";
+import { chartInputSurface } from "./chartDomSurface.js";
+import type { ChartOverlayActionEventDetail } from "./chartOverlayAction.js";
+import type { ChartCanvasRect, ChartInputSurface } from "./chartPanelSurface.js";
 import {
   LONG_PRESS_MS,
   TIME_AXIS_TOUCH_SLOP_PX,
@@ -45,11 +47,7 @@ import {
 export { isDrawingMagnetTransientActive } from "./drawingInteractionState.js";
 export const WEAK_MAGNET_THRESHOLD_PX = 16;
 
-/** Internal owner-document route from WindowOverlayRoot back to the originating canvas. */
-export const CHART_OVERLAY_ACTION_EVENT = "footprint-internal-chart-overlay-action";
-export interface ChartOverlayActionEventDetail {
-  action: ChartContextMenuAction;
-}
+export { CHART_OVERLAY_ACTION_EVENT, type ChartOverlayActionEventDetail } from "./chartOverlayAction.js";
 
 /** A touch may start a time-axis scale from a little above the thin axis strip. */
 const TOUCH_AXIS_HIT = { timeAxisSlop: TIME_AXIS_TOUCH_SLOP_PX };
@@ -59,17 +57,8 @@ const IS_CHROMIUM_WINDOWS = typeof navigator !== "undefined"
   && /Chrome\//.test(navigator.userAgent);
 
 /** Chromium on Windows scales wheel pixel deltas by devicePixelRatio; undo that. */
-function wheelDeltaScale(ownerWin: Window | null): number {
-  if (!IS_CHROMIUM_WINDOWS || !ownerWin) return 1;
-  return 1 / (ownerWin.devicePixelRatio || 1);
-}
-
-function prefersCoarsePointer(win: Window | null): boolean {
-  try {
-    return win?.matchMedia?.("(pointer: coarse)").matches === true;
-  } catch {
-    return false;
-  }
+function wheelDeltaScale(devicePixelRatio: number | undefined): number {
+  return IS_CHROMIUM_WINDOWS ? 1 / (devicePixelRatio || 1) : 1;
 }
 
 export function isDrawingMagnetEnabled(persistentMagnet: boolean, temporaryMagnet: boolean): boolean {
@@ -162,8 +151,8 @@ export interface ChartInputHost extends ChartCommandTarget {
 export class ChartInputController {
   private readonly disposeFn: () => void;
 
-  constructor(canvas: HTMLCanvasElement, crosshair: Crosshair, host: ChartInputHost) {
-    this.disposeFn = attachChartInput(canvas, crosshair, host);
+  constructor(input: HTMLCanvasElement | ChartInputSurface, crosshair: Crosshair, host: ChartInputHost) {
+    this.disposeFn = attachChartInput(chartInputSurface(input), crosshair, host);
   }
 
   dispose(): void {
@@ -172,15 +161,13 @@ export class ChartInputController {
 }
 
 /** Wires every canvas/window listener and returns a cleanup function. */
-function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host: ChartInputHost): () => void {
+function attachChartInput(input: ChartInputSurface, crosshair: Crosshair, host: ChartInputHost): () => void {
   const view = host.view;
   const session = host.session;
-  const ownerWindow = canvas.ownerDocument.defaultView;
   const interactionPolicy = DEFAULT_CHART_INTERACTION_POLICY;
-  const gestures = new ChartGestureController(canvas);
+  const gestures = new ChartGestureController(input);
   const touches = new TouchPointers();
-  const canCacheRect = typeof ResizeObserver === "function";
-  let cachedRect: DOMRect | null = null;
+  let cachedRect: ChartCanvasRect | null = null;
   let rectFrameResetId: number | null = null;
   let rectFrameResetToken = 0;
   const hasActiveGesture = (): boolean =>
@@ -193,22 +180,21 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   const cancelRectFrameReset = (): void => {
     rectFrameResetToken += 1;
     if (rectFrameResetId === null) return;
-    ownerWindow?.cancelAnimationFrame?.(rectFrameResetId);
+    input.frames?.cancelAnimationFrame?.(rectFrameResetId);
     rectFrameResetId = null;
   };
   const invalidateRect = (): void => {
     cachedRect = null;
     cancelRectFrameReset();
   };
-  const canFrameCacheRect = (): boolean =>
-    canCacheRect && typeof ownerWindow?.requestAnimationFrame === "function";
+  const stopRectWatch = input.watchRect(invalidateRect);
+  const canCacheRect = stopRectWatch !== null;
   const scheduleRectFrameReset = (): void => {
-    if (rectFrameResetId !== null || !ownerWindow || typeof ownerWindow.requestAnimationFrame !== "function") {
-      return;
-    }
+    const frames = input.frames;
+    if (rectFrameResetId !== null || !frames) return;
     const token = ++rectFrameResetToken;
     let firedSynchronously = false;
-    const frameId = ownerWindow.requestAnimationFrame(() => {
+    const frameId = frames.requestAnimationFrame(() => {
       firedSynchronously = true;
       if (token !== rectFrameResetToken) return;
       rectFrameResetId = null;
@@ -218,28 +204,22 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       rectFrameResetId = frameId;
     }
   };
-  const rectObserver = canCacheRect ? new ResizeObserver(invalidateRect) : null;
-  rectObserver?.observe(canvas);
-  if (canCacheRect) {
-    ownerWindow?.addEventListener("resize", invalidateRect, { passive: true });
-    ownerWindow?.addEventListener("scroll", invalidateRect, { passive: true, capture: true });
-  }
-  const getCanvasRect = (refresh = false): DOMRect => {
-    if (!canCacheRect) return canvas.getBoundingClientRect();
+  const getCanvasRect = (refresh = false): ChartCanvasRect => {
+    if (!canCacheRect) return input.rect();
     if (refresh) invalidateRect();
     if (hasActiveGesture()) {
       if (!refresh && cachedRect && cachedRect.width > 0) {
         return cachedRect;
       }
-      const rect = canvas.getBoundingClientRect();
+      const rect = input.rect();
       cachedRect = rect.width > 0 ? rect : null;
       return rect;
     }
-    if (canFrameCacheRect()) {
+    if (input.frames) {
       if (!refresh && cachedRect && cachedRect.width > 0 && rectFrameResetId !== null) {
         return cachedRect;
       }
-      const rect = canvas.getBoundingClientRect();
+      const rect = input.rect();
       if (rect.width > 0) {
         cachedRect = rect;
         scheduleRectFrameReset();
@@ -248,15 +228,15 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       }
       return rect;
     }
-    const rect = canvas.getBoundingClientRect();
+    const rect = input.rect();
     cachedRect = refresh && rect.width > 0 ? rect : null;
     return rect;
   };
-  let lastCursor = canvas.style.cursor;
+  let lastCursor = input.cursor;
   const setCanvasCursor = (next: string): void => {
     if (lastCursor !== next) {
       lastCursor = next;
-      canvas.style.cursor = next;
+      input.cursor = next;
     }
   };
   let longPress: { timer: ReturnType<typeof setTimeout>; pointerId: number } | null = null;
@@ -286,7 +266,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     lastNotifiedCrosshairPrice = undefined;
   };
 
-  const nowMs = (): number => ownerWindow?.performance?.now() ?? Date.now();
+  const nowMs = (): number => input.now();
   let lastMotionX: number | null = null;
   let lastMotionY: number | null = null;
   let lastMotionAtMs: number | null = null;
@@ -343,7 +323,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   };
 
   // A touch screen as the primary pointer shows the touch controls before the first touch.
-  if (prefersCoarsePointer(ownerWindow)) {
+  if (input.coarsePointer()) {
     crosshair.touch = true;
     session?.invalidate(ChartChange.Interaction | ChartChange.Style);
   }
@@ -359,13 +339,13 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     const drawings = host.svc.getAnalysisContext().drawings;
     const isEditing = drawings.isPointerDragActive?.() === true && drawings.dragIgnoresMagnet?.() !== true;
     const active = isDrawingMagnetTransientActive(drawings.activeTool, modifiers, isEditing);
-    if (active === transientMagnetActive || !ownerWindow) return;
+    if (active === transientMagnetActive || !input.attached) return;
     transientMagnetActive = active;
     setDrawingMagnetTransient(transientMagnetSource, active);
   };
 
   const clearTransientMagnet = (): void => {
-    if (!transientMagnetActive || !ownerWindow) return;
+    if (!transientMagnetActive || !input.attached) return;
     transientMagnetActive = false;
     setDrawingMagnetTransient(transientMagnetSource, false);
   };
@@ -466,7 +446,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       altKey: e.altKey,
       shiftKey: e.shiftKey,
       deltaMode: e.deltaMode,
-      deltaScale: wheelDeltaScale(ownerWindow),
+      deltaScale: wheelDeltaScale(input.devicePixelRatio),
       target,
       dualAxis,
     }, interactionPolicy);
@@ -674,7 +654,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     endActiveGesture(firstId, true);
     if (crosshair.visible) hideCrosshair();
     gestures.pinch = { firstId, secondId, last: pinchSample(first.x, first.y, second.x, second.y) };
-    canvas.setPointerCapture(secondId);
+    input.setPointerCapture(secondId);
   };
 
   /** The fingers' midpoint drags the chart and their spread zooms it around that midpoint. */
@@ -809,7 +789,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       if (drawings.isMovingSelection?.()) setCanvasCursor("move");
       else if (lastCursor === "grab") setCanvasCursor("grabbing");
     }
-    if (gestures.drawingActive && capture) canvas.setPointerCapture(e.pointerId);
+    if (gestures.drawingActive && capture) input.setPointerCapture(e.pointerId);
     session.invalidate();
     return true;
   };
@@ -861,15 +841,14 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     if (touch) {
       // Touch gestures claim the pointer stream via touch-action:none and may suppress native mousedown focus;
       // mouse clicks keep native mousedown focus so Chromium preserves :focus-visible=false.
-      (canvas as HTMLElement & { focus(options?: FocusOptions & { focusVisible?: boolean }): void })
-        .focus({ preventScroll: true, focusVisible: false });
+      input.focus({ preventScroll: true, focusVisible: false });
     }
     const rect = getCanvasRect(true);
     const cx = e.clientX - rect.left;
     const cy = e.clientY - rect.top;
     if (touch && host.overlay.getMenuButtonAt(cx, cy)) {
       gestures.menuPress = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY };
-      canvas.setPointerCapture(e.pointerId);
+      input.setPointerCapture(e.pointerId);
       return;
     }
     const indicatorPaneId = host.overlay.getIndicatorAxisPaneAt(cx, cy);
@@ -877,7 +856,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       startDragMotion(e);
       gestures.indicatorScale = { paneId: indicatorPaneId, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, lastY: e.clientY };
       setCanvasCursor("ns-resize");
-      canvas.setPointerCapture(e.pointerId);
+      input.setPointerCapture(e.pointerId);
       return;
     }
     const target = hitTestChartAxis(view, cx, cy, touch ? TOUCH_AXIS_HIT : undefined);
@@ -914,7 +893,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     };
     startDragMotion(e);
     host.setPointerDragging?.(true);
-    canvas.setPointerCapture(e.pointerId);
+    input.setPointerCapture(e.pointerId);
     if (touch && target === "plot") armLongPress(e.pointerId);
   };
 
@@ -1133,31 +1112,20 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
       paneFocus: target === "plot" ? {
         hasIndicatorPanes: host.hasIndicatorPanes(),
         indicatorsHidden: host.isChartPaneMaximized(),
-        panel: requestChartPanelMaximize(canvas, "query"),
+        panel: input.panelMaximize("query"),
       } : null,
     };
-    const ContextMenuEvent = canvas.ownerDocument.defaultView?.CustomEvent ?? CustomEvent;
-    canvas.dispatchEvent(new ContextMenuEvent("chartcontextmenu", {
-      bubbles: true,
-      cancelable: true,
-      detail,
-    }));
+    input.emit("chartcontextmenu", detail);
   };
 
   const onContextMenuKeyDown = (e: KeyboardEvent): void => {
-    if (e.defaultPrevented || e.target !== canvas) return;
+    if (e.defaultPrevented || !input.isOnCanvas(e)) return;
     if (!matchesChartCanvasShortcut("context-menu", e)) return;
     e.preventDefault();
     const rect = getCanvasRect();
-    const MouseEventCtor = canvas.ownerDocument.defaultView?.MouseEvent ?? MouseEvent;
     keyboardContextMenu = true;
     try {
-      canvas.dispatchEvent(new MouseEventCtor("contextmenu", {
-        bubbles: true,
-        cancelable: true,
-        clientX: rect.left + Math.max(1, rect.width / 2),
-        clientY: rect.top + Math.max(1, rect.height / 2),
-      }));
+      input.openContextMenu(rect.left + Math.max(1, rect.width / 2), rect.top + Math.max(1, rect.height / 2));
     } finally {
       keyboardContextMenu = false;
     }
@@ -1171,18 +1139,11 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
 
   const onHelpKeyDown = (e: KeyboardEvent): void => {
     if (!interactionPolicy.helpOverlay.enabled || !interactionPolicy.helpOverlay.keyboardShortcut) return;
-    if (e.defaultPrevented || e.target !== canvas) return;
-    const target = e.target;
-    if (target instanceof HTMLElement
-      && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+    if (e.defaultPrevented || !input.isOnCanvas(e)) return;
+    if (input.isTyping(e)) return;
     if (!matchesChartCanvasShortcut("help", e)) return;
     e.preventDefault();
-    const HelpEvent = canvas.ownerDocument.defaultView?.CustomEvent ?? CustomEvent;
-    canvas.dispatchEvent(new HelpEvent("charthelp", {
-      bubbles: true,
-      cancelable: true,
-      detail: { panelId: host.panelId },
-    }));
+    input.emit("charthelp", { panelId: host.panelId });
   };
 
   const onDrawingKeyUp = (e: KeyboardEvent): void => {
@@ -1198,7 +1159,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     if (!hasActiveGesture()) invalidateRect();
   };
   const onVisibilityChange = (): void => {
-    if (ownerWindow?.document.visibilityState === "hidden") clearTransientMagnet();
+    if (input.pageHidden) clearTransientMagnet();
     if (!hasActiveGesture()) invalidateRect();
   };
 
@@ -1207,13 +1168,12 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
    * a shortcut must run once: in the chart the key event came from, else the active chart.
    */
   const ownsWindowShortcut = (e: KeyboardEvent): boolean => {
-    const target = e.target;
-    if (target instanceof Node && canvas.parentElement?.contains(target)) return true;
-    if (target instanceof Element && target.closest(".chart-interaction-canvas")) return false;
+    const owner = input.shortcutOwner(e);
+    if (owner !== "active-chart") return owner === "this-chart";
     const getKeyboardTarget = host.svc.getKeyboardTargetChartId;
     if (getKeyboardTarget) {
-      const owner = getKeyboardTarget();
-      return owner !== undefined && owner === host.panelId;
+      const active = getKeyboardTarget();
+      return active !== undefined && active === host.panelId;
     }
     return true;
   };
@@ -1221,9 +1181,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
   const onDrawingKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
     syncTransientMagnet(e);
-    const target = e.target;
-    if (target instanceof HTMLElement
-      && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+    if (input.isTyping(e)) return;
     if (!ownsWindowShortcut(e)) return;
     const drawings = host.svc.getAnalysisContext().drawings;
     if (matchesChartCanvasShortcut("drawing-delete", e)) {
@@ -1276,8 +1234,8 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
         drawings.clearSelection();
         session.invalidate();
         e.preventDefault();
-      } else if (requestChartPanelMaximize(canvas, "query").maximized) {
-        requestChartPanelMaximize(canvas, "exit");
+      } else if (input.panelMaximize("query").maximized) {
+        input.panelMaximize("exit");
         e.preventDefault();
       }
       return;
@@ -1387,24 +1345,26 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     if (gestures.pan || gestures.indicatorScale) onPointerDrag(e, cx, cy);
   };
 
-  canvas.addEventListener("wheel", onWheel, { passive: false });
-  canvas.addEventListener("pointerenter", invalidateRect);
-  canvas.addEventListener("pointermove", onPointerMoveMain);
-  canvas.addEventListener("pointerleave", onPointerLeave);
-  canvas.addEventListener("pointerdown", onPointerDown);
-  canvas.addEventListener("pointerup", onPointerUp);
-  canvas.addEventListener("pointercancel", onPointerCancel);
-  canvas.addEventListener("lostpointercapture", onLostPointerCapture);
-  canvas.addEventListener("contextmenu", onContextMenu);
-  canvas.addEventListener("dblclick", onDblClick);
-  canvas.addEventListener(CHART_OVERLAY_ACTION_EVENT, onOverlayAction as EventListener);
-  canvas.addEventListener("keydown", onHelpKeyDown);
-  canvas.addEventListener("keydown", onContextMenuKeyDown);
-  ownerWindow?.addEventListener("pointerup", onPointerUp);
-  ownerWindow?.addEventListener("keydown", onDrawingKeyDown);
-  ownerWindow?.addEventListener("keyup", onDrawingKeyUp);
-  ownerWindow?.addEventListener("blur", onWindowBlur);
-  ownerWindow?.document.addEventListener("visibilitychange", onVisibilityChange);
+  const stopListening = [
+    input.listen("canvas", "wheel", onWheel, { passive: false }),
+    input.listen("canvas", "pointerenter", invalidateRect),
+    input.listen("canvas", "pointermove", onPointerMoveMain),
+    input.listen("canvas", "pointerleave", onPointerLeave),
+    input.listen("canvas", "pointerdown", onPointerDown),
+    input.listen("canvas", "pointerup", onPointerUp),
+    input.listen("canvas", "pointercancel", onPointerCancel),
+    input.listen("canvas", "lostpointercapture", onLostPointerCapture),
+    input.listen("canvas", "contextmenu", onContextMenu),
+    input.listen("canvas", "dblclick", onDblClick),
+    input.onOverlayAction(onOverlayAction),
+    input.listen("canvas", "keydown", onHelpKeyDown),
+    input.listen("canvas", "keydown", onContextMenuKeyDown),
+    input.listen("window", "pointerup", onPointerUp),
+    input.listen("window", "keydown", onDrawingKeyDown),
+    input.listen("window", "keyup", onDrawingKeyUp),
+    input.listen("window", "blur", onWindowBlur),
+    input.onPageVisibility(onVisibilityChange),
+  ];
 
   return () => {
     controllerDisposed = true;
@@ -1426,29 +1386,8 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
     }
     endActiveGesture();
     finishIndicatorScaleGesture();
-    canvas.removeEventListener("wheel", onWheel);
-    canvas.removeEventListener("pointerenter", invalidateRect);
-    canvas.removeEventListener("pointermove", onPointerMoveMain);
-    canvas.removeEventListener("pointerleave", onPointerLeave);
-    canvas.removeEventListener("pointerdown", onPointerDown);
-    canvas.removeEventListener("pointerup", onPointerUp);
-    canvas.removeEventListener("pointercancel", onPointerCancel);
-    canvas.removeEventListener("lostpointercapture", onLostPointerCapture);
-    canvas.removeEventListener("contextmenu", onContextMenu);
-    canvas.removeEventListener("dblclick", onDblClick);
-    canvas.removeEventListener(CHART_OVERLAY_ACTION_EVENT, onOverlayAction as EventListener);
-    canvas.removeEventListener("keydown", onHelpKeyDown);
-    canvas.removeEventListener("keydown", onContextMenuKeyDown);
-    ownerWindow?.removeEventListener("pointerup", onPointerUp);
-    ownerWindow?.removeEventListener("keydown", onDrawingKeyDown);
-    ownerWindow?.removeEventListener("keyup", onDrawingKeyUp);
-    ownerWindow?.removeEventListener("blur", onWindowBlur);
-    ownerWindow?.document.removeEventListener("visibilitychange", onVisibilityChange);
-    rectObserver?.disconnect();
-    if (canCacheRect) {
-      ownerWindow?.removeEventListener("resize", invalidateRect);
-      ownerWindow?.removeEventListener("scroll", invalidateRect, { capture: true });
-    }
+    for (const stop of stopListening) stop();
+    stopRectWatch?.();
     invalidateRect();
     gestures.reset();
   };

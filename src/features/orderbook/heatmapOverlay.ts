@@ -87,6 +87,7 @@ import { HeatmapResidentScene, type HeatmapResidentSceneHost } from "./heatmapRe
 import { HeatmapHover, type HeatmapHoverHost } from "./heatmapHover.js";
 import { HeatmapScreenRaster, type HeatmapScreenRasterHost } from "./heatmapScreenRaster.js";
 import { HeatmapVisibility, type HeatmapVisibilityHost } from "./heatmapVisibility.js";
+import { canCreateScratchCanvas } from "../../core/surface/domSurface.js";
 
 export {
   HEATMAP_CPU_RASTER_CHART_BUDGET_BYTES,
@@ -1936,7 +1937,7 @@ export class OrderbookHeatmapOverlay {
     const transform = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
     if (transform && (transform.b !== 0 || transform.c !== 0 || !(transform.a > 0) || !(transform.d > 0))) return false;
     const ownerDoc = getCanvasOwnerDocument(ctx.canvas);
-    if (typeof OffscreenCanvas !== "function" && typeof ownerDoc?.createElement !== "function") return false;
+    if (!canCreateScratchCanvas(ownerDoc)) return false;
     this.cellRasterOwnerDoc = ownerDoc;
     if (!this.cellRaster) {
       this.cellRaster = new HeatmapCellRasterCache((width, height) => this.createCellRasterBitmap(width, height));

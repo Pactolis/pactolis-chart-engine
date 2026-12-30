@@ -1,6 +1,6 @@
 {
   "name": "@pactolis/chart-engine",
-  "version": "0.25.0",
+  "version": "0.26.0",
   "description": "Canvas chart engine behind Pactolis: footprint and candlestick rendering, scales, indicators, order book heatmaps and drawing tools.",
   "license": "Apache-2.0",
   "author": "Pactolis",
@@ -295,6 +295,14 @@
       "types": "./dist/features/chart/drawingInteractionState.d.ts",
       "default": "./dist/features/chart/drawingInteractionState.js"
     },
+    "./features/chart/engineWorker/engineWorker": {
+      "types": "./dist/features/chart/engineWorker/engineWorker.d.ts",
+      "default": "./dist/features/chart/engineWorker/engineWorker.js"
+    },
+    "./features/chart/engineWorker/engineWorkerHost": {
+      "types": "./dist/features/chart/engineWorker/engineWorkerHost.d.ts",
+      "default": "./dist/features/chart/engineWorker/engineWorkerHost.js"
+    },
     "./features/chart/globalRenderScheduler": {
       "types": "./dist/features/chart/globalRenderScheduler.d.ts",
       "default": "./dist/features/chart/globalRenderScheduler.js"
@@ -455,6 +463,7 @@
     "check:browser": "tsc -p tsconfig.browser.json",
     "test:browser": "playwright test",
     "harness": "vite",
+    "benchmark:engine-worker": "node scripts/engine-worker-benchmark.mjs",
     "benchmark:footprint-text": "node scripts/footprint-text-gate-benchmark.mjs",
     "benchmark:gpu": "node scripts/gpu-heatmap-benchmark.mjs",
     "benchmark:gpu-matrix": "node scripts/gpu-matrix.mjs",

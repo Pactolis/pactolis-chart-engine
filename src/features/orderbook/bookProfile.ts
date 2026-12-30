@@ -27,6 +27,8 @@ const FLOW_COLUMN_MIN_WIDTH = 16;
 const LABEL_CHAR_WIDTH = 6;
 /** Height one label takes; labels closer than this would touch. */
 const LABEL_HEIGHT = 11;
+/** How far an ordinary label may give way to a wall beside it without leaving its own row. */
+const LABEL_MAX_NUDGE = 3;
 
 export interface BookProfileBucket {
   /** Bucket start price (bucket covers [price, price + step)). */
@@ -332,7 +334,8 @@ export function bookProfileFlowColumn(
  * Places the value labels: next to the bar's end when the text fits, otherwise inside the bar
  * near the outer edge. With `highlightWalls` every wall gets a label whatever `labelTopN` says,
  * largest first, and labels never overlap: a wall's label may move by up to one label height,
- * and a label that still finds no free place is left out.
+ * the others by a few pixels where a wall would cover them, and a label that still finds no free
+ * place is left out.
  */
 export function layoutBookProfileLabels(
   bars: readonly BookProfileBar[],
@@ -384,10 +387,22 @@ export function layoutBookProfileLabels(
       break;
     }
   }
+  // Walls are painted over the ordinary labels, so what a wall takes up is not free for them.
+  const isUnderWall = (label: BookProfileLabel, y: number): boolean => {
+    const reach = Math.abs(outerEdge - label.x);
+    return walls.some((wall) => reach < drawnWallLength(wall, strip.width)
+      && y + LABEL_HEIGHT / 2 > wall.y && y - LABEL_HEIGHT / 2 < wall.y + drawnWallHeight(wall));
+  };
   readable.sort((a, b) => b.value - a.value || a.price - b.price);
   for (const bar of readable) {
     const label = labelOf(bar);
-    if (isFree(label, label.y)) placed.push(label);
+    const reach = Math.min(LABEL_MAX_NUDGE, bar.height / 2);
+    for (let shift = 0; shift <= reach; shift += 0.5) {
+      const y = [label.y - shift, label.y + shift].find((at) => !isUnderWall(label, at));
+      if (y === undefined) continue;
+      if (isFree(label, y)) placed.push({ ...label, y });
+      break;
+    }
   }
   return placed;
 }
@@ -405,6 +420,14 @@ export type BookProfileView = BookProfileViewport & {
 /** Bars get a 1 px gap once the rows are tall enough to show one. */
 function drawnHeight(height: number): number {
   return height >= 4 ? height - 1 : Math.max(1, height);
+}
+
+function drawnWallLength(bar: BookProfileBar, stripWidth: number): number {
+  return Math.min(stripWidth, Math.max(3, bar.length));
+}
+
+function drawnWallHeight(bar: BookProfileBar): number {
+  return Math.max(2, drawnHeight(bar.height));
 }
 
 /**
@@ -448,7 +471,8 @@ export function paintBookProfileBars(
 
 /**
  * Draws the walls over the rest of the strip: filled in the side's colour with a light outline
- * (a light end cap when the row is too thin for one) and an outlined label.
+ * (a light end cap when the row is too thin for one) and an outlined label. A bucket at the mid
+ * price can hold both sides; the shorter bar is drawn on top of the wall there, or it would be gone.
  */
 export function paintBookProfileWalls(
   ctx: Ctx2d,
@@ -463,12 +487,20 @@ export function paintBookProfileWalls(
   const outerEdge = fromRight ? strip.x + strip.width : strip.x;
   for (const bar of bars) {
     if (!bar.wall) continue;
-    const length = Math.min(strip.width, Math.max(3, bar.length));
-    const height = Math.max(2, drawnHeight(bar.height));
+    const other = bars.find((candidate) => candidate.price === bar.price && candidate.side !== bar.side && candidate.length > 0);
+    // Of two walls in one bucket the longer one draws both.
+    if (other?.wall && (other.length > bar.length || (other.length === bar.length && bar.side === "bid"))) continue;
+    const length = drawnWallLength(bar, strip.width);
+    const height = drawnWallHeight(bar);
     const x = (fromRight ? outerEdge - length : outerEdge) - originX;
     const y = bar.y - originY;
     ctx.fillStyle = bar.side === "bid" ? uiColor.buy : uiColor.sell;
     ctx.fillRect(x, y, length, height);
+    if (other && other.length < bar.length) {
+      const inner = Math.min(length, Math.max(1, other.length));
+      ctx.fillStyle = other.side === "bid" ? uiColor.buy : uiColor.sell;
+      ctx.fillRect((fromRight ? outerEdge - inner : outerEdge) - originX, y, inner, height);
+    }
     if (height >= 4) {
       ctx.strokeStyle = uiColor.textHeading;
       ctx.lineWidth = 1;

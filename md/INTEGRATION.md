@@ -132,6 +132,48 @@ Host mount/dispose sırasında `registerRuntime`/`unregisterRuntime` çağrılar
 paket tüketimi örn. `import { mountChartRuntime } from "@pactolis/chart-engine/features/chart/ChartRuntime"`
 şeklindedir (paket yolu; repoda karşılığı `src/features/chart/ChartRuntime.ts`).
 
+## Grafiği worker'da çalıştırma (CE #842)
+
+`mountChartRuntime` ile açılan grafiğin aynısı bir dedicated worker'da da açılır: aynı öğeler, aynı `ChartSurfaceModel`,
+aynı olaylar (`chartcontextmenu`, `charthelp`, gösterge ayar penceresi). Worker dosyası port'ları sayfanın yaptığı gibi
+configure eder ve motoru başlatır:
+
+```ts
+// chartWorker.ts
+import { startChartEngineWorker } from "@pactolis/chart-engine/features/chart/engineWorker/engineWorker";
+import "./chartPorts"; // configureChartHost, configureChartDataSource, ...
+
+startChartEngineWorker({ services: ({ panelId, state, hostData }) => createServices(panelId, state, hostData) });
+```
+
+```ts
+// Sayfa
+import { ChartEngineWorkerHost, missingEngineWorkerFeatures } from "@pactolis/chart-engine/features/chart/engineWorker/engineWorkerHost";
+
+const worker = new ChartEngineWorkerHost({
+  createWorker: () => new Worker(new URL("./chartWorker.ts", import.meta.url), { type: "module" }),
+  keyboardTarget: () => activePanelId,
+});
+const chart = missingEngineWorkerFeatures().length === 0
+  ? worker.mount(root, state, panelId, surface, { onStateChange, onCrash: (message) => reopen(message) })
+  : mountChartRuntime(root, state, services, panelId, surface, onStateChange);
+```
+
+- **Paylaşım:** bir `ChartEngineWorkerHost` bir worker'dır ve birden çok grafik taşır; hangi grafiğin hangi worker'a
+  gideceğini host seçer. WebGL2 ile worker başına en çok 3 grafik verin (`MAX_WEBGL_CHARTS_PER_WORKER`): Chromium bir
+  worker'da 4 WebGL bağlamı tutar (sayfada 16), beşincisi istenince en eskisini kapatır. Her grafik bir bağlam, gösterge
+  çizgileri hep birlikte bir bağlam kullanır. WebGPU ve Canvas2D'de bu sınır yoktur. Worker ilk grafikle başlar, son
+  grafik kapanınca biter. Aynı worker'ın grafikleri aynı pencerede olmalıdır; grafik başka pencereye taşınacaksa
+  kapatılıp orada açılır.
+- **Servisler worker'dadır.** Çizimler, analiz ve veri akışı `services` ile worker'ın içinde kurulur; `hostData` oraya
+  kopyalanarak gider. `runtime` metotlarını sayfadan çağırmanın yolu henüz yoktur (CE #843). Host kendi mesajlarını
+  `worker.worker` üzerinden yollayabilir, motor kendi mesajlarını `channel` alanından tanır.
+- **Çökme:** worker `answerTimeoutMs` (varsayılan 10 sn) içinde cevap vermezse çökmüş sayılır: grafiklerinin öğeleri
+  kaldırılır, `surface.status` `"failed"` olur ve `onCrash` çağrılır. Sonraki `mount` yeni worker ve yeni canvas'larla açar.
+- **GPU:** WebGL2, WebGPU ve Canvas2D worker'da da çalışır; arka uç ayarları ve düşüş sırası aynıdır. Kaybolan bağlamın
+  canvas'ı sayfadaki öğesiyle birlikte değişir.
+- **Karşılaştırma:** `npm run benchmark:engine-worker` aynı grafikleri iki yerde ölçer ([TESTING.md](TESTING.md)).
+
 ## Gösterge ısınması ve üst zaman dilimli MA (CE #541)
 
 Varsayılan olarak kapalıdır; açılmadıkça yükleme, istekler ve çizim eskisi gibidir.

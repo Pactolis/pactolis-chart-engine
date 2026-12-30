@@ -14,8 +14,8 @@ function jobBlock(name) {
   return lines.slice(start + 1, end === -1 ? lines.length : end).join('\n');
 }
 
-function listedTests(project) {
-  const args = ['--no-install', 'playwright', 'test', `--project=${project}`, '--workers=1', '--list', '--reporter=json'];
+function listedTests(project, ...filter) {
+  const args = ['--no-install', 'playwright', 'test', `--project=${project}`, '--workers=1', '--list', '--reporter=json', ...filter];
   const result = spawnSync('npx', args, { encoding: 'utf8', timeout: 120_000, windowsHide: true });
   assert.equal(result.status, 0, `Playwright ${project} listing failed: ${result.stderr}`);
   const report = JSON.parse(result.stdout);
@@ -33,13 +33,16 @@ function listedTests(project) {
   return names;
 }
 
-test('PR CI runs one census job without the Tam/L2-L9 load profiles', () => {
+test('PR CI runs the census in two parts without the Tam/L2-L9 load profiles', () => {
   assert.doesNotMatch(workflow, /census-shards/, 'shard matrix and aggregator are removed');
   assert.match(jobBlock('test'), /fail-fast:\s*true/);
   assert.doesNotMatch(jobBlock('changes'), /needs:/, 'change selection starts with the unit matrix');
   const censusBlock = jobBlock('census');
   assert.match(censusBlock, /if:\s*github\.event_name\s*==\s*'pull_request' && needs\.changes\.outputs\.census == 'true'$/m);
-  assert.match(censusBlock, /--project=census\b/);
+  assert.match(censusBlock, /--project=census --workers=1 \$\{\{ matrix\.filter \}\} "#308 burst"$/m);
+  assert.match(censusBlock, /fail-fast: false/, 'one part must not cancel the other');
+  assert.deepEqual([...censusBlock.matchAll(/- part: (\S+)\s+filter: (\S+)/g)].map(([, part, filter]) => [part, filter]),
+    [['burst', '--grep'], ['rest', '--grep-invert']]);
   assert.match(censusBlock, /--workers=1/);
   assert.match(censusBlock, /npm ci --no-audit --no-fund/);
   assert.match(censusBlock, /if: failure\(\)/);
@@ -53,7 +56,7 @@ test('PR CI runs one census job without the Tam/L2-L9 load profiles', () => {
   assert.match(jobBlock('changes'), /fetch-depth: 2/, 'selection diffs the merge commit against its base parent');
   assert.match(jobBlock('changes'), /node scripts\/select-ci-tests\.mjs/);
   assert.match(jobBlock('pan'), /if:\s*github\.event_name\s*==\s*'pull_request' && needs\.changes\.outputs\.pan == 'true'/);
-  assert.match(jobBlock('pan'), /pan-regression-check\.mjs --base/);
+  assert.match(jobBlock('pan'), /pan-regression-check\.mjs --base "\$RUNNER_TEMP\/base" --runs 2$/m);
   assert.match(jobBlock('ci-result'), /needs: \[test, changes, browser, lifecycle, census, pan\]/);
   assert.match(jobBlock('ci-result'), /if: always\(\)/);
 
@@ -66,6 +69,10 @@ test('PR CI runs one census job without the Tam/L2-L9 load profiles', () => {
   assert.ok(all.some((name) => name.includes('#377')), 'census includes #377');
   assert.ok(all.some((name) => name.includes('#392')), 'census includes #392');
   assert.ok(all.some((name) => name.includes('#308 burst')), 'census includes #308 burst');
+  const burst = listedTests('census', '--grep', '#308 burst');
+  const rest = listedTests('census', '--grep-invert', '#308 burst');
+  assert.equal(burst.length, 1, 'the burst part runs the burst scenario only');
+  assert.deepEqual([...burst, ...rest].sort(), [...all].sort(), 'the two parts run every census test once (#845)');
   assert.match(censusSpec, /test\.skip\(ENDURANCE_MINUTES <= 0/,
     'runtime endurance remains an explicit conditional skip, not a workflow filter');
   assert.doesNotMatch(censusBlock, /CHART_ENDURANCE_(?:MINUTES|PROFILE)\s*:/,

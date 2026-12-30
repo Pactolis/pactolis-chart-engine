@@ -18,14 +18,14 @@ export class LifecycleController implements Controller {
   }
 
   interval(callback: () => void, ms: number): number {
-    const id = window.setInterval(callback, ms);
-    this.add(() => window.clearInterval(id));
+    const id = setInterval(callback, ms) as unknown as number;
+    this.add(() => clearInterval(id));
     return id;
   }
 
   timeout(callback: () => void, ms: number): number {
-    const id = window.setTimeout(callback, ms);
-    this.add(() => window.clearTimeout(id));
+    const id = setTimeout(callback, ms) as unknown as number;
+    this.add(() => clearTimeout(id));
     return id;
   }
 

@@ -1,5 +1,7 @@
 // Whether the heatmap can be seen: panel, tab, detached canvas and scrolled-out canvas.
-import { getCanvasOwnerDocument, isOffscreenCanvas, type CanvasTarget } from "../../core/gpu/canvasTarget.js";
+import type { CanvasTarget } from "../../core/gpu/canvasTarget.js";
+import { canvasRealm } from "../../core/surface/domSurface.js";
+import type { SurfaceRealm } from "../../core/surface/surfaceRealm.js";
 
 /** What the visibility tracker needs from its overlay. */
 export interface HeatmapVisibilityHost {
@@ -11,16 +13,17 @@ export interface HeatmapVisibilityHost {
 export class HeatmapVisibility {
   private explicitVisible = true;
   needsRedrawOnVisible = false;
-  private observedDoc: Document | null = null;
+  private observedRealm: SurfaceRealm | null = null;
+  private stopVisibilityWatch: (() => void) | null = null;
   private observedCanvas: CanvasTarget | null = null;
-  private observer: IntersectionObserver | null = null;
+  private stopIntersectionWatch: (() => void) | null = null;
   private observedIntersecting: boolean | null = null;
 
   constructor(private readonly host: HeatmapVisibilityHost) {}
 
   private readonly handleDocumentChange = (): void => {
     if (this.host.disposed) return;
-    if (this.observedDoc?.visibilityState === "hidden") {
+    if (this.observedRealm?.visibilityState === "hidden") {
       this.host.releaseRasterCache();
     } else if (
       this.needsRedrawOnVisible
@@ -46,58 +49,33 @@ export class HeatmapVisibility {
 
   track(canvas: CanvasTarget | undefined): void {
     if (this.host.disposed) return;
-    const nextDoc = getCanvasOwnerDocument(canvas);
-    if (nextDoc !== this.observedDoc) {
-      if (this.observedDoc && typeof this.observedDoc.removeEventListener === "function") {
-        this.observedDoc.removeEventListener("visibilitychange", this.handleDocumentChange);
-      }
-      this.observedDoc = nextDoc;
-      if (nextDoc && typeof nextDoc.addEventListener === "function") {
-        nextDoc.addEventListener("visibilitychange", this.handleDocumentChange);
-      }
+    const nextRealm = canvasRealm(canvas);
+    if (nextRealm !== this.observedRealm) {
+      this.stopVisibilityWatch?.();
+      this.observedRealm = nextRealm;
+      this.stopVisibilityWatch = nextRealm?.onVisibilityChange(this.handleDocumentChange) ?? null;
     }
 
     const nextCanvas = canvas ?? null;
     if (nextCanvas !== this.observedCanvas) {
-      if (this.observer) {
-        try {
-          this.observer.disconnect();
-        } catch {
-          // Ignore mock observer teardown failures.
-        }
-        this.observer = null;
-      }
+      this.stopIntersectionWatch?.();
+      this.stopIntersectionWatch = null;
       this.observedCanvas = nextCanvas;
       this.observedIntersecting = null;
-      if (nextCanvas && nextDoc && !isOffscreenCanvas(nextCanvas)) {
-        const ObserverCtor =
-          (nextDoc as { defaultView?: { IntersectionObserver?: typeof IntersectionObserver } | null } | null)
-            ?.defaultView?.IntersectionObserver
-          ?? (typeof IntersectionObserver === "function" ? IntersectionObserver : undefined);
-        if (typeof ObserverCtor === "function") {
-          try {
-            const observer = new ObserverCtor((entries) => {
-              if (this.host.disposed || this.observer !== observer) return;
-              const entry = entries[entries.length - 1];
-              if (!entry) return;
-              this.observedIntersecting = entry.isIntersecting;
-              if (!entry.isIntersecting) {
-                this.host.releaseRasterCache();
-              } else if (
-                this.needsRedrawOnVisible
-                && !this.isObservedCanvasHidden()
-              ) {
-                this.needsRedrawOnVisible = false;
-                this.host.invalidate();
-              }
-            });
-            observer.observe(nextCanvas);
-            this.observer = observer;
-          } catch {
-            // Non-Element mock targets are ignored when native IntersectionObserver exists.
-            this.observer = null;
+      if (nextCanvas && nextRealm) {
+        this.stopIntersectionWatch = nextRealm.observeIntersection(nextCanvas, (intersecting) => {
+          if (this.host.disposed || this.observedCanvas !== nextCanvas) return;
+          this.observedIntersecting = intersecting;
+          if (!intersecting) {
+            this.host.releaseRasterCache();
+          } else if (
+            this.needsRedrawOnVisible
+            && !this.isObservedCanvasHidden()
+          ) {
+            this.needsRedrawOnVisible = false;
+            this.host.invalidate();
           }
-        }
+        });
       }
     }
   }
@@ -108,8 +86,8 @@ export class HeatmapVisibility {
 
   isHidden(canvas: CanvasTarget | undefined): boolean {
     if (!this.explicitVisible) return true;
-    const doc = getCanvasOwnerDocument(canvas) ?? this.observedDoc;
-    if (doc?.visibilityState === "hidden") return true;
+    const realm = canvasRealm(canvas) ?? this.observedRealm;
+    if (realm?.visibilityState === "hidden") return true;
     if ((canvas as { isConnected?: boolean } | undefined)?.isConnected === false) return true;
     if (canvas && canvas === this.observedCanvas && this.observedIntersecting === false) {
       return true;
@@ -118,19 +96,12 @@ export class HeatmapVisibility {
   }
 
   release(): void {
-    if (this.observer) {
-      try {
-        this.observer.disconnect();
-      } catch {
-        // Ignore mock observer teardown failures.
-      }
-      this.observer = null;
-    }
+    this.stopIntersectionWatch?.();
+    this.stopIntersectionWatch = null;
     this.observedCanvas = null;
     this.observedIntersecting = null;
-    if (this.observedDoc && typeof this.observedDoc.removeEventListener === "function") {
-      this.observedDoc.removeEventListener("visibilitychange", this.handleDocumentChange);
-    }
-    this.observedDoc = null;
+    this.stopVisibilityWatch?.();
+    this.stopVisibilityWatch = null;
+    this.observedRealm = null;
   }
 }

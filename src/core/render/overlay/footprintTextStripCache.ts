@@ -34,6 +34,7 @@ import {
   type BarCellTextCacheEntry,
   type FormattedCellText,
 } from "./footprintCellText.js";
+import { canCreatePageCanvas } from "../../surface/domSurface.js";
 
 /** Default strip memory budget (bytes, RGBA8). */
 export const FOOTPRINT_TEXT_STRIP_DEFAULT_BUDGET_BYTES = 32 * 1024 * 1024;
@@ -164,8 +165,7 @@ function defaultCanvasFactory(
 
 /** True when this runtime can create strip canvases by default. */
 export function footprintTextStripCanvasAvailable(): boolean {
-  return typeof OffscreenCanvas === "function"
-    || (typeof document !== "undefined" && typeof document.createElement === "function");
+  return canCreatePageCanvas();
 }
 
 export function footprintTextFont(fontSize: number): string {

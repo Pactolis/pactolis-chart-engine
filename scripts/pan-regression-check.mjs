@@ -21,6 +21,9 @@ export const BENCHMARK_INPUTS = [
 /** A phase fails only when it is this much slower in the median, and in every single pairing of runs. */
 export const REGRESSION_RULE = Object.freeze({ medianRatio: 1.3, minimumDeltaMs: 0.5 });
 
+/** A "slower" answer from fewer runs than this is measured again up to it before it counts (CE #845). */
+export const CONFIRMATION_RUNS = 3;
+
 /** @param {readonly number[]} values */
 const median = (values) => {
   const sorted = [...values].sort((a, b) => a - b);
@@ -72,6 +75,30 @@ export function compareReports(baseReports, headReports) {
         && Math.min(...headMs) > Math.max(...baseMs),
     };
   });
+}
+
+/**
+ * Measures both versions in turns. Fewer than `CONFIRMATION_RUNS` turns can only pass a change:
+ * when they say "slower", the missing turns run too and the verdict comes from all of them.
+ * @param {number} runs
+ * @param {(side: "base" | "head", run: number) => { results: readonly PanResult[] }} measure
+ */
+export function measureAndCompare(runs, measure) {
+  /** @type {{ results: readonly PanResult[] }[]} */
+  const baseReports = [];
+  /** @type {{ results: readonly PanResult[] }[]} */
+  const headReports = [];
+  const measureUntil = (/** @type {number} */ total) => {
+    for (let run = baseReports.length + 1; run <= total; run++) {
+      // Taking turns also keeps a checkout from starting its dev server while its previous one still exits.
+      baseReports.push(measure("base", run));
+      headReports.push(measure("head", run));
+    }
+    return compareReports(baseReports, headReports);
+  };
+  let rows = measureUntil(runs);
+  if (runs < CONFIRMATION_RUNS && rows.some((row) => row.regressed)) rows = measureUntil(CONFIRMATION_RUNS);
+  return { rows, runs: baseReports.length, regressed: rows.some((row) => row.regressed) };
 }
 
 /** @param {ReturnType<typeof compareReports>} rows */
@@ -153,17 +180,11 @@ function main() {
     return;
   }
 
-  const baseReports = [];
-  const headReports = [];
-  for (let run = 1; run <= options.runs; run++) {
-    // Taking turns also keeps a checkout from starting its dev server while its previous one still exits.
-    baseReports.push(runBenchmark(baseDir, join(output, `base-${run}.json`)));
-    headReports.push(runBenchmark(headDir, join(output, `head-${run}.json`)));
-  }
-  const rows = compareReports(baseReports, headReports);
+  const { rows, runs, regressed } = measureAndCompare(options.runs, (side, run) =>
+    runBenchmark(side === "base" ? baseDir : headDir, join(output, `${side}-${run}.json`)));
   writeFileSync(join(output, "comparison.json"), `${JSON.stringify(rows, null, 2)}\n`);
-  publish(comparisonTable(rows));
-  if (rows.some((row) => row.regressed)) process.exitCode = 1;
+  publish(comparisonTable(rows) + (runs > options.runs ? `\n\n${options.runs} runs said "slower", so this verdict comes from ${runs}.` : ""));
+  if (regressed) process.exitCode = 1;
 }
 
 if (process.argv[1] !== undefined && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main();
