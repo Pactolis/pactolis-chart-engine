@@ -54,8 +54,8 @@ export function installWebGpuOffscreenPresent(): void {
   }
 }
 
-/** The last frame drawn for `canvas`, four bytes a pixel. */
-export async function readPresentedPixels(canvas: object): Promise<number[]> {
+/** The last frame drawn for `canvas`, four bytes a pixel, as base64. */
+export async function readPresentedPixels(canvas: object): Promise<string> {
   const frame = presented.get(canvas);
   if (!frame) throw new Error("no WebGPU frame was drawn for this canvas");
   const { device, texture } = frame;
@@ -67,8 +67,8 @@ export async function readPresentedPixels(canvas: object): Promise<number[]> {
   device.queue.submit([encoder.finish()]);
   await buffer.mapAsync(GPUMapMode.READ);
   const rows = new Uint8Array(buffer.getMappedRange());
-  const pixels: number[] = [];
-  for (let y = 0; y < height; y++) for (let x = 0; x < width * 4; x++) pixels.push(rows[y * bytesPerRow + x]!);
+  let binary = "";
+  for (let y = 0; y < height; y++) binary += String.fromCharCode(...rows.subarray(y * bytesPerRow, y * bytesPerRow + width * 4));
   buffer.destroy();
-  return pixels;
+  return btoa(binary);
 }

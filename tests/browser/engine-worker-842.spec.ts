@@ -172,20 +172,20 @@ for (const gpu of ["webgl2", "canvas2d"]) {
 }
 
 test("webgpu draws the same scene in a worker as on the page", async ({ page }) => {
-  const scenes: number[][] = [];
+  const scenes: Buffer[] = [];
   for (const mode of ["page", "shared"] as const) {
     await open(page, mode, { gpu: "webgpu", presentOffscreen: true });
     expect(await backendOf(page)).toBe("webgpu");
-    scenes.push(await probe(page, "scenePixels"));
+    scenes.push(Buffer.from(await probe(page, "scenePixels"), "base64"));
     expect(await problems(page)).toEqual([]);
   }
-  const [main, worker] = scenes as [number[], number[]];
+  const [main, worker] = scenes as [Buffer, Buffer];
   expect(worker).toHaveLength(900 * 600 * 4);
-  const background = main.slice(0, 4).join();
+  const background = main.readUInt32LE(0);
   let painted = 0;
   let different = 0;
   for (let i = 0; i < main.length; i += 4) {
-    if (main.slice(i, i + 4).join() !== background) painted += 1;
+    if (main.readUInt32LE(i) !== background) painted += 1;
     if ([0, 1, 2, 3].some((channel) => Math.abs(main[i + channel]! - worker[i + channel]!) > 2)) different += 1;
   }
   expect(painted).toBeGreaterThan(5_000);
