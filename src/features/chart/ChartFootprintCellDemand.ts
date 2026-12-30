@@ -21,8 +21,12 @@ export interface ChartFootprintCellDemandHost {
   readonly state: Pick<ChartPanelState, "market" | "chartType">;
   readonly svc: Pick<ChartRuntimeServices, "analysisReadsFootprintCells">;
   readonly pipeline: Pick<ChartDataPipeline, "footprintCellsDeferred" | "deferredCellRanges" | "intervalMs"> & {
-    readonly series?: Pick<ChartDataPipeline["series"], "evictFootprintCellsToBudget" | "hasEvictedCellsInRange" | "noteBarCellsAccessed" | "timeOfIndex" | "length">;
-    restoreEvictedCells?(from: number, to: number): Promise<boolean>;
+    readonly series?: Pick<ChartDataPipeline["series"], "evictFootprintCellsToBudget" | "hasEvictedCellsInRange" | "noteBarCellsAccessed" | "timeOfIndex" | "length"> & {
+      readonly totalFootprintCells?: number;
+      readonly maxFootprintCells?: number;
+      readonly evictedCellBarCount?: number;
+    };
+    restoreEvictedCells?(from: number, to: number, options?: { respectBudget?: boolean }): Promise<boolean>;
   };
   readonly indicatorController: Pick<ChartIndicatorController, "listInstances">;
   readonly historyController: Pick<ChartHistoryController, "loadDeferredFootprintCells">;
@@ -43,6 +47,8 @@ export class ChartFootprintCellDemand {
   /** True only after user-driven zoom-out pushes `colWidth` below footprint LOD (`FOOTPRINT_MIN_COL_WIDTH`). */
   private userZoomedOut = false;
   private queued = false;
+  private restoreBudgetExhaustedCap: number | null = null;
+  private restoreBudgetExhaustedAtTotal: number | null = null;
 
   constructor(private readonly host: ChartFootprintCellDemandHost) {}
 
@@ -183,11 +189,56 @@ export class ChartFootprintCellDemand {
       );
     }
     if (series && typeof series.hasEvictedCellsInRange === "function" && this.needsCells()) {
-      const restoreRanges: Array<{ from: number; to: number }> = [...protectedRanges];
-      if (visible) restoreRanges.push({ from: visible.from - buffer, to: visible.to + buffer });
-      for (const r of restoreRanges) {
-        if (series.hasEvictedCellsInRange(r.from, r.to)) {
-          void this.host.pipeline.restoreEvictedCells?.(r.from, r.to);
+      const totalCells = typeof series.totalFootprintCells === "number" ? series.totalFootprintCells : undefined;
+      const maxCells = typeof series.maxFootprintCells === "number" ? series.maxFootprintCells : undefined;
+      if (this.restoreBudgetExhaustedCap !== null && maxCells !== undefined && maxCells !== this.restoreBudgetExhaustedCap) {
+        this.restoreBudgetExhaustedCap = null;
+        this.restoreBudgetExhaustedAtTotal = null;
+      }
+      if (
+        this.restoreBudgetExhaustedAtTotal !== null
+        && totalCells !== undefined
+        && totalCells < this.restoreBudgetExhaustedAtTotal
+      ) {
+        this.restoreBudgetExhaustedCap = null;
+        this.restoreBudgetExhaustedAtTotal = null;
+      }
+      if (protectAll) {
+        const budgetFull =
+          totalCells !== undefined
+          && maxCells !== undefined
+          && (totalCells >= maxCells || this.restoreBudgetExhaustedCap === maxCells);
+        if (
+          !budgetFull
+          && typeof series.timeOfIndex === "function"
+          && typeof series.length === "number"
+          && series.length > 0
+        ) {
+          const allFrom = series.timeOfIndex(0);
+          const allTo = series.timeOfIndex(series.length - 1);
+          if (series.hasEvictedCellsInRange(allFrom, allTo)) {
+            const p = this.host.pipeline.restoreEvictedCells?.(allFrom, allTo, { respectBudget: true });
+            if (p && maxCells !== undefined) {
+              const snapshotTotal = totalCells ?? 0;
+              void p.then((applied) => {
+                if (!applied && typeof series.evictedCellBarCount === "number" && series.evictedCellBarCount > 0) {
+                  this.restoreBudgetExhaustedCap = maxCells;
+                  this.restoreBudgetExhaustedAtTotal = Math.max(
+                    snapshotTotal,
+                    typeof series.totalFootprintCells === "number" ? series.totalFootprintCells : snapshotTotal,
+                  );
+                }
+              });
+            }
+          }
+        }
+      } else {
+        const restoreRanges: Array<{ from: number; to: number }> = [...protectedRanges];
+        if (visible) restoreRanges.push({ from: visible.from - buffer, to: visible.to + buffer });
+        for (const r of restoreRanges) {
+          if (series.hasEvictedCellsInRange(r.from, r.to)) {
+            void this.host.pipeline.restoreEvictedCells?.(r.from, r.to);
+          }
         }
       }
     }

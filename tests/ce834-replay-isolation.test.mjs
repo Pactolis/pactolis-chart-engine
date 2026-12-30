@@ -520,36 +520,3 @@ test("CE#834: ChartHeatmapGpuCoordinator.setGl disposes bound gl1 renderer and r
     resetGpuDiagnosticsForTest();
   }
 });
-
-test("CE#834 note: report HeatmapResidentScene replayTime step rebuild cost", async () => {
-  await withHeatmapSettings({ scaleMode: "fixed", fixedCeiling: { usd: 100_000_000, btc: 500 } }, async () => {
-    const start = rowTime(0) - (rowTime(0) % ONE_MIN);
-    const barCount = 120;
-    const series = makeSeries(0, barCount, ONE_MIN);
-    let replayTime = start + ONE_MIN;
-    const overlay = new OrderbookHeatmapOverlay({
-      invalidate: () => {},
-      getMarket: () => MARKET,
-      getIntervalMs: () => ONE_MIN,
-      isReplayActive: () => true,
-      getReplayTime: () => replayTime,
-      now: () => start + barCount * ONE_MIN,
-    });
-    try {
-      const hBars = Array.from({ length: barCount }, (_, i) => makeHeatmapBar(rowTime(i), rowVolume(i)));
-      overlay.ingestWorkerHeatmapChunk({ resolution: "1m", bucketStep: BUCKET_STEP, bars: hBars });
-      const view = makeView(barCount);
-      const t0 = performance.now();
-      const steps = 60;
-      for (let i = 0; i < steps; i++) {
-        replayTime = rowTime(i) + ONE_MIN;
-        overlay.prepareResidentGpuScene(view, series, visibleRange(view, series.length));
-      }
-      const elapsedMs = performance.now() - t0;
-      console.log(`CE#834 replay resident rebuild benchmark (report only): steps=${steps} bars=${barCount} totalMs=${elapsedMs.toFixed(2)} msPerStep=${(elapsedMs / steps).toFixed(3)}`);
-      assert.ok(elapsedMs >= 0);
-    } finally {
-      overlay.dispose();
-    }
-  });
-});

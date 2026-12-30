@@ -458,7 +458,9 @@ export class ChartDataPipeline {
   /** Loads the deferred cells of `[from, to]`, newest window first (CE #549). */
   loadDeferredCells(from: number, to: number): Promise<boolean> { return this.historyCoordinator.loadDeferredCells(from, to); }
   /** Restores memory-evicted footprint cells for `[from, to]` via normal history reads. */
-  restoreEvictedCells(from: number, to: number): Promise<boolean> { return this.historyCoordinator.restoreEvictedCells(from, to); }
+  restoreEvictedCells(from: number, to: number, options?: { respectBudget?: boolean }): Promise<boolean> {
+    return this.historyCoordinator.restoreEvictedCells(from, to, options);
+  }
   /** Replay: restores memory-evicted footprint cells into `sink` instead of mutating the series. */
   restoreEvictedCellsInto(sink: (bars: readonly FootprintBar[]) => void): Promise<boolean> {
     return this.historyCoordinator.restoreEvictedCellsInto(sink);

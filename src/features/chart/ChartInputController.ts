@@ -960,6 +960,7 @@ function attachChartInput(canvas: HTMLCanvasElement, crosshair: Crosshair, host:
 
     if (gestures.pan.target === "time-axis") {
       host.timeViewport.dragTimeAxisScaleTo(cx, host.pipeline.series.length);
+      host.onUserZoomSpacing?.(view.colWidth);
       applyHorizontalViewportChange();
       return;
     }

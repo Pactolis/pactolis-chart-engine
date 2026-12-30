@@ -526,9 +526,13 @@ export class FootprintSeries {
    * Restores only `cells` (plus `pocPrice` and `cellRevision`) onto existing bars without
    * mutating OHLCV, volume, delta, count, completeness, sources, or bar boundaries.
    * Leaves `priceRevision` and `structureRevision` unchanged.
+   * When `options.maxCells` is provided, stops adding bars once adding the next bar would
+   * exceed that cap, leaving remaining bars marked in `evictedCellBarStarts`.
    */
-  restoreBarCells(bars: readonly FootprintBar[]): number {
+  restoreBarCells(bars: readonly FootprintBar[], options?: { maxCells?: number }): number {
     if (this.tradeBarMode !== null || bars.length === 0) return 0;
+    const maxCells = options?.maxCells;
+    const enforceCap = typeof maxCells === "number" && Number.isFinite(maxCells) && maxCells >= 0;
     const lastStart = this.order[this.order.length - 1];
     let restored = 0;
     let nonTailChanged = false;
@@ -538,7 +542,9 @@ export class FootprintSeries {
       if (!bar) continue;
       const prevSize = bar.cells?.size ?? 0;
       const nextSize = incoming.cells.size;
-      this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - prevSize + nextSize);
+      const projected = Math.max(0, this.totalFootprintCellsValue - prevSize + nextSize);
+      if (enforceCap && projected > maxCells!) continue;
+      this.totalFootprintCellsValue = projected;
       bar.cells = incoming.cells;
       const poc = computeBarPocPrice(incoming.cells);
       if (poc !== undefined) bar.pocPrice = poc;
