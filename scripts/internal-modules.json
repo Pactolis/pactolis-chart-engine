@@ -31,6 +31,7 @@
   "core/gpu/webgpu/webgpuNativeGlyphPipeline",
   "core/gpu/webgpu/webgpuNativeHeatmapPipeline",
   "core/gpu/webgpu/webgpuNativeScenePipeline",
+  "core/gpu/webgpu/webgpuNativeSceneShaders",
   "core/gpu/webgpu/webgpuQuadPipeline",
   "core/gpu/webgpu/webgpuSharedResources",
   "core/gpu/webgpu/webgpuSurface",

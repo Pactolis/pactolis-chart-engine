@@ -19,14 +19,13 @@ import {
   DEFAULT_POSITION_RISK_SETTINGS,
   normalizePositionRiskSettings,
   type Drawing,
-  type FibonacciLevel,
   type PositionRiskSettings,
 } from "../../core/drawingTypes.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import { normalizeFixedRangeOrderFlowProfileSettings } from "../../core/orderFlowProfileSettings.js";
 import { bucketEnd } from "../../core/time.js";
 import type { FootprintBar, FootprintCell } from "../../core/types.js";
-import { isPatternTool } from "../drawings/drawingPrimitives.js";
+import { fibonacciLevelPrice, fibonacciLevels, isPatternTool } from "../drawings/drawingPrimitives.js";
 import { extendedDrawingTools, requestExtendedDrawingTools } from "../drawings/extendedDrawingToolsLoader.js";
 
 const DEFAULT_MAX_OBJECTS = 50;
@@ -89,12 +88,6 @@ function automaticLevels(context: AnalysisContext): AnalysisLevelSnapshot[] {
 const LINE_TYPES = new Set(["horizontal", "horizontal-ray", "partial-price-line"]);
 const ZONE_TYPES = new Set(["rectangle", "extended-rectangle", "session-box", "liquidity-zone", "imbalance-zone", "price-range"]);
 const TREND_TYPES = new Set(["trend", "trend-ray", "extended-trend"]);
-const DEFAULT_FIB_RETRACEMENT: readonly FibonacciLevel[] = [
-  { value: 0 }, { value: 0.236 }, { value: 0.382 }, { value: 0.5 }, { value: 0.618 }, { value: 0.786 }, { value: 1 },
-];
-const DEFAULT_FIB_EXTENSION: readonly FibonacciLevel[] = [
-  { value: 0 }, { value: 0.618 }, { value: 1 }, { value: 1.272 }, { value: 1.618 }, { value: 2 }, { value: 2.618 },
-];
 
 function drawingStatus(drawing: Drawing): AnalysisDrawingSnapshot["status"] {
   return drawing.visible === false ? "hidden"
@@ -104,21 +97,8 @@ function drawingStatus(drawing: Drawing): AnalysisDrawingSnapshot["status"] {
           : "ok";
 }
 
-function fibonacciLevelPrice(drawing: Drawing, level: number): number {
-  const a = drawing.points[0]?.price ?? 0;
-  const b = drawing.points[1]?.price ?? a;
-  if (drawing.type === "fibonacci-extension") {
-    const c = drawing.points[2]?.price ?? b;
-    const impulse = b - a;
-    return drawing.fibReverse === true ? c - impulse * level : c + impulse * level;
-  }
-  return drawing.fibReverse === true ? a + (b - a) * level : b - (b - a) * level;
-}
-
-function fibonacciLevels(drawing: Drawing): AnalysisDrawingSnapshot["levels"] {
-  const defaults = drawing.type === "fibonacci-extension" ? DEFAULT_FIB_EXTENSION : DEFAULT_FIB_RETRACEMENT;
-  const configured = Array.isArray(drawing.fibLevels) && drawing.fibLevels.length ? drawing.fibLevels : defaults;
-  return configured
+function fibonacciSnapshotLevels(drawing: Drawing): AnalysisDrawingSnapshot["levels"] {
+  return fibonacciLevels(drawing)
     .filter((level) => level.visible !== false && Number.isFinite(level.value))
     .map((level) => ({
       key: `fib-${level.value}`,
@@ -225,7 +205,7 @@ function drawingSnapshot(
   }
   if ((drawing.type === "fibonacci-retracement" && points.length >= 2)
     || (drawing.type === "fibonacci-extension" && points.length >= 3)) {
-    return { ...base, numericallySupported: true, levels: fibonacciLevels(drawing) };
+    return { ...base, numericallySupported: true, levels: fibonacciSnapshotLevels(drawing) };
   }
   if (drawing.type === "anchored-vwap" && points[0]) {
     const result = calculateAnchoredVwap(series.listReadonly(), points[0].time);

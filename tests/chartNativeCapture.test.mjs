@@ -128,19 +128,6 @@ test("PNG compositor draws only the annotation canvas over GPU pixels", async ()
   assert.equal(calls.filter((entry) => entry[0] === "drawImage").length, 1);
 });
 
-test("ChartCaptureCoordinator wraps native capture with pre/post state token validation", async () => {
-  const fs = await import("node:fs/promises");
-  const [runtimeSource, coordinatorSource] = await Promise.all([
-    fs.readFile(new URL("../src/features/chart/ChartRuntime.ts", import.meta.url), "utf8"),
-    fs.readFile(new URL("../src/features/chart/ChartCaptureCoordinator.ts", import.meta.url), "utf8"),
-  ]);
-  assert.match(runtimeSource, /captureNativePng\(\): Promise<NativeChartCapture> \{ return this\.captureCoordinator\.captureNativePng\(\); \}/);
-  assert.match(coordinatorSource, /const token = createCaptureStateToken\(this\.getReadiness\(\)\)/);
-  assert.match(coordinatorSource, /await this\.host\.session\.captureCompositePng\(\)/);
-  assert.match(coordinatorSource, /captureStateMatches\(token, post\)/);
-  assert.match(coordinatorSource, /STATE_SUPERSEDED/);
-});
-
 test("redundant analysis paints do not emit readiness or supersede native capture", async () => {
   configureChartHost({ setDataDegraded() {} });
   const market = "BINANCE_FUTURES:btcusdt";

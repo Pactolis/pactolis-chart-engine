@@ -975,7 +975,7 @@ function defaultFibonacciLevels(type: DrawingType): FibonacciLevel[] {
   return source.map((level) => ({ ...level }));
 }
 
-function fibonacciLevels(drawing: Drawing): FibonacciLevel[] {
+export function fibonacciLevels(drawing: Drawing): FibonacciLevel[] {
   return normalizeFibonacciLevels(drawing.fibLevels) ?? defaultFibonacciLevels(drawing.type);
 }
 
@@ -1007,7 +1007,7 @@ function formatFibonacciPercent(level: number): string {
   return percent.toFixed(decimals).replace(/\.0$/, "");
 }
 
-function fibonacciLevelPrice(drawing: Drawing, level: number): number {
+export function fibonacciLevelPrice(drawing: Drawing, level: number): number {
   const a = drawing.points[0]?.price ?? 0;
   const b = drawing.points[1]?.price ?? a;
   if (drawing.type === "fibonacci-extension") {
