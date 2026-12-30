@@ -32,6 +32,7 @@ Options:
  * @property {number} charts
  * @property {Mode} mode
  * @property {number} repeat
+ * @property {string} backend what the charts drew with
  * @property {number} blockingMs what long tasks on the page's thread took beyond 50 ms each
  * @property {number} longestTaskMs
  * @property {number} pageFrameP95 time between frames of the page's thread
@@ -233,6 +234,7 @@ async function measure(browser, base, options, plan) {
     /** @type {Run} */
     const run = {
       ...plan,
+      backend: [...new Set(backends)].join(", "),
       blockingMs: measured.own.blockingMs,
       longestTaskMs: measured.own.longestTaskMs,
       pageFrameP95: percentile(measured.own.frameIntervals, 0.95),
@@ -241,7 +243,7 @@ async function measure(browser, base, options, plan) {
       inputs: delays.length,
       memoryMb: measured.memory === null ? null : measured.memory / 1024 / 1024,
     };
-    return { run, backends };
+    return run;
   } finally {
     await page.close();
   }
@@ -303,14 +305,11 @@ async function main() {
     const plan = planRuns(options.charts, options.repeats);
     /** @type {Run[]} */
     const runs = [];
-    /** @type {string[]} */
-    const backends = [];
     for (const [index, step] of plan.entries()) {
-      const measured = await measure(browser, base, options, step);
-      runs.push(measured.run);
-      backends.push(...measured.backends);
+      const run = await measure(browser, base, options, step);
+      runs.push(run);
       console.log(`${index + 1}/${plan.length} ${step.charts} charts, ${MODES[step.mode]}: `
-        + `input to paint ${measured.run.inputToPaintP95.toFixed(1)} ms, main thread blocked ${measured.run.blockingMs.toFixed(0)} ms`);
+        + `input to paint ${run.inputToPaintP95.toFixed(1)} ms, main thread blocked ${run.blockingMs.toFixed(0)} ms, ${run.backend}`);
     }
     const meta = {
       createdAt: new Date().toISOString(),
@@ -319,7 +318,7 @@ async function main() {
       browser: browser.version(), platform: process.platform, viewport: `${VIEWPORT.width}x${VIEWPORT.height}`,
       gpu: options.gpu, seconds: options.seconds, trades: options.trades, repeats: options.repeats,
     };
-    const invalid = invalidReasons({ renderer, backends, gpu: options.gpu, repeats: options.repeats });
+    const invalid = invalidReasons({ renderer, backends: runs.map((run) => run.backend), gpu: options.gpu, repeats: options.repeats });
     const report = { meta, valid: invalid.length === 0, invalid, runs };
     const folder = resolve(options.output);
     await mkdir(folder, { recursive: true });

@@ -57,6 +57,7 @@ class EnginePanel {
   private publishedView = "";
   private publishedEscape = false;
   private publishQueued = false;
+  private disposed = false;
 
   constructor(
     private readonly panelId: string,
@@ -96,6 +97,7 @@ class EnginePanel {
 
   /** Tells the page what changed outside the canvases; most frames change nothing. */
   publish(): void {
+    if (this.disposed) return;
     const { historyOverlay, historyBackground, indicatorHeaders } = this.model;
     const { layer, panes, resizable, lastRemovedTitle } = indicatorHeaders;
     const view: EngineSurfaceView = { historyOverlay, historyBackground, headers: { layer, panes, resizable, lastRemovedTitle } };
@@ -113,6 +115,8 @@ class EnginePanel {
   }
 
   dispose(): void {
+    // What the runtime resets on its way out is no news; the next chart may have the same id.
+    this.disposed = true;
     this.stopFrameWatch();
     this.handle.dispose();
   }
