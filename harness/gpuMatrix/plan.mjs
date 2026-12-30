@@ -79,43 +79,48 @@ export function matrix(full = false) {
   }
   if (full) {
     // CE #833: 4 MiB vs 16 MiB vs 32 MiB merged-row cap scaling + WebGL2 baseline.
-    // All 4 bar counts x 2 heights run idle; the two threshold crossings (330x800 > 4 MiB,
-    // 1000x1080 > 16 MiB) also run tail and pan separately.
-    for (const visibleBars of [200, 330, 500, 1000]) {
-      for (const viewportHeight of [800, 1080]) {
-        const phases = (visibleBars === 330 && viewportHeight === 800) || (visibleBars === 1000 && viewportHeight === 1080)
-          ? ["idle", "tail", "pan"]
-          : ["idle"];
-        for (const phase of phases) {
-          for (const capMb of [4, 16, 32]) {
-            rows.push({ issue: 833, dpr: 1, study: "footprint-wide", visibleBars, viewportHeight, renderer: "webgpu", capMb, variant: "today", phase });
-          }
-          rows.push({ issue: 833, dpr: 1, study: "footprint-wide", visibleBars, viewportHeight, renderer: "webgl2", variant: "today", phase });
+    // Every scene uses viewportWidth >= visibleBars * 6 (FOOTPRINT_MIN_COL_WIDTH).
+    // The two threshold crossings (330x800 > 4 MiB, 640x2160 ~= 21.1 MiB > 16 MiB)
+    // also run tail and pan separately.
+    const capScenes = [
+      [200, 1280, 800, ["idle"]],
+      [200, 1280, 1080, ["idle"]],
+      [330, 1980, 800, ["idle", "tail", "pan"]],
+      [330, 1980, 1080, ["idle"]],
+      [500, 3000, 800, ["idle"]],
+      [500, 3000, 1080, ["idle"]],
+      [640, 3840, 800, ["idle"]],
+      [640, 3840, 1080, ["idle"]],
+      [640, 3840, 2160, ["idle", "tail", "pan"]],
+    ];
+    for (const [visibleBars, viewportWidth, viewportHeight, phases] of capScenes) {
+      for (const phase of phases) {
+        for (const capMb of [4, 16, 32]) {
+          rows.push({ issue: 833, dpr: 1, study: "footprint-wide", visibleBars, viewportWidth, viewportHeight, renderer: "webgpu", capMb, variant: "today", phase });
         }
+        rows.push({ issue: 833, dpr: 1, study: "footprint-wide", visibleBars, viewportWidth, viewportHeight, renderer: "webgl2", variant: "today", phase });
       }
     }
     // CE #829: compute compaction + single drawIndirect vs today's merged-cells draw.
-    for (const [visibleBars, viewportHeight] of [[330, 800], [1000, 1080]]) {
+    for (const [visibleBars, viewportWidth, viewportHeight] of [[330, 1980, 800], [640, 3840, 2160]]) {
       for (const phase of ["idle", "tail", "pan"]) {
         for (const variant of ["today", "indirect"]) {
-          rows.push({ issue: 829, dpr: 1, study: "footprint-wide", visibleBars, viewportHeight, renderer: "webgpu", capMb: 32, variant, phase });
+          rows.push({ issue: 829, dpr: 1, study: "footprint-wide", visibleBars, viewportWidth, viewportHeight, renderer: "webgpu", capMb: 32, variant, phase });
         }
       }
     }
     // CE #830: rowHeight < 2 px sparse footprint summary (4x and 16x buckets) vs today.
-    for (const [visibleBars, phases] of [[330, ["idle", "tail", "pan"]], [1000, ["idle"]]]) {
-      for (const phase of phases) {
-        for (const variant of ["today", "sparse-4x", "sparse-16x"]) {
-          rows.push({ issue: 830, dpr: 1, study: "footprint-wide", visibleBars, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant, phase });
-        }
+    for (const phase of ["idle", "tail", "pan"]) {
+      for (const variant of ["today", "sparse-4x", "sparse-16x"]) {
+        rows.push({ issue: 830, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportWidth: 1980, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant, phase });
       }
     }
   } else {
-    rows.push({ issue: 833, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant: "today", phase: "idle" });
-    rows.push({ issue: 829, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant: "today", phase: "idle" });
-    rows.push({ issue: 829, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant: "indirect", phase: "idle" });
-    rows.push({ issue: 830, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant: "today", phase: "idle" });
-    rows.push({ issue: 830, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant: "sparse-4x", phase: "idle" });
+    rows.push({ issue: 833, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportWidth: 1980, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant: "today", phase: "idle" });
+    rows.push({ issue: 829, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportWidth: 1980, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant: "today", phase: "idle" });
+    rows.push({ issue: 829, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportWidth: 1980, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant: "indirect", phase: "idle" });
+    rows.push({ issue: 830, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportWidth: 1980, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant: "today", phase: "idle" });
+    rows.push({ issue: 830, dpr: 1, study: "footprint-wide", visibleBars: 330, viewportWidth: 1980, viewportHeight: 800, renderer: "webgpu", capMb: 32, variant: "sparse-4x", phase: "idle" });
   }
   return rows;
 }
@@ -131,7 +136,7 @@ export const presets = {
     keep: row => row.dpr === 1 && (row.study === "compute" || row.issue === 635
       || (row.issue === 602 && [256, 512].includes(row.limit) && [256, 257, 384, 512].includes(row.visible))),
   },
-  // 72 rows x 4 repeats x (1s measure + 3s conservative setup/warmup/readback) = 1152s = 19.2 min (<= 20 min).
+  // 73 rows x 4 repeats x (1s measure + 3s conservative setup/warmup/readback) = 1168s = 19.47 min (<= 20 min).
   "footprint-wide": {
     seconds: 1,
     warmup: 16,
@@ -142,7 +147,7 @@ export const presets = {
         (row.visibleBars === 200 && row.renderer === "webgpu" && [4, 32].includes(row.capMb) && row.phase === "idle")
         || (row.visibleBars === 330 && row.renderer === "webgpu" && (
           (row.phase === "idle" && [4, 16, 32].includes(row.capMb))
-          || (row.capMb === 32 && ["tail", "pan"].includes(row.phase))
+          || ([4, 32].includes(row.capMb) && ["tail", "pan"].includes(row.phase))
         ))
         || (row.visibleBars === 330 && row.phase === "idle" && row.renderer === "webgl2")
       ))

@@ -4,6 +4,7 @@
 // (official Binance Vision futures/um daily BTCUSDT 1m + aggTrades archives, 2026-11-10).
 import { FootprintSeries } from "../../src/core/model/footprint.ts";
 import { QuadBatch } from "../../src/core/engine/quadBatch.ts";
+import { buildPixelCellBuckets } from "../../src/core/render/chartLod.ts";
 import {
   BAR_RECORD_BYTES,
   CELL_RECORD_BYTES,
@@ -18,7 +19,6 @@ import { timer as webglTimer } from "./webgl.mjs";
 
 const INTERVAL_MS = 60_000;
 const PRICE_STEP = 10;
-const VIEWPORT_WIDTH = 1280;
 const BASE_PRICE = 90_000;
 const TOTAL_BARS = 1_200;
 // 1.25 px per price bin (< 2 px merged-cells threshold).
@@ -587,11 +587,11 @@ async function buildSeries(barCount) {
   return series;
 }
 
-function makeView(visibleBars, viewportHeight, offsetX) {
-  const colWidth = VIEWPORT_WIDTH / visibleBars;
+function makeView(visibleBars, viewportWidth, viewportHeight, offsetX) {
+  const colWidth = viewportWidth / visibleBars;
   const priceTop = BASE_PRICE + (viewportHeight * PRICE_PER_PX) * 0.5;
   return {
-    area: { left: 0, top: 0, width: VIEWPORT_WIDTH, height: viewportHeight },
+    area: { left: 0, top: 0, width: viewportWidth, height: viewportHeight },
     offsetX,
     colWidth,
     priceTop,
@@ -663,55 +663,108 @@ function packSeriesBuffers(series, needOrigin = null) {
   return { origin, barCount, totalCells, barRaw, cellRaw };
 }
 
-/** CPU-side merged-row quad builder used by both WebGL2 QuadBatch and WebGPU fallback. */
-function buildMergedQuads(series, view, emit) {
-  const { area, offsetX, colWidth, priceTop, pricePerPx, candleWidth } = view;
-  const visibleFrom = Math.max(0, Math.floor(-offsetX / colWidth));
-  const visibleTo = Math.min(series.length, Math.ceil((area.width - offsetX) / colWidth) + 1);
-  const fpW = colWidth - candleWidth;
-  const halfW = fpW * 0.5;
-  const step = series.config.priceStep;
-  const rowMap = new Map();
-  let quadCount = 0;
+/**
+ * Matches FootprintRenderer.drawMergedCells pixelBucketCache semantics (exactHit /
+ * scaleShiftHit, keyed by bar reference + cellRevision + step + yHigh/yLow/pricePerPx)
+ * so WebGL2 and WebGPU fallback rows pay the same per-bar merge cost as the engine.
+ */
+function createMergedQuadCache() {
+  const cache = new WeakMap();
+  let rowMerges = 0;
 
-  for (let i = visibleFrom; i < visibleTo; i++) {
-    const bar = series.at(i);
-    if (!bar || bar.cells.size === 0) continue;
-    rowMap.clear();
-    for (const c of bar.cells.values()) {
-      const yTopF = area.top + (priceTop - (c.priceBin + step)) / pricePerPx;
-      const yBotF = area.top + (priceTop - c.priceBin) / pricePerPx;
-      const yTopI = Math.floor(yTopF);
-      let bucket = rowMap.get(yTopI);
-      if (!bucket) {
-        bucket = { buy: 0, sell: 0, rowH: Math.max(yBotF - yTopI, 1) };
-        rowMap.set(yTopI, bucket);
+  return {
+    resetMerges() { rowMerges = 0; },
+    getMerges: () => rowMerges,
+    build(series, view, emit, countMerges) {
+      const { area, offsetX, colWidth, priceTop, pricePerPx, candleWidth } = view;
+      const visibleFrom = Math.max(0, Math.floor(-offsetX / colWidth));
+      const visibleTo = Math.min(series.length, Math.ceil((area.width - offsetX) / colWidth) + 1);
+      const fpW = colWidth - candleWidth;
+      const halfW = fpW * 0.5;
+      const step = series.config.priceStep;
+      const yOfPrice = price => area.top + (priceTop - price) / pricePerPx;
+      const areaTop = area.top;
+      const areaBottom = areaTop + area.height;
+      let quadCount = 0;
+
+      for (let i = visibleFrom; i < visibleTo; i++) {
+        const bar = series.at(i);
+        if (!bar || bar.cells.size === 0) continue;
+        const yHigh = yOfPrice(bar.high);
+        const yLow = yOfPrice(bar.low);
+        const revision = bar.cellRevision ?? 0;
+        const cached = cache.get(bar);
+        let buckets;
+        let mergedMax;
+        let yShift = 0;
+
+        const exactHit = cached !== undefined
+          && cached.cellRevision === revision
+          && cached.step === step
+          && Math.abs(cached.yHigh - yHigh) < 1e-4
+          && Math.abs(cached.yLow - yLow) < 1e-4;
+        const scaleShiftHit = !exactHit
+          && cached !== undefined
+          && cached.cellRevision === revision
+          && cached.step === step
+          && Number.isFinite(pricePerPx)
+          && pricePerPx > 0
+          && Math.abs(cached.pricePerPx - pricePerPx) <= Math.max(1e-12, pricePerPx * 1e-9);
+
+        if (exactHit || scaleShiftHit) {
+          buckets = cached.buckets;
+          mergedMax = cached.mergedMax;
+          if (scaleShiftHit) yShift = yHigh - cached.yHigh;
+        } else {
+          if (countMerges) rowMerges++;
+          const targetBuckets = cached ? cached.buckets : [];
+          buildPixelCellBuckets(bar.cells.values(), step, yOfPrice, targetBuckets);
+          buckets = targetBuckets;
+          mergedMax = 0;
+          for (let k = 0; k < buckets.length; k++) {
+            const b = buckets[k];
+            if (b.buyVol > mergedMax) mergedMax = b.buyVol;
+            if (b.sellVol > mergedMax) mergedMax = b.sellVol;
+          }
+          if (cached) {
+            cached.cellRevision = revision;
+            cached.step = step;
+            cached.yHigh = yHigh;
+            cached.yLow = yLow;
+            cached.pricePerPx = pricePerPx;
+            cached.buckets = buckets;
+            cached.mergedMax = mergedMax;
+          } else {
+            cache.set(bar, {
+              cellRevision: revision,
+              step,
+              yHigh,
+              yLow,
+              pricePerPx,
+              buckets,
+              mergedMax,
+            });
+          }
+        }
+
+        if (!(mergedMax > 0)) continue;
+        const barTop = Math.min(yHigh, yLow);
+        const barBottom = Math.max(Math.max(yHigh, yLow), barTop + 1);
+        const fpLeft = area.left + offsetX + i * colWidth + candleWidth;
+        for (let k = 0; k < buckets.length; k++) {
+          const bucket = buckets[k];
+          const topY = Math.max(bucket.yTop + yShift, barTop);
+          const botY = Math.min(bucket.yTop + yShift + bucket.height, barBottom);
+          const h = botY - topY;
+          if (!(h > 0) || topY > areaBottom || botY < areaTop) continue;
+          emit(fpLeft, topY, halfW, h, 0.85, 0.25, 0.3, 0.12 + 0.7 * (bucket.sellVol / mergedMax));
+          emit(fpLeft + halfW, topY, halfW, h, 0.13, 0.62, 0.45, 0.12 + 0.7 * (bucket.buyVol / mergedMax));
+          quadCount += 2;
+        }
       }
-      bucket.buy += c.buyVol;
-      bucket.sell += c.sellVol;
-    }
-    let mergedMax = 0;
-    for (const b of rowMap.values()) {
-      if (b.buy > mergedMax) mergedMax = b.buy;
-      if (b.sell > mergedMax) mergedMax = b.sell;
-    }
-    if (!(mergedMax > 0)) continue;
-    const yHigh = area.top + (priceTop - bar.high) / pricePerPx;
-    const yLow = area.top + (priceTop - bar.low) / pricePerPx;
-    const barTop = Math.min(yHigh, yLow);
-    const barBottom = Math.max(Math.max(yHigh, yLow), barTop + 1);
-    const fpLeft = area.left + offsetX + i * colWidth + candleWidth;
-    for (const [yTopRaw, rec] of rowMap) {
-      const topY = Math.max(yTopRaw, barTop);
-      const botY = Math.min(yTopRaw + rec.rowH, barBottom);
-      const h = botY - topY;
-      if (!(h > 0) || topY > area.top + area.height || botY < area.top) continue;
-      emit(fpLeft, topY, halfW, h, 0.85, 0.25, 0.3, 0.12 + 0.7 * (rec.sell / mergedMax));
-      emit(fpLeft + halfW, topY, halfW, h, 0.13, 0.62, 0.45, 0.12 + 0.7 * (rec.buy / mergedMax));
-      quadCount += 2;
-    }
-  }
-  return quadCount;
+      return quadCount;
+    },
+  };
 }
 
 function bytesToBase64(bytes) {
@@ -816,9 +869,9 @@ function createFallbackQuadRenderer(device, format) {
   let staging = new Float32Array(instanceCap * 8);
 
   return {
-    render(encoder, viewTarget, width, height, series, view, timestampSlot, querySet) {
+    render(encoder, viewTarget, width, height, series, view, timestampSlot, querySet, mergedCache, countMerges) {
       let count = 0;
-      buildMergedQuads(series, view, (x, y, w, h, r, g, b, a) => {
+      mergedCache.build(series, view, (x, y, w, h, r, g, b, a) => {
         if (count >= instanceCap) {
           instanceCap *= 2;
           const next = new Float32Array(instanceCap * 8);
@@ -837,7 +890,7 @@ function createFallbackQuadRenderer(device, format) {
         staging[off + 6] = b;
         staging[off + 7] = a;
         count++;
-      });
+      }, countMerges);
       device.queue.writeBuffer(resBuffer, 0, new Float32Array([width, height, 0, 0]));
       if (count > 0) {
         device.queue.writeBuffer(instanceBuffer, 0, staging.buffer, 0, count * 32);
@@ -1072,8 +1125,8 @@ async function readWebGpuPixelsBase64(device, target, width, height) {
 }
 
 async function runWebGl2(row, options, series) {
-  const { visibleBars, viewportHeight, phase, captureParity } = row;
-  const width = VIEWPORT_WIDTH;
+  const { visibleBars, viewportWidth, viewportHeight, phase, captureParity } = row;
+  const width = viewportWidth;
   const height = viewportHeight;
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -1084,9 +1137,11 @@ async function runWebGl2(row, options, series) {
   const ext = gl.getExtension("WEBGL_debug_renderer_info");
   const adapter = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "";
   const batch = new QuadBatch(gl, 65536);
+  const mergedCache = createMergedQuadCache();
   const gpuSamples = [];
   const query = webglTimer(gl, gpuSamples);
   let trackedBytes = 0;
+  let countingStarted = false;
   const origBufferData = gl.bufferData.bind(gl);
   gl.bufferData = (target, srcOrSize, usage, ...rest) => {
     const sz = typeof srcOrSize === "number" ? srcOrSize : srcOrSize?.byteLength ?? 0;
@@ -1095,17 +1150,21 @@ async function runWebGl2(row, options, series) {
   };
 
   function drawFrame(i, timed) {
+    if (timed && !countingStarted) {
+      countingStarted = true;
+      mergedCache.resetMerges();
+    }
     const offsetX = stepPhase(phase, series, i, width / visibleBars, visibleBars);
-    const view = makeView(visibleBars, height, offsetX);
+    const view = makeView(visibleBars, width, height, offsetX);
     const cpuStart = performance.now();
     const active = timed && query.start();
     gl.viewport(0, 0, width, height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     batch.begin();
-    buildMergedQuads(series, view, (x, y, w, h, r, g, b, a) => {
+    mergedCache.build(series, view, (x, y, w, h, r, g, b, a) => {
       batch.rect(x, y, w, h, { r, g, b, a });
-    });
+    }, timed);
     batch.flush(width, height);
     if (active) query.end();
     const cpuMs = performance.now() - cpuStart;
@@ -1134,6 +1193,7 @@ async function runWebGl2(row, options, series) {
       adapter,
       device: classify(adapter),
       renderPath: "webgl2-quad-batch",
+      rowMerges: mergedCache.getMerges(),
       memoryBytes: trackedBytes,
       jsHeapBytes: performance.memory?.usedJSHeapSize ?? null,
       ...timing,
@@ -1146,7 +1206,7 @@ async function runWebGl2(row, options, series) {
 }
 
 async function runWebGpu(row, options, series) {
-  const { visibleBars, viewportHeight, phase, capMb = 4, variant = "today", captureParity } = row;
+  const { visibleBars, viewportWidth, viewportHeight, phase, capMb = 4, variant = "today", captureParity } = row;
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) return { status: "unavailable", reason: "webgpu" };
   const info = adapter.info ?? {};
@@ -1161,8 +1221,10 @@ async function runWebGpu(row, options, series) {
   device.pushErrorScope("validation");
 
   const mem = createGpuMemoryTracker(device);
+  const mergedCache = createMergedQuadCache();
+  let countingStarted = false;
   const format = "rgba8unorm";
-  const width = VIEWPORT_WIDTH;
+  const width = viewportWidth;
   const height = viewportHeight;
   const target = device.createTexture({
     size: [width, height],
@@ -1194,8 +1256,12 @@ async function runWebGpu(row, options, series) {
   }
 
   function drawFrame(i, timed) {
+    if (timed && !countingStarted) {
+      countingStarted = true;
+      mergedCache.resetMerges();
+    }
     const offsetX = stepPhase(phase, series, i, width / visibleBars, visibleBars);
-    const view = makeView(visibleBars, height, offsetX);
+    const view = makeView(visibleBars, width, height, offsetX);
     const cpuStart = performance.now();
     const encoder = device.createCommandEncoder();
     const slot = timed ? gpuClock?.acquire() : null;
@@ -1237,7 +1303,7 @@ async function runWebGpu(row, options, series) {
         pass.end();
       } else {
         activeRenderPath = "webgpu-immediate-fallback";
-        fallbackRenderer.render(encoder, viewTarget, width, height, series, view, slot, gpuClock?.querySet);
+        fallbackRenderer.render(encoder, viewTarget, width, height, series, view, slot, gpuClock?.querySet, mergedCache, timed);
       }
     } else {
       variantPipeline.render(encoder, viewTarget, view, width, height, slot, gpuClock?.querySet);
@@ -1269,6 +1335,7 @@ async function runWebGpu(row, options, series) {
       adapter: name,
       device: classify(name, info.isFallbackAdapter ?? adapter.isFallbackAdapter),
       renderPath: activeRenderPath,
+      rowMerges: mergedCache.getMerges(),
       memoryBytes: mem.peak(),
       jsHeapBytes: performance.memory?.usedJSHeapSize ?? null,
       timerAvailable: Boolean(gpuClock),

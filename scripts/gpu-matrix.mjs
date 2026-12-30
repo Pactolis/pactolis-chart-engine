@@ -90,7 +90,7 @@ function compareRgba(actual, expected) {
 
 async function execute(row, repeat) {
   const viewport = isFootprintWide(row)
-    ? { width: 1280, height: row.viewportHeight }
+    ? { width: row.viewportWidth, height: row.viewportHeight }
     : isWholeFrame(row) ? { width: 1600, height: 900 } : { width: 1280, height: 720 };
   const page = await browser.newPage({ viewport, deviceScaleFactor: row.dpr });
   const errors = [];
@@ -171,9 +171,10 @@ try {
   await server.close();
   const lines = ["# GPU matrix", "", "Profile " + meta.profile + " · " + meta.sha, "",
     "Device requested: " + (hardware ? "hardware" : "software (no performance evidence)"), "",
-    "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p50 frame ms | p50 chart ms | p50 charts drawn | p95 submit ms | p95 GPU ms | p50 GPU ms | p95 CPU ms | p50 CPU ms | p50 bytes | Texture MB | Memory MB | JS Heap MB | Render path | Wrong pixels % | p95 upload ms | p50 done ms | p95 done ms | p50 full copies |",
-    "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|"];
-  for (const { row, repeat, device, status, reason, pixelMatch, metrics, image, textureBytes, memoryBytes, jsHeapBytes, renderPath, wrongPixelPct } of results) {
+    ...(hasFootprintWide ? ["Note: memoryBytes on sparse and indirect rows tracks only the isolated benchmark pipeline buffers and excludes the engine's other buffers; do not compare it directly with today rows.", ""] : []),
+    "| Issue | Run | Scenario | Device | Result | Pixel match | p95 frame ms | p50 frame ms | p50 chart ms | p50 charts drawn | p95 submit ms | p95 GPU ms | p50 GPU ms | p95 CPU ms | p50 CPU ms | p50 bytes | Texture MB | Memory MB | JS Heap MB | Row merges | Render path | Wrong pixels % | p95 upload ms | p50 done ms | p95 done ms | p50 full copies |",
+    "|---|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|"];
+  for (const { row, repeat, device, status, reason, pixelMatch, metrics, image, textureBytes, memoryBytes, jsHeapBytes, rowMerges, renderPath, wrongPixelPct } of results) {
     const { issue, ...scenario } = row;
     const detail = Object.entries(scenario).map(([k, v]) => k + "=" + v).join(" ");
     const outcome = image ? "[" + status + "](" + image + ")" : status + (reason ? " " + reason.split("\n")[0] : "");
@@ -182,7 +183,7 @@ try {
       textureBytes === undefined ? undefined : textureBytes / 1048576,
       memoryBytes === undefined ? undefined : memoryBytes / 1048576,
       jsHeapBytes === undefined || jsHeapBytes === null ? undefined : jsHeapBytes / 1048576,
-      renderPath, wrongPixelPct, metrics?.uploadMs?.p95,
+      rowMerges, renderPath, wrongPixelPct, metrics?.uploadMs?.p95,
       metrics?.doneMs?.p50, metrics?.doneMs?.p95, metrics?.fullCopies?.p50]
       .map(v => typeof v === "number" ? Math.round(v * 1000) / 1000 : v ?? "—").join(" | ") + " |");
   }

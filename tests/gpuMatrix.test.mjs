@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { classify, issues, matrix, presets, summarize, dirtyRanges } from "../harness/gpuMatrix/plan.mjs";
 import { baselineRow, rowFailure } from "../harness/gpuMatrix/verdict.mjs";
 import { buildCells } from "../harness/gpuMatrix/cells.mjs";
+import { FOOTPRINT_MIN_COL_WIDTH } from "../dist/core/render/chartLod.js";
 
 test("GPU matrix distinguishes missing samples, software adapters and hardware", () => {
   assert.equal(summarize([]), null);
@@ -79,4 +80,22 @@ test("#635 range planner copies whole records, merges short gaps and never drops
   assert.equal(ranges.length, 32);
   for (const [first, end] of ranges) before.set(after.subarray(first * 8, end * 8), first * 8);
   assert.deepEqual(before, after);
+});
+
+test("footprint-wide rows keep colWidth >= FOOTPRINT_MIN_COL_WIDTH, drop 1000 bars, and stay under 20 min", () => {
+  const { keep, seconds, repeats } = presets["footprint-wide"];
+  const rows = matrix(true).filter(keep);
+  assert.ok(rows.length > 0);
+  for (const row of rows) {
+    assert.notEqual(row.visibleBars, 1000, `1000-bar row must be removed: ${JSON.stringify(row)}`);
+    assert.ok(
+      row.viewportWidth / row.visibleBars >= FOOTPRINT_MIN_COL_WIDTH,
+      `colWidth < ${FOOTPRINT_MIN_COL_WIDTH}: ${JSON.stringify(row)}`,
+    );
+  }
+  assert.ok(
+    rows.some(row => row.visibleBars === 640 && row.viewportWidth === 3840 && row.viewportHeight === 2160),
+    "640x2160 scene must be present to distinguish 16 MiB vs 32 MiB",
+  );
+  assert.ok(rows.length * repeats * (seconds + 3) <= 20 * 60, "footprint-wide exceeds 20 min budget");
 });

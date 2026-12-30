@@ -7,6 +7,7 @@ export function baselineRow(row) {
       dpr: row.dpr,
       study: "footprint-wide",
       visibleBars: row.visibleBars,
+      viewportWidth: row.viewportWidth,
       viewportHeight: row.viewportHeight,
       renderer: "webgpu",
       capMb: 32,

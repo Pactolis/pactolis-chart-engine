@@ -182,6 +182,52 @@ test("redundant analysis paints do not emit readiness or supersede native captur
   coordinator.dispose();
 });
 
+test("ChartCaptureCoordinator rejects with STATE_SUPERSEDED when selection changes during capture", async () => {
+  configureChartHost({ setDataDegraded() {} });
+  let market = "BINANCE_FUTURES:btcusdt";
+  let timeframe = "1m";
+  let resolveFrame;
+  const coordinator = new ChartCaptureCoordinator({
+    pipeline: { series: { config: { priceStep: 1 } } },
+    session: {
+      captureCompositePng: () => new Promise((resolve) => { resolveFrame = resolve; }),
+    },
+    svc: {
+      getAnalysisRevisionSnapshot(target) {
+        return {
+          market: target,
+          revision: 7,
+          canonical: {
+            status: "complete",
+            market: target,
+            runKey: `${target}|1`,
+            generation: 1,
+            revision: 7,
+            failedPeriods: [],
+          },
+        };
+      },
+    },
+    isDisposed: () => false,
+    getMarket: () => market,
+    getTimeframe: () => timeframe,
+  }, market, timeframe);
+  const historyGeneration = coordinator.beginHistoryLoad(market, timeframe);
+  coordinator.settleHistoryLoad(historyGeneration, market, timeframe, true);
+
+  const capture = coordinator.captureNativePng();
+  timeframe = "5m";
+  market = "BINANCE_FUTURES:ethusdt";
+  coordinator.noteSelectionChange();
+  resolveFrame({ blob: new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" }), bytes: 3 });
+
+  await assert.rejects(
+    capture,
+    (error) => error instanceof ChartCaptureError && error.code === "STATE_SUPERSEDED",
+  );
+  coordinator.dispose();
+});
+
 test("production WebGL2 contexts explicitly disable preserveDrawingBuffer", async () => {
   const fs = await import("node:fs/promises");
   const nativeSource = await fs.readFile(new URL("../src/features/chart/nativeCapture.ts", import.meta.url), "utf8");
