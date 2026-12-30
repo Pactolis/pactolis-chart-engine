@@ -977,3 +977,118 @@ test("CE#832 review 2-2: enabling TPO order flow after eviction restores full se
     if (prevDs) configureChartDataSource(prevDs);
   }
 });
+
+test("CE#832 review 3: scrolling to evicted bars with protectAll readers restores visible range and bounds memory", async () => {
+  const totalBars = 3000;
+  const cellsPerBar = 4;
+  const maxCells = 8000;
+  const { bars } = makeSeriesBars(totalBars, cellsPerBar);
+  const originalBarsByTime = new Map(bars.map((b) => [
+    b.startTime,
+    { ...b, cells: new Map([...b.cells].map(([p, c]) => [p, { ...c }])) },
+  ]));
+
+  const modes = [
+    { name: "analysisReadsFootprintCells", chartType: "footprint", analysisReads: true, snapshot: false, tpo: false },
+    { name: "noteAnalysisSnapshot", chartType: "footprint", analysisReads: false, snapshot: true, tpo: false },
+    { name: "tpoOrderFlow", chartType: "tpo", analysisReads: false, snapshot: false, tpo: true },
+  ];
+
+  let prevDs = null;
+  try { prevDs = chartDataSource(); } catch { /* ignore */ }
+  try {
+    for (const mode of modes) {
+      let calls = 0;
+      configureChartDataSource({
+        startRefresh: async () => {},
+        fetchRefreshStatus: async () => ({ state: "idle" }),
+        streamHistory: async (query, onBatch) => {
+          calls++;
+          const selected = [];
+          for (const b of originalBarsByTime.values()) {
+            if (b.startTime >= query.from && b.startTime <= query.to) {
+              selected.push({ ...b, cells: new Map([...b.cells].map(([p, c]) => [p, { ...c }])) });
+            }
+          }
+          await onBatch({ bars: selected, cellCount: selected.reduce((s, b) => s + b.cells.size, 0) });
+        },
+      });
+
+      const series = new FootprintSeries({ intervalMs: ONE_MIN, priceStep: 1 });
+      series.setMaxFootprintCells(maxCells);
+      series.loadBars(bars.map((b) => ({ ...b, cells: new Map([...b.cells].map(([p, c]) => [p, { ...c }])) })));
+      assert.ok(series.evictFootprintCellsToBudget() > 0, `${mode.name}: initial eviction expected`);
+      assert.equal(series.totalFootprintCells, maxCells, `${mode.name}: budget should be full after eviction`);
+
+      let visibleRange = { from: bars[2800].startTime, to: bars[2999].startTime };
+      let demand;
+      const coord = new HistoryLoadCoordinator({
+        isDisposed: () => false,
+        getMarket: () => MARKET,
+        getIntervalMs: () => ONE_MIN,
+        getGeneration: () => 1,
+        getSessionWindows: () => null,
+        getTradeBarType: () => null,
+        emitUpdate: () => { demand?.queueCheck(); },
+        onMeta: () => {},
+        onError: () => {},
+      }, series);
+      demand = new ChartFootprintCellDemand({
+        disposed: false,
+        state: { market: MARKET, chartType: mode.chartType },
+        svc: { analysisReadsFootprintCells: mode.analysisReads ? () => true : undefined },
+        pipeline: {
+          footprintCellsDeferred: false,
+          deferredCellRanges: () => [],
+          intervalMs: ONE_MIN,
+          series,
+          restoreEvictedCells: (from, to, opts) => coord.restoreEvictedCells(from, to, opts),
+        },
+        indicatorController: { listInstances: () => [] },
+        historyController: { loadDeferredFootprintCells: async () => false },
+        replayCoordinator: { isActive: () => false },
+        syncController: { getVisibleTimeRange: () => visibleRange },
+        view: { colWidth: 8 },
+        analysisContextForChart: () => ({ drawings: null }),
+        getTpoOrderFlowProfile: () => ({ enabled: mode.tpo }),
+      });
+
+      try {
+        if (mode.snapshot) demand.noteAnalysisSnapshot();
+
+        // Scroll left into evicted range bars[400..600] (201 bars).
+        visibleRange = { from: bars[400].startTime, to: bars[600].startTime };
+        demand.queueCheck();
+        await new Promise((r) => setTimeout(r, 80));
+
+        let missingFirst = 0;
+        for (let i = 400; i <= 600; i++) {
+          if (series.isBarCellsEvicted(bars[i].startTime)) missingFirst++;
+        }
+        assert.equal(missingFirst, 0, `${mode.name}: visible range bars[400..600] must fully restore`);
+        assert.ok(series.totalFootprintCells <= maxCells, `${mode.name}: memory must stay bounded after restore`);
+
+        const callsSettled = calls;
+        demand.queueCheck();
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(calls, callsSettled, `${mode.name}: requests must stabilize once visible range is restored`);
+
+        // Scroll further left into bars[100..300] and verify memory remains bounded.
+        visibleRange = { from: bars[100].startTime, to: bars[300].startTime };
+        demand.queueCheck();
+        await new Promise((r) => setTimeout(r, 80));
+
+        let missingSecond = 0;
+        for (let i = 100; i <= 300; i++) {
+          if (series.isBarCellsEvicted(bars[i].startTime)) missingSecond++;
+        }
+        assert.equal(missingSecond, 0, `${mode.name}: visible range bars[100..300] must fully restore`);
+        assert.ok(series.totalFootprintCells <= maxCells, `${mode.name}: long pan must not grow memory unboundedly`);
+      } finally {
+        coord.dispose();
+      }
+    }
+  } finally {
+    if (prevDs) configureChartDataSource(prevDs);
+  }
+});

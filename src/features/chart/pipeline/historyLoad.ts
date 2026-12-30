@@ -404,8 +404,8 @@ export class HistoryLoadCoordinator {
   private deferredCellsWanted: { from: number; to: number } | null = null;
   private restoreCellsController: AbortController | null = null;
   private restoreCellsInFlight: Promise<boolean> | null = null;
-  private restoreCellsWanted: Array<{ from: number; to: number }> | null = null;
-  private restoreCellsWantedRespectBudget = false;
+  private restoreCellsWantedPriority: Array<{ from: number; to: number }> | null = null;
+  private restoreCellsWantedBudgeted: Array<{ from: number; to: number }> | null = null;
   private restoreCellsPendingSink: ((bars: readonly FootprintBar[]) => void) | null = null;
   private readonly restoreCellsAttempts = new Map<string, { count: number; retryAfter: number }>();
   private readonly seenRequestRanges = new Set<string>();
@@ -641,8 +641,8 @@ export class HistoryLoadCoordinator {
   }
 
   private cancelRestoreEvictedCells(): void {
-    this.restoreCellsWanted = null;
-    this.restoreCellsWantedRespectBudget = false;
+    this.restoreCellsWantedPriority = null;
+    this.restoreCellsWantedBudgeted = null;
     this.restoreCellsPendingSink = null;
     this.restoreCellsController?.abort();
     this.restoreCellsController = null;
@@ -651,8 +651,7 @@ export class HistoryLoadCoordinator {
   }
 
   private queueRestoreRange(from: number, to: number, respectBudget: boolean): void {
-    if (respectBudget) this.restoreCellsWantedRespectBudget = true;
-    const list = this.restoreCellsWanted ?? [];
+    const list = (respectBudget ? this.restoreCellsWantedBudgeted : this.restoreCellsWantedPriority) ?? [];
     let mergedFrom = from;
     let mergedTo = to;
     const next: Array<{ from: number; to: number }> = [];
@@ -665,7 +664,8 @@ export class HistoryLoadCoordinator {
       }
     }
     next.push({ from: mergedFrom, to: mergedTo });
-    this.restoreCellsWanted = next;
+    if (respectBudget) this.restoreCellsWantedBudgeted = next;
+    else this.restoreCellsWantedPriority = next;
   }
 
   private resetPatchDayQueue(): void {
@@ -1711,8 +1711,8 @@ export class HistoryLoadCoordinator {
       if (this.restoreCellsInFlight === task) this.restoreCellsInFlight = null;
       if (signal.aborted || this.host.isDisposed() || generation !== this.host.getGeneration()) return;
       if (this.series.evictedCellBarCount === 0) {
-        this.restoreCellsWanted = null;
-        this.restoreCellsWantedRespectBudget = false;
+        this.restoreCellsWantedPriority = null;
+        this.restoreCellsWantedBudgeted = null;
         this.restoreCellsPendingSink = null;
         return;
       }
@@ -1729,12 +1729,17 @@ export class HistoryLoadCoordinator {
         }
         return;
       }
-      const wanted = this.restoreCellsWanted;
-      const wantedRespectBudget = this.restoreCellsWantedRespectBudget;
-      this.restoreCellsWanted = null;
-      this.restoreCellsWantedRespectBudget = false;
-      if (wanted && wanted.length > 0 && !this.historyController && !this.explicitHistoryReconcile) {
-        void this.runRestoreEvictedCells(wanted, undefined, wantedRespectBudget);
+      if (this.historyController || this.explicitHistoryReconcile) return;
+      const priority = this.restoreCellsWantedPriority;
+      if (priority && priority.length > 0) {
+        this.restoreCellsWantedPriority = null;
+        void this.runRestoreEvictedCells(priority, undefined, false);
+        return;
+      }
+      const budgeted = this.restoreCellsWantedBudgeted;
+      if (budgeted && budgeted.length > 0) {
+        this.restoreCellsWantedBudgeted = null;
+        void this.runRestoreEvictedCells(budgeted, undefined, true);
       }
     });
 

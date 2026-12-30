@@ -182,28 +182,45 @@ export class ChartFootprintCellDemand {
       }
     }
     if (series && typeof series.evictFootprintCellsToBudget === "function") {
+      // Even when a long reader (`protectAll`) is active, keep total cells bounded when
+      // panning restores visible ranges beyond `maxFootprintCells` by evicting the farthest
+      // unprotected bars outside the visible range, buffer, protected drawings, and tail.
       series.evictFootprintCellsToBudget(
         visible ? visible.from - buffer : undefined,
         visible ? visible.to + buffer : undefined,
-        { protectAll, protectedRanges },
+        { protectAll: false, protectedRanges },
       );
     }
     if (series && typeof series.hasEvictedCellsInRange === "function" && this.needsCells()) {
-      const totalCells = typeof series.totalFootprintCells === "number" ? series.totalFootprintCells : undefined;
-      const maxCells = typeof series.maxFootprintCells === "number" ? series.maxFootprintCells : undefined;
-      if (this.restoreBudgetExhaustedCap !== null && maxCells !== undefined && maxCells !== this.restoreBudgetExhaustedCap) {
-        this.restoreBudgetExhaustedCap = null;
-        this.restoreBudgetExhaustedAtTotal = null;
+      // Priority 1: ALWAYS restore visible range (+ buffer) and protected FRVP drawings first,
+      // even when `protectAll` is active and the budget is currently full.
+      const priorityRanges: Array<{ from: number; to: number }> = [...protectedRanges];
+      if (visible) priorityRanges.push({ from: visible.from - buffer, to: visible.to + buffer });
+      let requestedPriority = false;
+      for (const r of priorityRanges) {
+        if (series.hasEvictedCellsInRange(r.from, r.to)) {
+          requestedPriority = true;
+          void this.host.pipeline.restoreEvictedCells?.(r.from, r.to, { respectBudget: false });
+        }
       }
-      if (
-        this.restoreBudgetExhaustedAtTotal !== null
-        && totalCells !== undefined
-        && totalCells < this.restoreBudgetExhaustedAtTotal
-      ) {
-        this.restoreBudgetExhaustedCap = null;
-        this.restoreBudgetExhaustedAtTotal = null;
-      }
-      if (protectAll) {
+
+      // Priority 2: When a long reader (`protectAll`) is active and no priority range is pending,
+      // restore the remainder of the series up to `maxFootprintCells`.
+      if (protectAll && !requestedPriority) {
+        const totalCells = typeof series.totalFootprintCells === "number" ? series.totalFootprintCells : undefined;
+        const maxCells = typeof series.maxFootprintCells === "number" ? series.maxFootprintCells : undefined;
+        if (this.restoreBudgetExhaustedCap !== null && maxCells !== undefined && maxCells !== this.restoreBudgetExhaustedCap) {
+          this.restoreBudgetExhaustedCap = null;
+          this.restoreBudgetExhaustedAtTotal = null;
+        }
+        if (
+          this.restoreBudgetExhaustedAtTotal !== null
+          && totalCells !== undefined
+          && totalCells < this.restoreBudgetExhaustedAtTotal
+        ) {
+          this.restoreBudgetExhaustedCap = null;
+          this.restoreBudgetExhaustedAtTotal = null;
+        }
         const budgetFull =
           totalCells !== undefined
           && maxCells !== undefined
@@ -230,14 +247,6 @@ export class ChartFootprintCellDemand {
                 }
               });
             }
-          }
-        }
-      } else {
-        const restoreRanges: Array<{ from: number; to: number }> = [...protectedRanges];
-        if (visible) restoreRanges.push({ from: visible.from - buffer, to: visible.to + buffer });
-        for (const r of restoreRanges) {
-          if (series.hasEvictedCellsInRange(r.from, r.to)) {
-            void this.host.pipeline.restoreEvictedCells?.(r.from, r.to);
           }
         }
       }
