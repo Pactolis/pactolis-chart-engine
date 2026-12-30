@@ -146,6 +146,9 @@ test("CE#832: global cell budget keeps 4,000-bar chart intact, evicts LRU beyond
   const cellsPerBar = 10;
   const dayStart = Math.floor((Date.now() - 2 * DAY_MS) / DAY_MS) * DAY_MS;
   const { bars, pocs } = makeSeriesBars(totalBars, cellsPerBar, dayStart);
+  const originalBarsByTime = new Map(
+    bars.map((b) => [b.startTime, { ...b, cells: new Map([...b.cells].map(([p, c]) => [p, { ...c }])) }]),
+  );
   const series = new FootprintSeries({ intervalMs: ONE_MIN, priceStep: 1 });
   series.setMaxFootprintCells(2_200); // 200 tail bars = 2,000 cells + 20 older bars
   series.loadBars(bars);
@@ -191,7 +194,6 @@ test("CE#832: global cell budget keeps 4,000-bar chart intact, evicts LRU beyond
   try { prevDs = chartDataSource(); } catch { /* ignore */ }
   let startRefreshCalls = 0;
   let streamHistoryCalls = 0;
-  const originalBarsByTime = new Map(bars.map((b) => [b.startTime, b]));
   configureChartDataSource({
     startRefresh: async () => { startRefreshCalls++; },
     fetchRefreshStatus: async () => ({ state: "idle" }),
@@ -238,6 +240,10 @@ test("CE#832: global cell budget keeps 4,000-bar chart intact, evicts LRU beyond
 
 test("CE#832: priceRevision skips price indicator scans on cell-only updates and cell readers flag evicted ranges", () => {
   const { bars } = makeSeriesBars(260, 8);
+  const savedPrefixBars = bars.slice(0, 60).map((b) => ({
+    ...b,
+    cells: new Map([...b.cells].map(([p, c]) => [p, { ...c }])),
+  }));
   const series = new FootprintSeries({ intervalMs: ONE_MIN, priceStep: 1 });
   series.loadBars(bars);
 
@@ -310,7 +316,7 @@ test("CE#832: priceRevision skips price indicator scans on cell-only updates and
   // Restore exact cells via cell-only upsert -> priceRevision unchanged, VolumeProfile matches bit-for-bit.
   const priceRevBeforeRestore = series.priceRevision;
   const cellsRevBeforeRestore = series.cellsRevision;
-  series.upsertBars(bars.slice(0, 60));
+  series.upsertBars(savedPrefixBars);
   assert.equal(series.priceRevision, priceRevBeforeRestore);
   assert.ok(series.cellsRevision > cellsRevBeforeRestore);
 

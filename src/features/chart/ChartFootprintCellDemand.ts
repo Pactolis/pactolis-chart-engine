@@ -40,15 +40,27 @@ export class ChartFootprintCellDemand {
   private analysisSnapshotRequested = false;
   /** Set once the temporary modifier magnet snapped a drawing point; it reads bar cell POCs. */
   private temporaryMagnetUsed = false;
+  /** True only after user-driven zoom-out pushes `colWidth` below footprint LOD (`FOOTPRINT_MIN_COL_WIDTH`). */
+  private userZoomedOut = false;
   private queued = false;
 
   constructor(private readonly host: ChartFootprintCellDemandHost) {}
+
+  /** Records whether an explicit user zoom action moved below footprint LOD. */
+  noteUserZoomSpacing(colWidth: number): void {
+    if (!Number.isFinite(colWidth) || !(colWidth > 0)) return;
+    const next = chartLodForSpacing(colWidth) !== "footprint";
+    if (next === this.userZoomedOut) return;
+    this.userZoomedOut = next;
+    if (!next && this.host.pipeline.footprintCellsDeferred) this.queueCheck();
+  }
 
   consumers(): FootprintCellConsumer[] {
     const drawings = this.host.analysisContextForChart().drawings;
     const market = this.host.state.market;
     const colWidth = this.host.view?.colWidth;
-    const footprintCellsVisible = typeof colWidth === "number" && Number.isFinite(colWidth) && colWidth > 0
+    const footprintCellsVisible = this.userZoomedOut
+      && typeof colWidth === "number" && Number.isFinite(colWidth) && colWidth > 0
       ? chartLodForSpacing(colWidth) === "footprint"
       : undefined;
     return footprintCellConsumers({

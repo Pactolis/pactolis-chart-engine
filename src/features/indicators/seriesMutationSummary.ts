@@ -173,16 +173,22 @@ export function indicatorPriceSeriesMutation(series: FootprintSeries): Indicator
   const currentPriceRevision = (series as { priceRevision?: number }).priceRevision ?? -1;
   if (
     cached
-    && (
-      (cached.revision === series.revision
-        && cached.structureRevision === series.structureRevision
-        && cached.nonTailRevision === series.nonTailRevision)
-      || (currentPriceRevision >= 0 && cached.priceRevision === currentPriceRevision)
-    )
+    && cached.revision === series.revision
+    && cached.structureRevision === series.structureRevision
+    && cached.nonTailRevision === series.nonTailRevision
   ) {
+    return cached.summary;
+  }
+  if (cached && currentPriceRevision >= 0 && cached.priceRevision === currentPriceRevision) {
     cached.revision = series.revision;
     cached.structureRevision = series.structureRevision;
     cached.nonTailRevision = series.nonTailRevision;
+    cached.summary = {
+      kind: "metadata",
+      revision: series.revision,
+      structureRevision: series.structureRevision,
+      tailIndex: series.length - 1,
+    };
     return cached.summary;
   }
 

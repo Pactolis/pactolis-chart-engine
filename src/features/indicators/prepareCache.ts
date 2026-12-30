@@ -225,7 +225,7 @@ function resolveNonTailRevision(key: IndicatorPrepareCacheKey): number {
 }
 
 function resolveCellsRevision(key: IndicatorPrepareCacheKey): number {
-  return key.cellsRevision ?? key.series.cellsRevision ?? 0;
+  return key.cellsRevision ?? 0;
 }
 
 function resolveResetEpoch(key: IndicatorPrepareCacheKey): number {

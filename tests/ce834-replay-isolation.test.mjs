@@ -248,9 +248,10 @@ test("CE#834: replay freezes live tail bars beyond replayTime, keeps ceiling sta
 
 test("CE#834: partial higher-timeframe candle only exposes completed sub-bars at replayTime", async () => {
   await withHeatmapSettings({ scaleMode: "fixed", fixedCeiling: { usd: 100_000_000, btc: 500 } }, async () => {
+    const THREE_MIN = 3 * ONE_MIN;
     const start = rowTime(0) - (rowTime(0) % FIFTEEN_MIN);
     let replay = true;
-    let replayTime = start + 2 * ONE_MIN; // only 0m and 1m sub-bars completed
+    let replayTime = start + 2 * ONE_MIN; // 0m and 1m sub-bars completed; 2m still open
 
     const overlay = new OrderbookHeatmapOverlay({
       invalidate: () => {},
@@ -262,18 +263,19 @@ test("CE#834: partial higher-timeframe candle only exposes completed sub-bars at
     });
 
     try {
-      // Feed 1m sub-bars for minute 1 (completed at replayTime) and minute 10 (future within same 15m bar).
+      // Feed 1m sub-bars inside a 3m candle (heatmapTierFor(3m) === "1m"):
+      // minute 1 (completed at start + 2m) and minute 2 (future until start + 3m).
       overlay.ingestWorkerHeatmapChunk({
         resolution: "1m",
         bucketStep: BUCKET_STEP,
         bars: [
           makeHeatmapBar(start + 1 * ONE_MIN, 111),
-          makeHeatmapBar(start + 10 * ONE_MIN, 444),
+          makeHeatmapBar(start + 2 * ONE_MIN, 444),
         ],
       });
 
-      const htfSeries = new FootprintSeries({ intervalMs: FIFTEEN_MIN, priceStep: 1 });
-      htfSeries.loadBars([{
+      const htf3mSeries = new FootprintSeries({ intervalMs: THREE_MIN, priceStep: 1 });
+      htf3mSeries.loadBars([{
         startTime: start,
         open: BASE_PRICE + 500,
         high: BASE_PRICE + 900,
@@ -287,26 +289,45 @@ test("CE#834: partial higher-timeframe candle only exposes completed sub-bars at
       }]);
       const view = makeView(1, 20);
 
-      // With replayTime = start + 2m, only minute 1 (111 BTC) may appear — never minute 10 (444 BTC).
-      const scenePartial = overlay.prepareResidentGpuScene(view, htfSeries, [0, 0]);
+      // At replayTime = start + 2m, only minute 1 (111 BTC) may appear — never minute 2 (444 BTC).
+      const scenePartial = overlay.prepareResidentGpuScene(view, htf3mSeries, [0, 0]);
       assert.ok(scenePartial);
       const partialCells = scenePartial.readBarCells(0);
       assert.equal(partialCells.length, 1);
       assert.ok(Math.abs(partialCells[0].value - 111) < 1e-3);
 
-      // With replayTime = start + 30s (no completed 1m sub-bar), the column must remain empty.
+      // At replayTime = start + 30s (no completed 1m sub-bar), the column stays empty.
       replayTime = start + 30_000;
-      const sceneEmpty = overlay.prepareResidentGpuScene(view, htfSeries, [0, 0]);
+      const sceneEmpty = overlay.prepareResidentGpuScene(view, htf3mSeries, [0, 0]);
       assert.ok(sceneEmpty);
       assert.equal(sceneEmpty.readBarCells(0).length, 0);
 
-      // Once replayTime reaches bar end, the full candle shows minute 10 (444 BTC).
-      replayTime = start + FIFTEEN_MIN;
-      const sceneFull = overlay.prepareResidentGpuScene(view, htfSeries, [0, 0]);
+      // Once replayTime reaches the 3m candle close, minute 2 (444 BTC) is exposed.
+      replayTime = start + THREE_MIN;
+      const sceneFull = overlay.prepareResidentGpuScene(view, htf3mSeries, [0, 0]);
       assert.ok(sceneFull);
       const fullCells = sceneFull.readBarCells(0);
       assert.equal(fullCells.length, 1);
       assert.ok(Math.abs(fullCells[0].value - 444) < 1e-3);
+
+      // On a 15m candle (tier 15m), replayTime = start + 2m must expose 0 cells (never the full candle).
+      const htf15mSeries = new FootprintSeries({ intervalMs: FIFTEEN_MIN, priceStep: 1 });
+      htf15mSeries.loadBars([{
+        startTime: start,
+        open: BASE_PRICE + 500,
+        high: BASE_PRICE + 900,
+        low: BASE_PRICE + 100,
+        close: BASE_PRICE + 600,
+        volume: rowVolume(0),
+        delta: 0,
+        count: 1,
+        cells: new Map(),
+        hasRef: true,
+      }]);
+      replayTime = start + 2 * ONE_MIN;
+      const scene15mPartial = overlay.prepareResidentGpuScene(view, htf15mSeries, [0, 0]);
+      assert.ok(scene15mPartial);
+      assert.equal(scene15mPartial.readBarCells(0).length, 0);
     } finally {
       overlay.dispose();
     }
@@ -379,54 +400,71 @@ test("CE#834: BookProfileController hides profile and suppresses invalidation du
 });
 
 test("CE#834: worker runtime forwards replayActive and replayTime to heatmap and bookProfile", async () => {
-  await withHeatmapSettings({}, async () => {
-    const runtime = new ChartWorkerPanelRuntime({
-      panelId: "p-replay",
-      marketId: MARKET,
-      timeframe: "1m",
-      intervalMs: ONE_MIN,
-      priceStep: 1,
-      pricePrecision: 2,
-      backendPreference: "canvas2d",
-      fetchOrderbookHeatmap: async (req) => ({
-        schemaVersion: 1,
-        generatedAt: rowTime(0),
-        base: "BTC",
-        source: req.source,
-        resolution: req.resolution,
-        bucketStep: req.bucketStep,
-        from: req.from,
-        to: req.to,
-        bars: [],
-      }),
-    });
-
-    try {
-      await runtime.handleStateUpdate({
-        orderbookHeatmapMode: "single",
-        bookProfileSettings: { enabled: true },
-        bookProfile: { ts: rowTime(10), unit: "base", bids: [[BASE_PRICE, 10]], asks: [[BASE_PRICE + 25, 12]] },
-        replayActive: true,
-        replayTime: rowTime(10) + ONE_MIN,
-      });
-      await runtime.whenBookProfileReady();
-      assert.equal(runtime.replayActive, true);
-      assert.equal(runtime.replayTime, rowTime(10) + ONE_MIN);
-      assert.equal(runtime.bookProfile.isActive(), false);
-      assert.equal(runtime.orderbookHeatmap.activeReplayTime(), rowTime(10) + ONE_MIN);
-
-      await runtime.handleStateUpdate({
-        replayActive: false,
-        replayTime: null,
-      });
-      assert.equal(runtime.replayActive, false);
-      assert.equal(runtime.replayTime, null);
-      assert.equal(runtime.orderbookHeatmap.activeReplayTime(), null);
-      assert.equal(runtime.bookProfile.isActive(), true);
-    } finally {
-      runtime.dispose();
-    }
+  // No withHeatmapSettings wrapper here: the worker installs its own global settings source
+  // and retains whatever source was active as its fallback for the rest of the process.
+  let prevSource = null;
+  try {
+    prevSource = orderbookHeatmapSettingsSource();
+  } catch {
+    /* ignore */
+  }
+  const runtime = new ChartWorkerPanelRuntime({
+    panelId: "p-replay",
+    marketId: MARKET,
+    timeframe: "1m",
+    intervalMs: ONE_MIN,
+    priceStep: 1,
+    pricePrecision: 2,
+    backendPreference: "canvas2d",
+    fetchOrderbookHeatmap: async (req) => ({
+      schemaVersion: 1,
+      generatedAt: rowTime(0),
+      base: "BTC",
+      source: req.source,
+      resolution: req.resolution,
+      bucketStep: req.bucketStep,
+      from: req.from,
+      to: req.to,
+      bars: [],
+    }),
   });
+
+  try {
+    await runtime.handleStateUpdate({
+      orderbookHeatmapMode: "single",
+      orderbookHeatmapSettings: {
+        mode: "single",
+        unit: "btc",
+        bucketStep: BUCKET_STEP,
+        opacity: 0.85,
+        scaleMode: "auto",
+        fixedCeiling: { usd: 100_000_000, btc: 500 },
+        single: { usd: 1, btc: 10 },
+        aggregated: { usd: 1, btc: 10 },
+      },
+      bookProfileSettings: { enabled: true },
+      bookProfile: { ts: rowTime(10), unit: "base", bids: [[BASE_PRICE, 10]], asks: [[BASE_PRICE + 25, 12]] },
+      replayActive: true,
+      replayTime: rowTime(10) + ONE_MIN,
+    });
+    await runtime.whenBookProfileReady();
+    assert.equal(runtime.replayActive, true);
+    assert.equal(runtime.replayTime, rowTime(10) + ONE_MIN);
+    assert.equal(runtime.bookProfile.isActive(), false);
+    assert.equal(runtime.orderbookHeatmap.activeReplayTime(), rowTime(10) + ONE_MIN);
+
+    await runtime.handleStateUpdate({
+      replayActive: false,
+      replayTime: null,
+    });
+    assert.equal(runtime.replayActive, false);
+    assert.equal(runtime.replayTime, null);
+    assert.equal(runtime.orderbookHeatmap.activeReplayTime(), null);
+    assert.equal(runtime.bookProfile.isActive(), true);
+  } finally {
+    runtime.dispose();
+    if (prevSource) configureOrderbookHeatmapSettingsSource(prevSource);
+  }
 });
 
 test("CE#834: ChartHeatmapGpuCoordinator.setGl disposes bound gl1 renderer and recreates synchronously for gl2", async () => {

@@ -181,7 +181,9 @@ export class ChartAnalysisSnapshots {
       ? tpoGroupSet.groups.map((group): AnalysisTpoProfileSnapshot => {
         // CE #571: the order-flow profile's own volume levels, in their own field.
         const evictedInGroup = Boolean(
-          series.listReadonly()[group.firstIdx]
+          series.evictedCellBarCount > 0
+          && typeof series.hasEvictedCellsInRange === "function"
+          && series.listReadonly()[group.firstIdx]
           && series.listReadonly()[group.lastIdx]
           && series.hasEvictedCellsInRange(
             series.listReadonly()[group.firstIdx]!.startTime,

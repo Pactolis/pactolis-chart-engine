@@ -58,6 +58,7 @@ function prepareTradeCount(ctx: IndicatorDrawContext<TradeCountSettings>) {
     if (
       bars.length > 0
       && end > start
+      && typeof ctx.series.hasEvictedCellsInRange === "function"
       && ctx.series.hasEvictedCellsInRange(bars[start].startTime, bars[Math.min(bars.length - 1, end - 1)].startTime)
     ) {
       return {

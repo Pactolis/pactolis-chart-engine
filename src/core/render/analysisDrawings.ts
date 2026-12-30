@@ -411,7 +411,7 @@ function cachedRangeProfile(
     && cached.configKey === configKey
     && cached.resetEpoch === series.resetEpoch
     && cached.nonTailRevision === series.nonTailRevision
-    && cached.cellsRevision === series.cellsRevision
+    && cached.cellsRevision === series.nonTailCellsRevision
     && cached.structureRevision === series.structureRevision
   ) {
     if (cached.revision === series.revision) {
@@ -460,7 +460,7 @@ function cachedRangeProfile(
   ) {
     cached.resetEpoch = series.resetEpoch;
     cached.nonTailRevision = series.nonTailRevision;
-    cached.cellsRevision = series.cellsRevision;
+    cached.cellsRevision = series.nonTailCellsRevision;
     cached.structureRevision = series.structureRevision;
     cached.revision = series.revision;
     cached.firstIndex = firstIndex;
@@ -474,6 +474,8 @@ function cachedRangeProfile(
   const hasEvictedCells =
     !oiContext
     && selectedBars.length > 0
+    && series.evictedCellBarCount > 0
+    && typeof series.hasEvictedCellsInRange === "function"
     && series.hasEvictedCellsInRange(selectedBars[0]!.startTime, selectedBars[selectedBars.length - 1]!.startTime);
   const sourceMode = hasEvictedCells ? "none" : rangeProfileSourceMode(selectedBars);
   const profileOptions: OrderFlowProfileOptions = {
@@ -512,7 +514,7 @@ function cachedRangeProfile(
       ));
     cached.resetEpoch = series.resetEpoch;
     cached.nonTailRevision = series.nonTailRevision;
-    cached.cellsRevision = series.cellsRevision;
+    cached.cellsRevision = series.nonTailCellsRevision;
     cached.structureRevision = series.structureRevision;
     cached.revision = series.revision;
     cached.firstIndex = firstIndex;
@@ -605,7 +607,7 @@ function cachedRangeProfile(
     sourceMode,
     resetEpoch: series.resetEpoch,
     nonTailRevision: series.nonTailRevision,
-    cellsRevision: series.cellsRevision,
+    cellsRevision: series.nonTailCellsRevision,
     structureRevision: series.structureRevision,
     revision: series.revision,
     firstIndex,

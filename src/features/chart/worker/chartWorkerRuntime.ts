@@ -713,6 +713,7 @@ export class ChartWorkerPanelRuntime {
   private bookProfileSnapshot: BookProfileSnapshot | null = null;
   private replayActive = false;
   private replayTime: number | null = null;
+  private userZoomedOut = false;
   /** Higher-timeframe seeds waiting for their module (CE #574), applied in arrival order. */
   private readonly pendingHigherTimeframeSeeds: Array<{
     market: string;
@@ -1312,7 +1313,7 @@ export class ChartWorkerPanelRuntime {
    */
   getFootprintCellConsumers(): FootprintCellConsumer[] {
     const colWidth = this.view.colWidth;
-    const footprintCellsVisible = Number.isFinite(colWidth) && colWidth > 0
+    const footprintCellsVisible = this.userZoomedOut && Number.isFinite(colWidth) && colWidth > 0
       ? chartLodForSpacing(colWidth) === "footprint"
       : undefined;
     return footprintCellConsumers({
@@ -2595,6 +2596,7 @@ export class ChartWorkerPanelRuntime {
         if (wheelAction.kind === "zoom-x" || wheelAction.kind === "zoom-pan-x") {
           this.view.zoomX(wheelAction.factor, event.x);
           this.view.clampOffsetX(this.series.length);
+          this.userZoomedOut = chartLodForSpacing(this.view.colWidth) !== "footprint";
           this.reportFootprintCellDemand();
         }
         if (wheelAction.kind === "pan-x" || wheelAction.kind === "zoom-pan-x") {

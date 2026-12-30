@@ -433,7 +433,7 @@ function prepareOiDeltaVolumeProfile(
       key,
       structureRevision: series.structureRevision,
       nonTailRevision: series.nonTailRevision,
-      cellsRevision: series.cellsRevision,
+      cellsRevision: series.nonTailCellsRevision,
       seriesRevision: series.revision,
       startIndex,
       endIndex,
@@ -474,7 +474,12 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
   const firstBar = bars[0];
   const lastBar = bars[bars.length - 1];
   const all = series.listReadonly();
-  if (firstBar && lastBar && series.hasEvictedCellsInRange(firstBar.startTime, lastBar.startTime)) {
+  if (
+    firstBar && lastBar
+    && series.evictedCellBarCount > 0
+    && typeof series.hasEvictedCellsInRange === "function"
+    && series.hasEvictedCellsInRange(firstBar.startTime, lastBar.startTime)
+  ) {
     volumeProfileCaches.delete(series, ctx.instance.id);
     const pending = emptyPrepared("no-data", "Footprint cells pending reload");
     pending.meta.evictedCells = true;
@@ -487,7 +492,7 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
     && cached.key === key
     && cached.structureRevision === series.structureRevision
     && cached.nonTailRevision === series.nonTailRevision
-    && cached.cellsRevision === series.cellsRevision
+    && cached.cellsRevision === series.nonTailCellsRevision
     && cached.firstTime === firstBar.startTime
     && cached.lastTime === lastBar.startTime
     && cached.length === bars.length
@@ -508,7 +513,7 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
         key,
         structureRevision: series.structureRevision,
         nonTailRevision: series.nonTailRevision,
-        cellsRevision: series.cellsRevision,
+        cellsRevision: series.nonTailCellsRevision,
         seriesRevision: series.revision,
         startIndex,
         endIndex,
@@ -525,7 +530,7 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
         e.key === key
         && e.structureRevision === series.structureRevision
         && e.nonTailRevision === series.nonTailRevision
-        && e.cellsRevision === series.cellsRevision
+        && e.cellsRevision === series.nonTailCellsRevision
         && e.seriesRevision === series.revision
         && e.startIndex === startIndex
         && e.endIndex === endIndex,
@@ -548,7 +553,7 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
     && cached.key === key
     && cached.structureRevision === series.structureRevision
     && cached.nonTailRevision === series.nonTailRevision
-    && cached.cellsRevision === series.cellsRevision
+    && cached.cellsRevision === series.nonTailCellsRevision
     && cached.seriesRevision === series.revision
     && startIndex >= 0
     && startIndex === cached.startIndex
@@ -570,7 +575,7 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
       key,
       structureRevision: series.structureRevision,
       nonTailRevision: series.nonTailRevision,
-      cellsRevision: series.cellsRevision,
+      cellsRevision: series.nonTailCellsRevision,
       seriesRevision: series.revision,
       startIndex,
       endIndex,
@@ -607,7 +612,7 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
       key,
       structureRevision: series.structureRevision,
       nonTailRevision: series.nonTailRevision,
-      cellsRevision: series.cellsRevision,
+      cellsRevision: series.nonTailCellsRevision,
       seriesRevision: series.revision,
       startIndex,
       endIndex,
@@ -618,7 +623,7 @@ function prepareVolumeProfile(ctx: IndicatorDrawContext<VolumeProfileIndicatorSe
     key,
     structureRevision: series.structureRevision,
     nonTailRevision: series.nonTailRevision,
-    cellsRevision: series.cellsRevision,
+    cellsRevision: series.nonTailCellsRevision,
     seriesRevision: series.revision,
     startIndex,
     endIndex,

@@ -48,6 +48,7 @@ export interface TpoOrderFlowSeriesLike {
   readonly structureRevision?: number;
   readonly nonTailRevision?: number;
   readonly cellsRevision?: number;
+  readonly nonTailCellsRevision?: number;
   readonly resetEpoch?: number;
   hasEvictedCellsInRange?(from: number, to: number): boolean;
   listReadonly(): readonly FootprintBar[];
@@ -395,7 +396,7 @@ export function updateTpoOrderFlowProfileCache(
   // one window leaves the profiles of the other windows cached.
   const windowKeyByStart = windows ? new Map(windows.map((w) => [w.start, `${w.id}@${w.start}-${w.end}`])) : null;
   const nonTailRevision = series.nonTailRevision;
-  const cellsRevision = series.cellsRevision;
+  const cellsRevision = series.nonTailCellsRevision ?? series.cellsRevision;
   const structureRevision = series.structureRevision;
   const resetEpoch = series.resetEpoch;
   const lastBarIdx = bars.length - 1;
