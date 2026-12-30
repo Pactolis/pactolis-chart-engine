@@ -32,6 +32,13 @@ import {
 const SPARE_CANVASES = 2;
 const DEFAULT_ANSWER_TIMEOUT_MS = 10_000;
 
+/**
+ * How many WebGL2 charts one worker should carry. Chromium keeps 4 live WebGL contexts per worker
+ * (16 per page) and takes the oldest away for a fifth; each chart holds one, and the indicator
+ * lines of all charts share another. WebGPU and Canvas2D charts have no such limit.
+ */
+export const MAX_WEBGL_CHARTS_PER_WORKER = 3;
+
 export type EngineWorkerLike = Pick<Worker, "postMessage" | "terminate" | "addEventListener">;
 
 export interface ChartEngineWorkerOptions {
@@ -452,9 +459,10 @@ function matchesCoarsePointer(frames: object | null): boolean {
 }
 
 /**
- * One worker for any number of charts. Which charts share a worker is up to the caller: it creates
- * one of these per worker it wants and mounts each chart in the one it should run in. The worker
- * starts with the first chart, ends with the last, and is replaced after a crash.
+ * One worker for one or more charts. Which charts share a worker is up to the caller: it creates
+ * one of these per worker it wants and mounts each chart in the one it should run in, WebGL2
+ * charts up to `MAX_WEBGL_CHARTS_PER_WORKER`. The worker starts with the first chart, ends with
+ * the last, and is replaced after a crash.
  */
 export class ChartEngineWorkerHost {
   private connection: EngineConnection | null = null;

@@ -2,7 +2,7 @@
 // compare the two (CE #842).
 import type { ChartPanelState } from "../src/core/chartPanelState.js";
 import type { ChartSurfaceModel } from "../src/features/chart/chartSurfaceModel.js";
-import { ChartEngineWorkerHost } from "../src/features/chart/engineWorker/engineWorkerHost.js";
+import { ChartEngineWorkerHost, MAX_WEBGL_CHARTS_PER_WORKER } from "../src/features/chart/engineWorker/engineWorkerHost.js";
 import type { EngineWorkerCommand, EngineWorkerEvent } from "../src/features/chart/engineWorker/engineWorkerProtocol.js";
 import { createChartSurfaceModel, mountChart } from "./chart.js";
 import { installWebGpuOffscreenPresent } from "./webgpuOffscreenPresent.js";
@@ -11,7 +11,10 @@ import {
   type ProbeAnswer, type ProbeArgument, type ProbeName, type ProbeQuestion, type ProbeResult,
 } from "./engineProbe.js";
 
-/** `page` runs the engine on the main thread, `shared` in one worker, `each` in a worker per chart. */
+/**
+ * `page` runs the engine on the main thread, `shared` in workers that carry as many charts as
+ * WebGL2 allows, `each` in a worker per chart.
+ */
 export type EngineMode = "page" | "shared" | "each";
 
 export interface EngineChart {
@@ -88,9 +91,9 @@ export function openCharts({ mode, states, answerTimeoutMs, presentOffscreen = f
   const createHost = (): ChartEngineWorkerHost => new ChartEngineWorkerHost({
     createWorker: () => createEngineWorker(presentOffscreen),
     ...(answerTimeoutMs ? { answerTimeoutMs } : {}),
-    onError: (message) => { for (const chart of charts) if (chart.host === shared || !shared) chart.problems.push(message); },
+    onError: (message) => { for (const chart of charts) chart.problems.push(message); },
   });
-  const shared = mode === "shared" ? createHost() : null;
+  const hosts = mode === "page" ? [] : Array.from({ length: mode === "each" ? states.length : Math.ceil(states.length / MAX_WEBGL_CHARTS_PER_WORKER) }, createHost);
   const charts: (EngineChart & { host: ChartEngineWorkerHost | null })[] = [];
   for (const [index, state] of states.entries()) {
     const panelId = `chart-${index}`;
@@ -101,7 +104,7 @@ export function openCharts({ mode, states, answerTimeoutMs, presentOffscreen = f
     const surface = createChartSurfaceModel();
     const problems: string[] = [];
     const full = { type: "chart", timeframe: "15m", scaleMode: "linear", chartType: "candlestick", candles: true, priceStep: 10, ...state } as ChartPanelState;
-    const host = mode === "page" ? null : shared ?? createHost();
+    const host = hosts[index % hosts.length] ?? null;
     const handle = host
       ? host.mount(root, full, panelId, surface, { onError: (message) => problems.push(message), onCrash: (message) => problems.push(`crash: ${message}`) })
       : mountChart(root, full, services, panelId, surface);

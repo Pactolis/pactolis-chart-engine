@@ -243,13 +243,14 @@ test("a menu request leaves the worker as the page's own event", async ({ page }
 });
 
 test("panels share a worker, close one by one, and the worker ends with the last", async ({ page }) => {
-  await open(page, "shared", { count: 4 });
+  await open(page, "shared", { count: 3 });
   expect(page.workers()).toHaveLength(1);
+  for (const hook of await page.locator('[data-testid="chart-hook"]').all()) await expect(hook).toHaveAttribute("data-gpu-backend", "webgl2");
   await page.evaluate(() => window.__charts[0]!.close());
   await expect(page.locator("#chart-0 canvas")).toHaveCount(0);
-  const before = await settledView(page, 3);
-  await drag(page, [600, 450], [680, 450]);
-  expect((await settledView(page, 3)).offsetX).not.toBe(before.offsetX);
+  const before = await settledView(page, 2);
+  await drag(page, [200, 450], [280, 450]);
+  expect((await settledView(page, 2)).offsetX).not.toBe(before.offsetX);
   await page.evaluate(() => { for (const chart of window.__charts.slice(1)) chart.close(); });
   await expect.poll(() => page.workers().length).toBe(0);
   await expect(page.locator("canvas")).toHaveCount(0);

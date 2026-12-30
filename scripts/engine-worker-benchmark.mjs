@@ -42,7 +42,7 @@ Options:
  * @property {number | null} memoryMb page and workers together
  */
 
-const MODES = /** @type {const} */ ({ page: "main thread", shared: "one worker", each: "a worker per chart" });
+const MODES = /** @type {const} */ ({ page: "main thread", shared: "up to 3 charts per worker", each: "a worker per chart" });
 const METRICS = /** @type {const} */ ([
   ["blockingMs", "Main thread blocked (ms)", 0],
   ["longestTaskMs", "Longest task (ms)", 0],
