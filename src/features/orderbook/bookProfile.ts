@@ -11,11 +11,37 @@ import {
 
 // Loaded on demand: only when a chart turns the order book profile on.
 
+/**
+ * A bucket is a wall when its own size is more than this many times the median of the visible
+ * buckets on its side. Measured on live BTC and ETH books, see tests/fixtures/BOOK_PROFILE_834.md.
+ */
+export const BOOK_PROFILE_WALL_MEDIAN_MULTIPLE = 4;
+/** With fewer visible buckets on a side the median says too little, so none is a wall. */
+export const BOOK_PROFILE_WALL_MIN_BUCKETS = 8;
+
+/** Width of the added/reduced column in CSS px, its gap to the strip and the least useful width. */
+const FLOW_COLUMN_WIDTH = 40;
+const FLOW_COLUMN_GAP = 4;
+const FLOW_COLUMN_MIN_WIDTH = 16;
+
+const LABEL_CHAR_WIDTH = 6;
+/** Height one label takes; labels closer than this would touch. */
+const LABEL_HEIGHT = 11;
+
 export interface BookProfileBucket {
   /** Bucket start price (bucket covers [price, price + step)). */
   price: number;
   /** Size in the display unit; the running total when the profile is cumulative. */
   value: number;
+  /** The bucket's own size, set only when `value` is a running total. */
+  own?: number;
+}
+
+/** Added and reduced amounts of one bucket in the display unit, bids and asks together. */
+export interface BookProfileFlowBucket {
+  price: number;
+  added: number;
+  reduced: number;
 }
 
 export interface BookProfileBuckets {
@@ -35,6 +61,30 @@ export interface BookProfileBar {
   /** Bar length in CSS px, from the strip's outer edge. */
   length: number;
   label: boolean;
+  /** Far larger than the rest of its side (`highlightWalls`). */
+  wall: boolean;
+  /** The bucket's own size; differs from `value` when the profile is cumulative. */
+  own: number;
+}
+
+/** One row of the added/reduced column; lengths are in CSS px from the column's centre line. */
+export interface BookProfileFlowBar {
+  price: number;
+  y: number;
+  height: number;
+  added: number;
+  reduced: number;
+  addedLength: number;
+  reducedLength: number;
+}
+
+/** A value label; `y` is its vertical centre. */
+export interface BookProfileLabel {
+  text: string;
+  x: number;
+  y: number;
+  align: "left" | "right";
+  wall: boolean;
 }
 
 /** Fills in defaults and clamps every field to its allowed range. */
@@ -50,6 +100,8 @@ export function normalizeBookProfileSettings(partial: Partial<BookProfileSetting
     unit: source.unit === "base" || source.unit === "usd" ? source.unit : DEFAULT_BOOK_PROFILE_SETTINGS.unit,
     cumulative: source.cumulative === true,
     labelTopN: Math.round(number(source.labelTopN, DEFAULT_BOOK_PROFILE_SETTINGS.labelTopN, 0, 20)),
+    showFlow: source.showFlow === true,
+    highlightWalls: source.highlightWalls === true,
   };
 }
 
@@ -59,10 +111,18 @@ function convertSize(size: number, price: number, from: BookProfileUnit, to: Boo
   return price > 0 ? size / price : 0;
 }
 
-/** Start price of the bucket that holds `price`; tolerant of float noise at exact bucket edges. */
-export function bookProfileBucketPrice(price: number, step: number): number {
-  const index = Math.floor(price / step + 1e-9);
+/** Index of the bucket that holds `price`; tolerant of float noise at exact bucket edges. */
+function bucketIndex(price: number, step: number): number {
+  return Math.floor(price / step + 1e-9);
+}
+
+function bucketStart(index: number, step: number): number {
   return Number((index * step).toPrecision(12));
+}
+
+/** Start price of the bucket that holds `price`. */
+export function bookProfileBucketPrice(price: number, step: number): number {
+  return bucketStart(bucketIndex(price, step), step);
 }
 
 function groupSide(levels: readonly BookProfileLevel[], step: number, from: BookProfileUnit, to: BookProfileUnit, descending: boolean): BookProfileBucket[] {
@@ -71,11 +131,11 @@ function groupSide(levels: readonly BookProfileLevel[], step: number, from: Book
     const price = level[0];
     const size = level[1];
     if (!Number.isFinite(price) || !Number.isFinite(size) || price <= 0 || size <= 0) continue;
-    const index = Math.floor(price / step + 1e-9);
+    const index = bucketIndex(price, step);
     sums.set(index, (sums.get(index) ?? 0) + convertSize(size, price, from, to));
   }
   const buckets = Array.from(sums, ([index, value]) => ({
-    price: Number((index * step).toPrecision(12)),
+    price: bucketStart(index, step),
     value,
   }));
   buckets.sort((a, b) => (descending ? b.price - a.price : a.price - b.price));
@@ -101,6 +161,7 @@ export function groupBookLevels(
     for (const side of [bids, asks]) {
       let running = 0;
       for (const bucket of side) {
+        bucket.own = bucket.value;
         running += bucket.value;
         bucket.value = running;
       }
@@ -109,34 +170,86 @@ export function groupBookLevels(
   return { bids, asks };
 }
 
+/**
+ * Sums the snapshot's flow into the same buckets and unit as `groupBookLevels`, so a level and
+ * its flow always share a row. Never cumulative. Bids and asks of one bucket are added up.
+ */
+export function groupBookFlow(snapshot: BookProfileSnapshot, step: number, displayUnit: BookProfileUnit): BookProfileFlowBucket[] {
+  const flow = snapshot.flow;
+  if (!flow || !(step > 0) || !Number.isFinite(step)) return [];
+  const sourceUnit: BookProfileUnit = snapshot.unit === "base" ? "base" : "usd";
+  const amount = (size: number, price: number): number =>
+    Number.isFinite(size) && size > 0 ? convertSize(size, price, sourceUnit, displayUnit) : 0;
+  const buckets = new Map<number, BookProfileFlowBucket>();
+  for (const side of [flow.bids, flow.asks]) {
+    for (const level of side) {
+      const price = level[0];
+      if (!Number.isFinite(price) || price <= 0) continue;
+      const added = amount(level[1], price);
+      const reduced = amount(level[2], price);
+      if (added <= 0 && reduced <= 0) continue;
+      const index = bucketIndex(price, step);
+      const bucket = buckets.get(index);
+      if (bucket) {
+        bucket.added += added;
+        bucket.reduced += reduced;
+      } else {
+        buckets.set(index, { price: bucketStart(index, step), added, reduced });
+      }
+    }
+  }
+  return Array.from(buckets.values());
+}
+
 /** Price-to-y mapping and plot rectangle the profile is laid out against. */
 export interface BookProfileViewport {
   area: { left: number; top: number; width: number; height: number };
   yOfPrice(price: number): number;
 }
 
+/** Row of the bucket starting at `price`, or null when it is outside the visible price range. */
+function bucketRow(price: number, step: number, viewport: BookProfileViewport): { y: number; height: number } | null {
+  const top = viewport.area.top;
+  const bottom = top + viewport.area.height;
+  const yLow = viewport.yOfPrice(price);
+  const yHigh = viewport.yOfPrice(price + step);
+  const y0 = Math.min(yLow, yHigh);
+  const y1 = Math.max(yLow, yHigh);
+  if (!Number.isFinite(y0) || !Number.isFinite(y1) || y1 <= top || y0 >= bottom) return null;
+  return { y: y0, height: y1 - y0 };
+}
+
+/** Marks the walls among one side's visible bars, judged by each bucket's own size. */
+function markWalls(bars: readonly BookProfileBar[], side: "bid" | "ask"): void {
+  const own = bars.filter((bar) => bar.side === side);
+  if (own.length < BOOK_PROFILE_WALL_MIN_BUCKETS) return;
+  const sizes = own.map((bar) => bar.own).sort((a, b) => a - b);
+  const half = sizes.length >> 1;
+  const median = sizes.length % 2 === 1 ? sizes[half] : (sizes[half - 1] + sizes[half]) / 2;
+  for (const bar of own) bar.wall = bar.own > median * BOOK_PROFILE_WALL_MEDIAN_MULTIPLE;
+}
+
 /**
  * Lays the buckets out against the price axis. Buckets outside the visible price range are
  * dropped, bar lengths are normalised to the largest visible bucket (bids and asks on one
- * scale), and the `labelTopN` largest visible buckets are marked for a label.
+ * scale), and the `labelTopN` largest visible buckets are marked for a label. With
+ * `highlightWalls` the walls of each side are marked too.
  */
 export function layoutBookProfileBars(
   buckets: BookProfileBuckets,
   step: number,
   viewport: BookProfileViewport,
-  settings: Pick<BookProfileSettings, "width" | "labelTopN">,
+  settings: Pick<BookProfileSettings, "width" | "labelTopN"> & Partial<Pick<BookProfileSettings, "highlightWalls">>,
 ): BookProfileBar[] {
-  const top = viewport.area.top;
-  const bottom = viewport.area.top + viewport.area.height;
   const bars: BookProfileBar[] = [];
   let max = 0;
   const add = (side: "bid" | "ask", bucket: BookProfileBucket) => {
-    const yLow = viewport.yOfPrice(bucket.price);
-    const yHigh = viewport.yOfPrice(bucket.price + step);
-    const y0 = Math.min(yLow, yHigh);
-    const y1 = Math.max(yLow, yHigh);
-    if (!Number.isFinite(y0) || !Number.isFinite(y1) || y1 <= top || y0 >= bottom) return;
-    bars.push({ side, price: bucket.price, value: bucket.value, y: y0, height: y1 - y0, length: 0, label: false });
+    const row = bucketRow(bucket.price, step, viewport);
+    if (!row) return;
+    bars.push({
+      side, price: bucket.price, value: bucket.value, y: row.y, height: row.height,
+      length: 0, label: false, wall: false, own: bucket.own ?? bucket.value,
+    });
     if (bucket.value > max) max = bucket.value;
   };
   for (const bucket of buckets.bids) add("bid", bucket);
@@ -146,6 +259,36 @@ export function layoutBookProfileBars(
   if (settings.labelTopN > 0) {
     const ranked = bars.slice().sort((a, b) => b.value - a.value || a.price - b.price);
     for (let i = 0; i < Math.min(settings.labelTopN, ranked.length); i++) ranked[i].label = true;
+  }
+  if (settings.highlightWalls) {
+    markWalls(bars, "bid");
+    markWalls(bars, "ask");
+  }
+  return bars;
+}
+
+/**
+ * Lays the flow out on the same rows as the bars. Both directions share one scale, the largest
+ * visible amount, which leaves the profile bars' own scale alone.
+ */
+export function layoutBookProfileFlow(
+  buckets: readonly BookProfileFlowBucket[],
+  step: number,
+  viewport: BookProfileViewport,
+  columnWidth: number,
+): BookProfileFlowBar[] {
+  const bars: BookProfileFlowBar[] = [];
+  let max = 0;
+  for (const bucket of buckets) {
+    const row = bucketRow(bucket.price, step, viewport);
+    if (!row) continue;
+    bars.push({ price: bucket.price, y: row.y, height: row.height, added: bucket.added, reduced: bucket.reduced, addedLength: 0, reducedLength: 0 });
+    max = Math.max(max, bucket.added, bucket.reduced);
+  }
+  if (max <= 0) return [];
+  for (const bar of bars) {
+    bar.addedLength = (bar.added / max) * (columnWidth / 2);
+    bar.reducedLength = (bar.reduced / max) * (columnWidth / 2);
   }
   return bars;
 }
@@ -169,6 +312,86 @@ export function bookProfileStrip(area: BookProfileViewport["area"], settings: Pi
     : { x: area.left + area.width - width, width };
 }
 
+/**
+ * Column for the added/reduced amounts, next to the strip's inner edge and outside the strip, so
+ * the bars keep their width. Null when the plot has no room for it beside the strip.
+ */
+export function bookProfileFlowColumn(
+  area: BookProfileViewport["area"],
+  strip: { x: number; width: number },
+  settings: Pick<BookProfileSettings, "position">,
+): { x: number; width: number } | null {
+  const width = Math.min(FLOW_COLUMN_WIDTH, area.width - strip.width - FLOW_COLUMN_GAP);
+  if (width < FLOW_COLUMN_MIN_WIDTH) return null;
+  return settings.position === "toolbar"
+    ? { x: strip.x + strip.width + FLOW_COLUMN_GAP, width }
+    : { x: strip.x - FLOW_COLUMN_GAP - width, width };
+}
+
+/**
+ * Places the value labels: next to the bar's end when the text fits, otherwise inside the bar
+ * near the outer edge. With `highlightWalls` every wall gets a label whatever `labelTopN` says,
+ * largest first, and labels never overlap: a wall's label may move by up to one label height,
+ * and a label that still finds no free place is left out.
+ */
+export function layoutBookProfileLabels(
+  bars: readonly BookProfileBar[],
+  strip: { x: number; width: number },
+  area: Pick<BookProfileViewport["area"], "top" | "height">,
+  settings: Pick<BookProfileSettings, "position" | "unit" | "highlightWalls">,
+): BookProfileLabel[] {
+  const fromRight = settings.position !== "toolbar";
+  const outerEdge = fromRight ? strip.x + strip.width : strip.x;
+  const labelOf = (bar: BookProfileBar): BookProfileLabel => {
+    // A wall is judged by its own size, so that is what its label says in the cumulative mode too.
+    const text = formatBookProfileValue(bar.wall ? bar.own : bar.value, settings.unit);
+    const length = Math.min(strip.width, bar.length);
+    const outside = strip.width - length >= text.length * LABEL_CHAR_WIDTH + 6;
+    const inset = outside ? length + 3 : 3;
+    return {
+      text,
+      x: fromRight ? outerEdge - inset : outerEdge + inset,
+      y: bar.y + bar.height / 2,
+      align: fromRight ? "right" : "left",
+      wall: bar.wall,
+    };
+  };
+  const readable = bars.filter((bar) => bar.label && !bar.wall && bar.height >= 6);
+  if (!settings.highlightWalls) return readable.map(labelOf);
+
+  const placed: BookProfileLabel[] = [];
+  const span = (label: BookProfileLabel): [number, number] => {
+    const width = label.text.length * LABEL_CHAR_WIDTH;
+    return label.align === "right" ? [label.x - width, label.x] : [label.x, label.x + width];
+  };
+  const isFree = (label: BookProfileLabel, y: number): boolean => {
+    const [x0, x1] = span(label);
+    return placed.every((other) => {
+      const [otherX0, otherX1] = span(other);
+      return Math.abs(other.y - y) >= LABEL_HEIGHT || otherX0 >= x1 || otherX1 <= x0;
+    });
+  };
+  const minY = area.top + LABEL_HEIGHT / 2;
+  const maxY = Math.max(minY, area.top + area.height - LABEL_HEIGHT / 2);
+  const walls = bars.filter((bar) => bar.wall).sort((a, b) => b.own - a.own || a.price - b.price);
+  for (const bar of walls) {
+    const label = labelOf(bar);
+    const centre = Math.min(maxY, Math.max(minY, label.y));
+    for (let shift = 0; shift <= LABEL_HEIGHT; shift++) {
+      const y = [centre - shift, centre + shift].find((at) => at >= minY && at <= maxY && isFree(label, at));
+      if (y === undefined) continue;
+      placed.push({ ...label, y });
+      break;
+    }
+  }
+  readable.sort((a, b) => b.value - a.value || a.price - b.price);
+  for (const bar of readable) {
+    const label = labelOf(bar);
+    if (isFree(label, label.y)) placed.push(label);
+  }
+  return placed;
+}
+
 type Ctx2d = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 /** The chart `View` satisfies this; the optional fields only key the raster cache. */
@@ -179,15 +402,21 @@ export type BookProfileView = BookProfileViewport & {
   isLogScale?(): boolean;
 };
 
+/** Bars get a 1 px gap once the rows are tall enough to show one. */
+function drawnHeight(height: number): number {
+  return height >= 4 ? height - 1 : Math.max(1, height);
+}
+
 /**
- * Draws bars and labels for one strip. Bars of each side go into one path and one fill.
- * `originX`/`originY` shift the chart coordinates into the target canvas.
+ * Draws one strip's bars and labels, leaving out the walls. Bars of each side go into one path
+ * and one fill. `originX`/`originY` shift the chart coordinates into the target canvas.
  */
 export function paintBookProfileBars(
   ctx: Ctx2d,
   bars: readonly BookProfileBar[],
+  labels: readonly BookProfileLabel[],
   strip: { x: number; width: number },
-  settings: Pick<BookProfileSettings, "position" | "unit">,
+  settings: Pick<BookProfileSettings, "position">,
   originX = 0,
   originY = 0,
 ): void {
@@ -197,11 +426,10 @@ export function paintBookProfileBars(
     let any = false;
     ctx.beginPath();
     for (const bar of bars) {
-      if (bar.side !== side || bar.length <= 0) continue;
-      const height = bar.height >= 4 ? bar.height - 1 : Math.max(1, bar.height);
+      if (bar.side !== side || bar.length <= 0 || bar.wall) continue;
       const length = Math.min(strip.width, Math.max(1, bar.length));
       const x = fromRight ? outerEdge - length : outerEdge;
-      ctx.rect(x - originX, bar.y - originY, length, height);
+      ctx.rect(x - originX, bar.y - originY, length, drawnHeight(bar.height));
       any = true;
     }
     if (!any) continue;
@@ -211,24 +439,90 @@ export function paintBookProfileBars(
   ctx.font = "10px ui-sans-serif, system-ui, sans-serif";
   ctx.textBaseline = "middle";
   ctx.fillStyle = "#e5e7eb";
-  for (const bar of bars) {
-    if (!bar.label || bar.height < 6) continue;
-    const text = formatBookProfileValue(bar.value, settings.unit);
-    const textWidth = text.length * 6;
-    const length = Math.min(strip.width, bar.length);
-    const room = strip.width - length;
-    // Next to the bar's end when it fits, otherwise inside the bar near the outer edge.
-    const outside = room >= textWidth + 6;
-    let x: number;
-    if (fromRight) {
-      ctx.textAlign = "right";
-      x = outside ? outerEdge - length - 3 : outerEdge - 3;
-    } else {
-      ctx.textAlign = "left";
-      x = outside ? outerEdge + length + 3 : outerEdge + 3;
-    }
-    ctx.fillText(text, x - originX, bar.y + bar.height / 2 - originY);
+  for (const label of labels) {
+    if (label.wall) continue;
+    ctx.textAlign = label.align;
+    ctx.fillText(label.text, label.x - originX, label.y - originY);
   }
+}
+
+/**
+ * Draws the walls over the rest of the strip: filled in the side's colour with a light outline
+ * (a light end cap when the row is too thin for one) and an outlined label.
+ */
+export function paintBookProfileWalls(
+  ctx: Ctx2d,
+  bars: readonly BookProfileBar[],
+  labels: readonly BookProfileLabel[],
+  strip: { x: number; width: number },
+  settings: Pick<BookProfileSettings, "position">,
+  originX = 0,
+  originY = 0,
+): void {
+  const fromRight = settings.position !== "toolbar";
+  const outerEdge = fromRight ? strip.x + strip.width : strip.x;
+  for (const bar of bars) {
+    if (!bar.wall) continue;
+    const length = Math.min(strip.width, Math.max(3, bar.length));
+    const height = Math.max(2, drawnHeight(bar.height));
+    const x = (fromRight ? outerEdge - length : outerEdge) - originX;
+    const y = bar.y - originY;
+    ctx.fillStyle = bar.side === "bid" ? uiColor.buy : uiColor.sell;
+    ctx.fillRect(x, y, length, height);
+    if (height >= 4) {
+      ctx.strokeStyle = uiColor.textHeading;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(x + 0.5, y + 0.5, length - 1, height - 1);
+    } else {
+      ctx.fillStyle = uiColor.textHeading;
+      ctx.fillRect(fromRight ? x : x + length - 2, y, 2, height);
+    }
+  }
+  ctx.font = "bold 10px ui-sans-serif, system-ui, sans-serif";
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = uiColor.bgShade;
+  ctx.fillStyle = uiColor.textHeading;
+  for (const label of labels) {
+    if (!label.wall) continue;
+    ctx.textAlign = label.align;
+    ctx.strokeText(label.text, label.x - originX, label.y - originY);
+    ctx.fillText(label.text, label.x - originX, label.y - originY);
+  }
+}
+
+/**
+ * Draws the added/reduced column around its centre line: added grows toward the profile,
+ * reduced away from it, so the two differ by direction as well as by colour.
+ */
+export function paintBookProfileFlow(
+  ctx: Ctx2d,
+  bars: readonly BookProfileFlowBar[],
+  column: { x: number; width: number },
+  area: Pick<BookProfileViewport["area"], "top" | "height">,
+  settings: Pick<BookProfileSettings, "position">,
+  originX = 0,
+  originY = 0,
+): void {
+  const centre = column.x + column.width / 2 - originX;
+  const addedGoesRight = settings.position !== "toolbar";
+  for (const kind of ["added", "reduced"] as const) {
+    const right = (kind === "added") === addedGoesRight;
+    let any = false;
+    ctx.beginPath();
+    for (const bar of bars) {
+      if (bar[kind] <= 0) continue;
+      const length = Math.max(1, kind === "added" ? bar.addedLength : bar.reducedLength);
+      ctx.rect(right ? centre : centre - length, bar.y - originY, length, drawnHeight(bar.height));
+      any = true;
+    }
+    if (!any) continue;
+    ctx.fillStyle = kind === "added" ? uiColor.info : uiColor.warn;
+    ctx.fill();
+  }
+  ctx.fillStyle = uiColor.textMuted;
+  ctx.fillRect(centre - 0.5, area.top - originY, 1, area.height);
 }
 
 /**
@@ -244,7 +538,12 @@ export class BookProfileRenderer {
   private bucketsKey = "";
   private buckets: BookProfileBuckets = { bids: [], asks: [] };
   private rasterKey = "";
+  private flowBuckets: BookProfileFlowBucket[] = [];
   private bars: BookProfileBar[] = [];
+  private labels: BookProfileLabel[] = [];
+  private hasWalls = false;
+  private flowBars: BookProfileFlowBar[] = [];
+  private flowColumn: { x: number; width: number } | null = null;
   private raster: CanvasTarget | null = null;
   private rasterSize = { width: 0, height: 0 };
   private rasterFailed = false;
@@ -269,7 +568,7 @@ export class BookProfileRenderer {
   /** Changes whenever what is drawn could change apart from the price mapping. */
   cacheKey(): string {
     const s = this.settings;
-    return `${this.snapshotRevision}|${s.enabled ? 1 : 0}|${s.position}|${s.width}|${s.opacity}|${s.unit}|${s.cumulative ? 1 : 0}|${s.labelTopN}`;
+    return `${this.snapshotRevision}|${s.enabled ? 1 : 0}|${s.position}|${s.width}|${s.opacity}|${s.unit}|${s.cumulative ? 1 : 0}|${s.labelTopN}|${s.showFlow ? 1 : 0}|${s.highlightWalls ? 1 : 0}`;
   }
 
   /** Bars as last laid out; for tests and diagnostics. */
@@ -277,13 +576,19 @@ export class BookProfileRenderer {
     return this.bars;
   }
 
+  /** Rows of the added/reduced column as last laid out; empty when the column is not drawn. */
+  lastFlowBars(): readonly BookProfileFlowBar[] {
+    return this.flowBars;
+  }
+
   draw(ctx: Ctx2d, view: BookProfileView, step: number): boolean {
     const snapshot = this.snapshot;
     if (!this.settings.enabled || !snapshot || !(step > 0)) return false;
     const s = this.settings;
-    const bucketsKey = `${this.snapshotRevision}|${step}|${s.unit}|${s.cumulative ? 1 : 0}`;
+    const bucketsKey = `${this.snapshotRevision}|${step}|${s.unit}|${s.cumulative ? 1 : 0}|${s.showFlow ? 1 : 0}`;
     if (bucketsKey !== this.bucketsKey) {
       this.buckets = groupBookLevels(snapshot, step, s.unit, s.cumulative);
+      this.flowBuckets = s.showFlow ? groupBookFlow(snapshot, step, s.unit) : [];
       this.bucketsKey = bucketsKey;
       this.rasterKey = "";
       incrementPerformanceCounter("chart.bookProfile.group");
@@ -293,35 +598,77 @@ export class BookProfileRenderer {
     const dpr = v.pixelRatio && v.pixelRatio > 0 ? v.pixelRatio : 1;
     const strip = bookProfileStrip(area, s);
     if (strip.width <= 0 || area.height <= 0) return false;
-    const rasterKey = `${bucketsKey}|${v.priceTop}|${v.pricePerPx}|${v.isLogScale?.() ? 1 : 0}|${area.left},${area.top},${area.width},${area.height}|${dpr}|${s.position}|${s.width}|${s.labelTopN}`;
+    const rasterKey = `${bucketsKey}|${v.priceTop}|${v.pricePerPx}|${v.isLogScale?.() ? 1 : 0}|${area.left},${area.top},${area.width},${area.height}|${dpr}|${s.position}|${s.width}|${s.labelTopN}|${s.highlightWalls ? s.opacity : ""}`;
     const rebuild = rasterKey !== this.rasterKey;
     if (rebuild) {
       this.bars = layoutBookProfileBars(this.buckets, step, view, s);
+      this.hasWalls = this.bars.some((bar) => bar.wall);
+      this.labels = layoutBookProfileLabels(this.bars, strip, area, s);
+      const column = this.flowBuckets.length > 0 ? bookProfileFlowColumn(area, strip, s) : null;
+      this.flowBars = column ? layoutBookProfileFlow(this.flowBuckets, step, view, column.width) : [];
+      this.flowColumn = this.flowBars.length > 0 ? column : null;
       this.rasterKey = rasterKey;
       incrementPerformanceCounter("chart.bookProfile.layout");
     }
-    if (this.bars.length === 0) return false;
+    if (this.bars.length === 0 && this.flowBars.length === 0) return false;
 
-    const raster = rebuild ? this.paintRaster(ctx, strip, area, dpr) : this.raster;
+    const region = this.region(strip);
+    const raster = rebuild ? this.paintRaster(ctx, strip, region, area, dpr) : this.raster;
     ctx.save();
-    ctx.globalAlpha = s.opacity;
+    // With walls the raster already holds the opacity, because the walls themselves stay opaque.
+    ctx.globalAlpha = this.hasWalls && raster && !this.rasterFailed ? 1 : s.opacity;
     if (raster && !this.rasterFailed) {
-      ctx.drawImage(raster as CanvasImageSource, 0, 0, this.rasterSize.width, this.rasterSize.height, strip.x, area.top, strip.width, area.height);
+      ctx.drawImage(raster as CanvasImageSource, 0, 0, this.rasterSize.width, this.rasterSize.height, region.x, area.top, region.width, area.height);
       incrementPerformanceCounter("chart.bookProfile.blit");
     } else {
       ctx.beginPath();
-      ctx.rect(strip.x, area.top, strip.width, area.height);
+      ctx.rect(region.x, area.top, region.width, area.height);
       ctx.clip();
-      paintBookProfileBars(ctx, this.bars, strip, s);
+      this.paintLayers(ctx, strip, area, 0, 0);
+      if (this.hasWalls) {
+        ctx.globalAlpha = 1;
+        paintBookProfileWalls(ctx, this.bars, this.labels, strip, s);
+      }
       incrementPerformanceCounter("chart.bookProfile.direct");
     }
     ctx.restore();
     return true;
   }
 
-  private paintRaster(target: Ctx2d, strip: { x: number; width: number }, area: BookProfileViewport["area"], dpr: number): CanvasTarget | null {
+  /** The strip, widened by the added/reduced column when that is drawn. */
+  private region(strip: { x: number; width: number }): { x: number; width: number } {
+    const column = this.flowColumn;
+    if (!column) return strip;
+    const x = Math.min(strip.x, column.x);
+    return { x, width: Math.max(strip.x + strip.width, column.x + column.width) - x };
+  }
+
+  /** Everything that is drawn at the profile's opacity. */
+  private paintLayers(ctx: Ctx2d, strip: { x: number; width: number }, area: BookProfileViewport["area"], originX: number, originY: number): void {
+    const column = this.flowColumn;
+    if (!column) {
+      paintBookProfileBars(ctx, this.bars, this.labels, strip, this.settings, originX, originY);
+      return;
+    }
+    paintBookProfileFlow(ctx, this.flowBars, column, area, this.settings, originX, originY);
+    // A label wider than a narrow strip must not run into the column.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(strip.x - originX, area.top - originY, strip.width, area.height);
+    ctx.clip();
+    paintBookProfileBars(ctx, this.bars, this.labels, strip, this.settings, originX, originY);
+    ctx.restore();
+  }
+
+  private paintRaster(
+    target: Ctx2d,
+    strip: { x: number; width: number },
+    region: { x: number; width: number },
+    area: BookProfileViewport["area"],
+    dpr: number,
+  ): CanvasTarget | null {
     if (this.rasterFailed) return null;
-    const width = Math.max(1, Math.round(strip.width * dpr));
+    const width = Math.max(1, Math.round(region.width * dpr));
     const height = Math.max(1, Math.round(area.height * dpr));
     if (!this.raster) {
       this.raster = createScratchCanvas(width, height, getCanvasOwnerDocument(target.canvas as CanvasTarget));
@@ -340,7 +687,18 @@ export class BookProfileRenderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, width, height);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    paintBookProfileBars(ctx, this.bars, strip, this.settings, strip.x, area.top);
+    this.paintLayers(ctx, strip, area, region.x, area.top);
+    if (this.hasWalls) {
+      // Bring what is painted so far down to the profile's opacity, then add the opaque walls.
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = "destination-in";
+      ctx.globalAlpha = this.settings.opacity;
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+      paintBookProfileWalls(ctx, this.bars, this.labels, strip, this.settings, region.x, area.top);
+    }
     this.rasterSize = { width, height };
     incrementPerformanceCounter("chart.bookProfile.paint");
     return this.raster;
@@ -354,5 +712,10 @@ export class BookProfileRenderer {
     this.raster = null;
     this.snapshot = null;
     this.bars = [];
+    this.labels = [];
+    this.hasWalls = false;
+    this.flowBuckets = [];
+    this.flowBars = [];
+    this.flowColumn = null;
   }
 }
