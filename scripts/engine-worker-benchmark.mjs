@@ -264,6 +264,7 @@ export async function measure(browser, base, options) {
       const at = onScreen(drawing);
       return [at === null ? null : at - time];
     }));
+    if (process.env.DBG) { const mk = new Map(traceEvents.filter((e) => e.cat?.includes('blink.user_timing')).map((e) => [e.name, e])); const st = mk.get('engine-benchmark-start'); for (const i of chartThreads[0].settledInputs.slice(60, 75)) { const m = mk.get(i.drawing); console.log('DBG', (i.time - measured.startedAt).toFixed(2), 'settled', (i.settled - measured.startedAt).toFixed(2), i.drawing, 'mark', m && ((m.ts - st.ts) / 1000).toFixed(2), m?.args && JSON.stringify(m.args).slice(0,120), 'screen', (onScreen(i.drawing) - measured.startedAt).toFixed(2)); } }
     const toScreen = shown.filter((delay) => delay !== null);
     const knowsScreen = toScreen.length > 0 && toScreen.length >= shown.length * SHOWN_SHARE;
     const { frameIntervals, ...own } = measured.own;

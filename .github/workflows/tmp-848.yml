@@ -13,5 +13,5 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: node chain.mjs after
-      - run: rm -r src && git checkout origin/main -- src && node chain.mjs before
+      - run: DBG=1 node chain.mjs after
+      - run: rm -r src && git checkout origin/main -- src && DBG=1 node chain.mjs before
