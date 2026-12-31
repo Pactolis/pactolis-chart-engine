@@ -31,6 +31,8 @@ local md dosyalarına link vermez (repo GitHub URL'si `repository` alanından do
   gerektirmez; tarball `dist/` + `src/` taşıdığı için standalone tüketim mümkündür.
 - Bu belge semver politikası veya yayın garantisi bildirmez; sürüm semantiği için source/manifest dışı
   karar gerekir.
+- Uygulamanın fark edeceği değişiklikler kökteki [CHANGELOG.md](../CHANGELOG.md) dosyasına, sürümü artıran PR'da
+  yazılır.
 
 ### 0.10.0 için gösterge geçiş notu
 
