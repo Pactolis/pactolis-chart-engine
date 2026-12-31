@@ -174,6 +174,8 @@ const chart = missingEngineWorkerFeatures().length === 0
   `worker.worker` üzerinden yollayabilir, motor kendi mesajlarını `channel` alanından tanır.
 - **Çökme:** worker `answerTimeoutMs` (varsayılan 10 sn) içinde cevap vermezse çökmüş sayılır: grafiklerinin öğeleri
   kaldırılır, `surface.status` `"failed"` olur ve `onCrash` çağrılır. Sonraki `mount` yeni worker ve yeni canvas'larla açar.
+- **Hatalar:** bir grafiğin hatası `onError` ile gelir ve aynı worker'ın öteki grafiklerini etkilemez. Olaysız `input` gibi
+  bozuk bir komut da böyle bildirilir ve yok sayılır (CE #862).
 - **GPU:** WebGL2, WebGPU ve Canvas2D worker'da da çalışır; arka uç ayarları ve düşüş sırası aynıdır. Kaybolan bağlamın
   canvas'ı sayfadaki öğesiyle birlikte değişir.
 - **Karşılaştırma:** `npm run benchmark:engine-worker` aynı grafikleri iki yerde ölçer ([TESTING.md](TESTING.md)).
@@ -255,6 +257,10 @@ hiçbir istek değişmez.
   Yüklenecek geçmiş yoksa `none` boşluğu düşürür.
   Boşluk kapanınca `open: false` gelir. Deneme döngüsü `core/tradeBars/tradeBarHistory` içindeki
   `TradeBarGapRepair` sınıfındadır (CE #731).
+- Küçük worker motorunda (`WorkerChartHostBridge`) bozuk mesaj ve işlenirken düşen mesaj paneli durdurmaz (CE #854).
+  Türü tanınmayan ya da zarfı eksik mesaj atılır ve `getDiagnostics().endpointStats.droppedMalformed` sayacına yazılır.
+  Hata, `onError`'a `{ code, message, fatal: false }` olarak gelir: mesaj işlenirken `WORKER_HANDLER_FAILED`, çizimde
+  `WORKER_FRAME_FAILED` (CE #859). Uygulanamayan geçmiş parçası da `history:ack` alır, gönderen beklemede kalmaz.
 - Worker'a toplu işlem `ingress:ticks` ile gider. Şema 2 (`INGRESS_TICKS_STRIDE_V2`) işlem başına
   `[zaman, fiyat, miktar, yön, tradeId, tradeCount, bayrak]` taşır; sayısal olmayan id `ids` alanındadır
   (CE #733). Şema 1 id taşımaz: geçmişle çakışan ya da yeniden gelen işlem ayırt edilemez, bu yüzden

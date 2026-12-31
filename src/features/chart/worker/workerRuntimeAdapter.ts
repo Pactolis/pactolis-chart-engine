@@ -17,6 +17,7 @@ import type { InteractionQualityPolicy } from "../../../core/render/interactionQ
 import type { ChartMemoryDiagnostics } from "../chartMemoryDiagnostics.js";
 import {
   BoundedWorkerPortQueue,
+  isWorkerProtocolMessage,
   type HistoryWorkerMessage,
   type IngressWorkerMessage,
   type MainWorkerMessage,
@@ -814,6 +815,8 @@ export interface WorkerEndpointStats {
   droppedAborted: number;
   droppedOutOfOrder: number;
   droppedDuplicate: number;
+  /** Messages of an unknown kind or without the fields every message has (CE #854). */
+  droppedMalformed: number;
   coalescedInputs: number;
 }
 
@@ -847,6 +850,7 @@ export class WorkerChartEndpoint {
   private droppedAborted = 0;
   private droppedOutOfOrder = 0;
   private droppedDuplicate = 0;
+  private droppedMalformed = 0;
   private paused = false;
   private pendingInputCredits = 0;
   private pendingCreditReturn = 0;
@@ -912,14 +916,49 @@ export class WorkerChartEndpoint {
     }
   }
 
+  /**
+   * Handles one message. Neither a malformed one nor a failing handler gets past here: an uncaught
+   * error would be the whole worker's, and so every panel's (CE #854).
+   */
   handleEnvelope(
     msg: WorkerProtocolMessage | undefined,
     transferredPorts?: ReadonlyArray<MessagePortLike>,
   ): void {
-    if (this.disposed || !msg || typeof msg !== "object") {
+    if (this.disposed) return;
+    if (!isWorkerProtocolMessage(msg)) {
+      this.droppedMalformed++;
+      // The host spent a credit on it all the same.
+      if ((msg as { channel?: unknown } | null | undefined)?.channel === "main") this.queueHostCreditReturn(1, this.generation);
       return;
     }
+    try {
+      this.dispatchEnvelope(msg, transferredPorts);
+    } catch (error) {
+      this.reportError("WORKER_HANDLER_FAILED", msg.kind, error);
+    }
+  }
 
+  /** Tells the host about an error this panel survives. */
+  reportError(code: string, source: string, error: unknown): void {
+    if (this.disposed) return;
+    const message = `${source}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`;
+    if (!this.mainPort) {
+      console.error("[chart worker]", code, message);
+      return;
+    }
+    this.mainPort.postMessage({
+      channel: "main",
+      kind: "main:error",
+      panelId: this.panelId,
+      marketId: this.marketId,
+      generation: this.generation,
+      seq: ++this.seq,
+      revision: this.revision,
+      payload: { code, message, fatal: false },
+    } satisfies MainWorkerMessage);
+  }
+
+  private dispatchEnvelope(msg: WorkerProtocolMessage, transferredPorts?: ReadonlyArray<MessagePortLike>): void {
     if (msg.kind === "main:lifecycle" && msg.payload.action === "epoch-bump") {
       if (msg.generation >= this.generation) {
         this.generation = msg.generation;
@@ -991,8 +1030,12 @@ export class WorkerChartEndpoint {
     this.pendingInputCredits -= toCredit;
     try {
       for (const msg of batch) {
-        if (msg.kind === "main:input") {
+        if (msg.kind !== "main:input") continue;
+        try {
           this.handlers.onInput?.(msg.payload, msg);
+        } catch (error) {
+          // One event that failed must not take the ones after it, or the frame, with it.
+          this.reportError("WORKER_HANDLER_FAILED", msg.kind, error);
         }
       }
     } finally {
@@ -1125,6 +1168,7 @@ export class WorkerChartEndpoint {
       droppedAborted: this.droppedAborted,
       droppedOutOfOrder: this.droppedOutOfOrder,
       droppedDuplicate: this.droppedDuplicate,
+      droppedMalformed: this.droppedMalformed,
       coalescedInputs: this.inputQueue.getStats().coalesced,
     };
   }

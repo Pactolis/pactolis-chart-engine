@@ -868,6 +868,7 @@ export class ChartWorkerPanelRuntime {
       handlers: {
         onInit: (payload) => {
           this.initPromise = this.handleInit(payload);
+          this.reportRejection("main:init", this.initPromise);
         },
         onResize: (payload) => {
           this.handleResize(payload.width, payload.height, payload.dpr);
@@ -879,7 +880,7 @@ export class ChartWorkerPanelRuntime {
           this.scheduleInputFlushFrame();
         },
         onStateUpdate: (payload) => {
-          void this.handleStateUpdate(payload);
+          this.reportRejection("main:state-update", this.handleStateUpdate(payload));
         },
         onTick: (payload) => {
           this.handleTick(payload);
@@ -894,13 +895,13 @@ export class ChartWorkerPanelRuntime {
           this.handleHeatmapTail(payload);
         },
         onHistoryChunk: (payload, envelope) => {
-          this.handleHistoryChunk(payload, envelope);
+          this.answerHistory("history:chunk", envelope, () => this.handleHistoryChunk(payload, envelope));
         },
         onHeatmapChunk: (payload) => {
           this.handleHeatmapChunk(payload);
         },
         onTradeBarsHistory: (payload, envelope) => {
-          this.handleTradeBarsHistory(payload, envelope);
+          this.answerHistory("history:trade-bars", envelope, () => this.handleTradeBarsHistory(payload, envelope));
         },
         onHitTest: (payload) => this.handleHitTest(payload.x, payload.y),
         onTooltip: (payload) => this.handleTooltip(payload.x, payload.y),
@@ -919,6 +920,21 @@ export class ChartWorkerPanelRuntime {
     historyPort?: MessagePortLike;
   }): void {
     this.endpoint.attachPorts(ports);
+  }
+
+  /** A handler that finishes later fails later, past the endpoint's own guard (CE #854). */
+  private reportRejection(kind: string, work: Promise<void>): void {
+    work.catch((error: unknown) => this.endpoint.reportError("WORKER_HANDLER_FAILED", kind, error));
+  }
+
+  /** A history message that fails is answered all the same: the sender waits for it before it sends more. */
+  private answerHistory(kind: string, envelope: { generation: number; seq: number } | undefined, apply: () => void): void {
+    try {
+      apply();
+    } catch (error) {
+      this.endpoint.reportError("WORKER_HANDLER_FAILED", kind, error);
+      if (envelope) this.endpoint.sendHistoryAck(envelope.seq, envelope.generation);
+    }
   }
 
   async waitUntilReady(): Promise<void> {
@@ -2167,31 +2183,39 @@ export class ChartWorkerPanelRuntime {
           : Math.max(this.expectedNextTickSeq, batchEndSeq);
 
       const textIds = identified && payload.ids?.length ? new Map(payload.ids) : null;
+      let failure: { error: unknown } | null = null;
       for (let i = 0; i < appliedCount; i++) {
         const base = i * stride;
         const timestamp = view[base]!;
         const price = view[base + 1]!;
         const size = view[base + 2]!;
         const sideFlag = view[base + 3]!;
-        if (!identified) {
-          this.applyTickTrade(price, size, timestamp, sideFlag !== -1);
-          continue;
+        try {
+          if (!identified) {
+            this.applyTickTrade(price, size, timestamp, sideFlag !== -1);
+            continue;
+          }
+          const numericId = view[base + 4]!;
+          this.applyTickTrade(
+            price,
+            size,
+            timestamp,
+            sideFlag !== -1,
+            numericId >= 0 ? String(numericId) : textIds?.get(i),
+            view[base + 5]! || undefined,
+            (view[base + 6]! & INGRESS_TICK_LIQUIDATION) !== 0,
+          );
+        } catch (error) {
+          // The ticks after a bad one are good; the batch reports its first failure once.
+          failure ??= { error };
         }
-        const numericId = view[base + 4]!;
-        this.applyTickTrade(
-          price,
-          size,
-          timestamp,
-          sideFlag !== -1,
-          numericId >= 0 ? String(numericId) : textIds?.get(i),
-          view[base + 5]! || undefined,
-          (view[base + 6]! & INGRESS_TICK_LIQUIDATION) !== 0,
-        );
       }
+      if (failure) this.endpoint.reportError("WORKER_HANDLER_FAILED", "ingress:ticks", failure.error);
 
+      // The producer gets its budget back even if the update below fails.
+      this.endpoint.grantIngressCredits(appliedCount);
       this.syncTradeBarGap();
       this.finishTickUpdate();
-      this.endpoint.grantIngressCredits(appliedCount);
     } finally {
       this.endpoint.recycleBuffer(payload.buffer);
     }
@@ -2280,7 +2304,9 @@ export class ChartWorkerPanelRuntime {
         this.series.attachTradeBarBuilder(modules.builder.tradeBarBuilderKit);
         const queued = this.queuedTradeBarPages;
         this.queuedTradeBarPages = [];
-        for (const page of queued) this.handleTradeBarsHistory(page.payload, page.envelope);
+        for (const { payload, envelope } of queued) {
+          this.answerHistory("history:trade-bars", envelope, () => this.handleTradeBarsHistory(payload, envelope));
+        }
         this.indicatorManager?.invalidatePreparedData();
         this.invalidate(ChartChange.All);
       },
@@ -2864,6 +2890,7 @@ export class ChartWorkerPanelRuntime {
           this.initPromise = this.setupSurfaces(nextW, nextH, nextDpr, payload.offscreenCanvases).then(() => {
             this.invalidate(ChartChange.All);
           });
+          this.reportRejection("main:lifecycle", this.initPromise);
         }
         break;
       case "dispose":

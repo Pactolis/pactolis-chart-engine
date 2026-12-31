@@ -573,6 +573,59 @@ export type WorkerProtocolMessage =
   | HistoryWorkerMessage
   | MainWorkerMessage;
 
+const WORKER_MESSAGE_CHANNELS: Readonly<Record<WorkerProtocolMessage["kind"], WorkerPortChannel>> = {
+  "ingress:tick": "ingress",
+  "ingress:ticks": "ingress",
+  "ingress:bar": "ingress",
+  "ingress:book": "ingress",
+  "ingress:heatmap-tail": "ingress",
+  "ingress:credit": "ingress",
+  "ingress:ack": "ingress",
+  "history:request": "history",
+  "history:chunk": "history",
+  "history:complete": "history",
+  "history:error": "history",
+  "history:heatmap-chunk": "history",
+  "history:trade-bars": "history",
+  "history:credit": "history",
+  "history:ack": "history",
+  "main:init": "main",
+  "main:attach-ports": "main",
+  "main:resize": "main",
+  "main:input": "main",
+  "main:state-update": "main",
+  "main:capture-request": "main",
+  "main:capture-response": "main",
+  "main:hit-test-request": "main",
+  "main:hit-test-response": "main",
+  "main:memory-diagnostics-request": "main",
+  "main:memory-diagnostics-response": "main",
+  "main:tooltip-request": "main",
+  "main:tooltip-response": "main",
+  "main:recycle-buffer": "main",
+  "main:lifecycle": "main",
+  "main:credit": "main",
+  "main:ack": "main",
+  "main:diagnostic": "main",
+  "main:error": "main",
+};
+
+/**
+ * Whether `data` can be handed to a message handler (CE #854): a kind this version knows, on its
+ * own channel, with the numbers and the payload every message has. Runs for each message, so what
+ * is inside a payload is left to the handler.
+ */
+export function isWorkerProtocolMessage(data: unknown): data is WorkerProtocolMessage {
+  if (typeof data !== "object" || data === null) return false;
+  const { channel, kind, generation, seq, payload } = data as Partial<WorkerProtocolMessage>;
+  if (kind === undefined || channel === undefined || WORKER_MESSAGE_CHANNELS[kind] !== channel) return false;
+  if (typeof generation !== "number" || typeof seq !== "number" || typeof payload !== "object" || payload === null) return false;
+  // Read before any handler sees the message: by the endpoint and by its input queue.
+  if (kind === "main:lifecycle") return typeof (payload as { action?: unknown }).action === "string";
+  if (kind === "main:input") return typeof (payload as { type?: unknown }).type === "string";
+  return true;
+}
+
 export interface WorkerRuntimeHostBoundary {
   readonly mainThreadResponsibilities: readonly string[];
   readonly workerCoreResponsibilities: readonly string[];
