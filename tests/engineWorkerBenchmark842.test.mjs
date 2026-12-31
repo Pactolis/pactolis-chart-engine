@@ -136,20 +136,20 @@ test("CE #848: the busy chart's data reaches the current hour and fills the trad
 });
 
 test("CE #848: input ends on the screen, for a page and for a worker whose canvas waits for the next frame", () => {
-  // Trace times are microseconds of another clock: 1000 there is 5 ms here.
+  // Trace times are microseconds of another clock: 1000 there is 5 ms here, so 4 ms are added.
   const [renderer, viz] = [{ pid: 7 }, { pid: 8, tid: 80, ph: "X" }];
   const [page, compositor, worker] = [{ ...renderer, tid: 1 }, { ...renderer, tid: 2 }, { ...renderer, tid: 3 }];
   const mark = (thread, name, ts) => ({ ...thread, name, ts, ph: "I", cat: "blink.user_timing" });
-  const task = (thread, ts, dur) => ({ ...thread, name: "RunTask", ph: "X", ts, dur });
+  const frame = (ts, dur) => ({ ...worker, name: "WorkerAnimationFrameProvider::BeginFrame", ph: "X", ts, dur });
   const handover = (ts) => ({ ...worker, name: "CanvasResourceDispatcher::DispatchFrame", ph: "X", ts, dur: 20 });
   const received = (sink, ts) => ({ ...viz, name: "Surface::ActivateFrame", ts, dur: 5, args: { SurfaceId: `SurfaceId(FrameSinkId(6, ${sink}), LocalSurfaceId(1, 1, AB...))` } });
   const swap = (ts, dur) => ({ ...viz, name: "Display::DrawAndSwap", ts, dur });
   const canvas = 2 ** 31;
   const events = [
-    mark(page, "start", 1_000), mark(page, "on the page", 8_000), mark(worker, "waits", 3_000), mark(worker, "never shown", 20_600),
-    // The worker draws at 3 ms and at 20 ms; the first waits for the frame that begins at 17 ms.
-    task(worker, 4_000, 500), task(worker, 18_000, 900), handover(18_100), handover(18_400), received(canvas, 18_150), received(canvas + 1, 18_450),
-    task(worker, 20_500, 900), handover(21_300), received(canvas, 21_350),
+    mark(page, "start", 1_000), mark(page, "on the page", 8_000), mark(worker, "waits", 5_000), mark(worker, "in a frame", 34_200), mark(worker, "never shown", 51_000),
+    // Between two frames: one canvas goes at once and could be shown at 9 ms, the others go with the next frame.
+    handover(5_100), received(canvas + 2, 5_150), frame(18_000, 900), handover(18_100), handover(18_400), received(canvas, 18_150), received(canvas + 1, 18_450),
+    frame(34_000, 900), handover(34_400), received(canvas, 34_450), swap(34_500, 100), frame(50_700, 900), handover(51_300), received(canvas, 51_350),
     // The page's frame before (41) is shown while 42 is on its way.
     { ...page, name: "Commit", ph: "X", ts: 9_000, dur: 700, args: { frameSeqId: 42 } },
     { ...compositor, name: "DrawFrame", ph: "I", ts: 9_100, args: { frameSeqId: 41 } }, received(10, 9_150),
@@ -157,7 +157,8 @@ test("CE #848: input ends on the screen, for a page and for a worker whose canva
     swap(9_200, 100), swap(10_000, 300), swap(18_200, 100), swap(19_000, 200),
   ];
   const onScreen = screenClock(events, { mark: "start", epoch: 5 });
-  assert.equal(onScreen("waits"), 19.2 + 4, "drawn at 7, handed over with the last canvas, shown at 23.2");
+  assert.equal(onScreen("waits"), 19.2 + 4, "with its last canvas");
+  assert.equal(onScreen("in a frame"), 34.6 + 4);
   assert.equal(onScreen("never shown"), null);
   assert.equal(onScreen("on the page"), 10.3 + 4);
   assert.equal(onScreen("no such drawing"), null);

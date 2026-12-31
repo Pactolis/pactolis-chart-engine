@@ -218,7 +218,7 @@ export function screenClock(events, { mark, epoch }) {
   const fromPages = received.filter((event) => sinkOf(event) < FIRST_CANVAS_SINK);
   const shown = byTime(({ name, pid, args }) => name === "DrawFrame" && pid === page.pid && args?.frameSeqId !== undefined);
   const byThread = (/** @type {string} */ name) => Map.groupBy(byTime((event) => event.name === name && event.pid === page.pid && event.ph === "X"), ({ tid }) => tid);
-  const [commits, handovers, tasks] = [byThread("Commit"), byThread("CanvasResourceDispatcher::DispatchFrame"), byThread("RunTask")];
+  const [commits, handovers, workerFrames] = [byThread("Commit"), byThread("CanvasResourceDispatcher::DispatchFrame"), byThread("WorkerAnimationFrameProvider::BeginFrame")];
 
   /** The frame that brings the drawing to the display compositor. @param {any} drawing */
   const frameWith = (drawing) => {
@@ -229,12 +229,12 @@ export function screenClock(events, { mark, epoch }) {
       return frame && firstFrom(fromPages, frame.ts);
     }
     const own = handovers.get(drawing.tid) ?? [];
-    const first = firstFrom(own, drawing.ts);
-    if (!first) return undefined;
-    // The canvases of a chart go one after the other, in one task.
-    const task = tasks.get(drawing.tid)?.findLast(({ ts, dur = 0 }) => ts <= first.ts && ts + dur >= first.ts);
-    const last = task && own.findLast(({ ts }) => ts <= task.ts + task.dur);
-    return firstFrom(fromCanvases, (last ?? first).ts);
+    // A chart has several canvases. Drawn in a frame, they are handed over at its end; drawn between
+    // two frames, some go at once and the others with the next frame. The drawing is there with the last.
+    const frame = workerFrames.get(drawing.tid)?.find(({ ts, dur = 0 }) => ts + dur >= drawing.ts);
+    const last = frame && own.findLast(({ ts }) => ts >= drawing.ts && ts <= frame.ts + frame.dur);
+    const handover = last ?? firstFrom(own, drawing.ts);
+    return handover && firstFrom(fromCanvases, handover.ts);
   };
 
   return (drawingMark) => {
