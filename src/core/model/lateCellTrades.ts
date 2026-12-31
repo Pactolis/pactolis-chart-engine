@@ -98,7 +98,7 @@ function missingTrades(
 }
 
 /** Counts one trade into `cell`. */
-export function addTradeToCell(cell: FootprintCell, qty: number, tradeCount: number, isBuy: boolean, liquidation: boolean): void {
+function addTradeToCell(cell: FootprintCell, { qty, tradeCount, isBuy, liquidation }: LateCellTrade): void {
   if (liquidation) {
     if (isBuy) cell.liquidationBuyVol = (cell.liquidationBuyVol ?? 0) + qty;
     else cell.liquidationSellVol = (cell.liquidationSellVol ?? 0) + qty;
@@ -141,7 +141,7 @@ export function completeRestoredCells(
         const cell = cells.get(priceBin);
         cells.set(priceBin, cell ? { ...cell } : emptyCell(priceBin));
       }
-      addTradeToCell(cells.get(priceBin)!, trade.qty, trade.tradeCount, trade.isBuy, trade.liquidation);
+      addTradeToCell(cells.get(priceBin)!, trade);
     }
   }
   const traded = held.traded + sum(missing.filter((trade) => !trade.liquidation));

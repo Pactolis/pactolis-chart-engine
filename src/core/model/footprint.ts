@@ -8,7 +8,6 @@ import { assertPriceStep, quantizeToStep } from "../priceStep.js";
 import { getFootprintSupport } from "../syncAllowlist.js";
 import {
   LATE_CELL_TRADE_CAP,
-  addTradeToCell,
   completeRestoredCells,
   emptyCell,
   restoredCellsHold,
@@ -1665,7 +1664,15 @@ export class FootprintSeries {
         } else {
           ensureFootprintBarKeysRevision(bar);
         }
-        addTradeToCell(cell, trade.qty, tradeCount, trade.isBuy, isLiq);
+        // As `addTradeToCell` for late trades; written out because every live trade passes here.
+        if (isLiq) {
+          if (trade.isBuy) cell.liquidationBuyVol = (cell.liquidationBuyVol ?? 0) + trade.qty;
+          else cell.liquidationSellVol = (cell.liquidationSellVol ?? 0) + trade.qty;
+        } else {
+          cell.count = (cell.count ?? 0) + tradeCount;
+          if (trade.isBuy) { cell.buyCount = (cell.buyCount ?? 0) + tradeCount; cell.buyVol += trade.qty; }
+          else { cell.sellCount = (cell.sellCount ?? 0) + tradeCount; cell.sellVol += trade.qty; }
+        }
         bumpFootprintCellRevision(cell);
       }
     }
