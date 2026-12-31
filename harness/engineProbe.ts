@@ -264,16 +264,23 @@ export const probes = {
     pixels.heatmap = changedPixels(whole, picture(panelId));
     return pixels;
   },
-  /** Live trades at `perSecond` for each market, produced on the chart's own thread. */
-  startTrades(_panelId: string, { markets, perSecond, price }: { markets: string[]; perSecond: number; price: number }) {
+  /**
+   * Live trades at `perSecond` for each market, produced on the chart's own thread. With `even`
+   * every market gets the same trades, whichever others share its thread; without, prices and
+   * sizes follow one count for all of them.
+   */
+  startTrades(_panelId: string, { markets, perSecond, price, even = false }: { markets: string[]; perSecond: number; price: number; even?: boolean }) {
     let id = 0;
+    let tick = 0;
     const period = 20;
+    const perTick = Math.ceil((perSecond * period) / 1000);
     tradeTimer = setInterval(() => {
       for (const market of markets) {
-        for (let i = 0; i < (perSecond * period) / 1000; i++) {
+        for (let i = 0; i < perTick; i++) {
           id += 1;
+          const count = even ? tick * perTick + i : id;
           const trade: AggTrade = {
-            time: Date.now(), price: price + Math.round(Math.sin(id / 40) * 8) * 10, qty: 0.1 + (id % 9) / 10, isBuy: id % 2 === 0,
+            time: Date.now(), price: price + Math.round(Math.sin(count / 40) * 8) * 10, qty: 0.1 + (count % 9) / 10, isBuy: count % 2 === 0,
             market, id: String(id), source: "live", receivedAt: Date.now(),
           };
           services.pushTrade(market, trade);
@@ -285,6 +292,7 @@ export const probes = {
           }
         }
       }
+      tick += 1;
     }, period);
   },
   /** Starts a measurement; `stopMeasure` returns what this thread saw of it. */

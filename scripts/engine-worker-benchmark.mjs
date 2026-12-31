@@ -196,7 +196,7 @@ export async function measure(browser, base, options) {
     let measured;
     let trace;
     try {
-      await page.evaluate(async ({ perSecond, price, slowPage }) => {
+      await page.evaluate(async ({ perSecond, price, even, slowPage }) => {
         const { measurePage } = await import(/** @type {any} */ ("/harness/engineCharts.ts"));
         const charts = /** @type {any} */ (window).__charts;
         // One chart answers for its whole thread: the page, the shared worker, or its own worker.
@@ -206,7 +206,7 @@ export async function measure(browser, base, options) {
         /** @type {any} */ (window).__measured = { page: measurePage(), threads: [...threads.values()] };
         for (const [thread, chart] of threads) {
           await chart.probe("startMeasure");
-          if (perSecond > 0) await chart.probe("startTrades", { markets: marketsOn(thread), perSecond, price });
+          if (perSecond > 0) await chart.probe("startTrades", { markets: marketsOn(thread), perSecond, price, even });
         }
         if (slowPage) {
           setInterval(() => {
@@ -214,7 +214,7 @@ export async function measure(browser, base, options) {
             while (performance.now() < end) { /* busy */ }
           }, slowPage.everyMs);
         }
-      }, { perSecond: trades, price: /** @type {{ c: number }} */ (data.bars.at(-1)).c, slowPage });
+      }, { perSecond: trades, price: /** @type {{ c: number }} */ (data.bars.at(-1)).c, even: load === "heavy", slowPage });
       await useCharts(page, steps, rate);
       measured = await page.evaluate(async () => {
         const { page: watch, threads } = /** @type {any} */ (window).__measured;

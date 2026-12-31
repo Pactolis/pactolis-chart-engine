@@ -1,18 +1,15 @@
 import { chromium } from "@playwright/test";
-for (const channel of ["chromium", undefined]) for (const args of [[], ["--enable-blink-features=ForceEagerMeasureMemory"]]) {
-  const browser = await chromium.launch({ channel, args: ["--use-gl=angle","--use-angle=swiftshader-webgl","--enable-unsafe-swiftshader", ...args] });
-  for (const kind of ["raf", "timer"]) for (const draw of [false, true]) {
-    const page = await browser.newPage(); await page.setContent("<canvas id=c width=600 height=400></canvas>");
-    const r = await page.evaluate(async ({ kind, draw }) => {
-      const out = { loaf: 0, blocking: 0, long: 0, late: 0 }; let end = Infinity;
-      const o = new PerformanceObserver(l => { for (const e of l.getEntries()) { if (performance.now() > end) out.late++; out.loaf++; out.blocking += e.blockingDuration; } }); o.observe({ type: "long-animation-frame" });
-      const p = new PerformanceObserver(l => { out.long += l.getEntries().length; }); p.observe({ type: "longtask" });
-      const ctx = document.getElementById("c").getContext("2d"); let n = 0, on = true;
-      const busy = () => { const e = performance.now() + 80; while (performance.now() < e); if (draw) { ctx.fillStyle = `rgb(${n++ % 255},0,0)`; ctx.fillRect(0, 0, 600, 400); } };
-      if (kind === "raf") { const f = () => { if (!on) return; busy(); requestAnimationFrame(f); }; requestAnimationFrame(f); } else { const i = setInterval(() => { if (!on) return clearInterval(i); busy(); }, 100); }
-      await new Promise(r => setTimeout(r, 2500)); on = false; end = performance.now(); await new Promise(r => setTimeout(r, 500)); return out;
-    }, { kind, draw });
-    console.log("LOAF", channel ?? "shell", args.length, kind, draw, JSON.stringify(r)); await page.close();
+import { createServer } from "vite";
+import { measure } from "./scripts/engine-worker-benchmark.mjs";
+for (const iso of [true, false]) {
+  const server = await createServer({ configFile: false, logLevel: "error", cacheDir: "node_modules/.vite-harness", server: { host: "127.0.0.1", port: 0, headers: iso ? { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" } : {} } }); await server.listen();
+  for (const channel of ["chromium", undefined]) {
+    const browser = await chromium.launch({ channel, args: ["--use-gl=angle","--use-angle=swiftshader-webgl","--enable-unsafe-swiftshader"] });
+    for (const [mode, load, slowPage, gpu, seconds] of [["page","heavy",undefined,"webgl2",3],["page","heavy",undefined,"canvas2d",3],["each","light",{everyMs:250,forMs:120},"webgl2",3],["page","light",{everyMs:250,forMs:120},"webgl2",3]]) {
+      try { const r = await measure(browser, server.resolvedUrls.local[0], { load, charts: 1, mode, gpu, seconds, rate: 60, trades: 100, displayFrameMs: 16.7, slowPage });
+      console.log("LOAF", iso, channel ?? "shell", mode, load, gpu, slowPage ? "slow" : "", r.longFrames, r.longFrameBlockingMs.toFixed(0), "long", r.blockingMs.toFixed(0), r.longestTaskMs, "busy", r.mainBusy.toFixed(0)); } catch (e) { console.log("LOAF", iso, channel, mode, load, gpu, e.message.slice(0, 200)); }
+    }
+    await browser.close();
   }
-  await browser.close();
+  await server.close();
 }
