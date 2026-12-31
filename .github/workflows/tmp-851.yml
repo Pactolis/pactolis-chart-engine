@@ -1,0 +1,44 @@
+name: tmp-851
+on: { push: { branches: ["tmp/851-olcum"] } }
+permissions: { contents: read }
+concurrency: { group: "tmp-851-${{ github.sha }}" }
+jobs:
+  spec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npx playwright test tests/browser/smooth-price-axis-851.spec.ts --project=default --repeat-each=5 --reporter=list
+  hepsi:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { args: ["--project=default --shard=1/3", "--project=default --shard=2/3", "--project=default --shard=3/3", "--project=lifecycle", "--project=census --grep-invert '#308 burst'"] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npx playwright test ${{ matrix.args }} --workers=1 --reporter=list
+  olcum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: |
+          git worktree add --detach ../eski 7b51c088
+          cp -r node_modules ../eski/node_modules; rm -rf ../eski/node_modules/.vite*
+          for d in . ../eski; do cp tmp851/sayfa.mjs $d/harness/tmp851.mjs; done
+          node tmp851/olc.mjs ../eski .
+      - run: |
+          cd out
+          for f in *.png; do echo "PNGSTART $f"; base64 -w 4000 "$f"; echo "PNGEND $f"; done
