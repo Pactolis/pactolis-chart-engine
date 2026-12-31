@@ -157,9 +157,12 @@ test("a live price move is applied at once, and during a glide it renews the tar
   await page.evaluate(async (market) => {
     const { harnessChart } = await import("/harness/chart.ts");
     let id = 0;
+    // The series takes a jump this big only once three trades in a row confirm it.
     window.__axis851.trade = (price) => {
-      const now = Date.now();
-      harnessChart!.services.pushTrade(market, { id: `trade-${++id}`, time: now, price, qty: 1, isBuy: true, liquidation: false, market, source: "live", receivedAt: now });
+      for (let i = 0; i < 3; i++) {
+        const now = Date.now();
+        harnessChart!.services.pushTrade(market, { id: String(++id), time: now, price, qty: 1, isBuy: true, liquidation: false, market, source: "live", receivedAt: now });
+      }
     };
   }, MARKET);
   await page.evaluate(async () => {
