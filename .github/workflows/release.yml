@@ -2,7 +2,7 @@ name: Release
 
 # When main carries a package.json version that has no GitHub release yet, build the
 # package and attach the npm tarball to a new release tagged v<version>. Applications
-# can install it from the release URL until the package is published to npm.
+# install it from the release URL; the package is not published to npm.
 on:
   push:
     branches: [main]

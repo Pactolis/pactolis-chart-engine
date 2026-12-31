@@ -9,8 +9,7 @@ Kaynaklar: [package.json](../package.json) (`version`, `exports`, `files`, `repo
   etiketi türetir ve GitHub release varlığını `gh release view "$tag"` ile kontrol eder (salt Git tag
   varlığı koşul değildir). Release **yoksa** `check` + `test` + `check:exports` + `npm pack`
   çalıştırılır ve tarball `--generate-notes` ile `v<version>` release'ine eklenir; release zaten
-  varsa adım atlanır. Bunun dışında npm publish davranışı workflow'da tanımlı değildir; paketin npm
-  registry'sine yayınlanıp yayınlanmadığı bu repodan çıkarılamaz.
+  varsa adım atlanır. Paket npm registry'sine yayınlanmaz; tek dağıtım yolu release tarball'ıdır (#855).
 - CI her PR/main push'ta `npm pack --dry-run` çalıştırır; bu, paketin paketlenebilirliğini ve
   `files` sözleşmesinden doğan içerik listesini gösterir, beklenen `files` sözleşmesine bağımsız
   bir assertion değildir.
