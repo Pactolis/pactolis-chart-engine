@@ -59,6 +59,10 @@ test("a worker's canvas drawn between two frames counts until it is on the scree
       const canvas = await new Promise<OffscreenCanvas>((resolve) => addEventListener("message", ({ data }) => resolve(data), { once: true }));
       const context = canvas.getContext("2d")!;
       const drawn: number[] = [];
+      // As with live data: a worker that asks for no frames gets the first one at once.
+      let frames = 0;
+      const keepFrames = (): void => { if (frames++ < 300) requestAnimationFrame(keepFrames); };
+      keepFrames();
       for (let i = 0; i < 40; i++) {
         // Early in a frame, but after its callbacks: the canvas goes to the browser with the next one.
         await new Promise((resolve) => requestAnimationFrame(resolve));
