@@ -15,12 +15,13 @@ const WICK = 100;
 const PLOT_Y = 250;
 
 interface Frame { readonly gpu: number; readonly annotation: number; readonly interaction: number; readonly at: number }
-interface Watch { frames: Frame[]; target(): number; axis(): number }
+interface Watch { frames: Frame[]; target(): number; axis(): number; trade?(price: number): void }
 declare global { interface Window { __axis851: Watch } }
 
 /** Quiet bars and one long wick, which waits just left of the plot. */
 async function open(page: Page, search = ""): Promise<void> {
-  const last = buildBars(1)[0]!.t;
+  // They end in the open bar, so that a trade made now belongs to it.
+  const last = Math.floor(Date.now() / INTERVAL_MS) * INTERVAL_MS;
   const bars = buildBars(BARS).map((bar, i) => {
     const open = 60_000 + 40 * Math.sin(i / 3);
     return {
@@ -153,36 +154,35 @@ for (const [name, search, prepare] of [
 
 test("a live price move is applied at once, and during a glide it renews the target", async ({ page }) => {
   await open(page);
-  const trade = (price: number) => page.evaluate(async ({ market, price }) => {
+  await page.evaluate(async (market) => {
     const { harnessChart } = await import("/harness/chart.ts");
-    const { getChartRuntime } = await import("/harness/chart.ts");
-    const { series } = getChartRuntime("harness-chart")!.pipeline as any;
-    harnessChart!.services.pushTrade(market, { id: `t${price}`, time: series.timeOfIndex(series.length - 1) + 1000, price, qty: 1, isBuy: true } as never);
-  }, { market: MARKET, price });
+    let id = 0;
+    window.__axis851.trade = (price) => {
+      const now = Date.now();
+      harnessChart!.services.pushTrade(market, { id: `trade-${++id}`, time: now, price, qty: 1, isBuy: true, liquidation: false, market, source: "live", receivedAt: now });
+    };
+  }, MARKET);
   await page.evaluate(async () => {
     const { getChartRuntime } = await import("/harness/chart.ts");
     (getChartRuntime("harness-chart") as any).goLatest();
   });
   await quiet(page);
-  await trade(61_000);
+  await page.evaluate(() => window.__axis851.trade!(61_000));
   const live = await quiet(page);
   const settled = await axis(page);
   expect(settled.axis).toBe(settled.target);
+  expect(settled.axis, "the trade is on the chart").toBeGreaterThan(61_000);
   expect(new Set(live.map((frame) => frame.gpu)).size, "no steps in between").toBe(1);
 
   // Zoom out until the wick is in view, and let the price break out before the axis has moved.
-  const during = await page.evaluate(async ({ market, y }) => {
-    const { getChartRuntime, harnessChart } = await import("/harness/chart.ts");
-    const chart = getChartRuntime("harness-chart")! as any;
-    const { series } = chart.pipeline;
+  const during = await page.evaluate((y) => {
     const canvas = document.querySelector<HTMLCanvasElement>('canvas[data-chart-surface="interaction"]')!;
     const start = window.__axis851.axis();
     for (let i = 0; i < 12; i++) canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, clientX: 800, clientY: y, bubbles: true, cancelable: true }));
     const wick = window.__axis851.target();
-    const time = series.timeOfIndex(series.length - 1) + 2000;
-    harnessChart!.services.pushTrade(market, { id: "breakout", time, price: 66_000, qty: 1, isBuy: true } as never);
+    window.__axis851.trade!(66_000);
     return { start, wick, axis: window.__axis851.axis() };
-  }, { market: MARKET, y: PLOT_Y });
+  }, PLOT_Y);
   expect(during.wick, "the wick is in view").toBeGreaterThan(during.start + 1000);
   // A target within a quarter pixel is taken at once, so the first wheel steps may move the axis that little.
   expect(Math.abs(during.axis - during.start), "neither the zoom nor the trade moved the axis yet").toBeLessThan(1);
@@ -191,6 +191,7 @@ test("a live price move is applied at once, and during a glide it renews the tar
   expect(both.axis).toBe(both.target);
   expect(both.axis).toBeGreaterThan(during.wick + 1000);
   expect(new Set(steps.map((frame) => frame.gpu)).size, "it glided there").toBeGreaterThan(3);
+  for (const [i, step] of steps.slice(1).entries()) expect(step.gpu).toBeGreaterThanOrEqual(steps[i]!.gpu);
 });
 
 test("a drawing placed during a glide lands on the price under the pointer", async ({ page }) => {
