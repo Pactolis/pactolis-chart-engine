@@ -10,10 +10,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { window: "800x500", args: "--loads heavy --charts 1 --repeats 3 --seconds 5" }
-          - { window: "800x500", args: "--loads heavy --charts 4 --repeats 3 --seconds 5 --no-diagnosis" }
-          - { window: "1920x1080", args: "--loads light --charts 1,4 --repeats 3 --seconds 5 --no-diagnosis" }
-          - { window: "1920x1080", args: "--loads heavy --charts 8 --repeats 3 --seconds 5 --no-diagnosis" }
+          - { window: "800x500", args: "--loads heavy --charts 4 --repeats 2 --seconds 5 --no-diagnosis" }
+          - { window: "800x500", args: "--loads heavy --charts 4 --repeats 2 --seconds 5 --no-diagnosis --trades 101" }
+          - { window: "480x300", args: "--loads heavy --charts 4 --repeats 2 --seconds 5 --no-diagnosis" }
+          - { window: "800x500", args: "--loads light,heavy --charts 1 --repeats 2 --seconds 5 --no-diagnosis" }
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
@@ -24,26 +24,14 @@ jobs:
       - run: |
           W=${{ matrix.window }}
           sed -i "s/^const VIEWPORT = .*/const VIEWPORT = { width: ${W%x*}, height: ${W#*x} };/" scripts/engine-worker-benchmark.mjs
-          cp -r . /tmp/before && cp -r . /tmp/nohold
+          for v in before g0 g2 g10; do cp -r . /tmp/$v; done
           cd /tmp/before && rm -r src && git checkout origin/main -- src
-          F=src/features/chart/engineWorker/engineWorkerFrames.ts
-          sed -i 's/this.hold !== null || !inputIsNear/true/' /tmp/nohold/$F
-          grep -c "if (true)" /tmp/nohold/$F
+          for n in 0 2 10; do sed -i "s/^const FRAMES_IN_STEP = .*/const FRAMES_IN_STEP = $n;/" /tmp/g$n/src/features/chart/engineWorker/engineWorkerFrames.ts; done
       - run: |
-          for side in before after nohold after before; do
-            [ $side = after ] && cd "$GITHUB_WORKSPACE" || cd /tmp/$side
+          for side in before g0 g2 g10 g10 g2 g0 before; do
+            cd /tmp/$side
             echo "SIDE $side"
             npm run benchmark:engine-worker -- --software ${{ matrix.args }} || true
             grep -v "^$" benchmark-results/engine-worker/summary.md
             node -e 'const r=require("./benchmark-results/engine-worker/results.json");for(const x of [...r.runs,...r.diagnosis]){const {frames,...y}=x;console.log("RAW "+JSON.stringify(y))}'
           done
-  spec:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with: { node-version: 24 }
-      - run: npm ci --no-audit --no-fund
-      - run: npx --no-install playwright install --with-deps chromium
-      - run: npx playwright test tests/browser/engine-worker-benchmark-848.spec.ts tests/browser/engine-worker-842.spec.ts --project=default --reporter=list --repeat-each=1
