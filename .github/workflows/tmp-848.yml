@@ -3,35 +3,15 @@ on: { push: { branches: ["tmp/848-olcum-deneme"] } }
 permissions: { contents: read }
 concurrency: { group: "tmp-848-${{ github.sha }}" }
 jobs:
-  bench:
+  trace:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { window: "800x500", args: "--loads heavy --charts 4 --repeats 2 --seconds 5 --no-diagnosis" }
-          - { window: "800x500", args: "--loads heavy --charts 4 --repeats 2 --seconds 5 --no-diagnosis --trades 100" }
-          - { window: "800x500", args: "--loads heavy --charts 1 --repeats 2 --seconds 5 --no-diagnosis" }
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: |
-          W=${{ matrix.window }}
-          sed -i "s/^const VIEWPORT = .*/const VIEWPORT = { width: ${W%x*}, height: ${W#*x} };/" scripts/engine-worker-benchmark.mjs
-          for v in before g0 v1 v2; do cp -r . /tmp/$v; done
-          cp v2.txt /tmp/v2/src/features/chart/engineWorker/engineWorkerFrames.ts
-          cd /tmp/before && rm -r src && git checkout origin/main -- src
-          cd /tmp/v1 && rm -r src && git checkout origin/main -- src && cp v1.txt src/features/chart/engineWorker/workerPanelSurface.ts
-      - run: |
-          for side in before v1 v2 g0 g0 v2 v1 before; do
-            cd /tmp/$side
-            echo "SIDE $side"
-            npm run benchmark:engine-worker -- --software ${{ matrix.args }} || true
-            grep -v "^$" benchmark-results/engine-worker/summary.md
-            node -e 'const r=require("./benchmark-results/engine-worker/results.json");for(const x of [...r.runs,...r.diagnosis]){const {frames,...y}=x;y.hist=frames.chart;console.log("RAW "+JSON.stringify(y))}'
-          done
+      - run: node trace.mjs
+      - uses: actions/upload-artifact@v7
+        with: { name: traces, path: traces, retention-days: 1 }
