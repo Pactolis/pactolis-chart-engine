@@ -966,7 +966,7 @@ test("periodic live OHLC maintenance is single-flight and cancelable", async (t)
   void release;
 });
 
-// ── Degraded-data meta propagation (bulgu #6: StatusBar badge) ────────────────
+// ── Degraded-data meta propagation (the host shows it as a badge) ────────────────
 
 test("loadHistory forwards meta.degraded=true + first provenance error via onDataDegraded", async (t) => {
   useFakeChartDataSource(t, {

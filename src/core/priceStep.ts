@@ -52,7 +52,7 @@ export function reconcilePriceStep(
 /**
  * Resolve the fallback priceStep to use when a live priceStep resolution
  * fails (bridge/network error). Prefers the last known good step for this
- * market over a hardcoded constant (bulgu #5 — a bare `10` fallback quietly
+ * market over a hardcoded constant (a bare `10` fallback quietly
  * mis-bins non-BTC markets). Falls back to niceStepForPrice's own heuristic
  * default when nothing is known yet for the market.
  */

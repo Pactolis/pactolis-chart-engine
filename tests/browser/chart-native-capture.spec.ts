@@ -403,7 +403,7 @@ test("native capture reads the current WebGL framebuffer, flips it, composites a
 //   requests to = Date.now(), from = bucketStart(to - interval * runtimeConfig.targetBars)
 //   (ChartHistoryController.ts:187-194); ChartDataPipeline._loadHistory (ChartDataPipeline.ts:609+)
 //   runs fetchAggrBars() (JSON envelope /history, no format param) and then streamAggrBars()
-//   through the production module Worker (format=binary-v2 with NDJSON-v1 fallback, aggr.ts:548+).
+//   through the production module Worker (format=binary-v2 with NDJSON-v1 fallback).
 //   services.fetchHistory never feeds this startup path.
 // - captureReadiness requires settled history plus a canonical analysis snapshot whose runKey is
 //   `${market}|${priceStep}` with status "complete" and a painted revision (captureReadiness.ts:53-83).

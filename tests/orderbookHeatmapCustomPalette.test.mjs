@@ -604,7 +604,7 @@ test("visual-only settings changes invalidate raster & GPU prepare caches with 0
 });
 
 test("projectCanonicalHeatmapTailBar matches BE #532 wire shape, HeatmapBuilder parity, and 1m live tail projection", async () => {
-  // Verbatim copy of Pactolis-Backend contracts/ws/fixtures/orderbook-v1.json (heatmap-tail-canonical snapshot)
+  // A canonical heatmap tail snapshot exactly as the order book socket sends it.
   const beCanonicalSnapshotFixture = {
     type: "heatmap_tail",
     v: 1,

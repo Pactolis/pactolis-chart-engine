@@ -518,7 +518,7 @@ const ENDURANCE_8TAM_SCENARIO: Scenario = {
 };
 const ENDURANCE_PROFILE = process.env.CHART_ENDURANCE_PROFILE === "8Tam" ? ENDURANCE_8TAM_SCENARIO : ENDURANCE_SCENARIO;const INTERVAL_MS = 60_000;
 // The app plans history in windows of at most 20000 buckets, the open one
-// included (HISTORY_MAX_WINDOW_BARS, src/features/data/aggr.ts). A 20000-bar
+// included (HISTORY_MAX_WINDOW_BARS). A 20000-bar
 // load therefore splits: the newest window carries 19999 closed bars and a
 // second one the oldest bar. The universe is anchored on the newest window.
 const HISTORY_MAX_WINDOW_BARS = 20_000;
