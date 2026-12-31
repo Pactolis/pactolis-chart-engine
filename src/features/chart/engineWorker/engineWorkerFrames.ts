@@ -18,9 +18,6 @@ const HOLD_SHARE = 0.25;
 /** Input counts as still coming for this many frames after the last one. */
 const RECENT_FRAMES = 1.5;
 const USUAL_FRAME_MS = 1000 / 60;
-/** A frame that begins this many frames after the last drawing is late, and this many are then drawn in step. */
-const LATE_FRAMES = 1.25;
-const FRAMES_IN_STEP = 2;
 
 export class EngineWorkerFrames implements FrameSource {
   private readonly callbacks = new Map<number, (timestamp: number) => void>();
@@ -36,8 +33,6 @@ export class EngineWorkerFrames implements FrameSource {
    */
   private ranAt: number | null = null;
   private inputAt = -Infinity;
-  /** Frames still to draw in step after a late one. */
-  private inStep = 0;
   private hold: ReturnType<typeof setTimeout> | null = null;
 
   /** `afterFrame` runs after the callbacks of a frame. */
@@ -62,7 +57,7 @@ export class EngineWorkerFrames implements FrameSource {
   /** The engine has handled input; what it asked to draw need not wait for the next frame. */
   inputHandled(): void {
     this.inputAt = performance.now();
-    if (this.callbacks.size > 0 && this.ranAt === null && this.inStep === 0) this.run(this.inputAt);
+    if (this.callbacks.size > 0 && this.ranAt === null) this.run(this.inputAt);
   }
 
   private requestFrame(): void {
@@ -71,19 +66,17 @@ export class EngineWorkerFrames implements FrameSource {
 
   private readonly onFrame = (timestamp: number): void => {
     this.request = null;
-    if (this.ranAt !== null && timestamp <= this.ranAt) {
-      // Asked for within a frame, the browser may report that same frame, and it has been drawn.
+    if (this.ranAt !== null && timestamp < this.ranAt) {
+      // Asked for within a frame, the browser may report that same frame, and the input drew it.
       this.requestFrame();
       return;
     }
-    if (this.ranAt !== null && timestamp - this.ranAt > this.frameMs * LATE_FRAMES) this.inStep = FRAMES_IN_STEP;
-    else if (this.inStep > 0) this.inStep -= 1;
     this.frameMs = Math.min(timestamp - this.frameStart, USUAL_FRAME_MS);
     this.frameStart = timestamp;
     this.ranAt = null;
     if (this.callbacks.size === 0) return;
     const inputIsNear = this.inputAt < timestamp && timestamp - this.inputAt < this.frameMs * RECENT_FRAMES;
-    if (this.hold !== null || this.inStep > 0 || !inputIsNear) {
+    if (this.hold !== null || !inputIsNear) {
       this.run(timestamp);
       return;
     }
