@@ -238,6 +238,8 @@ export function startChartEngineWorker(options: EngineWorkerOptions): void {
         }
         panel.publish();
         send({ type: "input-done", panelId, seq: command.events[command.events.length - 1].seq });
+        // A hidden page draws no frames, with input or without.
+        if (realm?.visibilityState !== "hidden") realm?.frames.inputHandled();
     }
   };
 

@@ -131,8 +131,6 @@ configureIndicatorDataSource({
   },
 });
 
-const HEATMAP_BARS_WANTED = 50;
-
 /** The chart as it is drawn right now: scene and annotations over each other. */
 function picture(panelId: string): Uint8ClampedArray {
   const { session } = partsOf(panelId);
@@ -227,7 +225,9 @@ export const probes = {
       runtime.invalidateOrderbookHeatmapLiveTail?.({ market, bars });
     }
     const deadline = performance.now() + 20_000;
-    while ((runtime.getOrderbookHeatmapStatus?.().storedResolution?.totalBars ?? 0) < HEATMAP_BARS_WANTED) {
+    for (;;) {
+      const status = runtime.getOrderbookHeatmapStatus?.();
+      if (status?.state === "ready" && status.hasBars) break;
       if (performance.now() > deadline) throw new Error(`the order book heatmap of ${market} got no data`);
       await new Promise((resolve) => setTimeout(resolve, 50));
     }

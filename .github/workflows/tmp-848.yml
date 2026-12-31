@@ -3,22 +3,35 @@ on: { push: { branches: ["tmp/848-olcum-deneme"] } }
 permissions: { contents: read }
 concurrency: { group: tmp-848, cancel-in-progress: true }
 jobs:
-  run:
+  bench:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
+        src: [before, after]
         args:
-          - "--loads heavy --charts 1 --repeats 1 --seconds 4 --no-diagnosis"
-          - "--loads heavy --charts 4 --repeats 1 --seconds 4 --no-diagnosis"
-          - "--loads light --charts 1 --repeats 1 --seconds 4"
+          - "--loads heavy --charts 1,4 --repeats 1 --seconds 4 --no-diagnosis"
+          - "--loads light --charts 1 --repeats 3 --seconds 5"
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - if: matrix.src == 'before'
+        run: rm -r src && git checkout origin/main -- src
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npm run benchmark:engine-worker -- --software ${{ matrix.args }}
+      - if: always()
+        run: cat benchmark-results/engine-worker/summary.md && node -e 'const r=require("./benchmark-results/engine-worker/results.json");console.log(JSON.stringify(r.failures));for(const x of r.runs)console.log(JSON.stringify(x))'
+  spec:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npm run benchmark:engine-worker -- --software ${{ matrix.args }}
-      - if: always()
-        run: cat benchmark-results/engine-worker/summary.md && node -e 'const r=require("./benchmark-results/engine-worker/results.json");console.log(JSON.stringify(r.failures));console.log(JSON.stringify([...r.runs,...r.diagnosis][0]))'
+      - run: npx playwright test tests/browser/engine-worker-benchmark-848.spec.ts tests/browser/engine-worker-842.spec.ts --project=default --reporter=list
