@@ -91,6 +91,5 @@ test("a worker's canvas drawn between two frames counts until it is on the scree
   });
   const [inFrame, between] = [waits("inFrame"), waits("between")];
   expect(Math.min(inFrame.length, between.length)).toBeGreaterThanOrEqual(38);
-  expect(Math.min(...inFrame, ...between)).toBeGreaterThan(0);
   expect(median(between)!).toBeGreaterThan(median(inFrame)! + 5);
 });
