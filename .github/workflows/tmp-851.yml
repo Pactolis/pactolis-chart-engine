@@ -4,6 +4,7 @@ permissions: { contents: read }
 concurrency: { group: "tmp-851-${{ github.sha }}" }
 jobs:
   spec:
+    if: contains(github.event.head_commit.message, 'spec')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -17,6 +18,7 @@ jobs:
     if: contains(github.event.head_commit.message, 'olc')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy: { fail-fast: false, matrix: { sahne: [webgl2, canvas2d], makine: [1, 2, 3] } }
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
@@ -28,7 +30,4 @@ jobs:
           git worktree add --detach ../eski 7b51c088
           cp -r node_modules ../eski/node_modules; rm -rf ../eski/node_modules/.vite*
           for d in . ../eski; do cp tmp851/sayfa.mjs $d/harness/tmp851.mjs; done
-          REPS=6 node tmp851/olc.mjs ../eski .
-      - run: |
-          cd out
-          for f in *.png; do echo "PNGSTART $f"; base64 -w 4000 "$f"; echo "PNGEND $f"; done
+          SCENE=${{ matrix.sahne }} REPS=8 node tmp851/olc.mjs ../eski .

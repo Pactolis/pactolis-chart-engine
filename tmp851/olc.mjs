@@ -17,19 +17,21 @@ try {
   const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader-webgl", "--enable-unsafe-swiftshader"] });
   console.log("chromium", browser.version());
   const open = async (port, search, viewport) => { const page = await browser.newPage({ viewport }); page.on("pageerror", (e) => console.log("PAGEERROR", e.message)); await page.goto(`http://127.0.0.1:${port}/harness/${search}`); await page.waitForFunction(() => window.__chartHarnessReady === true); return page; };
-  if (ONLY !== "film") for (const [scene, cfg] of [["yogun webgl2", { renderer: "webgl2", dense: true, sweepPx: 1800 }], ["yogun canvas2d", { renderer: "canvas2d", dense: true, sweepPx: 1800 }]]) {
+  if (ONLY !== "film") for (const [scene, cfg] of [["yogun webgl2", { renderer: "webgl2", dense: true, sweepPx: 1800 }], ["yogun canvas2d", { renderer: "canvas2d", dense: true, sweepPx: 1800 }]].filter(([n]) => !process.env.SCENE || n.endsWith(process.env.SCENE))) {
     const rows = Object.fromEntries(VARIANTS.map(([n]) => [n, []]));
     for (let rep = 0; rep < REPS; rep++) for (const [name, port, extra] of rep % 2 ? [...VARIANTS].reverse() : VARIANTS) {
       const page = await open(port, `?gpu=${cfg.renderer}${extra}`, { width: 1600, height: 900 });
-      const r = await page.evaluate(async (c) => (await import("/harness/tmp851.mjs")).pan(c), { ...cfg, repeats: 3, idleMs: rep === 0 ? 16000 : 0 });
+      const r = await page.evaluate(async (c) => (await import("/harness/tmp851.mjs")).pan(c), { ...cfg, repeats: 3, idleMs: 0 });
       await page.close();
       rows[name].push({ draws: med(r.out.map((o) => o.draws)), after: med(r.out.map((o) => o.after)), settle: med(r.out.map((o) => o.settleMs)),
-        p50: q(r.out.flatMap((o) => o.done), 0.5), p95: q(r.out.flatMap((o) => o.done), 0.95), cpu95: q(r.out.flatMap((o) => o.cpu), 0.95), int95: q(r.out.flatMap((o) => o.intervals), 0.95),
+        p50: q(r.out.flatMap((o) => o.done), 0.5), p95: q(r.out.flatMap((o) => o.done), 0.95), during95: q(r.out.flatMap((o) => o.during), 0.95), after50: q(r.out.flatMap((o) => o.late), 0.5), after95: q(r.out.flatMap((o) => o.late), 0.95), cpu95: q(r.out.flatMap((o) => o.cpu), 0.95), int95: q(r.out.flatMap((o) => o.intervals), 0.95),
         jump: med(r.out.map((o) => o.biggestJumpPx)), builds: med(r.out.map((o) => o.builds)), idle: r.idle, drift: Math.max(...r.out.map((o) => Math.abs(o.drift))), gpu: r.gpu });
     }
-    for (const [name, list] of Object.entries(rows)) console.log(`OLCUM | ${scene} | ${name} | ` + ["draws", "after", "settle", "p50", "p95", "cpu95", "int95", "jump", "builds", "idle", "drift"].map((k) => { const v = list.map((x) => x[k]); return `${k} ${f1(med(v))} (${f1(Math.min(...v))}-${f1(Math.max(...v))})`; }).join(" | "));
+    for (const [name, list] of Object.entries(rows)) console.log(`P95 | ${scene} | ${name} | ${list.map((x) => f1(x.p95)).join(" ")}`);
+    for (const [name, list] of Object.entries(rows)) console.log(`OLCUM | ${scene} | ${name} | ` + ["draws", "after", "settle", "p50", "p95", "during95", "after50", "after95", "cpu95", "int95", "jump", "builds", "idle", "drift"].map((k) => { const v = list.map((x) => x[k]); return `${k} ${f1(med(v))} (${f1(Math.min(...v))}-${f1(Math.max(...v))})`; }).join(" | "));
     console.log("GPU", rows.once[0].gpu);
   }
+  if (process.env.SCENE) { await browser.close(); process.exitCode = 0; for (const s of servers) s.kill(); process.exit(0); }
   const sheets = [];
   for (const [label, port] of [["Önce", 4271], ["Sonra", 4272]]) { const page = await open(port, "?gpu=canvas2d", { width: 1000, height: 694 }); sheets.push(await page.evaluate(async (l) => (await import("/harness/tmp851.mjs")).film({ label: l }), label)); await page.close(); }
   const page = await browser.newPage();

@@ -120,7 +120,7 @@ export async function pan({ renderer, dense, sweepPx, repeats, idleMs = 0 }) {
     const tops = new Set(list.map((d) => d.top));
     const intervals = list.slice(1).map((d, i) => d.start - list[i].start).filter((ms) => ms < 200);
     out.push({ draws: list.length, after: list.filter((d) => d.end > lastInput).length, settleMs: Math.max(0, list.at(-1).end - lastInput),
-      done: list.map((d) => d.done), cpu: list.map((d) => d.cpu), intervals, axisPositions: tops.size,
+      done: list.map((d) => d.done), during: list.filter((d) => d.end <= lastInput).map((d) => d.done), late: list.filter((d) => d.end > lastInput).map((d) => d.done), cpu: list.map((d) => d.cpu), intervals, axisPositions: tops.size,
       biggestJumpPx: Math.max(...list.slice(1).map((d, i) => Math.abs(d.top - list[i].top) / list[i].perPx)), drift: chart.view.offsetX - x0, builds: builds() - builds0 });
   }
   // Idle afterwards: nothing may draw.
