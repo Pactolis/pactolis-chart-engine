@@ -107,14 +107,23 @@ function minCenterDistance(a: VerticalLabelCandidate, b: VerticalLabelCandidate,
   return a.boxH / 2 + b.boxH / 2 + gap;
 }
 
+const MAX_PRICE_DECIMALS = 10;
+/** Relative rounding error a step may carry, e.g. from being a difference of two prices; never a visible part of a digit. */
+const STEP_TOLERANCE = 1e-9;
+
 /**
- * Decimal places to display for a given price step.
- * Uses log10 magnitude instead of string parsing to avoid scientific-notation
- * artifacts (e.g. "4.9999999999999903e-6" would give 19 from naive string parse).
+ * Decimal places to display for a given price step: the fewest that write it out in full (0.25
+ * needs two). Counted with a rounding margin instead of from the text, which is too long for steps
+ * such as 4.9999999999999903e-6. A step no count writes out, such as 1/3, gets its first digit.
  */
 export function priceDecimals(step: number): number {
-  if (!(step > 0) || step >= 1) return 0;
-  return Math.min(10, Math.max(0, -Math.floor(Math.log10(step))));
+  if (!(step > 0) || !Number.isFinite(step)) return 0;
+  for (let decimals = 0; decimals <= MAX_PRICE_DECIMALS; decimals++) {
+    const scaled = step * 10 ** decimals;
+    const whole = Math.round(scaled);
+    if (whole >= 1 && Math.abs(scaled - whole) <= Math.min(1e-3, scaled * STEP_TOLERANCE)) return decimals;
+  }
+  return Math.min(MAX_PRICE_DECIMALS, Math.max(0, -Math.floor(Math.log10(step))));
 }
 
 /** Decimal places from config: uses pricePrecision when available, else derives from priceStep. */
