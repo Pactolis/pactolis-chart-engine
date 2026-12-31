@@ -28,7 +28,7 @@ jobs:
           git worktree add --detach ../eski 7b51c088
           cp -r node_modules ../eski/node_modules; rm -rf ../eski/node_modules/.vite*
           for d in . ../eski; do cp tmp851/sayfa.mjs $d/harness/tmp851.mjs; done
-          node tmp851/olc.mjs ../eski .
+          REPS=6 node tmp851/olc.mjs ../eski .
       - run: |
           cd out
           for f in *.png; do echo "PNGSTART $f"; base64 -w 4000 "$f"; echo "PNGEND $f"; done

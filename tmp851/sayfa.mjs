@@ -76,7 +76,7 @@ async function mount({ dense, renderer, everyNth, offset, columnPx, backColumns 
 const scene = (surfaces) => surfaces & (ChartSurfaceDirty.GpuScene | ChartSurfaceDirty.Annotation);
 
 /** The same sweep every time: 1.2 s, `sweepPx` out and back, an input about every 16 ms. */
-export async function pan({ renderer, dense, sweepPx, repeats }) {
+export async function pan({ renderer, dense, sweepPx, repeats, idleMs = 0 }) {
   const { chart, wheel } = await mount({ dense, renderer, everyNth: 17, offset: 18, columnPx: dense ? 120 : 12, backColumns: 20 });
   const { session } = chart, { ctx } = chart.overlay;
   const gl = renderer === "webgl2" ? chart.currentGpuSurface.getGlContext() : null;
@@ -102,6 +102,7 @@ export async function pan({ renderer, dense, sweepPx, repeats }) {
   const out = [];
   for (let r = 0; r < repeats + 1; r++) {
     draws = [];
+    const builds = () => chart.overlay.getFootprintTextStripCacheStats?.()?.builds ?? 0, builds0 = builds();
     let sent = 0, lastInput = 0;
     const from = performance.now();
     const x0 = chart.view.offsetX;
@@ -120,11 +121,11 @@ export async function pan({ renderer, dense, sweepPx, repeats }) {
     const intervals = list.slice(1).map((d, i) => d.start - list[i].start).filter((ms) => ms < 200);
     out.push({ draws: list.length, after: list.filter((d) => d.end > lastInput).length, settleMs: Math.max(0, list.at(-1).end - lastInput),
       done: list.map((d) => d.done), cpu: list.map((d) => d.cpu), intervals, axisPositions: tops.size,
-      biggestJumpPx: Math.max(...list.slice(1).map((d, i) => Math.abs(d.top - list[i].top) / list[i].perPx)), drift: chart.view.offsetX - x0 });
+      biggestJumpPx: Math.max(...list.slice(1).map((d, i) => Math.abs(d.top - list[i].top) / list[i].perPx)), drift: chart.view.offsetX - x0, builds: builds() - builds0 });
   }
   // Idle afterwards: nothing may draw.
   draws = [];
-  await sleep(1000);
+  if (idleMs) await sleep(idleMs);
   return { out, idle: draws.length, backend: chart.currentGpuSurface.kind, gpu: gl ? gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info")?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER) : "" };
 }
 
