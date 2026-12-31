@@ -6,6 +6,15 @@ import { DataContractError, tradeFingerprint, validateBar, validateTrade } from 
 import { addDeltaBySize } from "../analysis/calc/ta.js";
 import { assertPriceStep, quantizeToStep } from "../priceStep.js";
 import { getFootprintSupport } from "../syncAllowlist.js";
+import {
+  LATE_CELL_TRADE_CAP,
+  addTradeToCell,
+  completeRestoredCells,
+  emptyCell,
+  restoredCellsHold,
+  type LateCellTrade,
+  type RestoredCells,
+} from "./lateCellTrades.js";
 import { RecentTradeIds, payloadFlags } from "./recentTradeIds.js";
 import type { TradeBarBuilder, TradeBarBuilderKit, TradeBarInput } from "../tradeBars/tradeBarBuilder.js";
 import { sameBarType, type TradeBarType } from "../tradeBars/barType.js";
@@ -415,6 +424,11 @@ export class FootprintSeries {
   private maxFootprintCellsValue = MAX_SERIES_FOOTPRINT_CELLS;
   private totalFootprintCellsValue = 0;
   private readonly evictedCellBarStarts = new Set<number>();
+  /** Trades that reached an evicted bar, by its start; its cells stay empty until all of them are back (CE #857). */
+  private readonly lateCellTrades = new Map<number, LateCellTrade[]>();
+  private lateCellTradeCount = 0;
+  /** By `cells` map, so that it follows restored cells from bar to bar and ends with them. */
+  private readonly restoredCells = new WeakMap<FootprintBar["cells"], RestoredCells>();
   private cellAccessSeq = 0;
   private readonly barCellAccessSeq = new Map<number, number>();
   private historicalMutationRevisionValue = 0;
@@ -528,8 +542,13 @@ export class FootprintSeries {
    * Leaves `priceRevision` and `structureRevision` unchanged.
    * When `options.maxCells` is provided, stops adding bars once adding the next bar would
    * exceed that cap, leaving remaining bars marked in `evictedCellBarStarts`.
+   * Trades that came while a bar had no cells are added unless the answer holds them: up to the
+   * trade ID in `options.through`, by bar start, or as far as its volume tells (CE #857).
    */
-  restoreBarCells(bars: readonly FootprintBar[], options?: { maxCells?: number }): number {
+  restoreBarCells(
+    bars: readonly FootprintBar[],
+    options?: { maxCells?: number; through?: ReadonlyMap<number, bigint> },
+  ): number {
     if (this.tradeBarMode !== null || bars.length === 0) return 0;
     const maxCells = options?.maxCells;
     const enforceCap = typeof maxCells === "number" && Number.isFinite(maxCells) && maxCells >= 0;
@@ -540,17 +559,19 @@ export class FootprintSeries {
       if (!incoming.cells || incoming.cells.size === 0) continue;
       const bar = this.bars.get(incoming.startTime);
       if (!bar) continue;
+      const { cells, restored: held } = this.completedCells(bar, incoming, options?.through);
       const prevSize = bar.cells?.size ?? 0;
-      const nextSize = incoming.cells.size;
+      const nextSize = cells.size;
       const projected = Math.max(0, this.totalFootprintCellsValue - prevSize + nextSize);
       if (enforceCap && projected > maxCells!) continue;
       this.totalFootprintCellsValue = projected;
-      bar.cells = incoming.cells;
-      const poc = computeBarPocPrice(incoming.cells);
+      bar.cells = cells;
+      if (held.through !== null || held.ahead > 0) this.restoredCells.set(cells, held);
+      const poc = computeBarPocPrice(cells);
       if (poc !== undefined) bar.pocPrice = poc;
       bar.cellRevision = (bar.cellRevision ?? 0) + 1;
       bumpFootprintBarKeysRevision(bar);
-      this.evictedCellBarStarts.delete(incoming.startTime);
+      this.forgetEviction(incoming.startTime);
       if (incoming.startTime !== lastStart) nonTailChanged = true;
       restored++;
     }
@@ -559,6 +580,42 @@ export class FootprintSeries {
     this.cellsRevisionValue++;
     if (nonTailChanged) this.nonTailCellsRevisionValue++;
     return restored;
+  }
+
+  /** `bars` as `restoreBarCells` would store them, for a reader that keeps cells of its own (replay). */
+  withLateCellTrades(bars: readonly FootprintBar[], through?: ReadonlyMap<number, bigint>): readonly FootprintBar[] {
+    if (this.lateCellTrades.size === 0) return bars;
+    return bars.map((incoming) => {
+      const bar = this.lateCellTrades.has(incoming.startTime) ? this.bars.get(incoming.startTime) : undefined;
+      return bar ? { ...incoming, cells: this.completedCells(bar, incoming, through).cells } : incoming;
+    });
+  }
+
+  private completedCells(
+    bar: FootprintBar,
+    incoming: FootprintBar,
+    through: ReadonlyMap<number, bigint> | undefined,
+  ): ReturnType<typeof completeRestoredCells> {
+    const start = incoming.startTime;
+    return completeRestoredCells(bar, incoming, this.lateCellTrades.get(start) ?? [], through?.get(start) ?? null);
+  }
+
+  /** The bar has its cells again, or is gone. */
+  private forgetEviction(start: number): void {
+    if (!this.evictedCellBarStarts.delete(start)) return;
+    this.lateCellTradeCount -= this.lateCellTrades.get(start)?.length ?? 0;
+    this.lateCellTrades.delete(start);
+  }
+
+  private holdLateCellTrade(start: number, trade: LateCellTrade): void {
+    const held = this.lateCellTrades.get(start);
+    if (held) held.push(trade);
+    else this.lateCellTrades.set(start, [trade]);
+    if (++this.lateCellTradeCount <= LATE_CELL_TRADE_CAP) return;
+    const [oldest, trades] = this.lateCellTrades.entries().next().value!;
+    trades.shift();
+    if (trades.length === 0) this.lateCellTrades.delete(oldest);
+    this.lateCellTradeCount--;
   }
 
   /** Records an LRU read access for `startTime`'s footprint cells. */
@@ -802,7 +859,7 @@ export class FootprintSeries {
     const cells = this.hostCellsAt(bar.startTime);
     if (cells ? bar.cells === cells : bar.cells.size === 0) return false;
     bar.cells = cells ?? new Map();
-    if (bar.cells.size > 0) this.evictedCellBarStarts.delete(bar.startTime);
+    if (bar.cells.size > 0) this.forgetEviction(bar.startTime);
     bar.liquidationBuyVol = 0;
     bar.liquidationSellVol = 0;
     bar.deltaBySize = undefined;
@@ -866,7 +923,7 @@ export class FootprintSeries {
       }
       this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - existingSize + incomingSize);
       if (incomingSize > 0 || (existing && existingSize > 0)) {
-        this.evictedCellBarStarts.delete(safeBar.startTime);
+        this.forgetEviction(safeBar.startTime);
       }
       this.bars.set(safeBar.startTime, safeBar);
       this.refTradeBounds.delete(safeBar.startTime);
@@ -914,6 +971,8 @@ export class FootprintSeries {
     this.order = [];
     this.totalFootprintCellsValue = 0;
     this.evictedCellBarStarts.clear();
+    this.lateCellTrades.clear();
+    this.lateCellTradeCount = 0;
     this.barCellAccessSeq.clear();
     this.refPrice = undefined;
     this.refRejectStreak = 0;
@@ -1115,7 +1174,7 @@ export class FootprintSeries {
     const nextCellsCount = safeBar.cells?.size ?? 0;
     if (!existed) this.insertOrdered(safeBar.startTime);
     this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - prevCellsCount + nextCellsCount);
-    if (nextCellsCount > 0) this.evictedCellBarStarts.delete(safeBar.startTime);
+    if (nextCellsCount > 0) this.forgetEviction(safeBar.startTime);
     this.bars.set(safeBar.startTime, safeBar);
     this.refTradeBounds.delete(safeBar.startTime);
     this.inferPricePrecision([safeBar]);
@@ -1234,7 +1293,7 @@ export class FootprintSeries {
         if (prevBar) removedBarsBefore.set(start, prevBar);
         this.bars.delete(start);
         this.refTradeBounds.delete(start);
-        if (!options?.preserveCells) this.evictedCellBarStarts.delete(start);
+        if (!options?.preserveCells) this.forgetEviction(start);
       }
       changed = true;
     }
@@ -1250,7 +1309,7 @@ export class FootprintSeries {
       const prevSize = prevBar?.cells?.size ?? 0;
       const nextSize = safeBar.cells?.size ?? 0;
       if (!prevBar || prevBar.cells !== safeBar.cells || prevSize !== nextSize) cellsChanged = true;
-      if (nextSize > 0) this.evictedCellBarStarts.delete(safeBar.startTime);
+      if (nextSize > 0) this.forgetEviction(safeBar.startTime);
       this.bars.set(safeBar.startTime, safeBar);
       this.refTradeBounds.delete(safeBar.startTime);
       incomingWithinRange &&= safeBar.startTime >= from && safeBar.startTime < to;
@@ -1271,7 +1330,7 @@ export class FootprintSeries {
     if (removedStarts.length > incomingStarts.length) priceChanged = true;
     for (const start of removedStarts) {
       if (!this.bars.has(start)) {
-        this.evictedCellBarStarts.delete(start);
+        this.forgetEviction(start);
         this.barCellAccessSeq.delete(start);
         priceChanged = true;
         cellsChanged = true;
@@ -1590,31 +1649,25 @@ export class FootprintSeries {
       if (includeCells) bar.deltaBySize = addDeltaBySize(bar.deltaBySize, price * trade.qty, signedQty);
     }
     if (includeCells && footprintEnabledAt(start)) {
-      const bin = quantizeToStep(price, this.cfg.priceStep);
-      let cell = bar.cells.get(bin);
-      if (!cell) {
-        cell = { priceBin: bin, buyVol: 0, sellVol: 0, count: 0, buyCount: 0, sellCount: 0, liquidationBuyVol: 0, liquidationSellVol: 0 };
-        bar.cells.set(bin, cell);
-        this.totalFootprintCellsValue++;
-        this.evictedCellBarStarts.delete(start);
-        bumpFootprintBarKeysRevision(bar);
-      } else {
-        ensureFootprintBarKeysRevision(bar);
-      }
       if (isLiq) {
-        if (trade.isBuy) {
-          cell.liquidationBuyVol = (cell.liquidationBuyVol ?? 0) + trade.qty;
-          bar.liquidationBuyVol = (bar.liquidationBuyVol ?? 0) + trade.qty;
-        } else {
-          cell.liquidationSellVol = (cell.liquidationSellVol ?? 0) + trade.qty;
-          bar.liquidationSellVol = (bar.liquidationSellVol ?? 0) + trade.qty;
-        }
-      } else {
-        cell.count = (cell.count ?? 0) + tradeCount;
-        if (trade.isBuy) { cell.buyCount = (cell.buyCount ?? 0) + tradeCount; cell.buyVol += trade.qty; }
-        else { cell.sellCount = (cell.sellCount ?? 0) + tradeCount; cell.sellVol += trade.qty; }
+        if (trade.isBuy) bar.liquidationBuyVol = (bar.liquidationBuyVol ?? 0) + trade.qty;
+        else bar.liquidationSellVol = (bar.liquidationSellVol ?? 0) + trade.qty;
       }
-      bumpFootprintCellRevision(cell);
+      const bin = quantizeToStep(price, this.cfg.priceStep);
+      // Cells are never dropped from the newest bar, so only a late trade can find them gone or restored.
+      if (start === lastStartBefore || !this.leavesCells(bar, trade, bin, tradeCount)) {
+        let cell = bar.cells.get(bin);
+        if (!cell) {
+          cell = emptyCell(bin);
+          bar.cells.set(bin, cell);
+          this.totalFootprintCellsValue++;
+          bumpFootprintBarKeysRevision(bar);
+        } else {
+          ensureFootprintBarKeysRevision(bar);
+        }
+        addTradeToCell(cell, trade.qty, tradeCount, trade.isBuy, isLiq);
+        bumpFootprintCellRevision(cell);
+      }
     }
     if (includeCandle && !isLiq) { bar.volume += trade.qty; bar.count += tradeCount; }
     const source = trade.source ?? "live";
@@ -1630,6 +1683,25 @@ export class FootprintSeries {
     if (structureChanged) this.structureRevisionValue++;
     if (nonTailChanged) this.nonTailRevisionValue++;
     if (historicalMutated) this.historicalMutationRevisionValue++;
+  }
+
+  /** A late trade leaves the cells alone while they are evicted, or when a restore brought it already (CE #857). */
+  private leavesCells(bar: FootprintBar, trade: AggTrade, priceBin: number, tradeCount: number): boolean {
+    const evicted = this.evictedCellBarStarts.has(bar.startTime);
+    const restored = evicted ? undefined : this.restoredCells.get(bar.cells);
+    if (!evicted && restored === undefined) return false;
+    const late: LateCellTrade = {
+      id: exactTradeId(trade.id),
+      foreign: this.referenceMarket !== undefined && trade.market !== undefined && trade.market !== this.referenceMarket,
+      priceBin,
+      qty: trade.qty,
+      tradeCount,
+      isBuy: trade.isBuy,
+      liquidation: trade.liquidation === true,
+    };
+    if (restored !== undefined) return restoredCellsHold(restored, late);
+    this.holdLateCellTrade(bar.startTime, late);
+    return true;
   }
 
   private isRefOutlier(price: number): boolean {
@@ -2051,7 +2123,7 @@ export class FootprintSeries {
     for (const start of this.order.splice(0, excess)) {
       const removed = this.bars.get(start);
       if (removed) this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - (removed.cells?.size ?? 0));
-      this.evictedCellBarStarts.delete(start);
+      this.forgetEviction(start);
       this.barCellAccessSeq.delete(start);
       this.bars.delete(start);
       this.refTradeBounds.delete(start);
@@ -2089,7 +2161,7 @@ export class FootprintSeries {
         if (candidate === start || bucketStart(candidate, interval) === candidate) continue;
         const removed = this.bars.get(candidate);
         if (removed) this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - (removed.cells?.size ?? 0));
-        this.evictedCellBarStarts.delete(candidate);
+        this.forgetEviction(candidate);
         this.barCellAccessSeq.delete(candidate);
         this.bars.delete(candidate);
         this.refTradeBounds.delete(candidate);
@@ -2111,7 +2183,7 @@ export class FootprintSeries {
       if (bucketEnd(candidate, interval) > start) {
         const removed = this.bars.get(start);
         if (removed) this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - (removed.cells?.size ?? 0));
-        this.evictedCellBarStarts.delete(start);
+        this.forgetEviction(start);
         this.barCellAccessSeq.delete(start);
         this.bars.delete(start);
         this.refTradeBounds.delete(start);
@@ -2144,7 +2216,7 @@ export class FootprintSeries {
       if (calendarStart >= legacyEnd || start >= bucketEnd(calendarStart, interval)) continue;
       const removed = this.bars.get(start);
       if (removed) this.totalFootprintCellsValue = Math.max(0, this.totalFootprintCellsValue - (removed.cells?.size ?? 0));
-      this.evictedCellBarStarts.delete(start);
+      this.forgetEviction(start);
       this.barCellAccessSeq.delete(start);
       this.bars.delete(start);
       this.refTradeBounds.delete(start);

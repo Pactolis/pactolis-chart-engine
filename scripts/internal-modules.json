@@ -42,6 +42,7 @@
   "core/model/chartLayoutOptions",
   "core/model/footprintAutoscale",
   "core/model/footprintCellMetrics",
+  "core/model/lateCellTrades",
   "core/model/priceRange",
   "core/model/priceScale",
   "core/model/priceScaleConversions",
