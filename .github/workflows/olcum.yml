@@ -1,0 +1,27 @@
+name: olcum
+on:
+  push:
+    branches: [tmp/847-olcum]
+permissions:
+  contents: read
+jobs:
+  olcum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: |
+          F=src/features/orderbook/bookProfile.ts
+          cp $F /tmp/yeni.ts; cp src/features/orderbook/bookProfileBase.ts /tmp/eski.ts
+          for i in 1 2 3; do for v in eski yeni; do
+            cp /tmp/$v.ts $F; echo "KOSU $i $v"
+            npm run test:browser -- --project=default --workers=1 tests/browser/book-profile-frame-cost.spec.ts
+          done; done
+          for v in eski yeni; do cp /tmp/$v.ts $F; SURUM=$v npm run test:browser -- --project=default --workers=1 tests/browser/tmp847.spec.ts; done
+      - uses: actions/upload-artifact@v7
+        with: { name: shots, path: shots/, retention-days: 3 }
