@@ -12,7 +12,7 @@ jobs:
         include:
           - { window: "800x500", args: "--loads heavy --charts 1 --repeats 3 --seconds 5" }
           - { window: "800x500", args: "--loads heavy --charts 4 --repeats 3 --seconds 5 --no-diagnosis" }
-          - { window: "1920x1080", args: "--loads light --charts 4 --repeats 3 --seconds 5 --no-diagnosis" }
+          - { window: "1920x1080", args: "--loads light --charts 1,4 --repeats 3 --seconds 5 --no-diagnosis" }
           - { window: "1920x1080", args: "--loads heavy --charts 8 --repeats 3 --seconds 5 --no-diagnosis" }
     steps:
       - uses: actions/checkout@v7
@@ -27,10 +27,10 @@ jobs:
           cp -r . /tmp/before && cp -r . /tmp/nohold
           cd /tmp/before && rm -r src && git checkout origin/main -- src
           F=src/features/chart/engineWorker/engineWorkerFrames.ts
-          sed -i 's/this.hold !== null || this.inStep/true || this.inStep/' /tmp/nohold/$F
-          grep -c "true || this.inStep" /tmp/nohold/$F
+          sed -i 's/this.hold !== null || !inputIsNear/true/' /tmp/nohold/$F
+          grep -c "if (true)" /tmp/nohold/$F
       - run: |
-          for side in before nohold after; do
+          for side in before after nohold after before; do
             [ $side = after ] && cd "$GITHUB_WORKSPACE" || cd /tmp/$side
             echo "SIDE $side"
             npm run benchmark:engine-worker -- --software ${{ matrix.args }} || true

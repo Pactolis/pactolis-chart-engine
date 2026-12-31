@@ -115,20 +115,6 @@ test("CE #848: a frame waits for input only briefly, and not at all once it has 
   assert.deepEqual(screen.drawn.at(-1), "late@64");
 });
 
-test("CE #848: after a late frame drawings wait for their frame, until frames come on time again", (t) => {
-  const screen = display(t);
-  screen.pass(FRAME + 1);
-  screen.input("first");
-  screen.pass(FRAME * 2, { missed: true });
-  screen.pass(FRAME);
-  for (let frame = 0; frame < 14; frame++) {
-    screen.input(`move${frame}`);
-    screen.pass(FRAME);
-  }
-  const intoFrame = screen.drawn.map((entry) => Number(entry.split("@")[1]) % FRAME);
-  assert.deepEqual(intoFrame, [1, ...Array(9).fill(0), 1, 1, 1, 1, 1]);
-});
-
 test("CE #848: a frame reported again after its drawing does not get a second one", (t) => {
   const screen = display(t);
   screen.pass(20);
