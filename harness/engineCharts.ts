@@ -5,6 +5,7 @@ import type { ChartSurfaceModel } from "../src/features/chart/chartSurfaceModel.
 import { ChartEngineWorkerHost, MAX_WEBGL_CHARTS_PER_WORKER } from "../src/features/chart/engineWorker/engineWorkerHost.js";
 import type { EngineWorkerCommand, EngineWorkerEvent } from "../src/features/chart/engineWorker/engineWorkerProtocol.js";
 import { createChartSurfaceModel, mountChart } from "./chart.js";
+import { createIndicatorInstanceAsync } from "../src/features/indicators/registry.js";
 import { installWebGpuOffscreenPresent } from "./webgpuOffscreenPresent.js";
 import {
   PROBE_CHANNEL, notePaintOf, runProbe, services,
@@ -36,6 +37,37 @@ export interface OpenChartsOptions {
   readonly answerTimeoutMs?: number;
   /** Draw WebGPU into a texture instead of the canvas; headless Chromium cannot present it. */
   readonly presentOffscreen?: boolean;
+  /** Price step the data services answer with. */
+  readonly priceStep?: number;
+  /** Size of the area the charts share; the whole window by default. */
+  readonly size?: { readonly width: number; readonly height: number };
+  /** In a worker, draw the annotation and interaction canvases but do not show them. */
+  readonly presentSceneOnly?: boolean;
+}
+
+/** What `openCharts` tells the harness's engine worker about a chart. */
+export interface EngineChartHostData {
+  readonly priceStep: number;
+  readonly presentSceneOnly: boolean;
+}
+
+/** A busy chart: footprint with room for the heatmap (`showHeatmap`) and five indicators. */
+export async function busyChartState(market: string): Promise<Partial<ChartPanelState>> {
+  const indicators = [
+    ["volume", {}],
+    ["volume-profile", { profilePlacement: "right" }],
+    ["volume-profile", { profilePlacement: "left", mode: "lookback", profileMetric: "delta" }],
+    ["live-trade-bubbles", {}],
+    ["cvd", {}],
+  ] as const;
+  return {
+    market, chartType: "footprint", timeframe: "1h",
+    indicators: await Promise.all(indicators.map(async ([type, settings], order) => {
+      const instance = await createIndicatorInstanceAsync(type, order);
+      // The engine keeps what an indicator worked out by its id, for all charts of a thread.
+      return { ...instance, id: `${type}-${order} of ${market}`, settings: { ...instance.settings, ...settings } };
+    })),
+  };
 }
 
 let probeId = 0;
@@ -82,10 +114,14 @@ function askWorker(worker: Worker, name: ProbeName, panelId: string, argument: u
   });
 }
 
-export function openCharts({ mode, states, answerTimeoutMs, presentOffscreen = false }: OpenChartsOptions): EngineChart[] {
+export function openCharts({
+  mode, states, answerTimeoutMs, presentOffscreen = false, priceStep = 10, size, presentSceneOnly = false,
+}: OpenChartsOptions): EngineChart[] {
   if (presentOffscreen && mode === "page") installWebGpuOffscreenPresent();
+  services.setPriceStep(priceStep);
+  const hostData: EngineChartHostData = { priceStep, presentSceneOnly };
   const columns = Math.ceil(Math.sqrt(states.length));
-  grid.style.cssText = `position:fixed;inset:0;display:grid;gap:2px;grid-template-columns:repeat(${columns},1fr);`
+  grid.style.cssText = `position:fixed;${size ? `left:0;top:0;width:${size.width}px;height:${size.height}px` : "inset:0"};display:grid;gap:2px;grid-template-columns:repeat(${columns},1fr);`
     + `grid-template-rows:repeat(${Math.ceil(states.length / columns)},1fr);`;
   document.body.append(grid);
   const createHost = (): ChartEngineWorkerHost => new ChartEngineWorkerHost({
@@ -106,12 +142,12 @@ export function openCharts({ mode, states, answerTimeoutMs, presentOffscreen = f
     const full = { type: "chart", timeframe: "15m", scaleMode: "linear", chartType: "candlestick", candles: true, priceStep: 10, ...state } as ChartPanelState;
     const host = hosts[index % hosts.length] ?? null;
     const handle = host
-      ? host.mount(root, full, panelId, surface, { onError: (message) => problems.push(message), onCrash: (message) => problems.push(`crash: ${message}`) })
+      ? host.mount(root, full, panelId, surface, { hostData, onError: (message) => problems.push(message), onCrash: (message) => problems.push(`crash: ${message}`) })
       : mountChart(root, full, services, panelId, surface);
     if (!host) {
       const note = (event: Event): void => {
-        const first = (event as PointerEvent).getCoalescedEvents?.()[0];
-        notePaintOf(panelId, performance.timeOrigin + (first ?? event).timeStamp);
+        const moves = (event as PointerEvent).getCoalescedEvents?.();
+        notePaintOf(panelId, { time: performance.timeOrigin + (moves?.[0] ?? event).timeStamp, inputs: moves?.length || 1 });
       };
       // On the panel, above the canvas: the engine has handled the event when it gets here.
       for (const type of ["pointermove", "wheel"]) root.addEventListener(type, note, { passive: true });
@@ -132,28 +168,56 @@ export function openCharts({ mode, states, answerTimeoutMs, presentOffscreen = f
   return charts;
 }
 
-/** What the page's own thread saw while charts were used. */
-export function measurePage(): { stop(): { blockingMs: number; longestTaskMs: number; frameIntervals: number[] } } {
-  const tasks: number[] = [];
-  const observer = new PerformanceObserver((list) => { for (const entry of list.getEntries()) tasks.push(entry.duration); });
-  observer.observe({ type: "longtask" });
+/** Names of the marks around a measurement; the benchmark finds them in the browser's trace. */
+export const MEASURE_START = "engine-benchmark-start";
+export const MEASURE_END = "engine-benchmark-end";
+
+export interface PageMeasurement {
+  /** Total blocking time: what each long task took beyond the 50 ms a page may be busy unnoticed. */
+  readonly blockingMs: number;
+  readonly longestTaskMs: number;
+  /** Long animation frames: frames that took more than 50 ms, however many tasks they had. */
+  readonly longFrames: number;
+  readonly longFrameBlockingMs: number;
+  readonly frameIntervals: number[];
+}
+
+/** What the page's own thread sees while charts are used. */
+export function measurePage(): { end(): void; result(): Promise<PageMeasurement> } {
+  const observers = ["longtask", "long-animation-frame"].map((type) => {
+    if (!PerformanceObserver.supportedEntryTypes.includes(type)) throw new Error(`this browser does not report "${type}" entries`);
+    const entries: (PerformanceEntry & { readonly blockingDuration?: number })[] = [];
+    const observer = new PerformanceObserver((list) => { entries.push(...list.getEntries()); });
+    observer.observe({ type });
+    return { observer, entries };
+  });
   const frames: number[] = [];
-  let running = true;
+  let endedAt = Infinity;
   const frame = (timestamp: number): void => {
-    if (!running) return;
+    if (endedAt < Infinity) return;
     frames.push(timestamp);
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
+  performance.mark(MEASURE_START);
   return {
-    stop() {
-      running = false;
-      for (const entry of observer.takeRecords()) tasks.push(entry.duration);
-      observer.disconnect();
+    end() {
+      endedAt = performance.now();
+      performance.mark(MEASURE_END);
+    },
+    /** Ask once the page is quiet: a busy one hears about its long frames late. */
+    async result() {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const [tasks, longFrames] = observers.map(({ observer, entries }) => {
+        entries.push(...observer.takeRecords());
+        observer.disconnect();
+        return entries.filter(({ startTime }) => startTime < endedAt);
+      }) as [PerformanceEntry[], (PerformanceEntry & { readonly blockingDuration?: number })[]];
       return {
-        // Total blocking time: what each long task took beyond the 50 ms a page may be busy unnoticed.
-        blockingMs: tasks.reduce((sum, duration) => sum + Math.max(0, duration - 50), 0),
-        longestTaskMs: Math.max(0, ...tasks),
+        blockingMs: tasks.reduce((sum, { duration }) => sum + Math.max(0, duration - 50), 0),
+        longestTaskMs: Math.max(0, ...tasks.map(({ duration }) => duration)),
+        longFrames: longFrames.length,
+        longFrameBlockingMs: longFrames.reduce((sum, { blockingDuration = 0 }) => sum + blockingDuration, 0),
         frameIntervals: frames.slice(1).map((time, i) => time - frames[i]!),
       };
     },

@@ -4,15 +4,14 @@ import { mountChart, getChartRuntime, updateOrderbookHeatmapSettings, setOrderbo
 import { createHarnessServices } from "../services.ts";
 import { createIndicatorInstance, preloadIndicatorDefinition } from "../../src/features/indicators/registry.ts";
 import { configurePerformanceTelemetry, resetPerformanceTelemetry, snapshotPerformanceTelemetry } from "../../src/core/performanceTelemetry.ts";
-import { SIZE_BUCKET_COUNT_V1 } from "../../src/core/analysis/calc/ta.ts";
 import { ChartChange, ChartSurfaceDirty } from "../../src/core/render/scene/chartScene.ts";
 import { configurePolylinePen, polylinePenBackend } from "../../src/core/render/polylinePen.ts";
+import { LIVE_CHART_BARS as BARS, LIVE_CHART_STEP as STEP, buildLiveChartData } from "../liveChartData.mjs";
 import { measure } from "./measure.mjs";
 import { classify, summarize } from "./plan.mjs";
 import { timer } from "./webgl.mjs";
 
 const market = "BINANCE_FUTURES:btcusdt";
-const HOUR = 3600000, STEP = 25, BARS = 1000;
 const LADDER = ["moving-average", "volume", "rsi", "macd", "vwap", "bollinger-bands", "cvd", "supertrend",
   "delta", "stoch-rsi", "keltner-channels", "atr", "ichimoku", "moving-average", "moving-average", "moving-average"];
 const CHARTS = {
@@ -32,36 +31,6 @@ async function waitFor(what, check) {
     if (performance.now() > deadline) throw Error("Timed out waiting for " + what);
     await sleep(50);
   }
-}
-
-/** Footprint bars up to the current hour, so that a trade made now updates the last one. */
-function buildData() {
-  let seed = 7;
-  const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
-  const first = Math.floor(Date.now() / HOUR) * HOUR - (BARS - 1) * HOUR;
-  const bars = [], books = [];
-  let price = 60000;
-  for (let i = 0; i < BARS; i++) {
-    const t = first + i * HOUR, o = price, c = Math.round(o + (rand() - 0.5) * 500);
-    const h = Math.max(o, c) + 100 + Math.round(rand() * 200), l = Math.min(o, c) - 100 - Math.round(rand() * 200);
-    const cells = [];
-    let v = 0, d = 0;
-    for (let row = Math.floor(l / STEP) * STEP; row <= h; row += STEP) {
-      const buy = Number((rand() * 40).toFixed(3)), sell = Number((rand() * 40).toFixed(3));
-      cells.push([row, buy, sell, 0, 0, 20, 10, 10]);
-      v += buy + sell;
-      d += buy - sell;
-    }
-    bars.push({ t, o, h, l, c, v, d, n: cells.length * 20, cells,
-      dbs: Array.from({ length: SIZE_BUCKET_COUNT_V1 }, () => d / SIZE_BUCKET_COUNT_V1), completeness: "complete", updatedAt: Date.now() });
-    const middle = Math.round(o / STEP) * STEP;
-    books.push({ t, cells: Array.from({ length: 120 }, (_, k) => {
-      const level = middle + (k - 60) * STEP, usd = Math.round((12 + rand() * 150) * level);
-      return k < 60 ? [level, usd, 0] : [level, 0, usd];
-    }) });
-    price = c + (60000 - c) * 0.01;
-  }
-  return { bars, books };
 }
 
 /** Answers the chart's two data endpoints inside the page; other requests go through. */
@@ -158,7 +127,7 @@ export async function run(row, options) {
     history.replaceState(null, "", "?gpu=webgpu");
   }
   await configurePolylinePen({ native: variant === "lines-canvas", allowSoftware: !options.hardware });
-  serveData(buildData());
+  serveData(buildLiveChartData());
   if (spec.heatmap) {
     updateOrderbookHeatmapSettings({ unit: "btc", bucketStep: STEP, single: { usd: 1e6, btc: 10 }, scaleMode: "auto", opacity: 0.85 });
     setOrderbookHeatmapModeFor(market, "single");

@@ -3,8 +3,12 @@
 // same code, so a difference in the answers is a difference between the charts.
 import type { DrawingType } from "../src/features/drawings/drawingManager.js";
 import type { ChartRuntime } from "../src/features/chart/ChartRuntime.js";
+import { isOrderbookHeatmapHistoryMarket } from "../src/core/orderbookHeatmap/settings.js";
 import type { AggTrade } from "../src/core/types.js";
-import { getChartRuntime } from "./ports.js";
+import { configureIndicatorDataSource, indicatorDataSource } from "../src/features/indicators/indicatorDataSource.js";
+import type { LiveTradeEventsRequest } from "../src/features/indicators/metricContracts.js";
+import { getIndicatorDefinition } from "../src/features/indicators/registry.js";
+import { getChartRuntime, listChartRuntimeEntries, setOrderbookHeatmapModeFor, updateOrderbookHeatmapSettings } from "./ports.js";
 import { readPresentedPixels } from "./webgpuOffscreenPresent.js";
 import { createHarnessServices, type HarnessServices } from "./services.js";
 
@@ -15,8 +19,16 @@ interface RuntimeParts {
     area: { left: number; top: number; width: number; height: number };
     isPriceAutoScale(): boolean;
   };
-  readonly session: { readonly needsRender: boolean; readonly gpuCanvas: HTMLCanvasElement | OffscreenCanvas; invalidate(): void };
+  readonly session: {
+    readonly needsRender: boolean;
+    readonly gpuCanvas: HTMLCanvasElement | OffscreenCanvas;
+    readonly annotationCanvas: HTMLCanvasElement | OffscreenCanvas;
+    invalidate(): void;
+    renderDirtySurfaces(): void;
+  };
   readonly pipeline: { readonly series: { readonly length: number } };
+  whenOrderbookHeatmapReady(): Promise<void>;
+  whenHeatmapGpuRendererReady(): Promise<void>;
 }
 
 const round = (value: number): number => Math.round(value * 1e6) / 1e6;
@@ -34,32 +46,118 @@ const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimation
 
 // --- Input to paint -----------------------------------------------------------------------------
 
+/** One event the engine handled: when it happened (epoch ms) and how many inputs it stands for. */
+interface HandledInput { time: number; inputs: number }
+
 const paintDelays: number[] = [];
-const waiting = new Map<string, number[]>();
+let paintedInputs = 0;
+const waiting = new Map<string, HandledInput[]>();
 let watching = false;
 
+const epochNow = (): number => performance.timeOrigin + performance.now();
+
+function painted(at: number, { time, inputs }: HandledInput): void {
+  paintDelays.push(at - time);
+  paintedInputs += inputs;
+}
+
+/** Settles the inputs of every chart that has nothing left to draw. */
+function settlePainted(): void {
+  const now = epochNow();
+  for (const [panelId, inputs] of waiting) {
+    if (getChartRuntime(panelId) && partsOf(panelId).session.needsRender) continue;
+    for (const input of inputs) painted(now, input);
+    waiting.delete(panelId);
+  }
+}
+
+/** For inputs that leave nothing to draw; a drawing settles its own, whenever it happens. */
 function watchPaint(): void {
   if (watching) return;
   watching = true;
   // Asked for after the engine handled the input, so it runs after the frame the engine asked for.
   requestAnimationFrame(() => {
     watching = false;
-    const now = performance.timeOrigin + performance.now();
-    for (const [panelId, times] of waiting) {
-      if (getChartRuntime(panelId) && partsOf(panelId).session.needsRender) continue;
-      for (const time of times) paintDelays.push(now - time);
-      waiting.delete(panelId);
-    }
+    settlePainted();
     if (waiting.size > 0) watchPaint();
   });
 }
 
-/** Call it when the engine has handled an input that happened at `time` (epoch ms). */
-export function notePaintOf(panelId: string, time: number): void {
-  const times = waiting.get(panelId);
-  if (times) times.push(time);
-  else waiting.set(panelId, [time]);
+/**
+ * Call it when the engine has handled an input. `arrived` is when this thread got the input: a
+ * chart drawn since then has painted it already, without waiting for a frame.
+ */
+export function notePaintOf(panelId: string, input: HandledInput, arrived = Infinity): void {
+  if ((drawnAt.get(panelId) ?? -Infinity) >= arrived && !partsOf(panelId).session.needsRender) {
+    painted(epochNow(), input);
+    return;
+  }
+  const inputs = waiting.get(panelId);
+  if (inputs) inputs.push(input);
+  else waiting.set(panelId, [input]);
   watchPaint();
+}
+
+// --- Draws ----------------------------------------------------------------------------------------
+
+/** When each chart was last drawn (`performance.now()`), and how often, while a measurement runs. */
+const drawnAt = new Map<string, number>();
+let draws = 0;
+const stopCounting: (() => void)[] = [];
+
+function countDraws(): void {
+  draws = 0;
+  drawnAt.clear();
+  for (const [panelId] of listChartRuntimeEntries()) {
+    const { session } = partsOf(panelId);
+    const draw = session.renderDirtySurfaces;
+    session.renderDirtySurfaces = function () {
+      const due = session.needsRender;
+      draw.call(session);
+      if (!due) return;
+      draws += 1;
+      drawnAt.set(panelId, performance.now());
+      // After the other charts of this frame, which may be drawn outside a frame callback.
+      queueMicrotask(settlePainted);
+    };
+    stopCounting.push(() => { session.renderDirtySurfaces = draw; });
+  }
+}
+
+// --- What a busy chart shows ----------------------------------------------------------------------
+
+// The host's side of the live trade bubbles: every trade of the load, as a venue's feed would send it.
+const tradeEventListeners = new Map<string, Set<LiveTradeEventsRequest["onEvents"]>>();
+configureIndicatorDataSource({
+  ...indicatorDataSource(),
+  subscribeLiveTradeEvents({ market, onEvents }) {
+    const key = market.toLowerCase();
+    let listeners = tradeEventListeners.get(key);
+    if (!listeners) tradeEventListeners.set(key, listeners = new Set());
+    listeners.add(onEvents);
+    return () => { listeners.delete(onEvents); };
+  },
+});
+
+/** The chart as it is drawn right now: scene and annotations over each other. */
+function picture(panelId: string): Uint8ClampedArray {
+  const { session } = partsOf(panelId);
+  const { width, height } = session.gpuCanvas;
+  const context = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true })!;
+  // Drawn and read in one task: a GPU canvas is empty once its frame has been handed over.
+  session.invalidate();
+  session.renderDirtySurfaces();
+  context.drawImage(session.gpuCanvas, 0, 0);
+  context.drawImage(session.annotationCanvas, 0, 0);
+  return context.getImageData(0, 0, width, height).data;
+}
+
+function changedPixels(a: Uint8ClampedArray, b: Uint8ClampedArray): number {
+  let changed = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    if (Math.abs(a[i]! - b[i]!) > 8 || Math.abs(a[i + 1]! - b[i + 1]!) > 8 || Math.abs(a[i + 2]! - b[i + 2]!) > 8) changed += 1;
+  }
+  return changed;
 }
 
 // --- Frames and trades --------------------------------------------------------------------------
@@ -116,36 +214,114 @@ export const probes = {
     const end = performance.now() + milliseconds;
     while (performance.now() < end) { /* busy */ }
   },
-  /** Live trades at `perSecond` for each market, produced on the chart's own thread. */
-  startTrades(_panelId: string, { markets, perSecond, price }: { markets: string[]; perSecond: number; price: number }) {
+  /** Turns the order book heatmap on and resolves once its bars and its renderer are there. */
+  async showHeatmap(panelId: string, bucketStep: number) {
+    const runtime = getChartRuntime(panelId)!;
+    const parts = partsOf(panelId);
+    const { market } = runtime.getState();
+    updateOrderbookHeatmapSettings({
+      unit: "btc", bucketStep, single: { usd: 1e6, btc: 10 }, scaleMode: "auto", opacity: 0.85,
+    });
+    setOrderbookHeatmapModeFor(market, "single");
+    await parts.whenOrderbookHeatmapReady();
+    await parts.whenHeatmapGpuRendererReady();
+    if (!isOrderbookHeatmapHistoryMarket(market)) {
+      // Only one market has a stored book; the host pushes the others in.
+      const { bars } = await services.fetchOrderbookHeatmap!({
+        source: "single", resolution: "1h", from: 0, to: Date.now(), bucketStep,
+      });
+      runtime.invalidateOrderbookHeatmapLiveTail?.({ market, bars });
+    }
+    const deadline = performance.now() + 20_000;
+    for (;;) {
+      const status = runtime.getOrderbookHeatmapStatus?.();
+      if (status?.state === "ready" && status.hasBars) break;
+      if (performance.now() > deadline) throw new Error(`the order book heatmap of ${market} got no data`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  },
+  /**
+   * How many pixels each indicator and the heatmap put on the canvases: the chart is drawn once
+   * whole and once without each of them. `nothing` is the difference between two whole ones. It
+   * goes to the latest bar, where the live trades are, and leaves the heatmap off, so ask last.
+   */
+  async drawnPixels(panelId: string): Promise<Record<string, number>> {
+    const runtime = getChartRuntime(panelId)!;
+    runtime.goLatest();
+    // The price range follows in a frame of its own.
+    await probes.settled(panelId);
+    const whole = picture(panelId);
+    const pixels: Record<string, number> = { nothing: changedPixels(whole, picture(panelId)) };
+    for (const { id, type } of runtime.listIndicators()) {
+      const definition = getIndicatorDefinition(type);
+      if (!definition) {
+        pixels[id] = 0;
+        continue;
+      }
+      const { drawSubPane, drawPriceOverlay } = definition;
+      const others = (draw: typeof drawSubPane): typeof drawSubPane =>
+        draw && ((context, prepared) => { if (context.instance.id !== id) draw(context, prepared); });
+      Object.assign(definition, { drawSubPane: others(drawSubPane), drawPriceOverlay: others(drawPriceOverlay) });
+      try {
+        pixels[id] = changedPixels(whole, picture(panelId));
+      } finally {
+        Object.assign(definition, { drawSubPane, drawPriceOverlay });
+      }
+    }
+    setOrderbookHeatmapModeFor(runtime.getState().market, "off");
+    pixels.heatmap = changedPixels(whole, picture(panelId));
+    return pixels;
+  },
+  /**
+   * Live trades at `perSecond` for each market, produced on the chart's own thread. With `even`
+   * every market gets the same trades, whichever others share its thread; without, prices and
+   * sizes follow one count for all of them.
+   */
+  startTrades(_panelId: string, { markets, perSecond, price, even = false }: { markets: string[]; perSecond: number; price: number; even?: boolean }) {
     let id = 0;
+    let tick = 0;
     const period = 20;
+    const perTick = Math.ceil((perSecond * period) / 1000);
     tradeTimer = setInterval(() => {
       for (const market of markets) {
-        for (let i = 0; i < (perSecond * period) / 1000; i++) {
+        for (let i = 0; i < perTick; i++) {
           id += 1;
+          const count = even ? tick * perTick + i : id;
           const trade: AggTrade = {
-            time: Date.now(), price: price + Math.round(Math.sin(id / 40) * 8) * 10, qty: 0.1 + (id % 9) / 10, isBuy: id % 2 === 0,
+            time: Date.now(), price: price + Math.round(Math.sin(count / 40) * 8) * 10, qty: 0.1 + (count % 9) / 10, isBuy: count % 2 === 0,
             market, id: String(id), source: "live", receivedAt: Date.now(),
           };
           services.pushTrade(market, trade);
+          for (const listener of tradeEventListeners.get(market.toLowerCase()) ?? []) {
+            listener([{
+              id: trade.id!, kind: "trade", time: trade.time, price: trade.price, qty: trade.qty,
+              notionalUsd: trade.price * trade.qty, side: trade.isBuy ? "buy" : "sell", venue: "binance",
+            }]);
+          }
         }
       }
+      tick += 1;
     }, period);
   },
   /** Starts a measurement; `stopMeasure` returns what this thread saw of it. */
   startMeasure() {
     paintDelays.length = 0;
+    paintedInputs = 0;
     waiting.clear();
+    countDraws();
     frameTimes = [];
     requestAnimationFrame(recordFrames);
   },
-  stopMeasure() {
+  async stopMeasure() {
     if (tradeTimer !== null) clearInterval(tradeTimer);
     tradeTimer = null;
     const times = frameTimes ?? [];
     frameTimes = null;
-    return { inputToPaint: [...paintDelays], frameIntervals: times.slice(1).map((time, i) => time - times[i]!) };
+    // A thread that is behind still owes the last inputs their drawing.
+    const deadline = performance.now() + 5_000;
+    while (waiting.size > 0 && performance.now() < deadline) await nextFrame();
+    for (const stop of stopCounting.splice(0)) stop();
+    return { inputToPaint: [...paintDelays], inputs: paintedInputs, draws, frameIntervals: times.slice(1).map((time, i) => time - times[i]!) };
   },
 } as const;
 
