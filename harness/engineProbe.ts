@@ -61,18 +61,24 @@ function painted(at: number, { time, inputs }: HandledInput): void {
   paintedInputs += inputs;
 }
 
+/** Settles the inputs of every chart that has nothing left to draw. */
+function settlePainted(): void {
+  const now = epochNow();
+  for (const [panelId, inputs] of waiting) {
+    if (getChartRuntime(panelId) && partsOf(panelId).session.needsRender) continue;
+    for (const input of inputs) painted(now, input);
+    waiting.delete(panelId);
+  }
+}
+
+/** For inputs that leave nothing to draw; a drawing settles its own, whenever it happens. */
 function watchPaint(): void {
   if (watching) return;
   watching = true;
   // Asked for after the engine handled the input, so it runs after the frame the engine asked for.
   requestAnimationFrame(() => {
     watching = false;
-    const now = epochNow();
-    for (const [panelId, inputs] of waiting) {
-      if (getChartRuntime(panelId) && partsOf(panelId).session.needsRender) continue;
-      for (const input of inputs) painted(now, input);
-      waiting.delete(panelId);
-    }
+    settlePainted();
     if (waiting.size > 0) watchPaint();
   });
 }
@@ -111,6 +117,8 @@ function countDraws(): void {
       if (!due) return;
       draws += 1;
       drawnAt.set(panelId, performance.now());
+      // After the other charts of this frame, which may be drawn outside a frame callback.
+      queueMicrotask(settlePainted);
     };
     stopCounting.push(() => { session.renderDirtySurfaces = draw; });
   }

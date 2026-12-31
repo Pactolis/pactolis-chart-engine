@@ -8,7 +8,9 @@
  * - While input keeps coming, a frame that has only other work to draw gives the input a moment to
  *   arrive, so that both are drawn together instead of the input a frame later.
  *
- * Without input the callbacks run when `requestAnimationFrame` would run them.
+ * Without input the callbacks run when `requestAnimationFrame` would run them. So they do for a
+ * while after a late frame: a worker that cannot keep up gains nothing from drawing out of step,
+ * and every frame it misses would come later still.
  */
 import type { FrameSource } from "../../../core/surface/surfaceRealm.js";
 
@@ -17,14 +19,20 @@ const MAX_HOLD_MS = 4;
 const HOLD_SHARE = 0.25;
 /** Input counts as still coming for this many frames after the last one. */
 const RECENT_FRAMES = 1.5;
+/** A frame is taken to be no longer than this; a slower display is drawn to in step. */
 const USUAL_FRAME_MS = 1000 / 60;
-/** Longer gaps are pauses, not frames. */
-const MAX_FRAME_MS = 50;
+const SHORTEST_FRAME_MS = 1000 / 240;
+/** A frame that takes this many times longer to come is late; it and those after it are drawn in step. */
+const LATE_FRAMES = 1.25;
+const FRAMES_IN_STEP = 10;
 
 export class EngineWorkerFrames implements FrameSource {
   private readonly callbacks = new Map<number, (timestamp: number) => void>();
   private lastHandle = 0;
   private request: number | null = null;
+  private requestedAt = 0;
+  /** Frames still to draw in step after a late one. */
+  private inStep = 0;
   /** When the current frame began, as the browser reported it. */
   private frameStart = 0;
   private frameMs = USUAL_FRAME_MS;
@@ -54,11 +62,13 @@ export class EngineWorkerFrames implements FrameSource {
   /** The engine has handled input; what it asked to draw need not wait for the next frame. */
   inputHandled(): void {
     this.inputAt = performance.now();
-    if (this.callbacks.size > 0 && this.ranAt === null) this.run();
+    if (this.callbacks.size > 0 && this.ranAt === null && this.inStep === 0) this.run();
   }
 
   private requestFrame(): void {
-    this.request ??= this.scope.requestAnimationFrame(this.onFrame);
+    if (this.request !== null) return;
+    this.requestedAt = performance.now();
+    this.request = this.scope.requestAnimationFrame(this.onFrame);
   }
 
   private readonly onFrame = (timestamp: number): void => {
@@ -68,13 +78,11 @@ export class EngineWorkerFrames implements FrameSource {
       this.requestFrame();
       return;
     }
-    const sinceLast = timestamp - this.frameStart;
-    if (sinceLast > 0 && sinceLast <= MAX_FRAME_MS) this.frameMs = sinceLast;
-    this.frameStart = timestamp;
+    this.noteFrame(timestamp);
     this.ranAt = null;
     if (this.callbacks.size === 0) return;
     const inputIsNear = this.inputAt < timestamp && timestamp - this.inputAt < this.frameMs * RECENT_FRAMES;
-    if (this.hold !== null || !inputIsNear) {
+    if (this.hold !== null || this.inStep > 0 || !inputIsNear) {
       this.run();
       return;
     }
@@ -82,6 +90,16 @@ export class EngineWorkerFrames implements FrameSource {
     // Should the timer be late, the next frame does not wait again.
     this.requestFrame();
   };
+
+  /** Learns how long a frame is here, and whether this one came late. */
+  private noteFrame(timestamp: number): void {
+    const sinceLast = timestamp - this.frameStart;
+    // From the start of the last drawing, or, with none in the last frame, from when it was asked for.
+    if (timestamp - (this.ranAt ?? this.requestedAt) > this.frameMs * LATE_FRAMES) this.inStep = FRAMES_IN_STEP;
+    else if (this.inStep > 0) this.inStep -= 1;
+    if (sinceLast >= SHORTEST_FRAME_MS) this.frameMs = Math.min(sinceLast, this.frameMs * 1.01, USUAL_FRAME_MS);
+    this.frameStart = timestamp;
+  }
 
   private run(): void {
     this.endHold();

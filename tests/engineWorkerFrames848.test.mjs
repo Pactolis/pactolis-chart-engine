@@ -33,12 +33,12 @@ function display(t) {
     get now() { return now - 1_000; },
     get framesDone() { return framesDone; },
     draw(name) { frames.requestAnimationFrame(() => drawn.push(`${name}@${now - 1_000}`)); },
-    /** Time passes; frames begin and timers fire as it does. */
-    pass(ms) {
+    /** Time passes; timers fire and frames begin as it does, unless the worker is too busy for them. */
+    pass(ms, { missed = false } = {}) {
       for (let i = 0; i < ms; i++) {
         now += 1;
         t.mock.timers.tick(1);
-        if ((now - 1_000) % FRAME === 0) report(now);
+        if (!missed && (now - 1_000) % FRAME === 0) report(now);
       }
     },
     input(name) {
@@ -109,6 +109,20 @@ test("CE #848: a frame waits for input only briefly, and not at all once it has 
   screen.draw("late");
   screen.pass(FRAME);
   assert.deepEqual(screen.drawn.at(-1), "late@64");
+});
+
+test("CE #848: after a late frame drawings wait for their frame, until frames come on time again", (t) => {
+  const screen = display(t);
+  screen.pass(FRAME + 1);
+  screen.input("first");
+  screen.pass(FRAME * 2, { missed: true });
+  screen.pass(FRAME);
+  for (let frame = 0; frame < 14; frame++) {
+    screen.input(`move${frame}`);
+    screen.pass(FRAME);
+  }
+  const intoFrame = screen.drawn.map((entry) => Number(entry.split("@")[1]) % FRAME);
+  assert.deepEqual(intoFrame, [1, ...Array(9).fill(0), 1, 1, 1, 1, 1]);
 });
 
 test("CE #848: a frame reported again after its drawing does not get a second one", (t) => {
