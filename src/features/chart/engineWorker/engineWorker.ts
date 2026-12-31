@@ -68,7 +68,6 @@ class EnginePanel {
   ) {
     this.surface = new WorkerPanelSurface(realm, panelId, mount, send);
     this.model = this.createModel();
-    this.stopFrameWatch = realm.onFrameDone(() => this.publish());
     this.handle = mountChartRuntime(
       this.surface,
       mount.state,
@@ -77,6 +76,8 @@ class EnginePanel {
       this.model,
       (state) => this.send({ type: "state", panelId, state }),
     );
+    // Last, so that a mount that throws leaves nothing behind that still runs on every frame (CE #864).
+    this.stopFrameWatch = realm.onFrameDone(() => this.publish());
   }
 
   header(command: EngineHeaderCommand): void {
@@ -95,9 +96,20 @@ class EnginePanel {
     }
   }
 
-  /** Tells the page what changed outside the canvases; most frames change nothing. */
+  /**
+   * Tells the page what changed outside the canvases; most frames change nothing. Never throws: it
+   * runs after every chart's frame, and one chart's failure is not the others' (CE #864).
+   */
   publish(): void {
     if (this.disposed) return;
+    try {
+      this.publishChanges();
+    } catch (error) {
+      this.send({ type: "error", panelId: this.panelId, message: errorText(error) });
+    }
+  }
+
+  private publishChanges(): void {
     const { historyOverlay, historyBackground, indicatorHeaders } = this.model;
     const { layer, panes, resizable, lastRemovedTitle } = indicatorHeaders;
     const view: EngineSurfaceView = { historyOverlay, historyBackground, headers: { layer, panes, resizable, lastRemovedTitle } };
