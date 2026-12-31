@@ -11,6 +11,7 @@ import {
 import { settings } from "../dist/core/settings.js";
 import { domRealm } from "../dist/core/surface/domSurface.js";
 import { ChartAutoFit } from "../dist/features/chart/ChartAutoFit.js";
+import { WorkerPageRealm } from "../dist/features/chart/engineWorker/workerPanelSurface.js";
 import { ChartInputController } from "../dist/features/chart/ChartInputController.js";
 import { TimeScaleViewportController } from "../dist/features/controllers/timeScaleViewportController.js";
 
@@ -292,6 +293,10 @@ test("#851: the page realm reports reduced motion live, and says nothing when th
   assert.equal(queries, 1, "asked once, read many times");
   assert.equal(domRealm({ defaultView: {} }).prefersReducedMotion(), undefined);
   assert.equal(domRealm({ defaultView: null }).prefersReducedMotion(), undefined);
+});
+
+test("#851: a chart in an engine worker never glides", () => {
+  assert.equal("prefersReducedMotion" in WorkerPageRealm.prototype, false);
 });
 
 // --- Which inputs glide, settle and hold ---------------------------------------------------------

@@ -29,6 +29,13 @@ async function open(page: Page, search = ""): Promise<void> {
     };
   });
   await installHistory(page, { bars });
+  // One hour asks for bars of its own; the same prices will do.
+  const hour = 4 * INTERVAL_MS;
+  const hourEnd = Math.floor(last / hour) * hour;
+  await page.route(/\/history\?.*interval=3600000/, (route) => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ ok: true, data: { bars: bars.map((bar, i) => ({ ...bar, t: hourEnd - (BARS - 1 - i) * hour })) } }),
+  }));
   await openHarness(page, `?chart=${MARKET}&timeframe=15m&type=candlestick&priceStep=${PRICE_STEP}${search}`);
   const hook = page.locator('[data-testid="chart-hook"]:not([data-ft-synthetic="1"])');
   await expect(hook).toHaveAttribute("data-series-len", String(BARS), { timeout: 30_000 });
@@ -163,14 +170,26 @@ test("a live price move is applied at once, and during a glide it renews the tar
   expect(settled.axis).toBe(settled.target);
   expect(new Set(live.map((frame) => frame.gpu)).size, "no steps in between").toBe(1);
 
-  // Zoom out until the wick is in view, and let the price break out while the axis is on its way.
-  await page.mouse.move(800, PLOT_Y);
-  for (let i = 0; i < 12; i++) await page.mouse.wheel(0, 100);
-  await trade(66_000);
-  await quiet(page);
+  // Zoom out until the wick is in view, and let the price break out before the axis has moved.
+  const during = await page.evaluate(async ({ market, y }) => {
+    const { getChartRuntime, harnessChart } = await import("/harness/chart.ts");
+    const chart = getChartRuntime("harness-chart")! as any;
+    const { series } = chart.pipeline;
+    const canvas = document.querySelector<HTMLCanvasElement>('canvas[data-chart-surface="interaction"]')!;
+    const start = window.__axis851.axis();
+    for (let i = 0; i < 12; i++) canvas.dispatchEvent(new WheelEvent("wheel", { deltaY: 100, clientX: 800, clientY: y, bubbles: true, cancelable: true }));
+    const wick = window.__axis851.target();
+    const time = series.timeOfIndex(series.length - 1) + 2000;
+    harnessChart!.services.pushTrade(market, { id: "breakout", time, price: 66_000, qty: 1, isBuy: true } as never);
+    return { start, wick, axis: window.__axis851.axis() };
+  }, { market: MARKET, y: PLOT_Y });
+  expect(during.wick, "the wick is in view").toBeGreaterThan(during.start + 1000);
+  expect(during.axis, "neither the zoom nor the trade moved the axis yet").toBe(during.start);
+  const steps = await quiet(page);
   const both = await axis(page);
   expect(both.axis).toBe(both.target);
-  expect(both.axis).toBeGreaterThan(66_000);
+  expect(both.axis).toBeGreaterThan(during.wick + 1000);
+  expect(new Set(steps.map((frame) => frame.gpu)).size, "it glided there").toBeGreaterThan(3);
 });
 
 test("a drawing placed during a glide lands on the price under the pointer", async ({ page }) => {
@@ -218,8 +237,9 @@ test("a capture and a timeframe change take the finished axis", async ({ page })
     chart.updateState({ ...chart.getState(), timeframe: "1h" });
   });
   await expect(page.locator('[data-testid="chart-hook"]')).toHaveAttribute("data-timeframe", "1h");
-  await expect.poll(async () => {
-    const now = await axis(page);
-    return now.axis > 0 && now.axis === now.target;
-  }).toBe(true);
+  await expect(page.locator('[data-testid="chart-hook"]')).toHaveAttribute("data-series-len", String(BARS));
+  await expect(page.locator('[data-testid="chart-hook"]')).toHaveAttribute("data-history-loading", "false");
+  await quiet(page);
+  const after = await axis(page);
+  expect(after.axis).toBe(after.target);
 });
