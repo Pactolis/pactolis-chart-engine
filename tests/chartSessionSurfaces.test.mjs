@@ -91,7 +91,7 @@ function makeContext2d() {
   };
 }
 
-function makeSession({ annotationInteractionCoupled = false, onInvalidate, onRendered, getTailDependencyContext, viewValues = {}, barBase = 101 } = {}) {
+function makeSession({ annotationInteractionCoupled = false, onInvalidate, onRendered, onFrameStart, getTailDependencyContext, viewValues = {}, barBase = 101 } = {}) {
   latestResizeObserver = null;
   const win = makeWindow(2);
   const ownerDocument = { defaultView: win };
@@ -164,6 +164,7 @@ function makeSession({ annotationInteractionCoupled = false, onInvalidate, onRen
     onRestoreContext() {},
     onInvalidate,
     onRendered,
+    onFrameStart,
   });
 
   const resizeObserver = latestResizeObserver;
@@ -970,3 +971,40 @@ test("CE #414: ChartSession splits matched live-update latency phases and visibi
   }
 });
 
+
+test("#851: a frame-start step is drawn by the same frame on every surface, and an idle one draws nothing", () => {
+  let steps = 3;
+  const fixture = makeSession({ onFrameStart: () => {
+    if (steps === 0) return;
+    steps--;
+    fixture.view.priceTop += 10;
+    fixture.session.invalidate(ChartChange.Viewport);
+    if (steps > 0) fixture.session.requestFrame();
+  } });
+  const { session, win, counts, rendered } = fixture;
+  steps = 0;
+  session.activate();
+  win.runNextFrame();
+  assert.equal(win.queuedRafs(), 0);
+  const drawn = counts.gpu;
+
+  steps = 3;
+  session.requestFrame();
+  for (let i = 0; i < 3; i++) {
+    assert.equal(win.queuedRafs(), 1);
+    win.runNextFrame();
+  }
+  assert.equal(win.queuedRafs(), 0, "no frame is left once nobody asks for one");
+  assert.equal(counts.gpu - drawn, 3);
+  for (const surface of ["gpu", "annotation", "interaction"]) {
+    assert.deepEqual(rendered[surface].slice(-3).map((r) => r.view.priceTop), [130, 140, 150], surface);
+  }
+
+  session.requestFrame();
+  win.runNextFrame();
+  assert.equal(counts.gpu - drawn, 3, "a requested frame with nothing dirty draws nothing");
+  assert.equal(win.queuedRafs(), 0);
+  session.destroy();
+  session.requestFrame();
+  assert.equal(win.queuedRafs(), 0);
+});

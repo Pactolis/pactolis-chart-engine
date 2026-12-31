@@ -9,6 +9,7 @@ import { isFootprintSyncAllowed } from "../../core/syncAllowlist.js";
 import { retainPendingTimeframeAnchor } from "../../core/historySelection.js";
 import { finishLoadTrace, isLoadTraceEnabled, logLoadTrace } from "../../core/loadTrace.js";
 import type { ChartDataPipeline } from "./ChartDataPipeline.js";
+import type { AutoFitReason } from "./ChartAutoFit.js";
 import type { ChartSession } from "./ChartSession.js";
 import type { View } from "../../core/engine/view.js";
 import type { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
@@ -87,7 +88,7 @@ export interface ChartHistoryControllerHost {
   readonly replay: ChartHistoryReplayPort;
   isDisposed(): boolean;
   getState(): ChartPanelState;
-  autoFit(): void;
+  autoFit(reason?: AutoFitReason): void;
   shouldAutoFitSameBarLiveUpdate(): boolean;
   setLoading(loading: boolean): void;
   revealCandles(): void;
@@ -374,7 +375,8 @@ export class ChartHistoryController {
       if (series.length > 0) {
         // A background refresh, or a load the user panned/zoomed during, keeps their
         // viewport; only an untouched load re-places the latest bar.
-        if (options.preserveViewport || this.host.timeViewport.userViewportRevision() !== viewportRevision) {
+        const keepViewport = options.preserveViewport || this.host.timeViewport.userViewportRevision() !== viewportRevision;
+        if (keepViewport) {
           this.host.timeViewport.keepViewportAfterHistoryLoad(series.length);
         } else {
           this.host.timeViewport.placeLatestAfterDataReset(series.length);
@@ -385,7 +387,7 @@ export class ChartHistoryController {
         // a stale or disposed load cannot fit a newer chart generation.
         this.host.timeViewport.completeInitialHistoryFit(series.length);
         if (this.host.view.area.width > 1) {
-          this.host.autoFit();
+          this.host.autoFit(keepViewport ? "data" : "reset");
           this.host.session.invalidate(ChartChange.Viewport);
         }
       }
@@ -784,7 +786,7 @@ export class ChartHistoryController {
       }
       if (shouldAutoFit) {
         if (liveTelemetry) incrementPerformanceCounter("chart.liveUpdate.autoFit.request");
-        this.host.autoFit();
+        this.host.autoFit(event.kind === "history-loaded" && !preserveViewport ? "reset" : "data");
         viewportMoved = true;
       }
       if (liveStartedAt !== null) {

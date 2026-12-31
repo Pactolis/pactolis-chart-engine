@@ -69,7 +69,8 @@ Fonksiyonel iş birimleri `src/core/` altında tutulur.
 Render stage → surface eşlemesi `surfaceForStage`, veri güncellemesi → `ChartChange` eşlemesi
 `chartChangeForDataUpdate`, değişim kümesi → dirty surface eşlemesi
 `surfaceDirtyForChanges` ile yapılır. Rendering demand-driven'dır: idle'da sürekli RAF dönmez;
-`ChartSession` invalidation bayraklarına göre ilgili surface'leri yeniden çizilir
+`ChartSession` invalidation bayraklarına göre ilgili surface'leri yeniden çizilir. Bir geçişin adımı `onFrameStart`'ta,
+frame neyi çizeceğine karar vermeden önce atılır; sonraki adım `requestFrame()` ile istenir (CE #851)
 ([tests/chartScene.test.mjs](../tests/chartScene.test.mjs),
 [tests/chartSessionSurfaces.test.mjs](../tests/chartSessionSurfaces.test.mjs); browser tarafı için
 [tests/browser/chart-invalidation-scope.spec.ts](../tests/browser/chart-invalidation-scope.spec.ts)).

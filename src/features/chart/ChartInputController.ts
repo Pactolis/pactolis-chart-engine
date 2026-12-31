@@ -19,6 +19,7 @@ import type { Crosshair } from "../../core/render/overlay.js";
 import { ChartChange, ChartSurfaceDirty } from "../../core/render/scene/chartScene.js";
 import type { View } from "../../core/engine/view.js";
 import type { Overlay } from "../../core/render/overlay.js";
+import type { AutoFitReason } from "./ChartAutoFit.js";
 import type { ChartSession } from "./ChartSession.js";
 import type { ChartDataPipeline } from "./ChartDataPipeline.js";
 import type { TimeScaleViewportController } from "../controllers/timeScaleViewportController.js";
@@ -136,7 +137,11 @@ export interface ChartInputHost extends ChartCommandTarget {
   scaleIndicatorPane(paneId: string, factorMultiplier: number, persist?: boolean): boolean;
   isDisposed?(): boolean;
 
-  autoFit(): void;
+  autoFit(reason?: AutoFitReason): void;
+  /** Finishes a gliding price axis at once: call it before anything that starts from the axis position. */
+  settlePriceAxis?(): void;
+  /** Keeps a gliding price axis where it is while a drawing is dragged, then lets it go on. */
+  holdPriceAxis?(held: boolean): void;
   emitVisibleRange(): void;
   notifyCrosshair(e: { time: number | null; price: number | null }): void;
   setPointerDragging?(active: boolean): void;
@@ -351,7 +356,7 @@ function attachChartInput(input: ChartInputSurface, crosshair: Crosshair, host: 
   };
 
   const applyHorizontalViewportChange = (): void => {
-    host.autoFit();
+    host.autoFit("user-move");
     session.invalidate(ChartChange.Viewport);
     host.emitVisibleRange();
   };
@@ -452,6 +457,7 @@ function attachChartInput(input: ChartInputSurface, crosshair: Crosshair, host: 
     }, interactionPolicy);
 
     if (action.kind === "zoom-y") {
+      host.settlePriceAxis?.();
       view.zoomY(action.factor, localY);
       host.view.setPriceAutoScale(false);
       noteWheelMotion(e);
@@ -462,6 +468,7 @@ function attachChartInput(input: ChartInputSurface, crosshair: Crosshair, host: 
 
     if (action.kind === "zoom-xy" || action.kind === "zoom-xy-pan-x") {
       const total = host.pipeline.series.length;
+      host.settlePriceAxis?.();
       view.setPriceAutoScale(false);
       host.timeViewport.applyWheelZoom(action.factorX, localX, total);
       host.onUserZoomSpacing?.(view.colWidth);
@@ -780,11 +787,13 @@ function attachChartInput(input: ChartInputSurface, crosshair: Crosshair, host: 
     // The store keeps the view of the chart that painted last, which need not be the pressed one.
     drawings.setHitTestContext?.(view, drawingTimeContext());
     const placing = drawings.activeTool !== null || drawings.hasDraft();
+    if (placing) host.settlePriceAxis?.();
     const point = host.screenToDrawingPoint(cx, cy, shouldUseTemporaryDrawingMagnet(drawings.activeTool, e, drawings.isPointerDragActive?.() === true), !placing);
     if (!drawings.pointerDown(point, { x: cx, y: cy }, { additive: e.shiftKey || e.ctrlKey || e.metaKey, touch: isTouchPointer(e) })) return false;
     gestures.acceptedDrawingPointerId = e.pointerId;
     gestures.drawingActive = drawings.isPointerDragActive();
     drawingPress = { x: e.clientX, y: e.clientY };
+    host.holdPriceAxis?.(true);
     if (gestures.drawingActive && !isTouchPointer(e)) {
       if (drawings.isMovingSelection?.()) setCanvasCursor("move");
       else if (lastCursor === "grab") setCanvasCursor("grabbing");
@@ -801,6 +810,7 @@ function attachChartInput(input: ChartInputSurface, crosshair: Crosshair, host: 
     // completes drag-native gestures (brush/editing), never a 2nd/3rd anchor.
     if (!drawings.hasDraft() || drawings.activeTool === "brush") drawings.pointerUp();
     gestures.drawingActive = false;
+    host.holdPriceAxis?.(false);
     syncTransientMagnet(e);
     gestures.releasePointer(e.pointerId);
     const rect = getCanvasRect();
@@ -873,6 +883,7 @@ function attachChartInput(input: ChartInputSurface, crosshair: Crosshair, host: 
     }
     setCanvasCursor(cursorForTarget(target));
     if (target === "price-axis" && interactionPolicy.scale.axisPressedMouseMove.price) {
+      host.settlePriceAxis?.();
       view.startPriceAxisScale(cy);
     } else if (target === "time-axis" && interactionPolicy.scale.axisPressedMouseMove.time) {
       host.timeViewport.beginTimeAxisScale(cx);
@@ -1030,6 +1041,7 @@ function attachChartInput(input: ChartInputSurface, crosshair: Crosshair, host: 
     if (activeDrawings.hasDraft()) activeDrawings.cancelDraft();
     else activeDrawings.pointerUp();
     gestures.drawingActive = false;
+    host.holdPriceAxis?.(false);
   };
 
   const dropTouchPointer = (e: PointerEvent): void => {
@@ -1069,6 +1081,7 @@ function attachChartInput(input: ChartInputSurface, crosshair: Crosshair, host: 
       if (activeDrawings.hasDraft()) activeDrawings.cancelDraft();
       else activeDrawings.pointerUp();
       gestures.releasePointer(pointerId);
+      host.holdPriceAxis?.(false);
     }
     const hadActiveGesture = hasActiveGesture();
     if (activeDrawings.hasDraft()) activeDrawings.cancelDraft();
