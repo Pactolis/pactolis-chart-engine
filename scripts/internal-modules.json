@@ -38,6 +38,7 @@
   "core/historySelection",
   "core/model/aggregateFootprintBars",
   "core/model/axisLayout",
+  "core/model/cellArena",
   "core/model/chartDisplayOptions",
   "core/model/chartLayoutOptions",
   "core/model/footprintAutoscale",

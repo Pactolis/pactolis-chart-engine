@@ -63,6 +63,11 @@ Worker host'ları için aynı sürümde (#731, #733): `ingress:ticks` şema 2 (`
 tanısı, `history:trade-bars` için `repair` yerleşimi ve `core/tradeBars/tradeBarHistory` içinde `TradeBarGapRepair`.
 Ayrıntı: [INTEGRATION.md](INTEGRATION.md).
 
+### 0.28.0 için kapatılan giriş
+
+`core/model/cellArena` artık `exports` listesinde değildir (#863). Motorun kendisi de kullanmıyordu; kod #830 için
+pakette iç modül olarak duruyor.
+
 ### 0.17.0 için kaldırılan seçenek
 
 Kısmi çizim kaldırıldı (#735): fiyat değişince son fiyat çizgisini eski yerinde bırakıyordu ve ölçümde kazanç
