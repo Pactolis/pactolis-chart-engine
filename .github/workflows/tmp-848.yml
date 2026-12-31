@@ -35,3 +35,5 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
       - run: npx playwright test tests/browser/engine-worker-benchmark-848.spec.ts tests/browser/engine-worker-842.spec.ts --project=default --reporter=list
+      - if: always()
+        run: node shot.mjs

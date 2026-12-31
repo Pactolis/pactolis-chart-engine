@@ -8,7 +8,7 @@
  * - While input keeps coming, a frame that has only other work to draw gives the input a moment to
  *   arrive, so that both are drawn together instead of the input a frame later.
  *
- * Without input this is the browser's own `requestAnimationFrame`.
+ * Without input the callbacks run when `requestAnimationFrame` would run them.
  */
 import type { FrameSource } from "../../../core/surface/surfaceRealm.js";
 
@@ -99,8 +99,8 @@ export class EngineWorkerFrames implements FrameSource {
         failed = true;
       }
     }
-    // Tells when the next frame begins, so that its first input is drawn at once, too.
-    if (this.ranAt - this.inputAt < this.frameMs * RECENT_FRAMES) this.requestFrame();
+    // One more, even with nothing left to draw: it tells when the next frame may be drawn.
+    this.requestFrame();
     this.afterFrame();
     if (failed) throw failure;
   }

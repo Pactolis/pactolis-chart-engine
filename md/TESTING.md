@@ -13,7 +13,7 @@ Komut kaynakları: [package.json](../package.json) scripts, [scripts/run-tests.m
 | `npm run check:default-import-graph` | [scripts/check-default-import-graph.mjs](../scripts/check-default-import-graph.mjs), `dist/features/chart/ChartRuntime.js` ve `dist/features/chart/worker/chartWorkerRuntime.js` statik import grafiklerinde opsiyonel GPU/heatmap modüllerinin (`heatmap(Gpu)Renderer`/`heatmap(Gpu)Shaders`, `webgpuDevice`/`webgpuSurface`, `heatmapOverlay`), varsayılan kapalı özellik modüllerinin (`heikinAshi`, `bookProfileController`, `higherTimeframeOhlc`, `chartMemoryDiagnostics`; CE #574, ve `features/drawings/extendedDrawingTools` ile `patternTools`; CE #785, ilk kullanımda `import()` ile yüklenir) ve `FORBIDDEN_TRADE_BAR_MODULES` modüllerinin (CE #533: `core/tradeBars/{tradeBarBuilder,tradeBarContract,tradeBarHistory,tradeBarSupport,barDuration}`, `features/chart/ChartTradeBarController`, `features/indicators/{tradeBarIndicatorGate,builtins/barDuration}`) bulunmadığını, `dist/core/**` altından `dist/features/**` içine sıfır statik runtime import olduğunu ve `features/indicators/registry.js` dosyasının `builtins/` modüllerini talep üzerine yüklediğini doğrular. Modül ve bayt sayılarını raporlar. |
 | `npm run check:browser` | `tsc -p tsconfig.browser.json` |
 | `npm run test:browser` | Playwright ([playwright.config.ts](../playwright.config.ts)); 5 proje tanımlar: `default` (`chart-multi-market-census.spec.ts`, `heatmap-pan-benchmark.spec.ts` ve `chart-hidden-tab-recovery.spec.ts` hariç tüm `tests/browser/*.spec.ts`), `lifecycle` (`chart-hidden-tab-recovery.spec.ts`), `heatmap-pan-benchmark` (`heatmap-pan-benchmark.spec.ts`), `census` (core census spec'leri, `/#308 (L[2-9]\|Tam)/` hariç) ve `census-load` (yüklü senaryolar: `/#308 (L[2-9]\|Tam)/`) |
-| `npm run benchmark:engine-worker` | [scripts/engine-worker-benchmark.mjs](../scripts/engine-worker-benchmark.mjs): 1, 4 ve 8 grafiği ana thread'de, worker başına en çok üç grafikle ve grafik başına bir worker'da üçer kez ölçer; `benchmark-results/engine-worker/results.json` ve `summary.md` yazar. Ekran kartı ister: yazılımsal çizimde ölçmeden çıkar (kod 3), `--software` yalnız komutu dener ve sonucu "hız kanıtı değil" diye işaretler |
+| `npm run benchmark:engine-worker` | [scripts/engine-worker-benchmark.mjs](../scripts/engine-worker-benchmark.mjs): aynı grafikleri ana thread'de ve worker'da ölçer; ayrıntı aşağıda, "Worker karşılaştırması" bölümünde |
 | `npm run harness` | Vite ile `harness/index.html`'i servis eder |
 
 ## Unit testler
@@ -42,6 +42,33 @@ Endurance kanıt ayrımı (.github/workflows/chart-endurance.yml): **trade doğr
 latency değerleri yalnız **raporlanır**, bunlar correctness gate'i değildir. Doğrulanmış bir
 latency/heap iyileşme iddiası için yüklenen `endurance-evidence.json` artifact'ı gerekir; artifact yoksa
 o ölçüm "çalıştı/GREEN" sayılmaz.
+
+## Worker karşılaştırması
+
+`npm run benchmark:engine-worker` 1, 4 ve 8 grafiği ana thread'de, worker başına en çok üç grafikle ve grafik başına bir
+worker'da üçer kez ölçer (CE #842, #848). Ekran kartı ister: yazılımsal çizimde ölçmeden çıkar (kod 3), `--software` yalnız
+komutu dener ve sonucu "hız kanıtı değil" diye işaretler. Playwright'ın Chromium'u kurulu değilse kurulu Chrome veya Edge'i
+açar. Bütün ölçüm en çok 25 dakikadır (`--minutes`), sığmayan koşular yapılmaz ve raporda yazar.
+
+- **Yükler:** `light` yalnız footprint'tir, ilk sürümün yüküyle aynıdır. `heavy` footprint, emir defteri heatmap'i ve beş
+  indikatördür (`volume`, iki `volume-profile`, `live-trade-bubbles`, `cvd`). İkisinde de canlı işlem akar. Verisi
+  [harness/liveChartData.mjs](../harness/liveChartData.mjs)'tedir, GPU deneyleri de onu kullanır.
+- **Çizildi mi:** yoğun yükte her koşunun sonunda grafik bir kez bütün, bir kez de her parçası olmadan çizilir. Pikselleri
+  değiştirmeyen parça çizilmemiş demektir ve koşu hata verir.
+- **Girdi:** fare olayları sabit hızda gider (`--rate`), yanıt beklenmez. Modların çizdiği girdi sayısı %5'ten çok ayrılırsa
+  rapor geçersiz sayılır.
+- **Meşguliyet:** sayfanın ve worker'ların saniyede kaç ms iş yaptığı, tarayıcının kendi izinden (`RunTask`). Kısa işler de
+  sayılır. Uzun kareler (`long-animation-frame`) ve 50 ms'yi aşan işler ayrıca yazılır.
+- **Kareler:** aralığın p50'si, p95'i ve ekranın kare süresinin bir buçuk katını aşanların oranı; dağılım `results.json`
+  içindedir. Grafik kareleri çizen thread'in kendi `requestAnimationFrame` döngüsünden ölçülür.
+- **Bellek:** karşılaştırılan sayı JavaScript belleğidir. Tarayıcı canvas belleğini yalnız sayfada sayar, bu yüzden ayrı durur.
+- **Tanı:** bir grafik büyük ve küçük, üç canvas'ı ve yalnız sahne canvas'ı gösterilerek ölçülür. Geciken kare küçük grafikte
+  kayboluyorsa neden canvas'ın boyutu, tek canvas'ta kayboluyorsa sayısıdır. `--no-diagnosis` bu bölümü atlar.
+
+`benchmark-results/engine-worker/results.json` ve `summary.md` her koşudan sonra yazılır. Bir koşu düşerse rapora geçer, yeni
+tarayıcıyla sıradaki koşu başlar ve komut sonunda hata koduyla çıkar.
+`tests/browser/engine-worker-benchmark-848.spec.ts` bilerek yavaşlatılan sayfanın görüldüğünü, yoğun yükün iki yerde de
+çizildiğini ve çizilmeyen heatmap'in koşuyu düşürdüğünü dener.
 
 ## CI ve artifact kapsamı
 

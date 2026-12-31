@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EngineWorkerFrames } from "../dist/features/chart/engineWorker/engineWorkerFrames.js";
+import { createEngineWorkerPage, mountOnPage, pointer } from "./support/engineWorkerLoopback.mjs";
+import { historyBar } from "./support/fakeChartDataSource.mjs";
 
 const FRAME = 16;
 
@@ -53,6 +55,7 @@ test("CE #848: without input a drawing waits for the frame, as requestAnimationF
   assert.deepEqual(screen.drawn, []);
   screen.pass(10);
   assert.deepEqual([screen.drawn, screen.framesDone], [["trade@16"], 1]);
+  screen.pass(FRAME);
   assert.equal(screen.asked.size, 0, "nothing to draw, nothing asked for");
   const handle = screen.frames.requestAnimationFrame(() => assert.fail("it was cancelled"));
   screen.frames.cancelAnimationFrame(handle);
@@ -126,4 +129,32 @@ test("CE #848: a drawing that throws does not take the others of its frame with 
   screen.draw("b");
   assert.throws(() => screen.frames.inputHandled(), /broken/);
   assert.deepEqual([screen.drawn, screen.framesDone], [["b@0"], 1]);
+});
+
+test("CE #848: a chart in a worker is drawn with the input itself, one on the page with the next frame", async (t) => {
+  const hour = 3_600_000;
+  const first = Math.floor(Date.now() / hour) * hour - 99 * hour;
+  const bars = Array.from({ length: 100 }, (_, i) => historyBar(first + i * hour, { open: 60_000, close: 60_040, high: 60_100, low: 59_900, volume: 10 }));
+  const main = await mountOnPage(t, { bars });
+  const page = createEngineWorkerPage(t, { bars });
+  const chart = page.mount("a");
+  await page.settle();
+  const [onPage, inWorker] = [main.runtime.session, page.runtimes.get("a").session];
+  assert.deepEqual([onPage.needsRender, inWorker.needsRender], [false, false]);
+
+  for (const { canvas } of [main, chart]) pointer(canvas, "pointermove", 300, 200, { buttons: 0 });
+  assert.equal(onPage.needsRender, true);
+  // Messages arrive, but no frame begins.
+  for (let turn = 0; turn < 3; turn++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(inWorker.needsRender, false, "drawn already");
+  assert.equal(onPage.needsRender, true, "the main thread is as it was");
+  await main.settle(1);
+  assert.equal(onPage.needsRender, false);
+
+  page.page.doc.visibilityState = "hidden";
+  page.page.doc.dispatchEvent(new Event("visibilitychange"));
+  pointer(chart.canvas, "pointermove", 320, 220, { buttons: 0 });
+  for (let turn = 0; turn < 3; turn++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(inWorker.needsRender, true, "a hidden page still draws nothing");
+  assert.deepEqual(page.errors, []);
 });

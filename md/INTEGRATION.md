@@ -170,6 +170,8 @@ const chart = missingEngineWorkerFeatures().length === 0
   `worker.worker` üzerinden yollayabilir, motor kendi mesajlarını `channel` alanından tanır.
 - **Çökme:** worker `answerTimeoutMs` (varsayılan 10 sn) içinde cevap vermezse çökmüş sayılır: grafiklerinin öğeleri
   kaldırılır, `surface.status` `"failed"` olur ve `onCrash` çağrılır. Sonraki `mount` yeni worker ve yeni canvas'larla açar.
+- **Girdi:** worker'a gelen girdi bir sonraki kareyi beklemeden çizilir, bir karede yine en çok bir çizim yapılır (CE #848).
+  Girdi akarken yalnız canlı verisi olan kare en çok 4 ms bekler, böylece ikisi birlikte çizilir.
 - **GPU:** WebGL2, WebGPU ve Canvas2D worker'da da çalışır; arka uç ayarları ve düşüş sırası aynıdır. Kaybolan bağlamın
   canvas'ı sayfadaki öğesiyle birlikte değişir.
 - **Karşılaştırma:** `npm run benchmark:engine-worker` aynı grafikleri iki yerde ölçer ([TESTING.md](TESTING.md)).

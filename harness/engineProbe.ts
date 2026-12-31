@@ -235,10 +235,11 @@ export const probes = {
   /**
    * How many pixels each indicator and the heatmap put on the canvases: the chart is drawn once
    * whole and once without each of them. `nothing` is the difference between two whole ones. It
-   * leaves the heatmap off, so ask last.
+   * goes to the latest bar, where the live trades are, and leaves the heatmap off, so ask last.
    */
   drawnPixels(panelId: string): Record<string, number> {
     const runtime = getChartRuntime(panelId)!;
+    runtime.goLatest();
     const whole = picture(panelId);
     const pixels: Record<string, number> = { nothing: changedPixels(whole, picture(panelId)) };
     for (const { id, type } of runtime.listIndicators()) {
