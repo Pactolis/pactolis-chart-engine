@@ -23,8 +23,10 @@
  * @property {number} chartFrameP50 time between frames of the slowest thread that draws charts
  * @property {number} chartFrameP95
  * @property {number} chartFrameLate
- * @property {number} inputToPaintP50
- * @property {number} inputToPaintP95
+ * @property {number | null} inputToScreenP50 from the event until the browser put the frame with its drawing on the screen
+ * @property {number | null} inputToScreenP95
+ * @property {number} inputToDrawnP50 from the event until the chart's canvases were drawn, before the browser took them over
+ * @property {number} inputToDrawnP95
  * @property {number} drawsPerSecond how often one chart was drawn
  * @property {number} inputsSent
  * @property {number} inputs how many of those moves and wheel steps the charts painted
@@ -78,14 +80,16 @@ const METRICS = [
   ["chartFrameP50", "Chart frame interval p50 (ms)", 1],
   ["chartFrameP95", "Chart frame interval p95 (ms)", 1],
   ["chartFrameLate", "Late chart frames (%)", 1],
-  ["inputToPaintP50", "Input to paint p50 (ms)", 1],
-  ["inputToPaintP95", "Input to paint p95 (ms)", 1],
+  ["inputToScreenP50", "Input to screen p50 (ms)", 1],
+  ["inputToScreenP95", "Input to screen p95 (ms)", 1],
+  ["inputToDrawnP50", "Input to drawn canvas, not yet shown, p50 (ms)", 1],
+  ["inputToDrawnP95", "Input to drawn canvas, not yet shown, p95 (ms)", 1],
   ["drawsPerSecond", "Draws per second and chart", 1],
   ["inputs", "Inputs painted", 0],
   ["jsMemoryMb", "JavaScript memory (MB)", 0],
   ["canvasMemoryMb", "Canvas memory (MB, counted on the page only)", 0],
 ];
-const DIAGNOSIS_METRICS = /** @type {const} */ (["chartFrameP50", "chartFrameP95", "chartFrameLate", "pageFrameLate", "inputToPaintP50"]);
+const DIAGNOSIS_METRICS = /** @type {const} */ (["chartFrameP50", "chartFrameP95", "chartFrameLate", "pageFrameLate", "inputToScreenP50"]);
 
 /** The most the painted inputs of two modes may differ before their numbers stop being comparable. */
 const INPUT_TOLERANCE = 0.05;
@@ -173,6 +177,76 @@ export function busyTime(events, startMark, endMark) {
     return busy / 1000 / seconds;
   };
   return { seconds, page: perSecond(page), workers: [...workers].map(perSecond) };
+}
+
+/** The first of these events, sorted by time, that starts at `ts` or later. @param {readonly any[]} sorted @param {number} ts */
+function firstFrom(sorted, ts) {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (sorted[middle].ts < ts) low = middle + 1;
+    else high = middle;
+  }
+  return sorted[low];
+}
+
+/** The canvases of a worker hand over their own frames; the browser numbers these frame sinks from here on. */
+const FIRST_CANVAS_SINK = 2 ** 31;
+
+/**
+ * When drawings got to the screen, from the browser's own trace. A drawing passes two places after
+ * its canvas: the thread hands the canvas over (the page with its next commit, a worker with the
+ * canvas's own frame), and the display compositor puts a frame that holds it on the screen. Both
+ * modes end at that same second place, `Display::DrawAndSwap`.
+ * @param {readonly any[]} events
+ * @param {{ mark: string, epoch: number }} clock a mark of the page and when it was set (epoch ms)
+ * @returns {(threadMark: string, drawn: readonly number[]) => (number | null)[]} for the thread with that
+ *   mark, when each of its drawings (epoch ms, when its canvas was done) was on the screen; null when the trace does not tell
+ */
+export function screenClock(events, { mark, epoch }) {
+  const markOf = (/** @type {string} */ name) => {
+    const found = events.find((event) => event.name === name && event.cat?.includes("blink.user_timing"));
+    if (!found) throw new Error(`the browser's trace does not hold the mark "${name}"`);
+    return found;
+  };
+  const page = markOf(mark);
+  const offset = page.ts - epoch * 1000;
+  const byTime = (/** @type {(event: any) => boolean} */ wanted) => events.filter(wanted).sort((a, b) => a.ts - b.ts);
+  const swaps = byTime(({ name, ph }) => name === "Display::DrawAndSwap" && ph === "X");
+  const sinkOf = (/** @type {any} */ event) => Number(/FrameSinkId\(\d+, (\d+)\)/.exec(event.args?.SurfaceId ?? "")?.[1] ?? NaN);
+  const received = byTime(({ name }) => name === "Surface::ActivateFrame");
+  const fromCanvases = received.filter((event) => sinkOf(event) >= FIRST_CANVAS_SINK);
+  const fromPages = received.filter((event) => sinkOf(event) < FIRST_CANVAS_SINK);
+  const onScreen = (/** @type {any} */ frame) => {
+    const swap = frame && firstFrom(swaps, frame.ts);
+    return swap ? (swap.ts + (swap.dur ?? 0) - offset) / 1000 : null;
+  };
+
+  return (threadMark, drawn) => {
+    const { pid, tid } = markOf(threadMark);
+    const own = (/** @type {string} */ name) => byTime((event) => event.name === name && event.pid === pid && event.tid === tid && event.ph === "X");
+    if (tid === page.tid && pid === page.pid) {
+      const commits = own("Commit");
+      const shown = byTime((event) => event.name === "DrawFrame" && event.pid === pid && event.args?.frameSeqId !== undefined);
+      return drawn.map((time) => {
+        const commit = firstFrom(commits, time * 1000 + offset);
+        // The compositor may still show the frame before; it says which one it hands over.
+        const frame = commit && shown.find(({ ts, args }) => ts >= commit.ts && args.frameSeqId >= commit.args.frameSeqId);
+        return onScreen(frame && firstFrom(fromPages, frame.ts));
+      });
+    }
+    const handovers = own("CanvasResourceDispatcher::DispatchFrame");
+    const tasks = own("RunTask");
+    return drawn.map((time) => {
+      let handover = firstFrom(handovers, time * 1000 + offset);
+      if (!handover) return null;
+      // The canvases of a chart go one after the other, in one task.
+      const task = tasks.findLast(({ ts, dur = 0 }) => ts <= handover.ts && ts + dur >= handover.ts);
+      if (task) handover = handovers.findLast(({ ts }) => ts <= task.ts + task.dur) ?? handover;
+      return onScreen(firstFrom(fromCanvases, handover.ts));
+    });
+  };
 }
 
 /**
@@ -319,8 +393,10 @@ export function formatSummary({ meta, runs, invalid, complete = true, failures =
     "",
     "Busy is the time a thread spent in tasks, from the browser's own trace. The light load is that of the first",
     "version of this benchmark, but its input now goes out at a fixed rate instead of waiting for each answer.",
-    "Input to paint runs from the event to the end of the frame that drew it; the time the graphics card and the",
-    "screen take after that is in neither mode. Moves the browser or the page merged count from the oldest one.",
+    "Input to screen runs from the event until the browser's compositor has put the frame that holds its drawing on",
+    "the screen, read from the same trace for both modes; what the display itself takes after that is in neither.",
+    "A drawn canvas is earlier: one drawn between two frames waits for the browser to take it over. Moves that the",
+    "browser or the page merged count from the oldest one.",
     "Compare JavaScript memory; the browser counts canvases only when they belong to the page.",
   );
   return `${lines.join("\n")}\n`;

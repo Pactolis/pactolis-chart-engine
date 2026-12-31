@@ -15,7 +15,7 @@ import { LIVE_CHART_STEP, buildLiveChartData } from "../harness/liveChartData.mj
 import { BENCHMARK_EXIT, benchmarkExitCode } from "./benchmarkExit.mjs";
 import {
   DIAGNOSIS, LOADS, MODES, busyTime, formatSummary, histogram, inputSteps, invalidReasons, lateShare, median, missingParts,
-  percentile, planDiagnosis, planRuns, splitMemory, unequalInputs,
+  percentile, planDiagnosis, planRuns, screenClock, splitMemory, unequalInputs,
 } from "./engineWorkerReport.mjs";
 
 /** @typedef {import("./engineWorkerReport.mjs").Load} Load */
@@ -47,6 +47,10 @@ Options:
 const VIEWPORT = { width: 1920, height: 1080 };
 const SMALL = { width: 480, height: 270 };
 const DIAGNOSIS_SECONDS = 4;
+/** Tasks and marks; what a worker's canvas and the page hand over; what the display compositor shows. */
+export const TRACED = ["disabled-by-default-devtools.timeline", "blink.user_timing", "blink", "disabled-by-default-devtools.timeline.frame", "viz"];
+/** Fewer drawings than this found on the screen, and the trace does not say how long they took. */
+const SHOWN_SHARE = 0.95;
 /** On top of its measurement a run may take this long; a browser that hangs ends the run, not the command. */
 const RUN_ALLOWANCE_MS = 90_000;
 const MARKETS = ["btcusdt", "ethusdt", "solusdt", "avaxusdt", "xauusdt", "xagusdt", "clusdt", "bnbusdt"].map((name) => `BINANCE_FUTURES:${name}`);
@@ -190,20 +194,20 @@ export async function measure(browser, base, options) {
       };
     }, { mode, markets: MARKETS.slice(0, charts), busy: load === "heavy", priceStep: data.priceStep, size: small ? SMALL : null, presentSceneOnly });
 
-    await browser.startTracing(page, { categories: ["disabled-by-default-devtools.timeline", "blink.user_timing"] });
+    await browser.startTracing(page, { categories: TRACED });
     const steps = inputSteps(boxes, options.seconds * rate);
     /** @type {any} */
     let measured;
     let trace;
     try {
       await page.evaluate(async ({ perSecond, price, even, slowPage }) => {
-        const { measurePage } = await import(/** @type {any} */ ("/harness/engineCharts.ts"));
+        const { measurePage, threadMark } = await import(/** @type {any} */ ("/harness/engineCharts.ts"));
         const charts = /** @type {any} */ (window).__charts;
         // One chart answers for its whole thread: the page, the shared worker, or its own worker.
         const threads = new Map(charts.map((/** @type {any} */ chart) => [chart.worker(), chart]));
         const marketsOn = (/** @type {unknown} */ thread) =>
           charts.filter((/** @type {any} */ chart) => chart.worker() === thread).map((/** @type {any} */ chart) => chart.market);
-        /** @type {any} */ (window).__measured = { page: measurePage(), threads: [...threads.values()] };
+        /** @type {any} */ (window).__measured = { page: measurePage(), threads: [...threads.values()].map((chart) => ({ chart, threadMark: threadMark(chart.panelId) })) };
         for (const [thread, chart] of threads) {
           await chart.probe("startMeasure");
           if (perSecond > 0) await chart.probe("startTrades", { markets: marketsOn(thread), perSecond, price, even });
@@ -220,8 +224,8 @@ export async function measure(browser, base, options) {
         const { page: watch, threads } = /** @type {any} */ (window).__measured;
         watch.end();
         const chartThreads = [];
-        for (const chart of threads) chartThreads.push(await chart.probe("stopMeasure"));
-        return { own: await watch.result(), chartThreads, problems: /** @type {any} */ (window).__charts.flatMap((/** @type {any} */ chart) => chart.problems) };
+        for (const { chart, threadMark } of threads) chartThreads.push({ threadMark, ...await chart.probe("stopMeasure") });
+        return { own: await watch.result(), startedAt: watch.startedAt, chartThreads, problems: /** @type {any} */ (window).__charts.flatMap((/** @type {any} */ chart) => chart.problems) };
       });
     } finally {
       trace = await browser.stopTracing();
@@ -248,11 +252,19 @@ export async function measure(browser, base, options) {
       if (blank.length > 0) throw new Error(blank.join("; "));
     }
 
-    const busy = busyTime(JSON.parse(trace.toString()).traceEvents, "engine-benchmark-start", "engine-benchmark-end");
-    /** @type {{ inputToPaint: number[], inputs: number, draws: number, frameIntervals: number[] }[]} */
+    const { traceEvents } = JSON.parse(trace.toString());
+    const busy = busyTime(traceEvents, "engine-benchmark-start", "engine-benchmark-end");
+    /** @type {{ threadMark: string, settledInputs: { time: number, settled: number, canvasDrawn: number | null }[], inputs: number, draws: number, frameIntervals: number[] }[]} */
     const chartThreads = measured.chartThreads;
-    const delays = chartThreads.flatMap(({ inputToPaint }) => inputToPaint);
+    const delays = chartThreads.flatMap(({ settledInputs }) => settledInputs.map(({ time, settled }) => settled - time));
     if (delays.length === 0) throw new Error("no input reached the charts");
+    const screenTimes = screenClock(traceEvents, { mark: "engine-benchmark-start", epoch: measured.startedAt });
+    const shown = chartThreads.flatMap(({ threadMark, settledInputs }) => {
+      const drawn = settledInputs.flatMap(({ time, canvasDrawn }) => canvasDrawn === null ? [] : [{ time, canvasDrawn }]);
+      return screenTimes(threadMark, drawn.map(({ canvasDrawn }) => canvasDrawn)).map((at, i) => at === null ? null : at - /** @type {{ time: number }} */ (drawn[i]).time);
+    });
+    const toScreen = shown.filter((delay) => delay !== null);
+    const knowsScreen = toScreen.length > 0 && toScreen.length >= shown.length * SHOWN_SHARE;
     const { frameIntervals, ...own } = measured.own;
     const slowest = (/** @type {(intervals: number[]) => number} */ of) => Math.max(...chartThreads.map((thread) => of(thread.frameIntervals)));
     return {
@@ -268,8 +280,10 @@ export async function measure(browser, base, options) {
       chartFrameP50: slowest((intervals) => percentile(intervals, 0.5)),
       chartFrameP95: slowest((intervals) => percentile(intervals, 0.95)),
       chartFrameLate: slowest((intervals) => lateShare(intervals, displayFrameMs)),
-      inputToPaintP50: percentile(delays, 0.5),
-      inputToPaintP95: percentile(delays, 0.95),
+      inputToScreenP50: knowsScreen ? percentile(toScreen, 0.5) : null,
+      inputToScreenP95: knowsScreen ? percentile(toScreen, 0.95) : null,
+      inputToDrawnP50: percentile(delays, 0.5),
+      inputToDrawnP95: percentile(delays, 0.95),
       drawsPerSecond: chartThreads.reduce((sum, { draws }) => sum + draws, 0) / charts / busy.seconds,
       inputsSent: steps.filter(({ type }) => type === "mouseMoved" || type === "mouseWheel").length,
       inputs: chartThreads.reduce((sum, { inputs }) => sum + inputs, 0),
@@ -382,9 +396,11 @@ async function main() {
     const save = async (/** @type {boolean} */ complete) => {
       const { runs, diagnosis, failures } = report;
       const unequal = unequalInputs(runs);
+      const unseen = [...runs, ...diagnosis].filter(({ inputToScreenP50 }) => inputToScreenP50 === null).length;
       report.complete = complete;
       report.invalid = [
         ...invalidReasons({ renderer, backends: [...runs, ...diagnosis].map(({ backend }) => backend), gpu, repeats }),
+        ...(unseen > 0 ? [`in ${unseen} runs the browser's trace does not say when the drawings got to the screen`] : []),
         ...(unequal.length > 0 ? [`the modes painted different numbers of inputs (${unequal.join("; ")})`] : []),
       ];
       report.valid = complete && failures.length === 0 && report.invalid.length === 0;
@@ -424,7 +440,7 @@ async function main() {
         ]);
         keep(measured);
         console.log(`${at}: main thread busy ${measured.mainBusy.toFixed(0)} ms/s, late chart frames ${measured.chartFrameLate.toFixed(1)}%, `
-          + `input to paint ${measured.inputToPaintP50.toFixed(1)} ms, ${measured.backend}`);
+          + `input to screen ${measured.inputToScreenP50?.toFixed(1) ?? "unknown"} ms, ${measured.backend}`);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         report.failures = [...report.failures, { what, message }];

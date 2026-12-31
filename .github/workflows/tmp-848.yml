@@ -3,7 +3,40 @@ on: { push: { branches: ["tmp/848-olcum-deneme"] } }
 permissions: { contents: read }
 concurrency: { group: "tmp-848-${{ github.sha }}" }
 jobs:
-  trace:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { window: "800x500", args: "--gpu webgl2 --loads light --charts 1,4 --repeats 3 --seconds 5 --no-diagnosis" }
+          - { window: "800x500", args: "--gpu canvas2d --loads light --charts 1,4 --repeats 3 --seconds 5 --no-diagnosis" }
+          - { window: "800x500", args: "--gpu webgl2 --loads heavy --charts 1,4 --repeats 3 --seconds 5 --no-diagnosis" }
+          - { window: "800x500", args: "--gpu canvas2d --loads heavy --charts 1,4 --repeats 3 --seconds 5 --no-diagnosis" }
+          - { window: "480x270", args: "--gpu webgl2 --loads light --charts 1 --repeats 3 --seconds 5 --no-diagnosis" }
+          - { window: "480x270", args: "--gpu canvas2d --loads light --charts 1 --repeats 3 --seconds 5 --no-diagnosis" }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: |
+          W=${{ matrix.window }}
+          sed -i "s/^const VIEWPORT = .*/const VIEWPORT = { width: ${W%x*}, height: ${W#*x} };/" scripts/engine-worker-benchmark.mjs
+          for v in before after; do cp -r . /tmp/$v; done
+          cd /tmp/before && rm -r src && git checkout origin/main -- src
+      - run: |
+          for side in before after after before; do
+            cd /tmp/$side
+            echo "SIDE $side"
+            npm run benchmark:engine-worker -- --software ${{ matrix.args }} || true
+            grep "^took" benchmark-results/engine-worker/summary.md
+            node -e 'const r=require("./benchmark-results/engine-worker/results.json");for(const x of [...r.runs,...r.diagnosis]){const {frames,...y}=x;y.hist=frames.chart;console.log("RAW "+JSON.stringify(y))}'
+          done
+  spec:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -12,6 +45,6 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: node trace.mjs
-      - run: node dump.mjs each
-      - run: node dump.mjs page-1
+      - run: npx playwright test tests/browser/engine-worker-benchmark-848.spec.ts --project=default --reporter=list --repeat-each=3
+      - if: always()
+        run: npm run benchmark:engine-worker -- --software --loads heavy --charts 8 --repeats 1 --seconds 10 && cat benchmark-results/engine-worker/summary.md
