@@ -66,8 +66,8 @@ export class EngineWorkerFrames implements FrameSource {
 
   private readonly onFrame = (timestamp: number): void => {
     this.request = null;
-    if (this.ranAt !== null && timestamp < this.ranAt) {
-      // Asked for within a frame, the browser may report that same frame, and the input drew it.
+    if (this.ranAt !== null && timestamp <= this.ranAt) {
+      // Asked for within a frame, the browser may report that same frame, and it has been drawn.
       this.requestFrame();
       return;
     }
