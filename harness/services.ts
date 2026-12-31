@@ -41,11 +41,13 @@ export interface HarnessServicesOptions {
 export interface HarnessServices extends ChartRuntimeServices {
   /** Deliver a live trade to every chart subscribed to `market`. */
   pushTrade(market: string, trade: AggTrade): void;
+  /** Changes the price step the services answer with; call it before a chart asks. */
+  setPriceStep(step: number): void;
   readonly drawings: DrawingManager;
 }
 
 export function createHarnessServices(opts: HarnessServicesOptions = {}): HarnessServices {
-  const priceStep = opts.priceStep ?? 10;
+  let priceStep = opts.priceStep ?? 10;
   const pricePrecision = opts.pricePrecision ?? 1;
   const drawings = new DrawingManager(() => {});
   const tradeListeners = new Map<string, Set<(trade: AggTrade) => void>>();
@@ -78,6 +80,7 @@ export function createHarnessServices(opts: HarnessServicesOptions = {}): Harnes
 
   return {
     drawings,
+    setPriceStep(step) { priceStep = step; },
     pushTrade(market, trade) {
       for (const listener of tradeListeners.get(market) ?? []) listener(trade);
     },
