@@ -241,10 +241,11 @@ export async function measure(browser, base, options) {
         for (const chart of /** @type {any} */ (window).__charts) answers.push(await chart.probe("drawnPixels"));
         return answers;
       });
-      for (const [index, drawn] of pixels.entries()) {
+      const blank = pixels.flatMap((drawn, index) => {
         const missing = missingParts(drawn);
-        if (missing.length > 0) throw new Error(`chart ${index + 1} did not draw: ${missing.join(", ")} (${JSON.stringify(drawn)})`);
-      }
+        return missing.length > 0 ? [`chart ${index + 1} did not draw: ${missing.join(", ")} (${JSON.stringify(drawn)})`] : [];
+      });
+      if (blank.length > 0) throw new Error(blank.join("; "));
     }
 
     const busy = busyTime(JSON.parse(trace.toString()).traceEvents, "engine-benchmark-start", "engine-benchmark-end");

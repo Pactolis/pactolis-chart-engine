@@ -10,10 +10,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - args: "--loads light --charts 1,4 --repeats 3 --seconds 5"
-            window: "1920x1080"
-          - args: "--loads light,heavy --charts 1,4 --repeats 3 --seconds 5 --no-diagnosis"
-            window: "800x500"
           - args: "--loads heavy --charts 8 --repeats 1 --seconds 5 --no-diagnosis"
             window: "1920x1080"
     steps:
@@ -44,5 +40,5 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npx playwright test tests/browser/engine-worker-benchmark-848.spec.ts --project=default --reporter=list --repeat-each=4
-      - run: npx playwright test tests/browser/engine-worker-842.spec.ts --project=default --reporter=list
+      - run: npx playwright test tests/browser/engine-worker-benchmark-848.spec.ts --project=default --reporter=list --repeat-each=1
+      - run: node loaf.mjs

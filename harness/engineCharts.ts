@@ -64,7 +64,8 @@ export async function busyChartState(market: string): Promise<Partial<ChartPanel
     market, chartType: "footprint", timeframe: "1h",
     indicators: await Promise.all(indicators.map(async ([type, settings], order) => {
       const instance = await createIndicatorInstanceAsync(type, order);
-      return { ...instance, id: `${type}-${order}`, settings: { ...instance.settings, ...settings } };
+      // The engine keeps what an indicator worked out by its id, for all charts of a thread.
+      return { ...instance, id: `${type}-${order} of ${market}`, settings: { ...instance.settings, ...settings } };
     })),
   };
 }
