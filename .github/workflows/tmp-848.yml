@@ -5,11 +5,20 @@ concurrency: { group: tmp-848, cancel-in-progress: true }
 jobs:
   run:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        args:
+          - "--loads heavy --charts 1 --repeats 1 --seconds 4 --no-diagnosis"
+          - "--loads heavy --charts 4 --repeats 1 --seconds 4 --no-diagnosis"
+          - "--loads light --charts 1 --repeats 1 --seconds 4"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: node tmp848.mjs
+      - run: npm run benchmark:engine-worker -- --software ${{ matrix.args }}
+      - if: always()
+        run: cat benchmark-results/engine-worker/summary.md && node -e 'const r=require("./benchmark-results/engine-worker/results.json");console.log(JSON.stringify(r.failures));console.log(JSON.stringify([...r.runs,...r.diagnosis][0]))'
