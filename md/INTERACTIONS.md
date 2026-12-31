@@ -51,6 +51,23 @@ Testler: `tests/chartAxisInteraction.test.mjs`, `tests/chartInteractionPolicy.te
 `ChartInteractionPolicy` bu davranış gruplarını scroll/scale/contextMenu/helpOverlay anahtarlarıyla
 görünür kılar; `DEFAULT_CHART_INTERACTION_POLICY` tek varsayımdır.
 
+### Otomatik fiyat ekseninin yumuşak geçişi (CE #851)
+
+Host `ChartDisplayOptions.smoothPriceAutoScale: true` verirse çalışır; varsayılan kapalıdır ve eksen yeni aralığa hemen
+gider. Açıkken ve auto-scale etkinken pan, X zoom, zaman ekseni drag'i ve pinch, fiyat eksenine yeni bir hedef aralık verir; eksen oraya
+üstel sönümlemeyle gider ([rangeDamping.ts](../src/core/model/rangeDamping.ts),
+[ChartAutoFit.ts](../src/features/chart/ChartAutoFit.ts)).
+
+- Alt ve üst sınır birbirinden bağımsızdır: dışa açılan sınırın zaman sabiti 50 ms, içe dönenin 160 ms. Hesap ölçek
+  uzayındadır (log eksende log) ve kare hızından bağımsızdır; bir adım en çok 50 ms sayılır. İki sınır da hedefe 0,25 px
+  yaklaşınca eksen tam hedefe oturur ve frame istenmez.
+- Adım, frame'in başında atılır; mumlar, heatmap, çizimler, fiyat etiketleri ve crosshair aynı frame'de aynı ekseni kullanır.
+- Hemen uygulananlar: ilk yükleme, sembol/zaman dilimi değişimi, reset'ler, linear/log, boyut değişimi, bağlı grafikten
+  gelen aralık, replay ve canlı veri. Geçiş sürerken gelen canlı veri yalnız hedefi yeniler.
+- Fiyat ekseni drag'i, Y zoom ve çizim noktası koyma, süren geçişi önce bitirir. Çizim aracı seçiliyken geçiş olmaz.
+  Var olan bir çizim tutulurken eksen olduğu yerde bekler, bırakılınca devam eder.
+- Sistemin `prefers-reduced-motion` ayarı açıksa ve worker'daki grafiklerde geçiş yoktur.
+
 ## Touch matrisi
 
 Dokunma yalnız `pointerType === "touch"` olan pointer'larda devreye girer. Mouse, pen ve

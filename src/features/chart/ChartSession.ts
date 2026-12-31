@@ -168,6 +168,11 @@ export interface ChartSessionOptions {
    * changes coalesced into it (`None` when only an explicit surface request or capture drew).
    */
   onRendered?: (surfaces: ChartSurfaceDirty, changes: ChartChange) => void;
+  /**
+   * Called at the start of every frame, before the session decides what the frame redraws. An
+   * `invalidate()` from here is drawn by that same frame; `requestFrame()` asks for the next one.
+   */
+  onFrameStart?: () => void;
   /** Called after every `invalidate()` with the semantic changes it carried. */
   onInvalidate?: (changes: ChartChange) => void;
   /** Highest pixel ratio the canvases render at; null (default) follows the window's devicePixelRatio. */
@@ -231,6 +236,9 @@ export class ChartSession {
   }) => void) | null = null;
   private rafScheduledAt: number | null = null;
   private readonly onInvalidateCb?: (changes: ChartChange) => void;
+  private readonly onFrameStartCb?: () => void;
+  /** `requestFrame()` was called: one more frame is due even if nothing is dirty. */
+  private frameRequested = false;
   private disposeDprWatcher: (() => void) | null = null;
   private maxDevicePixelRatio: number | null;
   private readonly webglOptions?: ChartWebGlOptions;
@@ -283,8 +291,9 @@ export class ChartSession {
   private interactionQualityController: InteractionQualityController | null = null;
   private interactionQualityUnsubscribe: (() => void) | null = null;
 
+  /** Something is left to draw, or a frame was asked for that may still draw (a gliding price axis). */
   get needsRender(): boolean {
-    return this.dirtySurfaces !== ChartSurfaceDirty.None;
+    return this.dirtySurfaces !== ChartSurfaceDirty.None || this.frameRequested;
   }
 
   /** What the chart is mounted in: the element on the page, or the panel an engine worker built. */
@@ -331,6 +340,7 @@ export class ChartSession {
     this.onResizeCb = opts.onResize;
     this.onRenderedCb = opts.onRendered;
     this.onInvalidateCb = opts.onInvalidate;
+    this.onFrameStartCb = opts.onFrameStart;
     this.maxDevicePixelRatio = opts.maxDevicePixelRatio ?? null;
     this.webglOptions = opts.webglOptions;
     this.useGlobalSchedulerOption = opts.useGlobalScheduler;
@@ -445,6 +455,13 @@ export class ChartSession {
     // would queue an idle successor after that frame repays the debt in its snapshot.
     if (!this.inPreSnapshotFrame) this.startRaf();
     this.onInvalidateCb?.(changes);
+  }
+
+  /** Run one more frame, which draws only what is dirty by then (see `onFrameStart`). */
+  requestFrame(): void {
+    if (this.destroyed) return;
+    this.frameRequested = true;
+    if (!this.inPreSnapshotFrame) this.startRaf();
   }
 
   setFrameCompletedObserver(
@@ -673,6 +690,8 @@ export class ChartSession {
       }
       if (!this.active || !this.gpuValid) return;
       this.finishPendingResize();
+      this.frameRequested = false;
+      this.onFrameStartCb?.();
     } finally {
       this.inPreSnapshotFrame = false;
     }
@@ -701,7 +720,7 @@ export class ChartSession {
       throw error;
     }
     this.failedFrames = 0;
-    if (this.dirtySurfaces !== ChartSurfaceDirty.None) this.startRaf();
+    if (this.dirtySurfaces !== ChartSurfaceDirty.None || this.frameRequested) this.startRaf();
   }
 
   private renderDirtySurfaces(): void {

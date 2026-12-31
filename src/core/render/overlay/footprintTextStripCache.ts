@@ -12,7 +12,9 @@
  * inside the strip's covered price band. Horizontal pan/zoom never rebuilds a
  * strip; vertical pan only rebuilds when the visible cells leave the covered
  * band; a changed row spacing is reused only while the worst row offset stays
- * within half a device pixel. The live bar is rebuilt whenever its cells change.
+ * within half a device pixel. While the spacing changes frame after frame (the
+ * price axis glides or is zoomed) outdated strips are left alone and those bars
+ * use the direct path (CE #851). The live bar is rebuilt whenever its cells change.
  *
  * Strip memory is bounded by a byte budget with least-recently-used eviction.
  * Strips used in the current frame are never evicted; when the budget cannot
@@ -181,6 +183,13 @@ export class FootprintTextStripCache {
   private bytes = 0;
   private peak = 0;
   private frame = 0;
+  /** Last frame that was checked for a moving row spacing, and its spacing. */
+  private spacingFrame = 0;
+  private spacing = Number.NaN;
+  /** Last frame in which a new row spacing made a strip useless. */
+  private outdatedFrame = Number.NEGATIVE_INFINITY;
+  /** The spacing outdated strips in the frame before and changed again: a strip built now is lost in the next. */
+  private spacingMoving = false;
   private pending: PendingBlit[] = [];
   private tx: DeviceTransform | null = null;
   private readonly counters = {
@@ -240,6 +249,7 @@ export class FootprintTextStripCache {
   begin(ctx: CanvasRenderingContext2D, view: View): boolean {
     this.pending = [];
     this.tx = null;
+    this.noteRowSpacing(view.pricePerPx);
     if (view.isLogScale()) return false;
     if (typeof ctx.drawImage !== "function") return false;
     const raw = typeof ctx.getTransform === "function" ? ctx.getTransform() : null;
@@ -257,6 +267,13 @@ export class FootprintTextStripCache {
       this.tx = { a: dpr, e: 0, f: 0 };
     }
     return true;
+  }
+
+  private noteRowSpacing(pricePerPx: number): void {
+    if (this.spacingFrame === this.frame) return;
+    this.spacingMoving = pricePerPx !== this.spacing && this.outdatedFrame === this.frame - 1;
+    this.spacingFrame = this.frame;
+    this.spacing = pricePerPx;
   }
 
   /**
@@ -315,6 +332,8 @@ export class FootprintTextStripCache {
       this.counters.reuses++;
       this.touch(bar, entry);
     } else {
+      if (entry !== undefined && entry.pricePerPx !== pricePerPx) this.outdatedFrame = this.frame;
+      if (this.spacingMoving) return this.fallback();
       const built = this.build(ctx, view, bar, barCache, cells, lo, hi, key, keysRevision, dpr, p);
       if (built === null) return this.fallback();
       entry = built;

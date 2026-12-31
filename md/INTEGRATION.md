@@ -40,6 +40,7 @@ varsayılanına döner, diğer alanlar korunur.
 | `numberLocale` | `en-US` | HUD sayıları, fiyat ekseni tick'leri, canlı fiyat marker'ı ve crosshair fiyatını BCP 47 locale ile biçimler; geçersiz locale `en-US`'a döner ve varsayılan hassasiyet korunur | `refreshDisplayOptions()` sonraki çizimde uygular |
 | `defaultFitColumns` | 250 | İlk ve reset yatay sığdırmanın hedeflediği sütun sayısı (dar plotta daha az sütun, daha okunur mum) | Yalnız sonraki sığdırma/reset'i etkiler; açık grafiğin zoom'u kendiliğinden değişmez |
 | `maxDevicePixelRatio` | yok (pencerenin `devicePixelRatio`'su) | Üç canvas'ın, footprint ve heatmap çizicilerinin kullandığı en yüksek piksel oranı (≥ 1); düşük sınır keskinlik yerine GPU belleği ve dolgu hızı kazandırır | Sonraki frame'de canvas'lar yeniden boyutlanır |
+| `smoothPriceAutoScale` | `false` | `true` iken kullanıcı kaydırınca veya yakınlaştırınca otomatik fiyat ekseni yeni aralığına sıçramak yerine kısa sürede geçer (CE #851). Aynı hareket yaklaşık iki kat kare çizer ve yoğun sahnede kare süresini uzatabilir; bu yüzden varsayılan kapalıdır. Sistemde "hareketi azalt" açıksa ayar ne olursa olsun geçiş yapılmaz | `refreshDisplayOptions()` hemen uygular; süren geçiş sonraki frame'de biter |
 | `antialias`, `powerPreference` | `true`, `default` | WebGL2 / WebGPU donanım özniteliği | Yalnız mount: context ilk `getContext` çağrısında sabitlenir, açık grafik değişmez; WebGPU cihaz seçiminde (`requestWebGpuDevice`) `powerPreference` kullanılır; sonradan mount edilenler yeni değeri alır |
 
 Bar özeti (O/H/L/C, Vol, Δ, Trades, Range, Chg) plotun genişliğine sığmıyorsa yoğunluktan bağımsız olarak
@@ -54,7 +55,7 @@ Telemetri açıkken (`configurePerformanceTelemetry({ enabled: true })`) WebGL b
 sınırına çarpan bir mount `canvas contexts unavailable` ile başarısız olur ve yüzey modeli `failed` olur).
 Davranışı değiştirmezler; telefonda `?perf` ile gerçek cihaz ölçümünün okuduğu değerlerdir.
 
-Harness bu seçenekleri URL'den okur: `?density=compact&fit=70&axisw=62&axish=32&dprcap=2&antialias=0&power=low-power`
+Harness bu seçenekleri URL'den okur: `?density=compact&fit=70&axisw=62&axish=32&dprcap=2&smoothaxis=1&antialias=0&power=low-power`
 ([harness/chart.ts](../harness/chart.ts)); `setDisplayOptions(...)` aynı cevabı çalışırken değiştirir.
 
 ## Emir defteri profili: `setBookProfile`

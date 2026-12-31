@@ -160,7 +160,7 @@ import type {
   MountChartRuntimeOptions,
 } from "./chartRuntimeContract.js";
 import { ChartAnalysisSnapshots, type ChartAnalysisSnapshotsHost } from "./ChartAnalysisSnapshots.js";
-import { ChartAutoFit, type ChartAutoFitHost } from "./ChartAutoFit.js";
+import { ChartAutoFit, type AutoFitReason, type ChartAutoFitHost } from "./ChartAutoFit.js";
 import { ChartFixedRangeOi, type ChartFixedRangeOiHost } from "./ChartFixedRangeOi.js";
 import { ChartFootprintCellDemand, type ChartFootprintCellDemandHost } from "./ChartFootprintCellDemand.js";
 import { ChartHigherTimeframeSync, type ChartHigherTimeframeSyncHost } from "./ChartHigherTimeframeSync.js";
@@ -815,6 +815,11 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         if (series.length > 0) this.autoFitter.fit();
         this._maybeApplyNpoc();
       },
+      onFrameStart: () => {
+        const { moved, more } = this.autoFitter.step();
+        if (moved) this.session.invalidate(ChartChange.Viewport);
+        if (more) this.session.requestFrame();
+      },
       onInvalidate: (changes) => {
         if ((changes & ChartChange.Viewport) !== 0) this.tradeBarController?.onViewportChanged();
         // A cell reader may have appeared, or the footprint cell budget/eviction needs maintenance.
@@ -972,7 +977,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       replay: this.replayCoordinator,
       isDisposed: () => this.disposed,
       getState: () => this.getState(),
-      autoFit: () => this.autoFitter.fit(),
+      autoFit: (reason) => this.autoFitter.fit(reason),
       shouldAutoFitSameBarLiveUpdate: () => this.autoFitter.shouldFitLiveUpdate(),
       setLoading: (loading) => this._setHistoryLoading(loading),
       revealCandles: () => this._revealHistoryCandles(),
@@ -1081,6 +1086,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       get syncController() { return chart.syncController; },
       get levelContextController() { return chart.levelContextController; },
       get cellDemand() { return chart.cellDemand; },
+      canGlide: () => chart.canGlidePriceAxis(),
       analysisContextForChart: () => chart.analysisContextForChart(),
       getTpoOrderFlowProfile: () => chart.getTpoOrderFlowProfile(),
     };
@@ -1127,6 +1133,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.requestedChartType = requestedType;
     this.setPanelState(constrainedNext);
     if (marketChanged || timeframeChanged) {
+      this.autoFitter.settle();
       this.captureCoordinator.noteSelectionChange();
       this.analysisSnapshots.noteSelection();
     }
@@ -1751,7 +1758,22 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   }
 
   get applyingExternal(): boolean { return this.syncController.isApplyingExternal; }
-  autoFit(): void { this.autoFitter.fit(); }
+  autoFit(reason?: AutoFitReason): void { this.autoFitter.fit(reason); }
+  settlePriceAxis(): void {
+    if (this.autoFitter.settle()) this.session.invalidate(ChartChange.Viewport);
+  }
+  holdPriceAxis(held: boolean): void {
+    if (held) this.autoFitter.hold();
+    else if (this.autoFitter.release()) this.session.invalidate(ChartChange.Viewport);
+  }
+
+  /** Whether the price axis may glide in the frames ahead (CE #851); a capture or a drawing being placed needs it still. */
+  private canGlidePriceAxis(): boolean {
+    if (!this.displayOptions.smoothPriceAutoScale || this.panel.realm.prefersReducedMotion?.() !== false) return false;
+    if (this.session?.isCapturePending()) return false;
+    const { drawings } = this.analysisContextForChart();
+    return !drawings || (drawings.activeTool === null && !drawings.hasDraft());
+  }
   emitVisibleRange(): void { this.syncController.emitVisibleRange(); }
   indexToTime(index: number): number | null { return this._indexToTime(index); }
   screenToDrawingPoint(cx: number, cy: number, temporaryMagnet = false, withoutMagnet = false): { time: number; price: number } {
@@ -2129,6 +2151,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   focusTradingDay(dayStart: number): Promise<void> { return this.historyController.focusTradingDay(dayStart); }
 
   private _setPriceAutoScaleFromControl(autoScale: boolean): void {
+    this.autoFitter.settle();
     this.view.setPriceAutoScale(autoScale);
     if (autoScale) this.autoFitter.fit();
     this.session.invalidate(ChartChange.Viewport);
