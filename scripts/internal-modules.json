@@ -113,7 +113,6 @@
   "features/chart/chartRuntimeContract",
   "features/chart/engineWorker/engineInputQueue",
   "features/chart/engineWorker/enginePanelInput",
-  "features/chart/engineWorker/engineWorkerFrames",
   "features/chart/engineWorker/engineWorkerProtocol",
   "features/chart/engineWorker/workerPanelSurface",
   "features/chart/heatmap/canvas/heatmapCellRasterCache",
