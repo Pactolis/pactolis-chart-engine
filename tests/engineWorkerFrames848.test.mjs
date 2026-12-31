@@ -75,6 +75,10 @@ test("CE #848: input is drawn when it is handled, once per frame", (t) => {
   assert.deepEqual(screen.drawn, ["a@17"], "the frame has had its drawing");
   screen.pass(FRAME);
   assert.deepEqual(screen.drawn, ["a@17", "b@36"], "what is left is drawn in the next one");
+  screen.frames.cancelAnimationFrame(screen.frames.requestAnimationFrame(() => assert.fail("it was cancelled")));
+  screen.pass(FRAME);
+  screen.input("c");
+  assert.deepEqual(screen.drawn.at(-1), "c@55", "a cancelled drawing does not hold up the next frame's");
 });
 
 test("CE #848: a stream of input with live data in every frame is drawn as it comes, one drawing per frame", (t) => {
@@ -135,6 +139,17 @@ test("CE #848: a frame reported again after its drawing does not get a second on
   assert.equal(screen.asked.size, 1, "it asks for the next one instead");
   screen.pass(FRAME * 2);
   assert.equal(screen.drawn.length, 2);
+});
+
+test("CE #848: a frame that is handed over late does not cost the next one its drawing", (t) => {
+  const screen = display(t);
+  screen.draw("a");
+  // The worker was busy: the frame of 16 ms gets its turn at 40 ms, and the one of 32 ms right after it.
+  screen.pass(40, { missed: true });
+  screen.report(1_016);
+  screen.draw("b");
+  screen.report(1_032);
+  assert.deepEqual(screen.drawn, ["a@40", "b@40"]);
 });
 
 test("CE #848: a drawing that throws does not take the others of its frame with it", (t) => {

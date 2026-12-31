@@ -58,7 +58,9 @@ açar. Bütün ölçüm en çok 25 dakikadır (`--minutes`), sığmayan koşular
 - **Girdi:** fare olayları sabit hızda gider (`--rate`), yanıt beklenmez. Modların çizdiği girdi sayısı %5'ten çok ayrılırsa
   rapor geçersiz sayılır.
 - **Meşguliyet:** sayfanın ve worker'ların saniyede kaç ms iş yaptığı, tarayıcının kendi izinden (`RunTask`). Kısa işler de
-  sayılır. Uzun kareler (`long-animation-frame`) ve 50 ms'yi aşan işler ayrıca yazılır.
+  sayılır. Uzun kareler (`long-animation-frame`) ve 50 ms'yi aşan işler ayrıca yazılır. Uzun kare, sayfanın kodu bitince
+  biter; canvas'ın tarayıcıya verilmesi içinde değildir, yalnız meşguliyette ve en uzun işte görünür. Yazılımsal çizimde
+  sürenin çoğu oradadır, bu yüzden meşgul bir sayfada uzun kare sayısı 0 çıkabilir.
 - **Kareler:** aralığın p50'si, p95'i ve ekranın kare süresinin bir buçuk katını aşanların oranı; dağılım `results.json`
   içindedir. Grafik kareleri çizen thread'in kendi `requestAnimationFrame` döngüsünden ölçülür.
 - **Bellek:** karşılaştırılan sayı JavaScript belleğidir. Tarayıcı canvas belleğini yalnız sayfada sayar, bu yüzden ayrı durur.

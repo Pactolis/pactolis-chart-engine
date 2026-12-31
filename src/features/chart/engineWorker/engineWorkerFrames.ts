@@ -36,7 +36,10 @@ export class EngineWorkerFrames implements FrameSource {
   /** When the current frame began, as the browser reported it. */
   private frameStart = 0;
   private frameMs = USUAL_FRAME_MS;
-  /** When the callbacks ran in the current frame; null while they still may. */
+  /**
+   * When the drawing of the current frame was due: the start of the frame, or the input it was drawn
+   * with. Null while it has none. Not when it really ran, which on a busy worker can be much later.
+   */
   private ranAt: number | null = null;
   private inputAt = -Infinity;
   private hold: ReturnType<typeof setTimeout> | null = null;
@@ -54,7 +57,8 @@ export class EngineWorkerFrames implements FrameSource {
     this.callbacks.delete(handle);
     if (this.callbacks.size > 0) return;
     this.endHold();
-    if (this.request === null) return;
+    // After a drawing the request also says when the next frame may be drawn; it stays.
+    if (this.request === null || this.ranAt !== null) return;
     this.scope.cancelAnimationFrame(this.request);
     this.request = null;
   }
@@ -62,7 +66,7 @@ export class EngineWorkerFrames implements FrameSource {
   /** The engine has handled input; what it asked to draw need not wait for the next frame. */
   inputHandled(): void {
     this.inputAt = performance.now();
-    if (this.callbacks.size > 0 && this.ranAt === null && this.inStep === 0) this.run();
+    if (this.callbacks.size > 0 && this.ranAt === null && this.inStep === 0) this.run(this.inputAt);
   }
 
   private requestFrame(): void {
@@ -83,10 +87,10 @@ export class EngineWorkerFrames implements FrameSource {
     if (this.callbacks.size === 0) return;
     const inputIsNear = this.inputAt < timestamp && timestamp - this.inputAt < this.frameMs * RECENT_FRAMES;
     if (this.hold !== null || this.inStep > 0 || !inputIsNear) {
-      this.run();
+      this.run(timestamp);
       return;
     }
-    this.hold = setTimeout(() => this.run(), Math.min(MAX_HOLD_MS, this.frameMs * HOLD_SHARE));
+    this.hold = setTimeout(() => this.run(timestamp), Math.min(MAX_HOLD_MS, this.frameMs * HOLD_SHARE));
     // Should the timer be late, the next frame does not wait again.
     this.requestFrame();
   };
@@ -101,13 +105,13 @@ export class EngineWorkerFrames implements FrameSource {
     this.frameStart = timestamp;
   }
 
-  private run(): void {
+  private run(due: number): void {
     this.endHold();
-    this.ranAt = performance.now();
-    const due = [...this.callbacks];
+    this.ranAt = due;
+    const waiting = [...this.callbacks];
     let failed = false;
     let failure: unknown;
-    for (const [handle, callback] of due) {
+    for (const [handle, callback] of waiting) {
       // One of the callbacks before it may have cancelled it.
       if (!this.callbacks.delete(handle)) continue;
       try {
