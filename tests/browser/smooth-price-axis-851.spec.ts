@@ -184,7 +184,8 @@ test("a live price move is applied at once, and during a glide it renews the tar
     return { start, wick, axis: window.__axis851.axis() };
   }, { market: MARKET, y: PLOT_Y });
   expect(during.wick, "the wick is in view").toBeGreaterThan(during.start + 1000);
-  expect(during.axis, "neither the zoom nor the trade moved the axis yet").toBe(during.start);
+  // A target within a quarter pixel is taken at once, so the first wheel steps may move the axis that little.
+  expect(Math.abs(during.axis - during.start), "neither the zoom nor the trade moved the axis yet").toBeLessThan(1);
   const steps = await quiet(page);
   const both = await axis(page);
   expect(both.axis).toBe(both.target);
