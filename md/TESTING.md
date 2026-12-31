@@ -61,6 +61,10 @@ açar. Bütün ölçüm en çok 25 dakikadır (`--minutes`), sığmayan koşular
   sayılır. Uzun kareler (`long-animation-frame`) ve 50 ms'yi aşan işler ayrıca yazılır. Uzun kare, sayfanın kodu bitince
   biter; canvas'ın tarayıcıya verilmesi içinde değildir, yalnız meşguliyette ve en uzun işte görünür. Yazılımsal çizimde
   sürenin çoğu oradadır, bu yüzden meşgul bir sayfada uzun kare sayısı 0 çıkabilir.
+- **Girdiden ekrana:** fare olayından, çizimi taşıyan karenin ekrana konmasına kadar. İki modda da aynı yerde biter
+  (`Display::DrawAndSwap`, tarayıcının izinden); ekranın kendi gecikmesi içinde değildir. "Input to drawn canvas" daha erken
+  biter: canvas çizilmiştir ama tarayıcı onu henüz almamıştır. İki kare arasında çizilen worker canvas'ı bir sonraki kareyi
+  bekler, bu yüzden hız kararı bu değerle verilmez. İzde çizimlerin %95'i bulunamazsa değer boş kalır ve rapor geçersiz sayılır.
 - **Kareler:** aralığın p50'si, p95'i ve ekranın kare süresinin bir buçuk katını aşanların oranı; dağılım `results.json`
   içindedir. Grafik kareleri çizen thread'in kendi `requestAnimationFrame` döngüsünden ölçülür.
 - **Bellek:** karşılaştırılan sayı JavaScript belleğidir. Tarayıcı canvas belleğini yalnız sayfada sayar, bu yüzden ayrı durur.
@@ -70,7 +74,7 @@ açar. Bütün ölçüm en çok 25 dakikadır (`--minutes`), sığmayan koşular
 `benchmark-results/engine-worker/results.json` ve `summary.md` her koşudan sonra yazılır. Bir koşu düşerse rapora geçer, yeni
 tarayıcıyla sıradaki koşu başlar ve komut sonunda hata koduyla çıkar.
 `tests/browser/engine-worker-benchmark-848.spec.ts` bilerek yavaşlatılan sayfanın görüldüğünü, yoğun yükün iki yerde de
-çizildiğini ve çizilmeyen heatmap'in koşuyu düşürdüğünü dener.
+çizildiğini, çizilmeyen heatmap'in koşuyu düşürdüğünü ve kare arasında çizilen canvas'ın ekranı beklediğini dener.
 
 ## CI ve artifact kapsamı
 

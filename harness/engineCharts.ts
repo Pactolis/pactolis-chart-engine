@@ -183,7 +183,7 @@ export interface PageMeasurement {
 }
 
 /** What the page's own thread sees while charts are used. */
-export function measurePage(): { end(): void; result(): Promise<PageMeasurement> } {
+export function measurePage(): { readonly startedAt: number; end(): void; result(): Promise<PageMeasurement> } {
   const observers = ["longtask", "long-animation-frame"].map((type) => {
     if (!PerformanceObserver.supportedEntryTypes.includes(type)) throw new Error(`this browser does not report "${type}" entries`);
     const entries: (PerformanceEntry & { readonly blockingDuration?: number })[] = [];
@@ -199,8 +199,10 @@ export function measurePage(): { end(): void; result(): Promise<PageMeasurement>
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
-  performance.mark(MEASURE_START);
+  const start = performance.mark(MEASURE_START);
   return {
+    /** When the start mark was set, in epoch ms: the browser's trace has the same mark in its own time. */
+    startedAt: performance.timeOrigin + start.startTime,
     end() {
       endedAt = performance.now();
       performance.mark(MEASURE_END);

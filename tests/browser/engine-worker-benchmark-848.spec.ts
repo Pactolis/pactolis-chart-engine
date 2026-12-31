@@ -1,7 +1,8 @@
 import { expect, test, type Browser } from "@playwright/test";
 
 import { LIVE_CHART_STEP, buildLiveChartData } from "../../harness/liveChartData.mjs";
-import { measure } from "../../scripts/engine-worker-benchmark.mjs";
+import { TRACED, measure } from "../../scripts/engine-worker-benchmark.mjs";
+import { median, screenClock } from "../../scripts/engineWorkerReport.mjs";
 import { FUNCTIONAL_WEBGL_ARGS } from "./support/history.js";
 import { chromiumLaunchOptions } from "./support/launch.js";
 
@@ -38,6 +39,7 @@ test("the heavy load is drawn on the page and in a worker, with the same input",
   expect(page.workerBusy).toBe(0);
   expect(worker.workerBusy).toBeGreaterThan(worker.mainBusy);
   expect(worker.drawsPerSecond).toBeGreaterThan(0);
+  for (const { inputToScreenP50, inputToDrawnP50 } of [page, worker]) expect(inputToScreenP50).toBeGreaterThan(inputToDrawnP50);
 });
 
 test("a heatmap that is not drawn fails the run", async ({ browser }) => {
@@ -45,4 +47,49 @@ test("a heatmap that is not drawn fails the run", async ({ browser }) => {
   // Every level is below the smallest one the heatmap shows.
   const faint = books.map(({ t, cells }) => ({ t, cells: cells.map(([price]) => [price, 1, 1]) }));
   await expect(run(browser, { load: "heavy", data: { bars, books: faint, priceStep: LIVE_CHART_STEP } })).rejects.toThrow(/did not draw: heatmap/);
+});
+
+test("a worker's canvas drawn between two frames counts until it is on the screen, not until it is drawn", async ({ browser }) => {
+  const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
+  await page.goto("http://127.0.0.1:4173/harness/blank.html");
+  await browser.startTracing(page, { categories: TRACED });
+  const { epoch, drawn } = await page.evaluate(async () => {
+    const { startTime } = performance.mark("start");
+    const work = async (): Promise<void> => {
+      const canvas = await new Promise<OffscreenCanvas>((resolve) => addEventListener("message", ({ data }) => resolve(data), { once: true }));
+      const context = canvas.getContext("2d")!;
+      const drawn = { inFrame: [] as number[], between: [] as number[] };
+      const draw = (when: keyof typeof drawn): void => {
+        context.fillStyle = `rgb(${(drawn[when].length * 40) % 255} 80 80)`;
+        context.fillRect(0, 0, 200, 200);
+        performance.mark(`${when} ${drawn[when].length}`);
+        drawn[when].push(performance.timeOrigin + performance.now());
+      };
+      const frame = (): Promise<number> => new Promise((resolve) => requestAnimationFrame(resolve));
+      for (let i = 0; i < 40; i++) { await frame(); draw("inFrame"); }
+      let frames = 0;
+      const keepFrames = (): void => { if (frames++ < 200) requestAnimationFrame(keepFrames); };
+      keepFrames();
+      for (let i = 0; i < 40; i++) { await frame(); await new Promise((resolve) => setTimeout(resolve, 3)); draw("between"); }
+      postMessage(drawn);
+    };
+    const worker = new Worker(URL.createObjectURL(new Blob([`(${work})()`], { type: "text/javascript" })));
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 200;
+    document.body.append(canvas);
+    const offscreen = canvas.transferControlToOffscreen();
+    worker.postMessage(offscreen, [offscreen]);
+    const drawn = await new Promise<{ inFrame: number[]; between: number[] }>((resolve) => { worker.onmessage = ({ data }) => resolve(data); });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    return { epoch: performance.timeOrigin + startTime, drawn };
+  });
+  const onScreen = screenClock(JSON.parse((await browser.stopTracing()).toString()).traceEvents, { mark: "start", epoch });
+  await page.close();
+  const waits = (when: keyof typeof drawn): number[] => drawn[when].flatMap((time, i) => {
+    const at = onScreen(`${when} ${i}`);
+    return at === null ? [] : [at - time];
+  });
+  const [inFrame, between] = [waits("inFrame"), waits("between")];
+  expect(Math.min(inFrame.length, between.length)).toBeGreaterThanOrEqual(38);
+  expect(median(between)!).toBeGreaterThan(median(inFrame)! + 5);
 });

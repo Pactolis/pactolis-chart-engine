@@ -5,7 +5,7 @@ import { SIZE_BUCKETS, buildLiveChartData } from "../harness/liveChartData.mjs";
 import { parseOptions } from "../scripts/engine-worker-benchmark.mjs";
 import {
   busyTime, formatSummary, histogram, inputSteps, invalidReasons, lateShare, median, missingParts, percentile, planDiagnosis, planRuns,
-  splitMemory, unequalInputs,
+  screenClock, splitMemory, unequalInputs,
 } from "../scripts/engineWorkerReport.mjs";
 
 test("CE #842: the comparison runs 1, 4 and 8 charts three times, each mode in both orders", () => {
@@ -32,7 +32,7 @@ test("CE #842: software drawing, another backend or too few repeats is no eviden
 
 const measured = {
   backend: "webgl2", seconds: 10, mainBusy: 165.4, workerBusy: 0, workersBusy: 0, blockingMs: 0, longestTaskMs: 60, longFrames: 2, longFrameBlockingMs: 31,
-  pageFrameP50: 16.6, pageFrameP95: 16.7, pageFrameLate: 1.25, chartFrameP50: 16.6, chartFrameP95: 16.8, chartFrameLate: 5, inputToPaintP50: 8, inputToPaintP95: 12.34,
+  pageFrameP50: 16.6, pageFrameP95: 16.7, pageFrameLate: 1.25, chartFrameP50: 16.6, chartFrameP95: 16.8, chartFrameLate: 5, inputToScreenP50: 14, inputToScreenP95: 21.56, inputToDrawnP50: 8, inputToDrawnP95: 12.34,
   drawsPerSecond: 60, inputsSent: 900, inputs: 900, jsMemoryMb: null, canvasMemoryMb: null, memoryMb: null, frames: { page: {}, chart: {} },
 };
 const meta = {
@@ -46,7 +46,8 @@ test("CE #842: the summary gives the median and the spread of every metric per c
   const summary = formatSummary({ meta, runs, invalid: [] });
   assert.match(summary, /\| Metric \| main thread \| up to 3 charts per worker \|/);
   assert.match(summary, /\| Main thread blocked \(ms\) \| 200 \(100 to 300\) \| 0 \(0 to 0\) \|/);
-  assert.match(summary, /\| Input to paint p95 \(ms\) \| 12\.3 \(12\.3 to 12\.3\)/);
+  assert.match(summary, /\| Input to screen p95 \(ms\) \| 21\.6 \(21\.6 to 21\.6\)/);
+  assert.match(summary, /\| Input to drawn canvas, not yet shown, p95 \(ms\) \| 12\.3 \(12\.3 to 12\.3\)/);
   assert.match(summary, /\| JavaScript memory \(MB\) \| not available \|/);
   assert.match(summary, /Measured on a graphics card/);
   assert.match(formatSummary({ meta, runs, invalid: ["the browser draws in software"] }), /\*\*Not evidence of speed:\*\* the browser draws in software\./);
@@ -132,4 +133,34 @@ test("CE #848: the busy chart's data reaches the current hour and fills the trad
   assert.equal(books.length, bars.length);
   assert.ok(Date.now() - bars.at(-1).t < 2 * 3_600_000);
   assert.ok(bars.every(({ cells, dbs }) => cells.length > 5 && dbs.length === SIZE_BUCKETS));
+});
+
+test("CE #848: input ends on the screen, for a page and for a worker whose canvas waits for the next frame", () => {
+  // Trace times are microseconds of another clock: 1000 there is 5 ms here, so 4 ms are added.
+  const [renderer, viz] = [{ pid: 7 }, { pid: 8, tid: 80, ph: "X" }];
+  const [page, compositor, worker] = [{ ...renderer, tid: 1 }, { ...renderer, tid: 2 }, { ...renderer, tid: 3 }];
+  const mark = (thread, name, ts) => ({ ...thread, name, ts, ph: "I", cat: "blink.user_timing" });
+  const frame = (ts, dur) => ({ ...worker, name: "WorkerAnimationFrameProvider::BeginFrame", ph: "X", ts, dur });
+  const handover = (ts) => ({ ...worker, name: "CanvasResourceDispatcher::DispatchFrame", ph: "X", ts, dur: 20 });
+  const received = (sink, ts) => ({ ...viz, name: "Surface::ActivateFrame", ts, dur: 5, args: { SurfaceId: `SurfaceId(FrameSinkId(6, ${sink}), LocalSurfaceId(1, 1, AB...))` } });
+  const swap = (ts, dur) => ({ ...viz, name: "Display::DrawAndSwap", ts, dur });
+  const canvas = 2 ** 31;
+  const events = [
+    mark(page, "start", 1_000), mark(page, "on the page", 8_000), mark(worker, "waits", 5_000), mark(worker, "in a frame", 34_200), mark(worker, "never shown", 51_000),
+    // Between two frames: one canvas goes at once and could be shown at 9 ms, the others go with the next frame.
+    handover(5_100), received(canvas + 2, 5_150), frame(18_000, 900), handover(18_100), handover(18_400), received(canvas, 18_150), received(canvas + 1, 18_450),
+    frame(34_000, 900), handover(34_400), received(canvas, 34_450), swap(34_500, 100), frame(50_700, 900), handover(51_300), received(canvas, 51_350),
+    // The page's frame before (41) is shown while 42 is on its way.
+    { ...page, name: "Commit", ph: "X", ts: 9_000, dur: 700, args: { frameSeqId: 42 } },
+    { ...compositor, name: "DrawFrame", ph: "I", ts: 9_100, args: { frameSeqId: 41 } }, received(10, 9_150),
+    { ...compositor, name: "DrawFrame", ph: "I", ts: 9_900, args: { frameSeqId: 42 } }, received(10, 9_950),
+    swap(9_200, 100), swap(10_000, 300), swap(18_200, 100), swap(19_000, 200),
+  ];
+  const onScreen = screenClock(events, { mark: "start", epoch: 5 });
+  assert.equal(onScreen("waits"), 19.2 + 4, "with its last canvas");
+  assert.equal(onScreen("in a frame"), 34.6 + 4);
+  assert.equal(onScreen("never shown"), null);
+  assert.equal(onScreen("on the page"), 10.3 + 4);
+  assert.equal(onScreen("no such drawing"), null);
+  assert.throws(() => screenClock(events, { mark: "nothing", epoch: 0 }), /does not hold the mark "nothing"/);
 });

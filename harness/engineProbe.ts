@@ -44,20 +44,28 @@ const partsOf = (panelId: string): RuntimeParts => {
 
 const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
 
-// --- Input to paint -----------------------------------------------------------------------------
+// --- From input to a drawn canvas -----------------------------------------------------------------
 
 /** One event the engine handled: when it happened (epoch ms) and how many inputs it stands for. */
 interface HandledInput { time: number; inputs: number }
 
-const paintDelays: number[] = [];
+/**
+ * An input whose chart is up to date, in epoch ms. `drawing` names the mark of the drawing that
+ * holds it, null when the input changed nothing. A drawn canvas is not on the screen yet: the
+ * browser still has to take it over, which the benchmark reads from the browser's trace.
+ */
+export interface SettledInput { readonly time: number; readonly settled: number; readonly drawing: string | null }
+
+const settledInputs: SettledInput[] = [];
 let paintedInputs = 0;
 const waiting = new Map<string, HandledInput[]>();
 let watching = false;
 
 const epochNow = (): number => performance.timeOrigin + performance.now();
 
-function painted(at: number, { time, inputs }: HandledInput): void {
-  paintDelays.push(at - time);
+function painted(panelId: string, at: number, { time, inputs }: HandledInput): void {
+  const drawn = performance.timeOrigin + (drawnAt.get(panelId) ?? -Infinity);
+  settledInputs.push({ time, settled: at, drawing: drawn >= time ? drawingMark(panelId) : null });
   paintedInputs += inputs;
 }
 
@@ -66,7 +74,7 @@ function settlePainted(): void {
   const now = epochNow();
   for (const [panelId, inputs] of waiting) {
     if (getChartRuntime(panelId) && partsOf(panelId).session.needsRender) continue;
-    for (const input of inputs) painted(now, input);
+    for (const input of inputs) painted(panelId, now, input);
     waiting.delete(panelId);
   }
 }
@@ -89,7 +97,7 @@ function watchPaint(): void {
  */
 export function notePaintOf(panelId: string, input: HandledInput, arrived = Infinity): void {
   if ((drawnAt.get(panelId) ?? -Infinity) >= arrived && !partsOf(panelId).session.needsRender) {
-    painted(epochNow(), input);
+    painted(panelId, epochNow(), input);
     return;
   }
   const inputs = waiting.get(panelId);
@@ -102,7 +110,10 @@ export function notePaintOf(panelId: string, input: HandledInput, arrived = Infi
 
 /** When each chart was last drawn (`performance.now()`), and how often, while a measurement runs. */
 const drawnAt = new Map<string, number>();
+const drawings = new Map<string, number>();
 let draws = 0;
+/** The mark in the browser's trace that says where a chart's latest drawing ended, and on which thread. */
+const drawingMark = (panelId: string): string => `engine-benchmark-drawing ${drawings.get(panelId)} of ${panelId}`;
 const stopCounting: (() => void)[] = [];
 
 function countDraws(): void {
@@ -117,6 +128,9 @@ function countDraws(): void {
       if (!due) return;
       draws += 1;
       drawnAt.set(panelId, performance.now());
+      drawings.set(panelId, (drawings.get(panelId) ?? 0) + 1);
+      performance.mark(drawingMark(panelId));
+      performance.clearMarks(drawingMark(panelId));
       // After the other charts of this frame, which may be drawn outside a frame callback.
       queueMicrotask(settlePainted);
     };
@@ -305,7 +319,7 @@ export const probes = {
   },
   /** Starts a measurement; `stopMeasure` returns what this thread saw of it. */
   startMeasure() {
-    paintDelays.length = 0;
+    settledInputs.length = 0;
     paintedInputs = 0;
     waiting.clear();
     countDraws();
@@ -321,7 +335,7 @@ export const probes = {
     const deadline = performance.now() + 5_000;
     while (waiting.size > 0 && performance.now() < deadline) await nextFrame();
     for (const stop of stopCounting.splice(0)) stop();
-    return { inputToPaint: [...paintDelays], inputs: paintedInputs, draws, frameIntervals: times.slice(1).map((time, i) => time - times[i]!) };
+    return { settledInputs: [...settledInputs], inputs: paintedInputs, draws, frameIntervals: times.slice(1).map((time, i) => time - times[i]!) };
   },
 } as const;
 
