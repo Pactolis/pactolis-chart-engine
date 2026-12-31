@@ -47,6 +47,7 @@
   "core/model/priceScaleConversions",
   "core/model/priceTickMarkBuilder",
   "core/model/priceTickStep",
+  "core/model/rangeDamping",
   "core/model/recentTradeIds",
   "core/model/timeScaleOptions",
   "core/model/timeTickMarks",

@@ -43,7 +43,7 @@ export function dataDegradedFlags(): Record<string, string | undefined> {
 // --- Display options -------------------------------------------------------------
 
 // A host adapts charts to its screen through ChartHost.displayOptions. The harness answers from the
-// URL (`density=compact&dprcap=2&antialias=0&power=low-power&fit=80&axisw=62&axish=22`) and lets a
+// URL (`density=compact&dprcap=2&antialias=0&power=low-power&fit=80&axisw=62&axish=22&smoothaxis=0`) and lets a
 // spec change the answer while charts are mounted.
 function displayOptionsFromSearch(search: string): ChartDisplayOptions {
   const params = new URLSearchParams(search);
@@ -59,6 +59,7 @@ function displayOptionsFromSearch(search: string): ChartDisplayOptions {
     ...(number("axish") !== undefined ? { timeAxisHeight: number("axish") } : {}),
     ...(number("fit") !== undefined ? { defaultFitColumns: number("fit") } : {}),
     ...(number("dprcap") !== undefined ? { maxDevicePixelRatio: number("dprcap") } : {}),
+    ...(params.has("smoothaxis") ? { smoothPriceAutoScale: params.get("smoothaxis") !== "0" } : {}),
     ...(params.has("antialias") ? { antialias: params.get("antialias") !== "0" } : {}),
     ...(power === "default" || power === "low-power" || power === "high-performance"
       ? { powerPreference: power as ChartPowerPreference }

@@ -22,6 +22,9 @@ export type SurfaceOwner = Document | null | undefined;
 const realms = new WeakMap<Document, DomRealm>();
 
 class DomRealm implements SurfaceRealm {
+  /** Kept because it is read on every pan step; the browser keeps `matches` current. */
+  private reducedMotion: MediaQueryList | null = null;
+
   constructor(private readonly doc: Document) {}
 
   get frames(): (FrameSource & Window) | null { return this.doc.defaultView; }
@@ -46,6 +49,11 @@ class DomRealm implements SurfaceRealm {
     };
     rearm();
     return () => query?.removeEventListener("change", rearm);
+  }
+
+  prefersReducedMotion(): boolean | undefined {
+    this.reducedMotion ??= this.doc.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)") ?? null;
+    return this.reducedMotion?.matches;
   }
 
   observeIntersection(canvas: SurfaceCanvas, listener: (intersecting: boolean) => void): (() => void) | null {
