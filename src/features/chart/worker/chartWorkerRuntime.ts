@@ -196,6 +196,7 @@ interface WorkerScheduledEntry {
   callback: () => void;
   priority: WorkerFramePriority;
   isPaused: () => boolean;
+  onError: (error: unknown) => void;
 }
 
 const WORKER_PRIORITY_ORDER: Record<WorkerFramePriority, number> = {
@@ -271,11 +272,12 @@ export class ChartWorkerFrameScheduler {
     callback: () => void,
     priority: WorkerFramePriority,
     isPaused: () => boolean,
+    onError: (error: unknown) => void = (error) => console.error("[chart worker] frame failed", error),
   ): { cancel: () => void } | null {
     if (this.disposed || isPaused()) {
       return null;
     }
-    this.pending.set(token, { token, callback, priority, isPaused });
+    this.pending.set(token, { token, callback, priority, isPaused, onError });
     this.ensureScheduled();
     return {
       cancel: () => {
@@ -349,34 +351,35 @@ export class ChartWorkerFrameScheduler {
     const snapshot = [...this.pending.values()];
     snapshot.sort((a, b) => WORKER_PRIORITY_ORDER[a.priority] - WORKER_PRIORITY_ORDER[b.priority]);
 
-    const deferredPassive: WorkerScheduledEntry[] = [];
     let executedCallbacks = 0;
-    for (let i = 0; i < snapshot.length; i++) {
-      const entry = snapshot[i]!;
-      if (!this.pending.has(entry.token)) continue;
-      if (entry.isPaused()) {
+    try {
+      for (let i = 0; i < snapshot.length; i++) {
+        const entry = snapshot[i]!;
+        if (!this.pending.has(entry.token)) continue;
+        if (entry.isPaused()) {
+          this.pending.delete(entry.token);
+          continue;
+        }
+        // Left pending: the next frame takes it.
+        if (throttlePassive && entry.priority === "passive") continue;
         this.pending.delete(entry.token);
-        continue;
+        executedCallbacks++;
+        try {
+          entry.callback();
+        } catch (error) {
+          // The panels share this loop; one that fails must not cost the others their frame (CE #859).
+          entry.onError(error);
+        }
       }
-      if (throttlePassive && entry.priority === "passive") {
-        deferredPassive.push(entry);
-        continue;
+    } finally {
+      if (executedCallbacks > 0) {
+        const endNow = this.clock ? this.clock.now() : (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
+        const frameMs = Math.max(0, endNow - now);
+        this.lastFrameMs = frameMs;
+        this.frameCostEmaMs = this.frameCostEmaMs === 0
+          ? frameMs
+          : this.frameCostEmaMs * (1 - WORKER_FRAME_COST_EMA_ALPHA) + frameMs * WORKER_FRAME_COST_EMA_ALPHA;
       }
-      this.pending.delete(entry.token);
-      executedCallbacks++;
-      entry.callback();
-    }
-
-    if (executedCallbacks > 0) {
-      const endNow = this.clock ? this.clock.now() : (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
-      const frameMs = Math.max(0, endNow - now);
-      this.lastFrameMs = frameMs;
-      this.frameCostEmaMs = this.frameCostEmaMs === 0
-        ? frameMs
-        : this.frameCostEmaMs * (1 - WORKER_FRAME_COST_EMA_ALPHA) + frameMs * WORKER_FRAME_COST_EMA_ALPHA;
-    }
-
-    if (deferredPassive.length > 0 || this.pending.size > 0) {
       this.ensureScheduled();
     }
   }
@@ -725,6 +728,10 @@ export class ChartWorkerPanelRuntime {
   private flushingInputs = false;
   /** The frame being drawn is read back by `handleCapture`. */
   private renderingCapture = false;
+  /** What the frame being drawn took from the pending changes, for one more try if it fails. */
+  private frameUnderWay: { changes: number; surfaces: number } | null = null;
+  /** Scheduled frames that failed since the last one that did not. */
+  private failedFrames = 0;
   private initPromise: Promise<void> = Promise.resolve();
   /** Async tails of state updates (overlay load, surface swap), run one at a time in arrival order. */
   private stateUpdateTail: Promise<void> = Promise.resolve();
@@ -972,6 +979,7 @@ export class ChartWorkerPanelRuntime {
       ? ChartChange.None
       : this.pendingChanges === ChartChange.None ? ChartChange.All : this.pendingChanges;
     const pendingSurfaces = this.pendingSurfaces;
+    this.frameUnderWay = { changes: this.pendingChanges, surfaces: pendingSurfaces };
     this.pendingChanges = ChartChange.None;
     this.pendingSurfaces = ChartSurfaceDirty.None;
 
@@ -2933,19 +2941,36 @@ export class ChartWorkerPanelRuntime {
 
   private scheduledPriority: WorkerFramePriority | null = null;
 
+  private drawScheduledFrame(): void {
+    this.scheduledFrame = null;
+    this.scheduledPriority = null;
+    this.frameUnderWay = null;
+    this.renderNow(true);
+    this.failedFrames = 0;
+  }
+
+  /**
+   * Reports a frame that failed and, as on the main thread, draws it once more: that covers a
+   * passing fault. A lasting one waits for the next change instead of failing on every frame.
+   */
+  private readonly onFrameError = (error: unknown): void => {
+    this.endpoint.reportError("WORKER_FRAME_FAILED", "frame", error);
+    if (this.disposed || ++this.failedFrames > 1 || !this.frameUnderWay) return;
+    this.pendingChanges |= this.frameUnderWay.changes;
+    this.pendingSurfaces |= this.frameUnderWay.surfaces;
+    if (!this.paused && !this.scheduledFrame) this.scheduleFrame();
+  };
+
   private scheduleFrame(): void {
     if (this.frameScheduler) {
       const priority = this.framePriority();
       this.scheduledPriority = priority;
       const handle = this.frameScheduler.schedule(
         this,
-        () => {
-          this.scheduledFrame = null;
-          this.scheduledPriority = null;
-          this.renderNow(true);
-        },
+        () => this.drawScheduledFrame(),
         priority,
         () => this.disposed || this.paused,
+        this.onFrameError,
       );
       this.scheduledFrame = handle;
       if (!handle) this.scheduledPriority = null;
@@ -2954,8 +2979,11 @@ export class ChartWorkerPanelRuntime {
     const remainingBudgetMs = Math.max(0, 16 - this.lastRenderDurationMs);
     this.scheduledPriority = null;
     this.scheduledFrame = scheduleWorkerFrame(() => {
-      this.scheduledFrame = null;
-      this.renderNow(true);
+      try {
+        this.drawScheduledFrame();
+      } catch (error) {
+        this.onFrameError(error);
+      }
     }, remainingBudgetMs);
   }
 
