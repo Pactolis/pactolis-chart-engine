@@ -25,10 +25,10 @@ jobs:
       # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
       - name: Set git's default branch name
         run: sudo git config --system init.defaultBranch main
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
       - run: npm ci --no-audit --no-fund
@@ -58,11 +58,11 @@ jobs:
       # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
       - name: Set git's default branch name
         run: sudo git config --system init.defaultBranch main
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - id: select
@@ -84,10 +84,10 @@ jobs:
       # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
       - name: Set git's default branch name
         run: sudo git config --system init.defaultBranch main
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
@@ -97,7 +97,7 @@ jobs:
           SPECS: ${{ needs.changes.outputs.browser_specs }}
         run: npm run test:browser -- --project=default --shard=${{ matrix.shard }} --pass-with-no-tests $SPECS
       - if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-results-shard-${{ strategy.job-index }}
           path: test-results/
@@ -113,10 +113,10 @@ jobs:
       # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
       - name: Set git's default branch name
         run: sudo git config --system init.defaultBranch main
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
@@ -124,7 +124,7 @@ jobs:
       - run: npx --no-install playwright install --with-deps chromium
       - run: npm run test:browser -- --project=lifecycle --workers=1
       - if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lifecycle-results
           path: test-results/
@@ -151,23 +151,23 @@ jobs:
       # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
       - name: Set git's default branch name
         run: sudo git config --system init.defaultBranch main
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
       - run: npm run test:browser -- --project=census --workers=1 ${{ matrix.filter }} "#308 burst"
       - if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: census-results-${{ matrix.part }}
           path: test-results/
           retention-days: 3
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: census-evidence-${{ matrix.part }}
           path: test-results/**/census-evidence.json
@@ -187,11 +187,11 @@ jobs:
       # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
       - name: Set git's default branch name
         run: sudo git config --system init.defaultBranch main
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
@@ -205,7 +205,7 @@ jobs:
           npx --no-install playwright install chromium
       - run: node scripts/pan-regression-check.mjs --base "$RUNNER_TEMP/base" --runs 2
       - if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pan-benchmark
           path: benchmark-results/pan-comparison/
