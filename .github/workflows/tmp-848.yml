@@ -1,30 +1,40 @@
 name: tmp-848
 on: { push: { branches: ["tmp/848-olcum-deneme"] } }
 permissions: { contents: read }
-concurrency: { group: tmp-848, cancel-in-progress: true }
+concurrency: { group: "tmp-848-${{ github.sha }}" }
 jobs:
   bench:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        src: [before, after]
-        args:
-          - "--loads heavy --charts 1,4 --repeats 1 --seconds 4 --no-diagnosis"
-          - "--loads light --charts 1 --repeats 3 --seconds 5"
+        include:
+          - args: "--loads light --charts 1,4 --repeats 3 --seconds 5"
+            window: "1920x1080"
+          - args: "--loads light,heavy --charts 1,4 --repeats 3 --seconds 5 --no-diagnosis"
+            window: "800x500"
+          - args: "--loads heavy --charts 8 --repeats 1 --seconds 5 --no-diagnosis"
+            window: "1920x1080"
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@v7
         with: { node-version: 24 }
-      - if: matrix.src == 'before'
-        run: rm -r src && git checkout origin/main -- src
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npm run benchmark:engine-worker -- --software ${{ matrix.args }}
-      - if: always()
-        run: cat benchmark-results/engine-worker/summary.md && node -e 'const r=require("./benchmark-results/engine-worker/results.json");console.log(JSON.stringify(r.failures));for(const x of r.runs)console.log(JSON.stringify(x))'
+      - run: |
+          W=${{ matrix.window }}
+          sed -i "s/^const VIEWPORT = .*/const VIEWPORT = { width: ${W%x*}, height: ${W#*x} };/" scripts/engine-worker-benchmark.mjs
+          cp -r . /tmp/before && cd /tmp/before && rm -r src && git checkout origin/main -- src
+      - run: |
+          for side in before after; do
+            [ $side = before ] && cd /tmp/before || cd "$GITHUB_WORKSPACE"
+            echo "SIDE $side"
+            npm run benchmark:engine-worker -- --software ${{ matrix.args }} || true
+            grep -v "^$" benchmark-results/engine-worker/summary.md
+            node -e 'const r=require("./benchmark-results/engine-worker/results.json");for(const x of [...r.runs,...r.diagnosis]){const {frames,...y}=x;console.log("RAW "+JSON.stringify(y))}'
+          done
   spec:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -34,6 +44,5 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npx playwright test tests/browser/engine-worker-benchmark-848.spec.ts tests/browser/engine-worker-842.spec.ts --project=default --reporter=list
-      - if: always()
-        run: node shot.mjs
+      - run: npx playwright test tests/browser/engine-worker-benchmark-848.spec.ts --project=default --reporter=list --repeat-each=4
+      - run: npx playwright test tests/browser/engine-worker-842.spec.ts --project=default --reporter=list

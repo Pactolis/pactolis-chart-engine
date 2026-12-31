@@ -181,33 +181,37 @@ export interface PageMeasurement {
   readonly frameIntervals: number[];
 }
 
-/** What the page's own thread saw while charts were used. */
-export function measurePage(): { stop(): PageMeasurement } {
-  const tasks: PerformanceEntry[] = [];
-  const longFrames: (PerformanceEntry & { readonly blockingDuration?: number })[] = [];
-  const observers = ([["longtask", tasks], ["long-animation-frame", longFrames]] as const).map(([type, entries]) => {
+/** What the page's own thread sees while charts are used. */
+export function measurePage(): { end(): void; result(): Promise<PageMeasurement> } {
+  const observers = ["longtask", "long-animation-frame"].map((type) => {
     if (!PerformanceObserver.supportedEntryTypes.includes(type)) throw new Error(`this browser does not report "${type}" entries`);
+    const entries: (PerformanceEntry & { readonly blockingDuration?: number })[] = [];
     const observer = new PerformanceObserver((list) => { entries.push(...list.getEntries()); });
     observer.observe({ type });
     return { observer, entries };
   });
   const frames: number[] = [];
-  let running = true;
+  let endedAt = Infinity;
   const frame = (timestamp: number): void => {
-    if (!running) return;
+    if (endedAt < Infinity) return;
     frames.push(timestamp);
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
   performance.mark(MEASURE_START);
   return {
-    stop() {
-      running = false;
+    end() {
+      endedAt = performance.now();
       performance.mark(MEASURE_END);
-      for (const { observer, entries } of observers) {
+    },
+    /** Ask once the page is quiet: a busy one hears about its long frames late. */
+    async result() {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const [tasks, longFrames] = observers.map(({ observer, entries }) => {
         entries.push(...observer.takeRecords());
         observer.disconnect();
-      }
+        return entries.filter(({ startTime }) => startTime < endedAt);
+      }) as [PerformanceEntry[], (PerformanceEntry & { readonly blockingDuration?: number })[]];
       return {
         blockingMs: tasks.reduce((sum, { duration }) => sum + Math.max(0, duration - 50), 0),
         longestTaskMs: Math.max(0, ...tasks.map(({ duration }) => duration)),

@@ -237,9 +237,11 @@ export const probes = {
    * whole and once without each of them. `nothing` is the difference between two whole ones. It
    * goes to the latest bar, where the live trades are, and leaves the heatmap off, so ask last.
    */
-  drawnPixels(panelId: string): Record<string, number> {
+  async drawnPixels(panelId: string): Promise<Record<string, number>> {
     const runtime = getChartRuntime(panelId)!;
     runtime.goLatest();
+    // The price range follows in a frame of its own.
+    await probes.settled(panelId);
     const whole = picture(panelId);
     const pixels: Record<string, number> = { nothing: changedPixels(whole, picture(panelId)) };
     for (const { id, type } of runtime.listIndicators()) {
@@ -294,11 +296,14 @@ export const probes = {
     frameTimes = [];
     requestAnimationFrame(recordFrames);
   },
-  stopMeasure() {
+  async stopMeasure() {
     if (tradeTimer !== null) clearInterval(tradeTimer);
     tradeTimer = null;
     const times = frameTimes ?? [];
     frameTimes = null;
+    // A thread that is behind still owes the last inputs their drawing.
+    const deadline = performance.now() + 5_000;
+    while (waiting.size > 0 && performance.now() < deadline) await nextFrame();
     for (const stop of stopCounting.splice(0)) stop();
     return { inputToPaint: [...paintDelays], inputs: paintedInputs, draws, frameIntervals: times.slice(1).map((time, i) => time - times[i]!) };
   },

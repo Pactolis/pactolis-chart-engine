@@ -218,10 +218,10 @@ export async function measure(browser, base, options) {
       await useCharts(page, steps, rate);
       measured = await page.evaluate(async () => {
         const { page: watch, threads } = /** @type {any} */ (window).__measured;
-        const own = watch.stop();
+        watch.end();
         const chartThreads = [];
         for (const chart of threads) chartThreads.push(await chart.probe("stopMeasure"));
-        return { own, chartThreads, problems: /** @type {any} */ (window).__charts.flatMap((/** @type {any} */ chart) => chart.problems) };
+        return { own: await watch.result(), chartThreads, problems: /** @type {any} */ (window).__charts.flatMap((/** @type {any} */ chart) => chart.problems) };
       });
     } finally {
       trace = await browser.stopTracing();
