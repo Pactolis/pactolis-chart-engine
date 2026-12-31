@@ -83,10 +83,12 @@ export class WorkerPageRealm implements SurfaceRealm {
   }
 
   update(next: EnginePageState): void {
-    const previous = this.page;
+    // Read before it takes effect: a broken description leaves the charts the page they had (CE #862).
+    const ratioChanged = next.devicePixelRatio !== this.page.devicePixelRatio;
+    const visibilityChanged = next.visibilityState !== this.page.visibilityState;
     this.page = next;
-    if (next.devicePixelRatio !== previous.devicePixelRatio) this.pixelRatio.call();
-    if (next.visibilityState !== previous.visibilityState) this.visibility.call();
+    if (ratioChanged) this.pixelRatio.call();
+    if (visibilityChanged) this.visibility.call();
   }
 }
 

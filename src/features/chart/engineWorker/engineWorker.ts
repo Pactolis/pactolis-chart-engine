@@ -159,6 +159,11 @@ class EnginePanel {
   }
 }
 
+/** Whether an input command can be handled and answered: events, the last of them with its number. */
+function isInputBatch(events: unknown): boolean {
+  return Array.isArray(events) && typeof (events[events.length - 1] as { seq?: unknown } | undefined)?.seq === "number";
+}
+
 /** The page starts a header drag only for the primary button and follows the pointer itself. */
 function dragStart(clientY: number): PaneDragStart {
   return { button: 0, clientY, pointerId: 0, currentTarget: null, preventDefault: () => undefined, stopPropagation: () => undefined };
@@ -228,6 +233,8 @@ export function startChartEngineWorker(options: EngineWorkerOptions): void {
       case "header": panel.header(command.command); panel.publish(); return;
       case "settings": surface.answerSettings(command.token, command.answer); panel.publish(); return;
       case "input":
+        // Without an event there is no `seq` to answer with (CE #862).
+        if (!isInputBatch(command.events)) throw new Error("an input command needs at least one event");
         for (const event of command.events) {
           try {
             surface.inputSurface.handle(event);
@@ -242,7 +249,15 @@ export function startChartEngineWorker(options: EngineWorkerOptions): void {
   };
 
   scope.addEventListener("message", (event) => {
-    if (isEngineMessage(event.data)) run(event.data as EngineWorkerCommand);
+    const { data } = event;
+    if (!isEngineMessage(data)) return;
+    try {
+      run(data as EngineWorkerCommand);
+    } catch (error) {
+      // A command that is broken or fails concerns its own chart, not the worker's others (CE #862).
+      const { panelId } = data as { panelId?: unknown };
+      report(typeof panelId === "string" ? panelId : null, error);
+    }
   });
   // Uncaught errors reach the page as the worker's own error event; rejections do not.
   scope.addEventListener("unhandledrejection", (event) => report(null, event.reason));
