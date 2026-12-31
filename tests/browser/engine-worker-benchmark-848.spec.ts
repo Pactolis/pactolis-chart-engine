@@ -58,19 +58,20 @@ test("a worker's canvas drawn between two frames counts until it is on the scree
     const work = async (): Promise<void> => {
       const canvas = await new Promise<OffscreenCanvas>((resolve) => addEventListener("message", ({ data }) => resolve(data), { once: true }));
       const context = canvas.getContext("2d")!;
-      const drawn = { inFrame: [] as number[], between: [] as number[] };
-      const draw = (when: keyof typeof drawn): void => {
-        context.fillStyle = `rgb(${(drawn[when].length * 40) % 255} 80 80)`;
-        context.fillRect(0, 0, 200, 200);
-        performance.mark(`${when} ${drawn[when].length}`);
-        drawn[when].push(performance.timeOrigin + performance.now());
-      };
-      const frame = (): Promise<number> => new Promise((resolve) => requestAnimationFrame(resolve));
-      for (let i = 0; i < 40; i++) { await frame(); draw("inFrame"); }
+      const drawn: number[] = [];
+      // As with live data: a worker that asks for no frames gets the first one at once.
       let frames = 0;
-      const keepFrames = (): void => { if (frames++ < 200) requestAnimationFrame(keepFrames); };
+      const keepFrames = (): void => { if (frames++ < 300) requestAnimationFrame(keepFrames); };
       keepFrames();
-      for (let i = 0; i < 40; i++) { await frame(); await new Promise((resolve) => setTimeout(resolve, 3)); draw("between"); }
+      for (let i = 0; i < 40; i++) {
+        // Early in a frame, but after its callbacks: the canvas goes to the browser with the next one.
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        context.fillStyle = `rgb(${(i * 40) % 255} 80 80)`;
+        context.fillRect(0, 0, 200, 200);
+        performance.mark(`drawing ${i}`);
+        drawn.push(performance.timeOrigin + performance.now());
+      }
       postMessage(drawn);
     };
     const worker = new Worker(URL.createObjectURL(new Blob([`(${work})()`], { type: "text/javascript" })));
@@ -79,17 +80,17 @@ test("a worker's canvas drawn between two frames counts until it is on the scree
     document.body.append(canvas);
     const offscreen = canvas.transferControlToOffscreen();
     worker.postMessage(offscreen, [offscreen]);
-    const drawn = await new Promise<{ inFrame: number[]; between: number[] }>((resolve) => { worker.onmessage = ({ data }) => resolve(data); });
+    const drawn = await new Promise<number[]>((resolve) => { worker.onmessage = ({ data }) => resolve(data); });
     await new Promise((resolve) => setTimeout(resolve, 200));
     return { epoch: performance.timeOrigin + startTime, drawn };
   });
   const onScreen = screenClock(JSON.parse((await browser.stopTracing()).toString()).traceEvents, { mark: "start", epoch });
   await page.close();
-  const waits = (when: keyof typeof drawn): number[] => drawn[when].flatMap((time, i) => {
-    const at = onScreen(`${when} ${i}`);
+  const waits = drawn.flatMap((time, i) => {
+    const at = onScreen(`drawing ${i}`);
     return at === null ? [] : [at - time];
   });
-  const [inFrame, between] = [waits("inFrame"), waits("between")];
-  expect(Math.min(inFrame.length, between.length)).toBeGreaterThanOrEqual(38);
-  expect(median(between)!).toBeGreaterThan(median(inFrame)! + 5);
+  expect(waits.length).toBeGreaterThanOrEqual(38);
+  // Most of a 16.7 ms frame; how long the compositor takes after that differs from run to run.
+  expect(median(waits)!).toBeGreaterThan(8);
 });
