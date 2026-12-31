@@ -13,5 +13,5 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npx --no-install playwright install --with-deps chromium
       - run: node trace.mjs
-      - uses: actions/upload-artifact@v7
-        with: { name: traces, path: traces, retention-days: 1 }
+      - run: node dump.mjs each
+      - run: node dump.mjs page-1
