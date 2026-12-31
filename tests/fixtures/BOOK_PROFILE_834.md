@@ -14,7 +14,9 @@ Between two snapshots each book is compared with itself only, bucket by bucket, 
 snapshots list the bucket. Increases are summed as added, decreases as reduced. Each value is a 25 USD
 bucket, given at the bucket's middle price.
 
-## Walls at 4 times the median
+## Walls at 4 times the side's median (0.25.0 to 0.26.1)
+
+Since 0.26.2 a bucket is compared with its neighbours instead, see [BOOK_PROFILE_847.md](BOOK_PROFILE_847.md).
 
 Buckets marked per side, bids / asks, among the 25 and 50 buckets nearest the best price
 (12 and 6 px rows on a 600 px plot). The two depth files reach about 135 USD (BTC) and 11 USD (ETH)
