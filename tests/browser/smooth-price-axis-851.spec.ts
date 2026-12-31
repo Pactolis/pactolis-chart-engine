@@ -9,7 +9,7 @@ import { chromiumLaunchOptions } from "./support/launch.js";
  */
 test.use({ viewport: { width: 1000, height: 600 }, launchOptions: chromiumLaunchOptions(FUNCTIONAL_WEBGL_ARGS) });
 
-const MARKET = "FIXTURE:sample";
+const MARKET = "BINANCE_FUTURES:btcusdt";
 const BARS = 200;
 const WICK = 100;
 const PLOT_Y = 250;
