@@ -12,10 +12,20 @@ import {
 // Loaded on demand: only when a chart turns the order book profile on.
 
 /**
- * A bucket is a wall when its own size is more than this many times the median of the visible
- * buckets on its side. Measured on live BTC and ETH books, see tests/fixtures/BOOK_PROFILE_834.md.
+ * A bucket is a wall when its own size is more than this many times the median of the buckets
+ * around it. Measured on live BTC and ETH books, see tests/fixtures/BOOK_PROFILE_847.md.
  */
 export const BOOK_PROFILE_WALL_MEDIAN_MULTIPLE = 4;
+/**
+ * Buckets compared on each side of a bucket. As many adjacent buckets can form one wall; a longer
+ * run of large buckets is the ordinary depth of its price range.
+ */
+export const BOOK_PROFILE_WALL_NEIGHBOURS = 5;
+/**
+ * Walls are marked largest first until this many buckets are marked on a side. Adjacent wall
+ * buckets are one wall and stay together, so the last wall may take a side past the limit.
+ */
+export const BOOK_PROFILE_WALL_BUCKET_LIMIT = 3;
 /** With fewer visible buckets on a side the median says too little, so none is a wall. */
 export const BOOK_PROFILE_WALL_MIN_BUCKETS = 8;
 
@@ -63,7 +73,7 @@ export interface BookProfileBar {
   /** Bar length in CSS px, from the strip's outer edge. */
   length: number;
   label: boolean;
-  /** Far larger than the rest of its side (`highlightWalls`). */
+  /** Far larger than the buckets around it (`highlightWalls`). */
   wall: boolean;
   /** The bucket's own size; differs from `value` when the profile is cumulative. */
   own: number;
@@ -221,14 +231,44 @@ function bucketRow(price: number, step: number, viewport: BookProfileViewport): 
   return { y: y0, height: y1 - y0 };
 }
 
-/** Marks the walls among one side's visible bars, judged by each bucket's own size. */
+/**
+ * Marks the walls among one side's visible bars, judged by each bucket's own size. A bucket is
+ * compared with its neighbours and not with the whole side: a book whose shallow sources end near
+ * the price has a low median over a wide view, and all of its ordinary near buckets exceed that.
+ */
 function markWalls(bars: readonly BookProfileBar[], side: "bid" | "ask"): void {
   const own = bars.filter((bar) => bar.side === side);
   if (own.length < BOOK_PROFILE_WALL_MIN_BUCKETS) return;
-  const sizes = own.map((bar) => bar.own).sort((a, b) => a - b);
-  const half = sizes.length >> 1;
-  const median = sizes.length % 2 === 1 ? sizes[half] : (sizes[half - 1] + sizes[half]) / 2;
-  for (const bar of own) bar.wall = bar.own > median * BOOK_PROFILE_WALL_MEDIAN_MULTIPLE;
+  const span = Math.min(own.length, 2 * BOOK_PROFILE_WALL_NEIGHBOURS + 1);
+  const sideMedian = own.map((bar) => bar.own).sort((a, b) => a - b)[own.length >> 1];
+  const walls: { size: number; bars: BookProfileBar[] }[] = [];
+  let previous = -2;
+  for (let i = 0; i < own.length; i++) {
+    const size = own[i].own;
+    if (size <= sideMedian) continue;
+    // At either end of the side the span shifts inward, so it always holds as many buckets.
+    const from = Math.max(0, Math.min(own.length - span, i - BOOK_PROFILE_WALL_NEIGHBOURS));
+    // Above the multiple of their median means above the multiple of more than half of them.
+    let exceeded = 0;
+    for (let j = from; j < from + span; j++) if (size > own[j].own * BOOK_PROFILE_WALL_MEDIAN_MULTIPLE) exceeded++;
+    if (exceeded * 2 <= span) continue;
+    if (i !== previous + 1) walls.push({ size: 0, bars: [] });
+    const wall = walls[walls.length - 1];
+    wall.size = Math.max(wall.size, size);
+    wall.bars.push(own[i]);
+    previous = i;
+  }
+  walls.sort((a, b) => b.size - a.size);
+  let marked = 0;
+  for (const wall of walls) {
+    if (marked >= BOOK_PROFILE_WALL_BUCKET_LIMIT) break;
+    for (const bar of wall.bars) {
+      // A far smaller bucket beside a wall is not part of it.
+      if (bar.own * BOOK_PROFILE_WALL_MEDIAN_MULTIPLE < wall.size) continue;
+      bar.wall = true;
+      marked++;
+    }
+  }
 }
 
 /**

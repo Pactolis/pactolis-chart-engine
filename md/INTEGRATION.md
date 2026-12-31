@@ -77,9 +77,12 @@ kapalıyken gelen snapshot'lar yalnız saklanır, çizim ve çizim kodunun yükl
   akışı kova başına toplanır, kovalar ve birim çevrimi profil çubuklarıyla aynıdır, `cumulative` akışı etkilemez.
   Ölçek görünen en büyük akıştır, profil çubuklarının ölçeği değişmez. Görünen akış yoksa ya da çizim alanında şeridin
   yanında en az 20 px yer kalmıyorsa sütun çizilmez.
-- `highlightWalls`: kendi tarafındaki görünen kovaların medyanının 4 katını
-  (`BOOK_PROFILE_WALL_MEDIAN_MULTIPLE`) aşan kovayı tam opak ve kenar çizgili çizer. Tarafta 8'den az görünen kova
-  varsa hiçbiri işaretlenmez. Duvarın değeri `labelTopN`'den bağımsız yazılır; ayar açıkken etiketler üst üste binmez,
+- `highlightWalls`: her iki yanındaki 5'er kovanın (`BOOK_PROFILE_WALL_NEIGHBOURS`) medyanının 4 katını
+  (`BOOK_PROFILE_WALL_MEDIAN_MULTIPLE`) ve kendi tarafındaki görünen kovaların medyanını aşan kovayı tam opak ve kenar
+  çizgili çizer. Yan yana duran en çok 5 büyük kova tek duvardır; daha uzun bir dizi o fiyat aralığının olağan derinliği
+  sayılır. Duvarlar büyükten küçüğe, tarafta 3 kova (`BOOK_PROFILE_WALL_BUCKET_LIMIT`) işaretlenene kadar seçilir; duvar
+  bölünmediği için son duvar bu sayıyı aşabilir. Tarafta 8'den az görünen kova varsa hiçbiri işaretlenmez.
+  Duvarın değeri `labelTopN`'den bağımsız yazılır; ayar açıkken etiketler üst üste binmez,
   yer bulamayan etiket yazılmaz. `cumulative` açıkken karar da etiket de kovanın kendi miktarıdır.
 - Fiyatlar heatmap'in bucket adımına gruplanır; heatmap kapalıysa heatmap ayarındaki sabit adım, o da yoksa
   serinin fiyat adımı kullanılır.
