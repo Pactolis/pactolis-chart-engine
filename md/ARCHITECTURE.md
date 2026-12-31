@@ -42,8 +42,6 @@ Fonksiyonel iş birimleri `src/core/` altında tutulur.
   (`preventDefault`, pointer capture, dokunmada odak) ve girdiyi düz veri olarak yollar. Jest kararı vermez.
 - `engineInputQueue.ts` sırayı korur. Worker meşgulken yalnız art arda gelen `pointermove`'lar ve bir zoom adımını
   aşmayan `wheel`'ler birleşir; basma, bırakma, iptal ve tuşlar hiç birleşmez.
-- `engineWorkerFrames.ts` worker'ın kare saatidir: girdi işlenince bekleyen kareyi hemen çalıştırır, kare başına bir kez
-  (CE #848). Girdi yokken tarayıcının `requestAnimationFrame`'iyle aynıdır. Ana thread'de kullanılmaz.
 - Mesajlar [engineWorkerProtocol.ts](../src/features/chart/engineWorker/engineWorkerProtocol.ts)'tedir: girdi, yüzey,
   çıktı olayları ve yaşam döngüsü. Durum okuma, komut ve veri mesajları burada yoktur (CE #843).
 - `chart/worker/` altındaki eski worker motoru ayrıdır ve bu yoldan etkilenmez.

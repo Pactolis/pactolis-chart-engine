@@ -8,7 +8,6 @@ import type { IndicatorSurface, PaneDrag } from "../../indicators/indicatorSurfa
 import type { IndicatorSettingsModalCommands } from "../../indicators/indicatorSettingsModalContract.js";
 import type { ChartPanelMaximizeState } from "../chartPanelFocus.js";
 import type { ChartCanvasRect, ChartInputEventMap, ChartInputSurface, ChartInputTarget, ChartPanelElements, ChartPanelSurface } from "../chartPanelSurface.js";
-import { EngineWorkerFrames } from "./engineWorkerFrames.js";
 import type {
   EngineCanvas,
   EngineInput,
@@ -36,14 +35,23 @@ class Listeners<T extends unknown[]> {
 
 /** The window of the page, as every chart in this worker sees it. */
 export class WorkerPageRealm implements SurfaceRealm {
-  readonly frames: EngineWorkerFrames;
+  readonly frames: FrameSource;
   private readonly visibility = new Listeners<[]>();
   private readonly pixelRatio = new Listeners<[]>();
   private readonly afterFrame = new Listeners<[]>();
   private readonly viewWatchers = new WeakMap<SurfaceCanvas, WorkerPanelSurface>();
 
   constructor(private page: EnginePageState, scope: FrameSource) {
-    this.frames = new EngineWorkerFrames(scope, () => this.afterFrame.call());
+    this.frames = {
+      requestAnimationFrame: (callback) => scope.requestAnimationFrame((timestamp) => {
+        try {
+          callback(timestamp);
+        } finally {
+          this.afterFrame.call();
+        }
+      }),
+      cancelAnimationFrame: (handle) => scope.cancelAnimationFrame(handle),
+    };
   }
 
   get location(): { readonly search: string } { return this.page; }
@@ -64,7 +72,7 @@ export class WorkerPageRealm implements SurfaceRealm {
     return this.viewWatchers.get(canvas)?.watchView(listener) ?? null;
   }
 
-  /** Runs after the frame callbacks of this realm. */
+  /** Runs after every frame callback of this realm. */
   onFrameDone(listener: () => void): () => void {
     return this.afterFrame.add(listener);
   }
