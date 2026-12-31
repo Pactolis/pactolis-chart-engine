@@ -168,7 +168,8 @@ export async function measure(browser, base, options) {
   page.on("pageerror", (error) => errors.push(error.message));
   try {
     await serveData(page, load, data);
-    await page.goto(`${base}harness/?gpu=${gpu}`);
+    // The price axis glides only on the main thread (CE #851); without it both sides draw the same frames.
+    await page.goto(`${base}harness/?gpu=${gpu}&smoothaxis=0`);
     const { backends, boxes } = await page.evaluate(async ({ mode, markets, busy, priceStep, size, presentSceneOnly }) => {
       const { busyChartState, openCharts } = await import(/** @type {any} */ ("/harness/engineCharts.ts"));
       const states = await Promise.all(markets.map((market) => busy ? busyChartState(market) : { market, chartType: "footprint" }));

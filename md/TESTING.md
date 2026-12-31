@@ -30,7 +30,8 @@ ve analiz/indikatör hesaplarını kapsar. Ekrana uyarlama seçenekleri `chartDi
 ownership, dokunma (kayıt tutan hostla sentetik pointer event'leri ve Chromium dokunma emülasyonuyla
 gerçek `touch-action`/pinch/uzun basma), ekrana uyarlama seçenekleri (`chart-display-options.spec.ts`: compact
 yerleşim, piksel oranı sınırı, WebGL öznitelikleri, WebGL2 alınamayan mount'un sayacı, telefonda bar özetinin sarılması), dispose timer,
-hidden-tab recovery ve native capture davranışlarını sınar.
+hidden-tab recovery ve native capture davranışlarını sınar. Fiyat ekseninin yumuşak geçişi
+`smooth-price-axis-851.spec.ts`'tedir; geçiş istemeyen bir spec harness'i `?smoothaxis=0` ile açar.
 `engine-worker-842.spec.ts` aynı gerçek girdiyi ana thread'deki ve worker'daki grafiğe verir ve aynı sonucu bekler
 (kaydırma, eksen, tekerlek, dokunma, çizim, klavye, üç GPU arka ucunun görüntüsü), ayrıca boyut, DPR, gizli sayfa,
 bağlam kaybı, kapatma ve çökme yollarını dener.
