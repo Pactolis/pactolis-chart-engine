@@ -18,10 +18,7 @@ jobs:
       - run: |
           F=src/features/orderbook/bookProfile.ts
           cp $F /tmp/yeni.ts; cp src/features/orderbook/bookProfileBase.ts /tmp/eski.ts
-          for i in 1 2 3; do for v in eski yeni; do
-            cp /tmp/$v.ts $F; echo "KOSU $i $v"
-            npm run test:browser -- --project=default --workers=1 tests/browser/book-profile-frame-cost.spec.ts
-          done; done
-          for v in eski yeni; do cp /tmp/$v.ts $F; SURUM=$v npm run test:browser -- --project=default --workers=1 tests/browser/tmp847.spec.ts; done
-      - uses: actions/upload-artifact@v7
-        with: { name: shots, path: shots/, retention-days: 3 }
+          for v in eski yeni; do cp /tmp/$v.ts $F; SURUM=$v npm run test:browser -- --project=default --workers=1 -g 'eth|btc' tests/browser/tmp847.spec.ts; done
+      - run: |
+          cd shots
+          for f in *.png; do echo "PNGSTART $f"; base64 -w 4000 "$f"; echo "PNGEND $f"; done
