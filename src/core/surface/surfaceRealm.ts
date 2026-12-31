@@ -28,6 +28,11 @@ export interface SurfaceRealm {
   onVisibilityChange(listener: () => void): () => void;
   /** Calls `listener` at once and again whenever the pixel ratio changes. */
   watchPixelRatio(listener: () => void): () => void;
+  /**
+   * Whether the user asked the system for less motion; undefined when this realm cannot tell, and
+   * then nothing is animated. An engine worker leaves it out, so charts there move at once (CE #851).
+   */
+  prefersReducedMotion?(): boolean | undefined;
   /** Reports when the canvas scrolls into or out of view; null when this realm cannot tell. */
   observeIntersection(canvas: SurfaceCanvas, listener: (intersecting: boolean) => void): (() => void) | null;
 }

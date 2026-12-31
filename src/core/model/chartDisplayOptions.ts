@@ -37,6 +37,12 @@ export interface ChartDisplayOptions {
    * Values below 1 are ignored.
    */
   maxDevicePixelRatio?: number;
+  /**
+   * After a pan or zoom, let the automatic price axis glide to its new range instead of jumping there
+   * (CE #851). Default false: it draws more frames, and in a busy scene slower ones. The system's
+   * reduced-motion setting keeps it off whatever this says.
+   */
+  smoothPriceAutoScale?: boolean;
   /** WebGL2 antialiasing. Default true. Read when the chart's WebGL context is created. */
   antialias?: boolean;
   /** WebGL2 and WebGPU power preference. Default `default`. Read when the chart's WebGL context or WebGPU device is created. */
@@ -57,6 +63,7 @@ export interface ResolvedChartDisplayOptions {
   readonly timeScale: Partial<TimeScaleOptions>;
   /** Null: follow the window's devicePixelRatio. */
   readonly maxDevicePixelRatio: number | null;
+  readonly smoothPriceAutoScale: boolean;
   readonly webgl: ChartWebGlOptions;
 }
 
@@ -109,6 +116,7 @@ export function resolveChartDisplayOptions(input: ChartDisplayOptions | null | u
       ? Object.freeze({ defaultFitColumns: Math.min(MAX_FIT_COLUMNS, Math.floor(fit)) })
       : Object.freeze({}),
     maxDevicePixelRatio: Number.isFinite(cap) && cap >= 1 ? cap : null,
+    smoothPriceAutoScale: options.smoothPriceAutoScale === true,
     webgl: Object.freeze({
       antialias: typeof options.antialias === "boolean" ? options.antialias : DEFAULT_CHART_WEBGL_OPTIONS.antialias,
       powerPreference: POWER_PREFERENCES.includes(options.powerPreference as ChartPowerPreference)
@@ -137,6 +145,7 @@ export function sameChartDisplayOptions(a: ResolvedChartDisplayOptions, b: Resol
     && a.layout.density === b.layout.density
     && a.timeScale.defaultFitColumns === b.timeScale.defaultFitColumns
     && a.maxDevicePixelRatio === b.maxDevicePixelRatio
+    && a.smoothPriceAutoScale === b.smoothPriceAutoScale
     && a.webgl.antialias === b.webgl.antialias
     && a.webgl.powerPreference === b.webgl.powerPreference;
 }

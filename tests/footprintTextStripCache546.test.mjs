@@ -294,6 +294,42 @@ test("#546 vertical pan reuses strips inside the covered band; vertical zoom reb
   });
 });
 
+test("#851 a row spacing that changes frame after frame draws directly instead of rebuilding strips", () => {
+  withFootprintSettings(() => {
+    const series = makeSeries({ bars: 10, cellsPerBar: 120 });
+    const view = makeView({ colWidth: 96 });
+    const strip = new FootprintTextStripCache({ createCanvas: makeStripFactory().factory });
+    const host = makeHost(null, { strip });
+    const frame = () => {
+      const before = strip.stats().builds;
+      const main = makeMainCtx(1);
+      host.ctx = main.ctx;
+      strip.beginFrame();
+      drawCells(host, view, series, visibleRange(view, series));
+      return { builds: strip.stats().builds - before, direct: main.fillTextCalls, blits: main.drawImageCalls };
+    };
+    const strips = frame().builds;
+    assert.ok(strips > 0);
+    view.pricePerPx *= 1.03;
+    assert.equal(frame().builds, strips, "a single change rebuilds, as before");
+    for (let i = 0; i < 5; i++) {
+      view.pricePerPx *= 1.03;
+      const moving = frame();
+      assert.equal(moving.builds, 0, `frame ${i}: nothing is built for one frame`);
+      assert.ok(moving.direct.length > 0, `frame ${i}: the labels are drawn`);
+      const plain = makeHost(null, {});
+      const main = makeMainCtx(1);
+      plain.ctx = main.ctx;
+      drawCells(plain, view, series, visibleRange(view, series));
+      assertSameText(directScreenOps(main.fillTextCalls), directScreenOps(moving.direct), `frame ${i}`);
+    }
+    const still = frame();
+    assert.equal(still.builds, strips, "the first frame with the spacing at rest builds the strips again");
+    assert.equal(still.direct.length, 0);
+    assert.equal(frame().builds, 0);
+  });
+});
+
 test("#546 live bar strip is rebuilt on every cell update, closed bars are reused", () => {
   withFootprintSettings(() => {
     const series = makeSeries({ bars: 12, cellsPerBar: 30 });
