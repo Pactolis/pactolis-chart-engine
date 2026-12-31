@@ -33,7 +33,6 @@ jobs:
             cd /tmp/$side
             echo "SIDE $side"
             npm run benchmark:engine-worker -- --software ${{ matrix.args }} || true
-            grep "^took" benchmark-results/engine-worker/summary.md
             node -e 'const r=require("./benchmark-results/engine-worker/results.json");for(const x of [...r.runs,...r.diagnosis]){const {frames,...y}=x;y.hist=frames.chart;console.log("RAW "+JSON.stringify(y))}'
           done
   spec:

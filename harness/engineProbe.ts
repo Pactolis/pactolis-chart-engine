@@ -12,9 +12,6 @@ import { getChartRuntime, listChartRuntimeEntries, setOrderbookHeatmapModeFor, u
 import { readPresentedPixels } from "./webgpuOffscreenPresent.js";
 import { createHarnessServices, type HarnessServices } from "./services.js";
 
-/** Name of the mark a measurement leaves on the thread that draws the chart. */
-export const threadMark = (panelId: string): string => `engine-benchmark-thread of ${panelId}`;
-
 /** The runtime's own parts, which its public contract does not list. */
 interface RuntimeParts {
   readonly view: {
@@ -53,11 +50,11 @@ const nextFrame = (): Promise<void> => new Promise((resolve) => requestAnimation
 interface HandledInput { time: number; inputs: number }
 
 /**
- * An input whose chart is up to date, in epoch ms. `canvasDrawn` is when that chart's canvases last
- * got a drawing, null when the input changed nothing. A drawn canvas is not on the screen yet: the
+ * An input whose chart is up to date, in epoch ms. `drawing` names the mark of the drawing that
+ * holds it, null when the input changed nothing. A drawn canvas is not on the screen yet: the
  * browser still has to take it over, which the benchmark reads from the browser's trace.
  */
-export interface SettledInput { readonly time: number; readonly settled: number; readonly canvasDrawn: number | null }
+export interface SettledInput { readonly time: number; readonly settled: number; readonly drawing: string | null }
 
 const settledInputs: SettledInput[] = [];
 let paintedInputs = 0;
@@ -68,7 +65,7 @@ const epochNow = (): number => performance.timeOrigin + performance.now();
 
 function painted(panelId: string, at: number, { time, inputs }: HandledInput): void {
   const drawn = performance.timeOrigin + (drawnAt.get(panelId) ?? -Infinity);
-  settledInputs.push({ time, settled: at, canvasDrawn: drawn >= time ? drawn : null });
+  settledInputs.push({ time, settled: at, drawing: drawn >= time ? drawingMark(panelId) : null });
   paintedInputs += inputs;
 }
 
@@ -113,7 +110,10 @@ export function notePaintOf(panelId: string, input: HandledInput, arrived = Infi
 
 /** When each chart was last drawn (`performance.now()`), and how often, while a measurement runs. */
 const drawnAt = new Map<string, number>();
+const drawings = new Map<string, number>();
 let draws = 0;
+/** The mark in the browser's trace that says where a chart's latest drawing ended, and on which thread. */
+const drawingMark = (panelId: string): string => `engine-benchmark-drawing ${drawings.get(panelId)} of ${panelId}`;
 const stopCounting: (() => void)[] = [];
 
 function countDraws(): void {
@@ -128,6 +128,9 @@ function countDraws(): void {
       if (!due) return;
       draws += 1;
       drawnAt.set(panelId, performance.now());
+      drawings.set(panelId, (drawings.get(panelId) ?? 0) + 1);
+      performance.mark(drawingMark(panelId));
+      performance.clearMarks(drawingMark(panelId));
       // After the other charts of this frame, which may be drawn outside a frame callback.
       queueMicrotask(settlePainted);
     };
@@ -315,15 +318,13 @@ export const probes = {
     }, period);
   },
   /** Starts a measurement; `stopMeasure` returns what this thread saw of it. */
-  startMeasure(panelId: string) {
+  startMeasure() {
     settledInputs.length = 0;
     paintedInputs = 0;
     waiting.clear();
     countDraws();
     frameTimes = [];
     requestAnimationFrame(recordFrames);
-    // Tells the reader of the browser's trace which thread this is.
-    performance.mark(threadMark(panelId));
   },
   async stopMeasure() {
     if (tradeTimer !== null) clearInterval(tradeTimer);

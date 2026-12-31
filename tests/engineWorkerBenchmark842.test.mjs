@@ -146,7 +146,7 @@ test("CE #848: input ends on the screen, for a page and for a worker whose canva
   const swap = (ts, dur) => ({ ...viz, name: "Display::DrawAndSwap", ts, dur });
   const canvas = 2 ** 31;
   const events = [
-    mark(page, "start", 1_000), mark(page, "the page", 1_000), mark(worker, "the worker", 1_100),
+    mark(page, "start", 1_000), mark(page, "on the page", 8_000), mark(worker, "waits", 3_000), mark(worker, "never shown", 20_600),
     // The worker draws at 3 ms and at 20 ms; the first waits for the frame that begins at 17 ms.
     task(worker, 4_000, 500), task(worker, 18_000, 900), handover(18_100), handover(18_400), received(canvas, 18_150), received(canvas + 1, 18_450),
     task(worker, 20_500, 900), handover(21_300), received(canvas, 21_350),
@@ -157,7 +157,9 @@ test("CE #848: input ends on the screen, for a page and for a worker whose canva
     swap(9_200, 100), swap(10_000, 300), swap(18_200, 100), swap(19_000, 200),
   ];
   const onScreen = screenClock(events, { mark: "start", epoch: 5 });
-  assert.deepEqual(onScreen("the worker", [3 + 4, 20 + 4]), [19.2 + 4, null], "drawn at 7, handed over with the last canvas, shown at 23.2; the other never");
-  assert.deepEqual(onScreen("the page", [12]), [10.3 + 4]);
-  assert.throws(() => onScreen("nobody", [1]), /does not hold the mark "nobody"/);
+  assert.equal(onScreen("waits"), 19.2 + 4, "drawn at 7, handed over with the last canvas, shown at 23.2");
+  assert.equal(onScreen("never shown"), null);
+  assert.equal(onScreen("on the page"), 10.3 + 4);
+  assert.equal(onScreen("no such drawing"), null);
+  assert.throws(() => screenClock(events, { mark: "nothing", epoch: 0 }), /does not hold the mark "nothing"/);
 });

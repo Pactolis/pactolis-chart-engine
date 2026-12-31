@@ -201,51 +201,47 @@ const FIRST_CANVAS_SINK = 2 ** 31;
  * modes end at that same second place, `Display::DrawAndSwap`.
  * @param {readonly any[]} events
  * @param {{ mark: string, epoch: number }} clock a mark of the page and when it was set (epoch ms)
- * @returns {(threadMark: string, drawn: readonly number[]) => (number | null)[]} for the thread with that
- *   mark, when each of its drawings (epoch ms, when its canvas was done) was on the screen; null when the trace does not tell
+ * @returns {(drawingMark: string) => number | null} when the drawing that ended with this mark, on whatever
+ *   thread, was on the screen (epoch ms); null when the trace does not tell
  */
 export function screenClock(events, { mark, epoch }) {
-  const markOf = (/** @type {string} */ name) => {
-    const found = events.find((event) => event.name === name && event.cat?.includes("blink.user_timing"));
-    if (!found) throw new Error(`the browser's trace does not hold the mark "${name}"`);
-    return found;
-  };
-  const page = markOf(mark);
+  /** @type {Map<string, any>} */
+  const marks = new Map(events.filter(({ cat }) => cat?.includes("blink.user_timing")).map((event) => [event.name, event]));
+  const page = marks.get(mark);
+  if (!page) throw new Error(`the browser's trace does not hold the mark "${mark}"`);
   const offset = page.ts - epoch * 1000;
   const byTime = (/** @type {(event: any) => boolean} */ wanted) => events.filter(wanted).sort((a, b) => a.ts - b.ts);
-  const swaps = byTime(({ name, ph }) => name === "Display::DrawAndSwap" && ph === "X");
   const sinkOf = (/** @type {any} */ event) => Number(/FrameSinkId\(\d+, (\d+)\)/.exec(event.args?.SurfaceId ?? "")?.[1] ?? NaN);
+  const swaps = byTime(({ name, ph }) => name === "Display::DrawAndSwap" && ph === "X");
   const received = byTime(({ name }) => name === "Surface::ActivateFrame");
   const fromCanvases = received.filter((event) => sinkOf(event) >= FIRST_CANVAS_SINK);
   const fromPages = received.filter((event) => sinkOf(event) < FIRST_CANVAS_SINK);
-  const onScreen = (/** @type {any} */ frame) => {
-    const swap = frame && firstFrom(swaps, frame.ts);
-    return swap ? (swap.ts + (swap.dur ?? 0) - offset) / 1000 : null;
+  const shown = byTime(({ name, pid, args }) => name === "DrawFrame" && pid === page.pid && args?.frameSeqId !== undefined);
+  const byThread = (/** @type {string} */ name) => Map.groupBy(byTime((event) => event.name === name && event.pid === page.pid && event.ph === "X"), ({ tid }) => tid);
+  const [commits, handovers, tasks] = [byThread("Commit"), byThread("CanvasResourceDispatcher::DispatchFrame"), byThread("RunTask")];
+
+  /** The frame that brings the drawing to the display compositor. @param {any} drawing */
+  const frameWith = (drawing) => {
+    if (drawing.tid === page.tid) {
+      const commit = firstFrom(commits.get(page.tid) ?? [], drawing.ts);
+      // The page's compositor may still show the frame before; it says which one it hands over.
+      const frame = commit && shown.find(({ ts, args }) => ts >= commit.ts && args.frameSeqId >= commit.args.frameSeqId);
+      return frame && firstFrom(fromPages, frame.ts);
+    }
+    const own = handovers.get(drawing.tid) ?? [];
+    const first = firstFrom(own, drawing.ts);
+    if (!first) return undefined;
+    // The canvases of a chart go one after the other, in one task.
+    const task = tasks.get(drawing.tid)?.findLast(({ ts, dur = 0 }) => ts <= first.ts && ts + dur >= first.ts);
+    const last = task && own.findLast(({ ts }) => ts <= task.ts + task.dur);
+    return firstFrom(fromCanvases, (last ?? first).ts);
   };
 
-  return (threadMark, drawn) => {
-    const { pid, tid } = markOf(threadMark);
-    const own = (/** @type {string} */ name) => byTime((event) => event.name === name && event.pid === pid && event.tid === tid && event.ph === "X");
-    if (tid === page.tid && pid === page.pid) {
-      const commits = own("Commit");
-      const shown = byTime((event) => event.name === "DrawFrame" && event.pid === pid && event.args?.frameSeqId !== undefined);
-      return drawn.map((time) => {
-        const commit = firstFrom(commits, time * 1000 + offset);
-        // The compositor may still show the frame before; it says which one it hands over.
-        const frame = commit && shown.find(({ ts, args }) => ts >= commit.ts && args.frameSeqId >= commit.args.frameSeqId);
-        return onScreen(frame && firstFrom(fromPages, frame.ts));
-      });
-    }
-    const handovers = own("CanvasResourceDispatcher::DispatchFrame");
-    const tasks = own("RunTask");
-    return drawn.map((time) => {
-      let handover = firstFrom(handovers, time * 1000 + offset);
-      if (!handover) return null;
-      // The canvases of a chart go one after the other, in one task.
-      const task = tasks.findLast(({ ts, dur = 0 }) => ts <= handover.ts && ts + dur >= handover.ts);
-      if (task) handover = handovers.findLast(({ ts }) => ts <= task.ts + task.dur) ?? handover;
-      return onScreen(firstFrom(fromCanvases, handover.ts));
-    });
+  return (drawingMark) => {
+    const drawing = marks.get(drawingMark);
+    const frame = drawing && frameWith(drawing);
+    const swap = frame && firstFrom(swaps, frame.ts);
+    return swap ? (swap.ts + (swap.dur ?? 0) - offset) / 1000 : null;
   };
 }
 

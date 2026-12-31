@@ -201,13 +201,13 @@ export async function measure(browser, base, options) {
     let trace;
     try {
       await page.evaluate(async ({ perSecond, price, even, slowPage }) => {
-        const { measurePage, threadMark } = await import(/** @type {any} */ ("/harness/engineCharts.ts"));
+        const { measurePage } = await import(/** @type {any} */ ("/harness/engineCharts.ts"));
         const charts = /** @type {any} */ (window).__charts;
         // One chart answers for its whole thread: the page, the shared worker, or its own worker.
         const threads = new Map(charts.map((/** @type {any} */ chart) => [chart.worker(), chart]));
         const marketsOn = (/** @type {unknown} */ thread) =>
           charts.filter((/** @type {any} */ chart) => chart.worker() === thread).map((/** @type {any} */ chart) => chart.market);
-        /** @type {any} */ (window).__measured = { page: measurePage(), threads: [...threads.values()].map((chart) => ({ chart, threadMark: threadMark(chart.panelId) })) };
+        /** @type {any} */ (window).__measured = { page: measurePage(), threads: [...threads.values()] };
         for (const [thread, chart] of threads) {
           await chart.probe("startMeasure");
           if (perSecond > 0) await chart.probe("startTrades", { markets: marketsOn(thread), perSecond, price, even });
@@ -224,7 +224,7 @@ export async function measure(browser, base, options) {
         const { page: watch, threads } = /** @type {any} */ (window).__measured;
         watch.end();
         const chartThreads = [];
-        for (const { chart, threadMark } of threads) chartThreads.push({ threadMark, ...await chart.probe("stopMeasure") });
+        for (const chart of threads) chartThreads.push(await chart.probe("stopMeasure"));
         return { own: await watch.result(), startedAt: watch.startedAt, chartThreads, problems: /** @type {any} */ (window).__charts.flatMap((/** @type {any} */ chart) => chart.problems) };
       });
     } finally {
@@ -254,15 +254,16 @@ export async function measure(browser, base, options) {
 
     const { traceEvents } = JSON.parse(trace.toString());
     const busy = busyTime(traceEvents, "engine-benchmark-start", "engine-benchmark-end");
-    /** @type {{ threadMark: string, settledInputs: { time: number, settled: number, canvasDrawn: number | null }[], inputs: number, draws: number, frameIntervals: number[] }[]} */
+    /** @type {{ settledInputs: { time: number, settled: number, drawing: string | null }[], inputs: number, draws: number, frameIntervals: number[] }[]} */
     const chartThreads = measured.chartThreads;
     const delays = chartThreads.flatMap(({ settledInputs }) => settledInputs.map(({ time, settled }) => settled - time));
     if (delays.length === 0) throw new Error("no input reached the charts");
-    const screenTimes = screenClock(traceEvents, { mark: "engine-benchmark-start", epoch: measured.startedAt });
-    const shown = chartThreads.flatMap(({ threadMark, settledInputs }) => {
-      const drawn = settledInputs.flatMap(({ time, canvasDrawn }) => canvasDrawn === null ? [] : [{ time, canvasDrawn }]);
-      return screenTimes(threadMark, drawn.map(({ canvasDrawn }) => canvasDrawn)).map((at, i) => at === null ? null : at - /** @type {{ time: number }} */ (drawn[i]).time);
-    });
+    const onScreen = screenClock(traceEvents, { mark: "engine-benchmark-start", epoch: measured.startedAt });
+    const shown = chartThreads.flatMap(({ settledInputs }) => settledInputs.flatMap(({ time, drawing }) => {
+      if (drawing === null) return [];
+      const at = onScreen(drawing);
+      return [at === null ? null : at - time];
+    }));
     const toScreen = shown.filter((delay) => delay !== null);
     const knowsScreen = toScreen.length > 0 && toScreen.length >= shown.length * SHOWN_SHARE;
     const { frameIntervals, ...own } = measured.own;

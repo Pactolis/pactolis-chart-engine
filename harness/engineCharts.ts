@@ -8,11 +8,9 @@ import { createChartSurfaceModel, mountChart } from "./chart.js";
 import { createIndicatorInstanceAsync } from "../src/features/indicators/registry.js";
 import { installWebGpuOffscreenPresent } from "./webgpuOffscreenPresent.js";
 import {
-  PROBE_CHANNEL, notePaintOf, runProbe, services, threadMark,
+  PROBE_CHANNEL, notePaintOf, runProbe, services,
   type ProbeAnswer, type ProbeArgument, type ProbeName, type ProbeQuestion, type ProbeResult,
 } from "./engineProbe.js";
-
-export { threadMark };
 
 /**
  * `page` runs the engine on the main thread, `shared` in workers that carry as many charts as

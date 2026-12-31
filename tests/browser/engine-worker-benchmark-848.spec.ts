@@ -58,19 +58,19 @@ test("a worker's canvas drawn between two frames counts until it is on the scree
     const work = async (): Promise<void> => {
       const canvas = await new Promise<OffscreenCanvas>((resolve) => addEventListener("message", ({ data }) => resolve(data), { once: true }));
       const context = canvas.getContext("2d")!;
-      performance.mark("the worker");
       const drawn = { inFrame: [] as number[], between: [] as number[] };
-      const draw = (times: number[]): void => {
-        context.fillStyle = `rgb(${(times.length * 40) % 255} 80 80)`;
+      const draw = (when: keyof typeof drawn): void => {
+        context.fillStyle = `rgb(${(drawn[when].length * 40) % 255} 80 80)`;
         context.fillRect(0, 0, 200, 200);
-        times.push(performance.timeOrigin + performance.now());
+        performance.mark(`${when} ${drawn[when].length}`);
+        drawn[when].push(performance.timeOrigin + performance.now());
       };
       const frame = (): Promise<number> => new Promise((resolve) => requestAnimationFrame(resolve));
-      for (let i = 0; i < 40; i++) { await frame(); draw(drawn.inFrame); }
+      for (let i = 0; i < 40; i++) { await frame(); draw("inFrame"); }
       let frames = 0;
       const keepFrames = (): void => { if (frames++ < 200) requestAnimationFrame(keepFrames); };
       keepFrames();
-      for (let i = 0; i < 40; i++) { await frame(); await new Promise((resolve) => setTimeout(resolve, 3)); draw(drawn.between); }
+      for (let i = 0; i < 40; i++) { await frame(); await new Promise((resolve) => setTimeout(resolve, 3)); draw("between"); }
       postMessage(drawn);
     };
     const worker = new Worker(URL.createObjectURL(new Blob([`(${work})()`], { type: "text/javascript" })));
@@ -85,8 +85,11 @@ test("a worker's canvas drawn between two frames counts until it is on the scree
   });
   const onScreen = screenClock(JSON.parse((await browser.stopTracing()).toString()).traceEvents, { mark: "start", epoch });
   await page.close();
-  const waits = (times: number[]): number[] => onScreen("the worker", times).flatMap((at, i) => at === null ? [] : [at - times[i]!]);
-  const [inFrame, between] = [waits(drawn.inFrame), waits(drawn.between)];
+  const waits = (when: keyof typeof drawn): number[] => drawn[when].flatMap((time, i) => {
+    const at = onScreen(`${when} ${i}`);
+    return at === null ? [] : [at - time];
+  });
+  const [inFrame, between] = [waits("inFrame"), waits("between")];
   expect(Math.min(inFrame.length, between.length)).toBeGreaterThanOrEqual(38);
   expect(Math.min(...inFrame, ...between)).toBeGreaterThan(0);
   expect(median(between)!).toBeGreaterThan(median(inFrame)! + 5);
