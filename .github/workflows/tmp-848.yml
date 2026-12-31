@@ -1,0 +1,15 @@
+name: tmp-848
+on: { push: { branches: ["tmp/848-olcum-deneme"] } }
+permissions: { contents: read }
+concurrency: { group: tmp-848, cancel-in-progress: true }
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: node tmp848.mjs
