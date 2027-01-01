@@ -71,7 +71,12 @@ function missingTrades(
   const missing: LateCellTrade[] = [];
   const unproven: LateCellTrade[] = [];
   const liquidations: LateCellTrade[] = [];
+  const seenIds = late.length > 1 ? new Set<number | bigint>() : null;
   for (const trade of late) {
+    if (!trade.liquidation && !trade.foreign && trade.id !== null && seenIds !== null) {
+      if (seenIds.has(trade.id)) continue;
+      seenIds.add(trade.id);
+    }
     if (trade.liquidation) liquidations.push(trade);
     else if (trade.foreign) missing.push(trade);
     else if (through !== null && trade.id !== null) {
@@ -127,7 +132,7 @@ export function completeRestoredCells(
   incoming: FootprintBar,
   late: readonly LateCellTrade[],
   through: bigint | null,
-): { cells: Map<number, FootprintCell>; restored: RestoredCells } {
+): { cells: Map<number, FootprintCell>; restored: RestoredCells; missing: readonly LateCellTrade[] } {
   const held = cellVolumes(incoming.cells);
   const missing = missingTrades(current, incoming, late, through, held);
   let cells = incoming.cells;
@@ -146,7 +151,7 @@ export function completeRestoredCells(
   }
   const traded = held.traded + sum(missing.filter((trade) => !trade.liquidation));
   const ahead = through === null && !sameVolume(traded, current.volume) ? Math.max(0, traded - current.volume) : 0;
-  return { cells, restored: { through, ahead } };
+  return { cells, restored: { through, ahead }, missing };
 }
 
 /** Whether `restored` already counts a trade that arrives now; without an ID to go by, uses up its volume. */

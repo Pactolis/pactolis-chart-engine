@@ -102,6 +102,19 @@ interface DeferredCellState {
 /** Most trades kept for cells that are still to be read; past it the oldest, likeliest to be in the answer, go. */
 export const DEFERRED_CELL_TRADE_CAP = 10_000;
 
+/**
+ * Watermark for evicted-cell restoration only: `gap`, `degraded`, `error`, or missing status
+ * means the returned cells cannot be trusted to hold trades up to `projectionThroughId`, so
+ * `runRestoreEvictedCells` falls back to volume matching. History reconcile and deferred-trade
+ * planning still read `projectionThroughId` directly so already-applied trades are not
+ * double-counted and newer trades are still queued.
+ */
+function usableFootprintWatermark(coverage: EnvelopeMeta["footprintCoverage"] | undefined): bigint | null {
+  if (!coverage) return null;
+  if (coverage.status !== "complete" && coverage.status !== "verified" && coverage.status !== "pending") return null;
+  return decimalTradeId(coverage.projectionThroughId);
+}
+
 /** Pause after a failed deferred cell load before the next demand may ask again. */
 const DEFERRED_CELL_RETRY_MS = 5_000;
 /** Max consecutive incomplete/degraded attempts for one deferred chunk before abandoning it. */
@@ -1691,7 +1704,7 @@ export class HistoryLoadCoordinator {
         }
         this.restoreCellsAttempts.delete(key);
         restoredBars.push(...matched);
-        const watermark = decimalTradeId(windowMeta?.footprintCoverage?.projectionThroughId);
+        const watermark = usableFootprintWatermark(windowMeta?.footprintCoverage);
         if (watermark !== null) for (const bar of matched) through.set(bar.startTime, watermark);
       }
 

@@ -1,6 +1,6 @@
 {
   "name": "@pactolis/chart-engine",
-  "version": "0.28.0",
+  "version": "0.28.1",
   "description": "Canvas chart engine behind Pactolis: footprint and candlestick rendering, scales, indicators, order book heatmaps and drawing tools.",
   "license": "Apache-2.0",
   "author": "Pactolis",
@@ -454,6 +454,7 @@
     "check": "tsc --noEmit",
     "check:exports": "node scripts/check-exports.mjs",
     "check:default-import-graph": "node scripts/check-default-import-graph.mjs",
+    "check:ratchets": "node scripts/check-ratchets.mjs",
     "test": "npm run build && node scripts/run-tests.mjs \"tests/**/*.test.mjs\"",
     "prepack": "npm run build",
     "check:browser": "tsc -p tsconfig.browser.json",

@@ -33,6 +33,18 @@ class Listeners<T extends unknown[]> {
   }
 }
 
+/** Whether `page` carries the fields `WorkerPageRealm` reads from the page. */
+export function isValidEnginePageState(page: unknown): page is EnginePageState {
+  if (typeof page !== "object" || page === null) return false;
+  const candidate = page as Record<string, unknown>;
+  return typeof candidate.devicePixelRatio === "number"
+    && Number.isFinite(candidate.devicePixelRatio)
+    && candidate.devicePixelRatio > 0
+    && typeof candidate.visibilityState === "string"
+    && typeof candidate.coarsePointer === "boolean"
+    && typeof candidate.search === "string";
+}
+
 /** The window of the page, as every chart in this worker sees it. */
 export class WorkerPageRealm implements SurfaceRealm {
   readonly frames: FrameSource;
@@ -42,6 +54,7 @@ export class WorkerPageRealm implements SurfaceRealm {
   private readonly viewWatchers = new WeakMap<SurfaceCanvas, WorkerPanelSurface>();
 
   constructor(private page: EnginePageState, scope: FrameSource) {
+    if (!isValidEnginePageState(page)) throw new TypeError("invalid page state");
     this.frames = {
       requestAnimationFrame: (callback) => scope.requestAnimationFrame((timestamp) => {
         try {
@@ -83,6 +96,7 @@ export class WorkerPageRealm implements SurfaceRealm {
   }
 
   update(next: EnginePageState): void {
+    if (!isValidEnginePageState(next)) throw new TypeError("invalid page state");
     // Read before it takes effect: a broken description leaves the charts the page they had (CE #862).
     const ratioChanged = next.devicePixelRatio !== this.page.devicePixelRatio;
     const visibilityChanged = next.visibilityState !== this.page.visibilityState;

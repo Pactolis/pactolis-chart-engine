@@ -927,8 +927,17 @@ export class WorkerChartEndpoint {
     if (this.disposed) return;
     if (!isWorkerProtocolMessage(msg)) {
       this.droppedMalformed++;
-      // The host spent a credit on it all the same.
-      if ((msg as { channel?: unknown } | null | undefined)?.channel === "main") this.queueHostCreditReturn(1, this.generation);
+      // The host spent a credit on it all the same, or awaits a history ack.
+      const raw = msg as { channel?: unknown; seq?: unknown; generation?: unknown } | null | undefined;
+      if (raw?.channel === "main") {
+        this.queueHostCreditReturn(1, this.generation);
+      } else if (
+        raw?.channel === "history"
+        && Number.isSafeInteger(raw.seq)
+        && Number.isSafeInteger(raw.generation)
+      ) {
+        this.sendHistoryAck(raw.seq as number, raw.generation as number);
+      }
       return;
     }
     try {

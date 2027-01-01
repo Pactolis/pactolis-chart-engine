@@ -3,6 +3,31 @@
 Changes an application can notice, newest first. Versions before 0.28.0 are described on the
 [Releases](https://github.com/Pactolis/pactolis-chart-engine/releases) page.
 
+## 0.28.1
+
+### Fixed
+
+- History reconciliation, evicted-cell restoration, and deferred-trade planning ignore `projectionThroughId` when
+  `footprintCoverage.status` is `gap`, `degraded`, `error`, or missing, so incomplete responses cannot hide missing
+  trades (#866).
+- `FootprintSeries.withLateCellTrades` (and replay cell merges) now update `volume`, `delta`, `count`, liquidation
+  totals, and `pocPrice` from the late trades folded into restored cells so bar totals match cell totals (#866).
+- Late trades held for evicted bars are deduplicated by trade ID (both when held and when restored), preventing double
+  counting when a Phase-1 reload replays the same trade with `preserveCells: true` (#866).
+- In `chartWorkerRuntime`, consecutive frame errors keep `pendingChanges` and `pendingSurfaces` intact so owed updates
+  are drawn once the fault clears, while still retrying automatically only once (#866).
+- Malformed `history` envelopes with safe integer `seq` and `generation`, and dropped `history:trade-bars` pages with
+  invalid or mismatched bar types, now emit `history:ack` so senders do not stall (#866).
+- `engineWorker` and `WorkerPageRealm` validate incoming page state before constructing or updating the realm, so a
+  malformed initial `page` command leaves the realm uninitialized instead of breaking later valid `page` and `mount`
+  commands (#866).
+
+### Tooling
+
+- Added decrease-only AST-based ratchet checks (`npm run check:ratchets`, `scripts/check-ratchets.mjs`) for
+  `TSNonNullExpression` count, `as unknown as` double casts, and per-file line ceilings using `parseAst` from `vite`,
+  and wired the gate into CI (#856).
+
 ## 0.28.0
 
 ### Removed

@@ -60,7 +60,7 @@ function evictedChart(t, { answer, watermark, trades = [trade()], late = trades 
       bars: [answer(realBars()[0])],
       meta: watermark === undefined
         ? { schemaVersion: 2, generatedAt: 0 }
-        : { schemaVersion: 2, generatedAt: 0, footprintCoverage: { projectionThroughId: watermark } },
+        : { schemaVersion: 2, generatedAt: 0, footprintCoverage: { status: "complete", projectionThroughId: watermark } },
     }),
   });
   const loader = new HistoryLoadCoordinator({
