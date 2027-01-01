@@ -22,27 +22,27 @@ export function hasOrderbookHeatmapHistoryForMarket(
 }
 
 /**
- * Clips a heatmap history request window `[from, to]` so replay mode never requests bars
- * after `replayTime`. Returns `null` when nothing remains to request.
+ * Trims a deferred-replay bar map to at most `maxEntries`, dropping the entries furthest
+ * in the future so upcoming bars nearest `replayTime` are always retained.
  */
-export function clipHeatmapRequestToReplay(
-  from: number,
-  to: number,
-  replayActive: boolean,
-  replayTime: number | null,
-  now: number,
-  fallbackUpperBound?: number,
-): { from: number; to: number } | null {
-  const upper = replayActive
-    ? (replayTime !== null && Number.isFinite(replayTime)
-      ? Math.min(now, replayTime - 1)
-      : (fallbackUpperBound !== undefined && Number.isFinite(fallbackUpperBound)
-        ? Math.min(now, fallbackUpperBound)
-        : now))
-    : now;
-  const boundedTo = Math.min(to, upper);
-  if (!Number.isFinite(from) || !Number.isFinite(boundedTo) || boundedTo < from) return null;
-  return { from, to: boundedTo };
+export function trimDeferredReplayBars<V>(map: Map<number, V>, maxEntries: number): void {
+  if (map.size <= maxEntries) return;
+  const times = Array.from(map.keys()).sort((a, b) => b - a);
+  const removeCount = map.size - maxEntries;
+  for (let i = 0; i < removeCount; i++) {
+    map.delete(times[i]);
+  }
+}
+
+/** Removes and returns every entry in `map` with timestamp strictly less than `upperExclusive`. */
+export function takeDueDeferredBars<V>(map: Map<number, V>, upperExclusive: number): V[] {
+  const due: V[] = [];
+  for (const [t, value] of map) {
+    if (t >= upperExclusive) continue;
+    map.delete(t);
+    due.push(value);
+  }
+  return due;
 }
 
 /**

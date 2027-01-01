@@ -458,8 +458,13 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     const subscribeHeatmapLiveTail = services.subscribeOrderbookHeatmapLiveTail?.bind(services);
     const resolveHistoryPredicate = () => {
       if (mountOptions?.hasOrderbookHeatmapHistory) return mountOptions.hasOrderbookHeatmapHistory;
-      if (services.hasOrderbookHeatmapHistory) return services.hasOrderbookHeatmapHistory;
-      try { return chartDataSource().hasOrderbookHeatmapHistory; } catch { return undefined; }
+      if (services.hasOrderbookHeatmapHistory) return services.hasOrderbookHeatmapHistory.bind(services);
+      try {
+        const source = chartDataSource();
+        return source.hasOrderbookHeatmapHistory?.bind(source);
+      } catch {
+        return undefined;
+      }
     };
     this.orderbookHeatmapFactory = fetchOrderbookHeatmap || subscribeHeatmapLiveTail
       ? async () => {

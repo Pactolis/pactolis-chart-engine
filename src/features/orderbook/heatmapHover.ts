@@ -8,7 +8,7 @@ import {
   resolveOrderbookHeatmapOpacity,
   type OrderbookHeatmapSettings,
 } from "../../core/orderbookHeatmap/settings.js";
-import { clipHeatmapRequestToReplay, hasOrderbookHeatmapHistoryForMarket } from "./heatmapHistoryPolicy.js";
+import { hasOrderbookHeatmapHistoryForMarket, sanitizeHeatmapHistoryBars } from "./heatmapHistoryPolicy.js";
 import { type HeatmapPaletteSpec } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type {
   OrderbookHeatmapBar,
@@ -113,7 +113,7 @@ export class HeatmapHover {
       if (this.pointerDragging || this.host.isViewportMoving()) {
         this.cancelPending();
       } else if (!hover) {
-        this.schedule(hoverKey, series, columns, rows, tier);
+        this.schedule(hoverKey, series, columns, rows, tier, step);
       }
     }
 
@@ -217,23 +217,17 @@ export class HeatmapHover {
     columns: number[],
     rows: number[],
     tier: HeatmapTier,
+    step: number,
   ): void {
     const fetchHeatmap = this.host.fetchHeatmap;
     if (!fetchHeatmap || !this.isHistoryMarket(this.host.getMarket())) return;
     if (this.pendingKey === hoverKey) return;
     this.pendingKey = hoverKey;
     if (this.timer) clearTimeout(this.timer);
-    const replayActive = this.host.isReplayActive();
-    const replayTime = replayActive ? (this.host.getReplayTime?.() ?? null) : null;
-    const ranges = hoverRanges(series, columns, tier, replayActive, replayTime, this.host.now());
-    if (ranges.length === 0) {
-      this.pendingKey = "";
-      return;
-    }
-    const step = this.host.settings.bucketStep;
+    const ranges = hoverRanges(series, columns, tier);
     const priceFrom = rows[rows.length - 1];
-    const priceTo = rows[0] + step - 1;
-    const base = this.host.baseRequest(tier);
+    const priceTo = step >= 1 ? rows[0] + step - 1 : snapHeatmapPriceToBucket(rows[0] + step, step);
+    const base = { ...this.host.baseRequest(tier), bucketStep: step };
     const key = this.host.dataKey;
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -297,7 +291,12 @@ export class HeatmapHover {
         .then((responses) => {
           if (key !== this.host.dataKey || market !== this.host.getMarket() || this.host.disposed) return;
           if (this.windows.get(hoverKey) !== hover) return;
-          for (const response of responses) mergeHeatmapBars(hover.bars, response.bars);
+          const replayActive = this.host.isReplayActive();
+          const replayTime = replayActive ? (this.host.getReplayTime?.() ?? null) : null;
+          for (const response of responses) {
+            const sanitized = sanitizeHeatmapHistoryBars(response.bars, replayActive, replayTime);
+            mergeHeatmapBars(hover.bars, sanitized.allowed);
+          }
           hover.status = "ready";
         }, () => {
           if (key !== this.host.dataKey || market !== this.host.getMarket() || this.host.disposed) return;
@@ -332,26 +331,11 @@ export class HeatmapHover {
  * Tier-bar ranges for the hover columns: one request when they fit the
  * backend's unthresholded bar cap, else one per chart bar (e.g. monthly bars).
  */
-function hoverRanges(
-  series: FootprintSeries,
-  columns: number[],
-  tier: HeatmapTier,
-  replayActive: boolean,
-  replayTime: number | null,
-  now: number,
-): Array<[number, number]> {
+function hoverRanges(series: FootprintSeries, columns: number[], tier: HeatmapTier): Array<[number, number]> {
   const from = series.timeOfIndex(columns[0]);
   const to = series.timeOfIndex(columns[columns.length - 1] + 1) - 1;
-  const raw: Array<[number, number]> = (to - from) / tier.periodMs < HEATMAP_WINDOW_MAX_BARS
-    ? [[from, to]]
-    : columns.map((index) => [series.timeOfIndex(index), series.timeOfIndex(index + 1) - 1]);
-  if (!replayActive) return raw;
-  const clipped: Array<[number, number]> = [];
-  for (const [rFrom, rTo] of raw) {
-    const window = clipHeatmapRequestToReplay(rFrom, rTo, true, replayTime, now);
-    if (window) clipped.push([window.from, window.to]);
-  }
-  return clipped;
+  if ((to - from) / tier.periodMs < HEATMAP_WINDOW_MAX_BARS) return [[from, to]];
+  return columns.map((index) => [series.timeOfIndex(index), series.timeOfIndex(index + 1) - 1]);
 }
 
 interface HoverTable {
