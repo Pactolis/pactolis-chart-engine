@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { FootprintSeries } from "../dist/core/model/footprint.js";
+import { ChartSurfaceDirty } from "../dist/core/render/scene/chartScene.js";
 import { HistoryLoadCoordinator } from "../dist/features/chart/pipeline/historyLoad.js";
 import { ChartReplayCoordinator } from "../dist/features/chart/ChartReplayCoordinator.js";
 import { startChartEngineWorker } from "../dist/features/chart/engineWorker/engineWorker.js";
@@ -263,6 +264,7 @@ test("CE #866 (4): consecutive worker frame errors preserve pendingChanges and p
   };
 
   panel.sendIngress("ingress:tick", { price: LAST.c, size: 0.5, timestamp: LAST.t + 60_000 });
+  runtime.invalidateSurface(ChartSurfaceDirty.Annotation);
   const initialChanges = runtime.pendingChanges;
   const initialSurfaces = runtime.pendingSurfaces;
   assert.notEqual(initialChanges, 0);
