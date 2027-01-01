@@ -134,3 +134,16 @@ export type OrderbookHeatmapFetch = (
   request: OrderbookHeatmapRequest,
   signal?: AbortSignal,
 ) => Promise<OrderbookHeatmapResponse>;
+
+/** Tells the chart whether the host provides stored heatmap history for `market`. */
+export type OrderbookHeatmapHistoryPredicate = (market: string) => boolean;
+
+/** App-computed event marker drawn on top of the orderbook heatmap overlay (draw-only). */
+export interface HeatmapEventMarker {
+  id: string;
+  kind: "ghost" | "refill";
+  side: "bid" | "ask";
+  price: number;
+  fromMs: number;
+  toMs: number;
+}

@@ -110,47 +110,23 @@ import { ChartMagnetController, type MagnetSnapTarget } from "./ChartMagnetContr
 import { ChartHeatmapGpuCoordinator, type HeatmapGpuRenderFrame } from "./ChartHeatmapGpuCoordinator.js";
 import { ChartLevelContextController } from "./ChartLevelContextController.js";
 import { tpoRecentProfilesStartIndex } from "../../core/analysis/tpoProfile.js";
-import {
-  HorizontalViewMemory,
-  applyBarSpacingAt,
-  chooseHorizontalAnchor,
-  horizontalViewModeOf,
-  horizontalViewsKey,
-  latestRightOffsetBars,
-  recentRangeBarSpacing,
-  tpoFirstEntryProfileCount,
-  type ChartHorizontalViews,
-  type HorizontalViewMode,
-} from "../../core/engine/horizontalViewModes.js";
+import { HorizontalViewMemory, applyBarSpacingAt, chooseHorizontalAnchor, horizontalViewModeOf, horizontalViewsKey, latestRightOffsetBars, recentRangeBarSpacing, tpoFirstEntryProfileCount, type ChartHorizontalViews, type HorizontalViewMode } from "../../core/engine/horizontalViewModes.js";
 import type { HostFootprintPart, HostFootprintResult } from "./pipeline/hostFootprint.js";
 import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook/heatmapOverlay.js";
-import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
+import type { HeatmapEventMarker, OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../orderbook/bookProfileContracts.js";
 import type { BookProfileController } from "../orderbook/bookProfileController.js";
 import { loadOptionalModule, requestOptionalModule, type OptionalModule } from "./optionalModules.js";
 import { orderbookHeatmapSettingsSource } from "../orderbook/heatmapSettingsSource.js";
 import { isOrderbookHeatmapMarket } from "../../core/orderbookHeatmap/settings.js";
-import {
-  resolveHeatmapPaletteUpdate,
-  type HeatmapPaletteDefinition,
-  type HeatmapPaletteInput,
-} from "../../core/orderbookHeatmap/heatmapPalette.js";
+import { resolveHeatmapPaletteUpdate, type HeatmapPaletteDefinition, type HeatmapPaletteInput } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type { HeatmapGpuCellFrame } from "./heatmap/gpu/heatmapGpuRenderer.js";
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import { type FootprintCellConsumer } from "../../core/footprintCellDemand.js";
 import { abortableDelay } from "./abortableDelay.js";
 import { chartDataSource } from "./chartDataSource.js";
-import type {
-  ChartTradeBarController,
-  ChartTradeBarHost,
-  TradeBarStatus,
-} from "./ChartTradeBarController.js";
-import {
-  formatBarType,
-  panelTradeBarType,
-  parseBarType,
-  type TradeBarType,
-} from "../../core/tradeBars/barType.js";
+import type { ChartTradeBarController, ChartTradeBarHost, TradeBarStatus } from "./ChartTradeBarController.js";
+import { formatBarType, panelTradeBarType, parseBarType, type TradeBarType } from "../../core/tradeBars/barType.js";
 import { loadedTradeBarModules } from "../../core/tradeBars/tradeBarModules.js";
 import { loadChartTradeBarModules } from "./tradeBarModuleLoader.js";
 import type {
@@ -248,6 +224,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
   private orderbookHeatmapFactory: (() => Promise<OrderbookHeatmapOverlay | null>) | null = null;
   /** Validated custom heatmap palette (CE #540); applied to the overlay when it loads. */
   private heatmapCustomPalette: HeatmapPaletteDefinition | null = null;
+  private heatmapMarkers: readonly HeatmapEventMarker[] | null = null;
   private readonly pendingHeatmapTailEvents: Array<LiveHeatmapTailEvent | undefined> = [];
   private readonly heatmapStatusListeners = new Map<(status: OrderbookHeatmapRuntimeStatus) => void, () => void>();
   private heatmapSettingsUnsub: (() => void) | null = null;
@@ -479,12 +456,23 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
     const fetchOrderbookHeatmap = services.fetchOrderbookHeatmap?.bind(services);
     const subscribeHeatmapLiveTail = services.subscribeOrderbookHeatmapLiveTail?.bind(services);
+    const resolveHistoryPredicate = () => {
+      if (mountOptions?.hasOrderbookHeatmapHistory) return mountOptions.hasOrderbookHeatmapHistory;
+      if (services.hasOrderbookHeatmapHistory) return services.hasOrderbookHeatmapHistory.bind(services);
+      try {
+        const source = chartDataSource();
+        return source.hasOrderbookHeatmapHistory?.bind(source);
+      } catch {
+        return undefined;
+      }
+    };
     this.orderbookHeatmapFactory = fetchOrderbookHeatmap || subscribeHeatmapLiveTail
       ? async () => {
         const mod = await import("../orderbook/heatmapOverlay.js");
         if (this.disposed) return null;
         return new mod.OrderbookHeatmapOverlay({
           fetch: fetchOrderbookHeatmap,
+          hasOrderbookHeatmapHistory: resolveHistoryPredicate(),
           invalidate: () => !this.disposed && this.session?.invalidate(this.heatmapGpuCoordinator.getFrame() ? ChartChange.GpuContext : ChartChange.Data),
           invalidateHover: () => this.session?.invalidate(this.heatmapGpuCoordinator.getFrame() ? ChartChange.Interaction : ChartChange.Data),
           getMarket: () => this.state.market,
@@ -632,6 +620,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
         if (this.heatmapGpuSuppressedAnnotation(activeView, activeSeries, range)) {
           incrementPerformanceCounter("chart.gpu.heatmap.annotation.suppressed");
           this.orderbookHeatmap?.releaseRasterCache();
+          this.drawnOrderbookHeatmap?.drawMarkers(ctx, activeView, activeSeries, range);
           return false;
         }
         const heatmap = this.drawnOrderbookHeatmap;
@@ -1236,6 +1225,7 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
       }
       this.orderbookHeatmap = overlay;
       overlay.setCustomPalette(this.heatmapCustomPalette);
+      if (this.heatmapMarkers) overlay.setEventMarkers(this.heatmapMarkers);
       for (const [listener, attached] of this.heatmapStatusListeners.entries()) {
         attached();
         this.heatmapStatusListeners.set(listener, overlay.subscribeStatus(listener));
@@ -1335,6 +1325,12 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
     this.heatmapCustomPalette = next;
     this.orderbookHeatmap?.setCustomPalette(next);
     return true;
+  }
+
+  setOrderbookHeatmapMarkers(markers: readonly HeatmapEventMarker[] | null): void {
+    if (this.disposed) return;
+    this.heatmapMarkers = markers && markers.length > 0 ? markers : null;
+    this.orderbookHeatmap?.setEventMarkers(this.heatmapMarkers);
   }
 
   getOrderbookHeatmapStatus(): OrderbookHeatmapRuntimeStatus {

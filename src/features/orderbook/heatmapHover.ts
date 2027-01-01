@@ -4,11 +4,11 @@ import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { Crosshair } from "../../core/render/overlay.js";
 import {
   activeOrderbookHeatmapThreshold,
-  isOrderbookHeatmapHistoryMarket,
   normalizeOrderbookHeatmapSources,
   resolveOrderbookHeatmapOpacity,
   type OrderbookHeatmapSettings,
 } from "../../core/orderbookHeatmap/settings.js";
+import { hasOrderbookHeatmapHistoryForMarket, sanitizeHeatmapHistoryBars } from "./heatmapHistoryPolicy.js";
 import { type HeatmapPaletteSpec } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type {
   OrderbookHeatmapBar,
@@ -58,6 +58,7 @@ export interface HeatmapHoverHost {
   readonly fetchHeatmap: OrderbookHeatmapFetch | undefined;
   now(): number;
   getMarket(): string;
+  hasHistoryMarket?(market: string): boolean;
   active(): boolean;
   isReplayActive(): boolean;
   getReplayTime?(): number | null;
@@ -106,13 +107,13 @@ export class HeatmapHover {
       ? normalizeOrderbookHeatmapSources(settings.customSources ?? []).join(",")
       : "";
     const hoverKey = `${this.host.dataKey}|${sourcesKey}|${windowFrom}|${windowTo}|${bucket}|${replayActive}|${replayTime ?? ""}|${liveSlot}`;
-    const isHistoryMarket = isOrderbookHeatmapHistoryMarket(this.host.getMarket());
+    const isHistoryMarket = this.isHistoryMarket(this.host.getMarket());
     const hover = isHistoryMarket ? this.windows.get(hoverKey) : undefined;
     if (isHistoryMarket && this.host.fetchHeatmap) {
       if (this.pointerDragging || this.host.isViewportMoving()) {
         this.cancelPending();
       } else if (!hover) {
-        this.schedule(hoverKey, series, columns, rows, tier);
+        this.schedule(hoverKey, series, columns, rows, tier, step);
       }
     }
 
@@ -216,17 +217,17 @@ export class HeatmapHover {
     columns: number[],
     rows: number[],
     tier: HeatmapTier,
+    step: number,
   ): void {
     const fetchHeatmap = this.host.fetchHeatmap;
-    if (!fetchHeatmap || !isOrderbookHeatmapHistoryMarket(this.host.getMarket())) return;
+    if (!fetchHeatmap || !this.isHistoryMarket(this.host.getMarket())) return;
     if (this.pendingKey === hoverKey) return;
     this.pendingKey = hoverKey;
     if (this.timer) clearTimeout(this.timer);
     const ranges = hoverRanges(series, columns, tier);
-    const step = this.host.settings.bucketStep;
     const priceFrom = rows[rows.length - 1];
-    const priceTo = rows[0] + step - 1;
-    const base = this.host.baseRequest(tier);
+    const priceTo = step >= 1 ? rows[0] + step - 1 : snapHeatmapPriceToBucket(rows[0] + step, step);
+    const base = { ...this.host.baseRequest(tier), bucketStep: step };
     const key = this.host.dataKey;
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -290,7 +291,12 @@ export class HeatmapHover {
         .then((responses) => {
           if (key !== this.host.dataKey || market !== this.host.getMarket() || this.host.disposed) return;
           if (this.windows.get(hoverKey) !== hover) return;
-          for (const response of responses) mergeHeatmapBars(hover.bars, response.bars);
+          const replayActive = this.host.isReplayActive();
+          const replayTime = replayActive ? (this.host.getReplayTime?.() ?? null) : null;
+          for (const response of responses) {
+            const sanitized = sanitizeHeatmapHistoryBars(response.bars, replayActive, replayTime);
+            mergeHeatmapBars(hover.bars, sanitized.allowed);
+          }
           hover.status = "ready";
         }, () => {
           if (key !== this.host.dataKey || market !== this.host.getMarket() || this.host.disposed) return;
@@ -305,6 +311,10 @@ export class HeatmapHover {
           }
         });
     }, HOVER_DEBOUNCE_MS);
+  }
+
+  private isHistoryMarket(market: string): boolean {
+    return hasOrderbookHeatmapHistoryForMarket(market, this.host.hasHistoryMarket);
   }
 
   private remember(key: string, hover: HoverWindow): void {

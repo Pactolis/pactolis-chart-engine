@@ -9,24 +9,9 @@ import {
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { Crosshair } from "../../core/render/overlay.js";
 import { parseMarket } from "../../core/domain/market.js";
-import {
-  activeOrderbookHeatmapThreshold,
-  computeRelativeHeatmapBucketStep,
-  isOrderbookHeatmapHistoryMarket,
-  isOrderbookHeatmapMarket,
-  normalizeOrderbookHeatmapSources,
-  resolveOrderbookHeatmapOpacity,
-  resolveOrderbookHeatmapPalette,
-  shouldRecalculateRelativeBucketStep,
-  type OrderbookHeatmapPalette,
-  type OrderbookHeatmapSettings,
-  type OrderbookHeatmapUnit,
-} from "../../core/orderbookHeatmap/settings.js";
-import {
-  heatmapPaletteKey,
-  type HeatmapPaletteDefinition,
-  type HeatmapPaletteSpec,
-} from "../../core/orderbookHeatmap/heatmapPalette.js";
+import { activeOrderbookHeatmapThreshold, computeRelativeHeatmapBucketStep, isOrderbookHeatmapHistoryMarket, isOrderbookHeatmapMarket, normalizeOrderbookHeatmapSources, resolveOrderbookHeatmapOpacity, resolveOrderbookHeatmapPalette, shouldRecalculateRelativeBucketStep, type OrderbookHeatmapPalette, type OrderbookHeatmapSettings, type OrderbookHeatmapUnit } from "../../core/orderbookHeatmap/settings.js";
+import { computeHeatmapResolutionProvenance, hasOrderbookHeatmapHistoryForMarket, sanitizeHeatmapHistoryBars, takeDueDeferredBars, trimDeferredReplayBars } from "./heatmapHistoryPolicy.js";
+import { heatmapPaletteKey, type HeatmapPaletteDefinition, type HeatmapPaletteSpec } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import {
   incrementPerformanceCounter,
@@ -34,19 +19,8 @@ import {
   recordPerformanceDuration,
 } from "../../core/performanceTelemetry.js";
 import { orderbookHeatmapSettingsSource } from "./heatmapSettingsSource.js";
-import type {
-  CanonicalHeatmapTailBar,
-  LiveHeatmapTailEvent,
-  LiveHeatmapTailRequest,
-  OrderbookHeatmapBar,
-  OrderbookHeatmapCell,
-  OrderbookHeatmapFetch,
-  OrderbookHeatmapRequest,
-  OrderbookHeatmapResponse,
-  OrderbookHeatmapRuntimeStatus,
-  OrderbookHeatmapStoredResolutionKind,
-  OrderbookHeatmapStoredResolutionProvenance,
-} from "./heatmapContracts.js";
+import type { CanonicalHeatmapTailBar, HeatmapEventMarker, LiveHeatmapTailEvent, LiveHeatmapTailRequest, OrderbookHeatmapBar, OrderbookHeatmapCell, OrderbookHeatmapFetch, OrderbookHeatmapHistoryPredicate, OrderbookHeatmapRequest, OrderbookHeatmapResponse, OrderbookHeatmapRuntimeStatus, OrderbookHeatmapStoredResolutionProvenance } from "./heatmapContracts.js";
+import { drawHeatmapEventMarkers, normalizeHeatmapEventMarkers, sameHeatmapEventMarkers } from "./heatmapMarkers.js";
 import {
   getHeatmapThresholdSparseBar,
   heatmapCellUsd,
@@ -98,6 +72,7 @@ export {
 export { HEATMAP_CPU_RASTER_QUIET_MS } from "./heatmapFrame.js";
 export { HEATMAP_GPU_MOTION_SETTLE_MS } from "./heatmapGpuMotion.js";
 export type {
+  HeatmapEventMarker,
   LiveHeatmapTailEvent,
   LiveHeatmapTailRequest,
   OrderbookHeatmapFetch,
@@ -206,7 +181,9 @@ export interface OrderbookHeatmapOverlayOptions {
   invalidate: () => void;
   /** Invalidates only the surface that draws the hover table when GPU rendering is active. */
   invalidateHover?: () => void;
-  /** The chart's current market; the overlay only draws on the BTCUSDT perp chart. */
+  /** Optional predicate declaring which markets have app-provided stored heatmap history. */
+  hasOrderbookHeatmapHistory?: OrderbookHeatmapHistoryPredicate;
+  /** The chart's current market; falls back to BTCUSDT perp history when predicate is omitted. */
   getMarket: () => string;
   /** Optional stable panel identifier for panel-scoped heatmap settings and live-tail routing. */
   getPanelId?: () => string | undefined;
@@ -248,10 +225,12 @@ export class OrderbookHeatmapOverlay {
   private static readonly MAX_EMPTY_CHUNK_KEYS = 64;
   private static readonly MAX_HARD_EVICTED_CHUNKS = 256;
   private readonly fetchHeatmap?: OrderbookHeatmapFetch;
+  private readonly hasHistoryMarketFn?: OrderbookHeatmapHistoryPredicate;
   private readonly invalidate: () => void;
   private readonly invalidateHover: () => void;
   /** Validated custom palette (CE #540); null draws the settings palette. */
   private customPalette: HeatmapPaletteDefinition | null = null;
+  private eventMarkers: readonly HeatmapEventMarker[] = [];
   private readonly now: () => number;
   private readonly getMarket: () => string;
   private readonly getPanelId?: () => string | undefined;
@@ -259,6 +238,8 @@ export class OrderbookHeatmapOverlay {
   private readonly isReplayActive: () => boolean;
   private readonly getReplayTime?: () => number | null | undefined;
   private wasReplayActive = false;
+  private lastReplayUpperExclusive: number | null = null;
+  private replayDeferredRestBars = new Map<number, { bar: OrderbookHeatmapBar; provenance: HeatmapBarProvenanceEntry }>();
   private replayDeferredLiveBars = new Map<number, OrderbookHeatmapBar>();
   private replayDeferredRawLiveBars = new Map<number, OrderbookHeatmapBar>();
   private replayDeferredCanonicalBars = new Map<number, CanonicalHeatmapTailBar>();
@@ -337,6 +318,7 @@ export class OrderbookHeatmapOverlay {
 
   constructor(options: OrderbookHeatmapOverlayOptions) {
     this.fetchHeatmap = options.fetch;
+    this.hasHistoryMarketFn = options.hasOrderbookHeatmapHistory;
     this.invalidate = options.invalidate;
     this.invalidateHover = options.invalidateHover ?? options.invalidate;
     this.getMarket = options.getMarket;
@@ -442,6 +424,7 @@ export class OrderbookHeatmapOverlay {
       now: () => overlay.now(),
       beginFrame: (series, range) => overlay.beginFrame(series, range),
       getMarket: () => overlay.getMarket(),
+      hasHistoryMarket: (market) => overlay.hasHistoryMarket(market),
       active: () => overlay.active(),
       isReplayActive: () => overlay.isReplayActive(),
       getReplayTime: () => overlay.activeReplayTime(),
@@ -488,10 +471,11 @@ export class OrderbookHeatmapOverlay {
     return settings !== null && this.activeFor(settings);
   }
 
+  private hasHistoryMarket(market: string): boolean {
+    return hasOrderbookHeatmapHistoryForMarket(market, this.hasHistoryMarketFn);
+  }
+
   private resolveBucketStep(settings: OrderbookHeatmapSettings, series?: FootprintSeries): number {
-    if (isOrderbookHeatmapHistoryMarket(this.getMarket())) {
-      return settings.bucketStep;
-    }
     if (Number.isFinite(settings.bucketStep) && settings.bucketStep > 0) {
       return settings.bucketStep;
     }
@@ -996,10 +980,24 @@ export class OrderbookHeatmapOverlay {
 
   private hasDeferredReplayBars(): boolean {
     return (
-      this.replayDeferredLiveBars.size > 0
+      this.replayDeferredRestBars.size > 0
+      || this.replayDeferredLiveBars.size > 0
       || this.replayDeferredRawLiveBars.size > 0
       || this.replayDeferredCanonicalBars.size > 0
     );
+  }
+
+  private replayUpperExclusive(tier: HeatmapTier | null): number | null {
+    const replayTime = this.activeReplayTime();
+    if (replayTime !== null) return replayTime;
+    if (tier && Number.isFinite(this.lastSeriesLiveBarTime)) return this.lastSeriesLiveBarTime + tier.periodMs;
+    return null;
+  }
+
+  private deferRestBarForReplay(bar: OrderbookHeatmapBar, provenance: HeatmapBarProvenanceEntry): void {
+    this.replayDeferredRestBars.set(bar.t, { bar, provenance });
+    const evicted = trimDeferredReplayBars(this.replayDeferredRestBars, this.hardMaxBars);
+    if (evicted.length > 0) this.markChunksStaleForTimes(evicted, this.currentTier);
   }
 
   private trimBoundedMap<V>(map: Map<number, V>, maxEntries: number): void {
@@ -1027,68 +1025,100 @@ export class OrderbookHeatmapOverlay {
     }
   }
 
-  /** Synchronizes replay transition state and flushes live bars deferred during replay on exit. */
-  syncReplayState(): void {
+  /** Synchronizes replay transitions: hides future bars on rewind, reveals due bars as replay advances, and flushes all on exit. */
+  syncReplayState(notify = true): void {
     if (this.disposed) return;
     const replayActive = this.isReplayActive();
-    const exited = this.wasReplayActive && !replayActive;
+    const wasActive = this.wasReplayActive;
     this.wasReplayActive = replayActive;
-    if (exited || (!replayActive && this.hasDeferredReplayBars())) {
-      this.flushDeferredReplayBars();
+    if (!replayActive) {
+      this.lastReplayUpperExclusive = null;
+      if (wasActive || this.hasDeferredReplayBars()) this.flushDeferredReplayBars(notify);
+      return;
     }
+    const tier = this.currentTier ?? (this.getIntervalMs ? heatmapTierFor(this.getIntervalMs()) : null);
+    const upper = this.replayUpperExclusive(tier);
+    if (upper === null || (wasActive && upper === this.lastReplayUpperExclusive)) return;
+    const prevUpper = this.lastReplayUpperExclusive;
+    this.lastReplayUpperExclusive = upper;
+    let mutated = false;
+    if (!wasActive || prevUpper === null || upper < prevUpper) mutated = this.hideFutureBarsForReplay(upper, tier) || mutated;
+    if (this.hasDeferredReplayBars() && (prevUpper === null || upper > prevUpper)) mutated = this.revealDeferredReplayBars(upper, tier) || mutated;
+    if (mutated && notify) this.invalidate();
   }
 
-  private flushDeferredReplayBars(): void {
-    if (!this.hasDeferredReplayBars()) return;
-    const tier = this.currentTier ?? (
-      this.getIntervalMs
-        ? heatmapTierFor(this.getIntervalMs())
-        : null
-    );
-    if (!tier) return;
-    this.currentTier = tier;
-    const settings = this.settings;
-    const isHistoryMarket = isOrderbookHeatmapHistoryMarket(this.getMarket());
-    const deferredCanonical = Array.from(this.replayDeferredCanonicalBars.values());
-    const deferredRaw = Array.from(this.replayDeferredRawLiveBars.values());
-    const deferredLive = Array.from(this.replayDeferredLiveBars.values());
-    this.replayDeferredCanonicalBars.clear();
-    this.replayDeferredRawLiveBars.clear();
-    this.replayDeferredLiveBars.clear();
-
-    const byTime = new Map<number, OrderbookHeatmapBar>();
-    for (const bar of deferredLive) byTime.set(bar.t, bar);
-    for (const rawBar of deferredRaw) {
-      this.rawLiveBars.set(rawBar.t, rawBar);
+  private hideFutureBarsForReplay(upperExclusive: number, tier: HeatmapTier | null): boolean {
+    const toHide: number[] = [];
+    for (const t of this.bars.keys()) {
+      if (t >= upperExclusive) toHide.push(t);
     }
-    if (deferredCanonical.length > 0) {
-      for (const cBar of deferredCanonical) {
-        this.canonicalTailBars.set(cBar.t, cBar);
-        if (settings.mode === "custom") {
-          byTime.set(cBar.t, this.projectCanonicalBar(cBar, settings));
-        }
+    if (toHide.length === 0) return false;
+    const fallbackStep = this.resolveBucketStep(this.settings);
+    for (const t of toHide) {
+      const bar = this.bars.get(t);
+      if (!bar) continue;
+      if (this.liveBarTimes.has(t)) {
+        this.deferLiveBarForReplay(bar, this.rawLiveBars.get(t), this.canonicalTailBars.get(t));
+      } else {
+        this.deferRestBarForReplay(bar, this.barProvenance.get(t) ?? { source: "rest-chunk", bucketStep: fallbackStep });
       }
-      this.trimBoundedMap(this.canonicalTailBars, MAX_LIVE_TAIL_BARS);
-      if (settings.mode === "custom") {
+      this.deleteBarTime(t, tier);
+    }
+    this.barKeysRevision++;
+    this.bumpBarsRevision();
+    this.autoScale.invalidate();
+    return true;
+  }
+
+  private revealDeferredReplayBars(upperExclusive: number, tier: HeatmapTier | null): boolean {
+    let changedCount = 0;
+    const revealed: OrderbookHeatmapBar[] = [];
+    const settings = this.settings;
+    const isBuiltInHistory = isOrderbookHeatmapHistoryMarket(this.getMarket());
+    const currentStep = !isBuiltInHistory ? this.resolveBucketStep(settings) : 0;
+    for (const entry of takeDueDeferredBars(this.replayDeferredRestBars, upperExclusive)) {
+      const restBar = currentStep > 0 ? rebucketHeatmapBar(entry.bar, currentStep) : entry.bar;
+      changedCount += this.mergeIntoBars([restBar], entry.provenance).length;
+      revealed.push(restBar);
+    }
+    const liveToMerge = takeDueDeferredBars(this.replayDeferredLiveBars, upperExclusive);
+    for (const raw of takeDueDeferredBars(this.replayDeferredRawLiveBars, upperExclusive)) this.rawLiveBars.set(raw.t, raw);
+    const dueCanonical = takeDueDeferredBars(this.replayDeferredCanonicalBars, upperExclusive);
+    const canonicalTimes = new Set(dueCanonical.map((cBar) => cBar.t));
+    for (const cBar of dueCanonical) {
+      this.canonicalTailBars.set(cBar.t, cBar);
+      if (settings.mode === "custom") liveToMerge.push(this.projectCanonicalBar(cBar, settings));
+    }
+    if (liveToMerge.length > 0) {
+      const prov: HeatmapBarProvenanceEntry = dueCanonical.length > 0 && settings.mode === "custom"
+        ? { source: "canonical-tail", bucketStep: 25 }
+        : isBuiltInHistory ? { source: "rest-chunk", bucketStep: this.resolveBucketStep(settings) } : { source: "raw-live", bucketStep: 0 };
+      const byTime = new Map<number, OrderbookHeatmapBar>();
+      for (const b of liveToMerge) byTime.set(b.t, currentStep > 0 && !canonicalTimes.has(b.t) ? rebucketHeatmapBar(this.rawLiveBars.get(b.t) ?? b, currentStep) : b);
+      const unique = Array.from(byTime.values());
+      changedCount += this.mergeIntoBars(unique, prov).length;
+      for (const b of unique) { this.liveBarTimes.add(b.t); revealed.push(b); }
+      if (dueCanonical.length > 0 && settings.mode === "custom" && tier) {
+        this.trimBoundedMap(this.canonicalTailBars, MAX_LIVE_TAIL_BARS);
         this.canonicalProjectionKey = this.canonicalProjectionKeyFor(settings, tier);
       }
     }
-
-    const toMerge = Array.from(byTime.values());
-    if (toMerge.length === 0) return;
-    const provenance: HeatmapBarProvenanceEntry = deferredCanonical.length > 0 && settings.mode === "custom"
-      ? { source: "canonical-tail", bucketStep: 25 }
-      : isHistoryMarket
-        ? { source: "rest-chunk", bucketStep: this.resolveBucketStep(settings) }
-        : { source: "raw-live", bucketStep: 0 };
-    const hadBarsBefore = this.bars.size > 0;
-    const changed = this.mergeIntoBars(toMerge, provenance);
-    for (const bar of toMerge) this.liveBarTimes.add(bar.t);
-    this.bumpBarsRevision(changed, true);
-    const evicted = this.evictStaleLiveBars(tier);
+    if (revealed.length === 0) return false;
+    this.bumpBarsRevision(revealed, true);
     this.autoScale.invalidate();
+    return changedCount > 0;
+  }
+
+  private flushDeferredReplayBars(notify = true): void {
+    if (!this.hasDeferredReplayBars()) return;
+    const tier = this.currentTier ?? (this.getIntervalMs ? heatmapTierFor(this.getIntervalMs()) : null);
+    if (!tier) return;
+    this.currentTier = tier;
+    const hadBarsBefore = this.bars.size > 0;
+    const mutated = this.revealDeferredReplayBars(Number.POSITIVE_INFINITY, tier);
+    const evicted = this.evictStaleLiveBars(tier);
     if (!hadBarsBefore && this.bars.size > 0) this.emitStatus();
-    if (changed.length > 0 || evicted) this.invalidate();
+    if (notify && (mutated || evicted)) this.invalidate();
   }
 
   /** Handles incoming transport-agnostic live-tail invalidation or bars push. */
@@ -1108,8 +1138,8 @@ export class OrderbookHeatmapOverlay {
         }
       }
       if (!this.currentTier) return;
-      const isHistoryMarket = isOrderbookHeatmapHistoryMarket(currentMarket);
-      if (isHistoryMarket && this.currentTier.name !== "1m") return;
+      const isBuiltInHistoryMarket = isOrderbookHeatmapHistoryMarket(currentMarket);
+      if (isBuiltInHistoryMarket && this.currentTier.name !== "1m") return;
       const settings = this.settings;
       const replayActive = this.isReplayActive();
       const now = this.now();
@@ -1119,7 +1149,7 @@ export class OrderbookHeatmapOverlay {
       if (barsToMerge === undefined && event.canonicalBars !== undefined) {
         const projectedIncoming: OrderbookHeatmapBar[] = [];
         for (const rawBar of event.canonicalBars) {
-          const snappedT = isHistoryMarket ? rawBar.t : Math.floor(rawBar.t / periodMs) * periodMs;
+          const snappedT = isBuiltInHistoryMarket ? rawBar.t : Math.floor(rawBar.t / periodMs) * periodMs;
           const bar = snappedT === rawBar.t ? rawBar : { ...rawBar, t: snappedT };
           const projected = this.projectCanonicalBar(bar, settings);
           if (replayActive && this.isFutureForReplay(snappedT, this.currentTier)) {
@@ -1134,7 +1164,7 @@ export class OrderbookHeatmapOverlay {
         if (barsToMerge.length === 0) return;
         this.canonicalProjectionKey = this.canonicalProjectionKeyFor(settings, this.currentTier);
         mergeProvenance = { source: "canonical-tail", bucketStep: 25 };
-      } else if (barsToMerge && !isHistoryMarket) {
+      } else if (barsToMerge && !isBuiltInHistoryMarket) {
         const hasStep =
           (Number.isFinite(settings.bucketStep) && settings.bucketStep > 0)
           || this.resolvedRelativeBucketStep > 0;
@@ -1326,7 +1356,7 @@ export class OrderbookHeatmapOverlay {
   /** Re-fetches only the newest tail of the live chunk holding "now"; never drops or re-reads historical chunks. */
   private refreshLiveTailOnly(): void {
     if (!this.active() || this.isReplayActive() || !this.currentTier) return;
-    if (!isOrderbookHeatmapHistoryMarket(this.getMarket()) || !this.fetchHeatmap) return;
+    if (!this.hasHistoryMarket(this.getMarket()) || !this.fetchHeatmap) return;
     const tier = this.currentTier;
     const now = this.now();
     const chunkStart = heatmapChunkStart(now, tier);
@@ -1459,9 +1489,9 @@ export class OrderbookHeatmapOverlay {
   ): void {
     const prefix = `${this.dataKeyPrefixFor(settings, tier)}|`;
     if (
-      !isOrderbookHeatmapHistoryMarket(this.getMarket())
+      !this.hasHistoryMarket(this.getMarket())
       && this.dataKey.startsWith(prefix)
-      && (this.bars.size > 0 || this.rawLiveBars.size > 0)
+      && (this.bars.size > 0 || this.rawLiveBars.size > 0 || this.replayDeferredLiveBars.size > 0 || this.replayDeferredRawLiveBars.size > 0)
       && nextStep > 0
     ) {
       // Time-based union over bars ∪ rawLiveBars: prefer rawLiveBars when present so live bars
@@ -1530,6 +1560,8 @@ export class OrderbookHeatmapOverlay {
     this.dataKey = key;
     this.bars = new Map();
     this.rawLiveBars.clear();
+    this.lastReplayUpperExclusive = null;
+    this.replayDeferredRestBars.clear();
     this.replayDeferredLiveBars.clear();
     this.replayDeferredRawLiveBars.clear();
     this.replayDeferredCanonicalBars.clear();
@@ -1559,18 +1591,19 @@ export class OrderbookHeatmapOverlay {
 
   private baseRequest(tier: HeatmapTier): Pick<OrderbookHeatmapRequest, "source" | "sources" | "resolution" | "bucketStep"> {
     const settings = this.settings;
+    const bucketStep = this.resolveBucketStep(settings);
     if (settings.mode === "custom") {
       return {
         source: "custom",
         sources: normalizeOrderbookHeatmapSources(settings.customSources ?? []),
         resolution: tier.name,
-        bucketStep: settings.bucketStep,
+        bucketStep,
       };
     }
     return {
       source: settings.mode === "single" ? "single" : "aggregated",
       resolution: tier.name,
-      bucketStep: settings.bucketStep,
+      bucketStep,
     };
   }
 
@@ -1615,82 +1648,19 @@ export class OrderbookHeatmapOverlay {
 
   /** Returns stored bar resolution provenance and live-tail raw-copy RAM budget accounting. */
   getResolutionProvenance(): OrderbookHeatmapStoredResolutionProvenance {
-    let rawLiveBars = 0;
-    let canonicalTailBars = 0;
-    let workerChunkBars = 0;
-    let restChunkBars = 0;
-    let nonRawBars = 0;
-    let coarsestNonRawStep: number | null = null;
-    let barsCells = 0;
-    let rawLiveCells = 0;
-
-    for (const [t, bar] of this.bars) {
-      barsCells += bar.cells.length;
-      if (this.rawLiveBars.has(t)) {
-        rawLiveBars++;
-        continue;
-      }
-      nonRawBars++;
-      const prov = this.barProvenance.get(t);
-      const source = prov?.source ?? (this.canonicalTailBars.has(t) ? "canonical-tail" : "worker-chunk");
-      const step = source === "canonical-tail" ? 25 : (prov && prov.bucketStep > 0 ? prov.bucketStep : null);
-      if (source === "canonical-tail") {
-        canonicalTailBars++;
-      } else if (source === "rest-chunk") {
-        restChunkBars++;
-      } else {
-        workerChunkBars++;
-      }
-      if (step !== null && (coarsestNonRawStep === null || step > coarsestNonRawStep)) {
-        coarsestNonRawStep = step;
-      }
-    }
-
-    for (const rawBar of this.rawLiveBars.values()) {
-      rawLiveCells += rawBar.cells.length;
-    }
-
-    let totalLiveBudgetCells = rawLiveCells;
-    for (const barTime of this.liveBarTimes) {
-      const bar = this.bars.get(barTime);
-      if (bar) totalLiveBudgetCells += bar.cells.length;
-    }
-
-    let kind: OrderbookHeatmapStoredResolutionKind;
-    if (this.bars.size === 0 && this.rawLiveBars.size === 0) {
-      kind = "empty";
-    } else if (nonRawBars === 0) {
-      kind = "raw-lossless";
-    } else if (rawLiveBars > 0 || (canonicalTailBars > 0 && (workerChunkBars > 0 || restChunkBars > 0))) {
-      kind = "mixed";
-    } else if (canonicalTailBars > 0) {
-      kind = "canonical-25";
-    } else {
-      kind = "stored-bucketed";
-    }
-
-    return {
-      kind,
-      losslessRebucket: nonRawBars === 0,
-      hasNonRawBars: nonRawBars > 0,
-      storedBucketStep: coarsestNonRawStep,
-      totalBars: this.bars.size,
-      rawLiveBars,
-      canonicalTailBars,
-      workerChunkBars,
-      restChunkBars,
-      nonRawBars,
-      rawLiveCells,
-      barsCells,
-      totalLiveBudgetCells,
-      maxLiveTailCells: MAX_LIVE_TAIL_CELLS,
-      rawEstimatedBytes: this.rawLiveBars.size * 64 + rawLiveCells * 48,
-    };
+    return computeHeatmapResolutionProvenance(
+      this.bars,
+      this.rawLiveBars,
+      this.barProvenance,
+      this.canonicalTailBars,
+      this.liveBarTimes,
+      MAX_LIVE_TAIL_CELLS,
+    );
   }
 
   /** Returns current loading, error, and source-coverage status for this overlay instance. */
   getStatus(): OrderbookHeatmapRuntimeStatus {
-    const isHistoryMarket = isOrderbookHeatmapHistoryMarket(this.getMarket());
+    const isHistoryMarket = this.hasHistoryMarket(this.getMarket());
     if (!this.isCurrentlyActive()) {
       return {
         state: "idle",
@@ -1905,8 +1875,8 @@ export class OrderbookHeatmapOverlay {
     setGpuFeaturePath("heatmap", "cpu-raster");
     const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
     try {
-      if (this.tryCellRaster(ctx, view, series, frame)) return;
-      this.screenRaster.draw(ctx, view, series, frame);
+      if (!this.tryCellRaster(ctx, view, series, frame)) this.screenRaster.draw(ctx, view, series, frame);
+      if (this.eventMarkers.length > 0) this.drawMarkers(ctx, view, series, range);
     } finally {
       if (startedAt !== null) recordPerformanceDuration("chart.cpu.heatmap.draw.ms", performance.now() - startedAt);
     }
@@ -1982,7 +1952,6 @@ export class OrderbookHeatmapOverlay {
       this.reset("");
     }
     this.lastMarket = market;
-    this.syncReplayState();
     this.syncLiveTailSubscription();
     if (!this.active() || series.length === 0) {
       if (this.settings.mode === "custom" && this.dataKey !== "") {
@@ -1995,10 +1964,11 @@ export class OrderbookHeatmapOverlay {
     this.lastSeriesLiveBarTime = series.timeOfIndex(series.length - 1);
     const tier = heatmapTierFor(series.config.intervalMs);
     this.currentTier = tier;
+    this.syncReplayState(false);
     const settings = this.settings;
     const prevRelativeStep = this.resolvedRelativeBucketStep;
     const bucketStep = this.resolveBucketStep(settings, series);
-    if (!isOrderbookHeatmapHistoryMarket(market) && bucketStep !== prevRelativeStep) {
+    if (!this.hasHistoryMarket(market) && bucketStep !== prevRelativeStep) {
       this.syncLiveTailSubscription();
     }
     const threshold = activeOrderbookHeatmapThreshold(settings);
@@ -2622,7 +2592,7 @@ export class OrderbookHeatmapOverlay {
   }
 
   private ensureChunks(from: number, to: number, tier: HeatmapTier): void {
-    if (!isOrderbookHeatmapHistoryMarket(this.getMarket()) || !this.fetchHeatmap) return;
+    if (!this.hasHistoryMarket(this.getMarket()) || !this.fetchHeatmap) return;
     const now = this.now();
     const key = this.dataKey;
     const threshold = activeOrderbookHeatmapThreshold(this.settings);
@@ -2705,19 +2675,19 @@ export class OrderbookHeatmapOverlay {
           response.bucketStep !== undefined && Number.isFinite(response.bucketStep) && response.bucketStep > 0
             ? response.bucketStep
             : this.resolveBucketStep(this.settings);
-        let incomingBars = response.bars;
-        if (this.isReplayActive()) {
-          const allowedBars: OrderbookHeatmapBar[] = [];
-          for (const bar of response.bars) {
-            if (this.isFutureForReplay(bar.t, tier)) {
-              this.deferLiveBarForReplay(bar);
-              continue;
-            }
-            allowedBars.push(bar);
-          }
-          incomingBars = allowedBars;
+        const nowReplayActive = this.isReplayActive();
+        const restProv: HeatmapBarProvenanceEntry = { source: "rest-chunk", bucketStep: chunkStep };
+        const sanitized = sanitizeHeatmapHistoryBars(
+          response.bars,
+          nowReplayActive,
+          nowReplayActive ? this.activeReplayTime() : null,
+          Number.isFinite(this.lastSeriesLiveBarTime) ? this.lastSeriesLiveBarTime + tier.periodMs : undefined,
+        );
+        if (nowReplayActive) {
+          for (const bar of sanitized.deferred) this.deferRestBarForReplay(bar, restProv);
         }
-        const changed = this.mergeIntoBars(incomingBars, { source: "rest-chunk", bucketStep: chunkStep });
+        const incomingBars = sanitized.allowed;
+        const changed = this.mergeIntoBars(incomingBars, restProv);
         this.hardEvictedChunks.delete(chunkStart);
         this.recordChunkCoverage(chunkStart, response);
         const liveSettings = this.settings;
@@ -2781,6 +2751,25 @@ export class OrderbookHeatmapOverlay {
         this.inFlight.delete(controller);
       });
     }
+  }
+
+  /** Sets app-computed event markers drawn on top of the heatmap (`null` or `[]` clears). */
+  setEventMarkers(markers: readonly HeatmapEventMarker[] | null): void {
+    const next = normalizeHeatmapEventMarkers(markers);
+    if (sameHeatmapEventMarkers(this.eventMarkers, next)) return;
+    this.eventMarkers = next;
+    if (!this.disposed) this.invalidate();
+  }
+
+  /** Draws active event markers; skips all canvas work when empty or heatmap is inactive. */
+  drawMarkers(ctx: CanvasRenderingContext2D, view: View, series: FootprintSeries, range: [number, number]): void {
+    if (this.eventMarkers.length === 0 || !this.active() || series.length === 0) return;
+    const replayActive = this.isReplayActive();
+    drawHeatmapEventMarkers(ctx, view, series, range, this.eventMarkers, {
+      bucketStep: this.resolveBucketStep(this.settings, series),
+      replayActive,
+      replayTime: replayActive ? this.activeReplayTime() : null,
+    });
   }
 
   /** Draws the hover table: bid+ask per bucket around the cursor, colored or not. */

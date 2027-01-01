@@ -58,6 +58,11 @@ export interface ChartDataSource {
    * bars are built from live trades only and the chart reports history as unsupported.
    */
   fetchTradeBars?(query: TradeBarsQuery): Promise<TradeBarsHttpResult>;
+  /**
+   * Optional: declares whether the host supplies stored orderbook heatmap history for `market`
+   * through `fetchOrderbookHeatmap`. When omitted, falls back to the built-in history market check.
+   */
+  hasOrderbookHeatmapHistory?(market: string): boolean;
 }
 
 let configured: ChartDataSource | null = null;

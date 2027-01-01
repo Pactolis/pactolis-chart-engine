@@ -457,6 +457,7 @@ test("CE#834: worker runtime forwards replayActive and replayTime to heatmap and
       replayActive: false,
       replayTime: null,
     });
+    await runtime.whenBookProfileReady();
     assert.equal(runtime.replayActive, false);
     assert.equal(runtime.replayTime, null);
     assert.equal(runtime.orderbookHeatmap.activeReplayTime(), null);
