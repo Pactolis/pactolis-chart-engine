@@ -9,24 +9,8 @@ import {
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { Crosshair } from "../../core/render/overlay.js";
 import { parseMarket } from "../../core/domain/market.js";
-import {
-  activeOrderbookHeatmapThreshold,
-  computeRelativeHeatmapBucketStep,
-  isOrderbookHeatmapHistoryMarket,
-  isOrderbookHeatmapMarket,
-  normalizeOrderbookHeatmapSources,
-  resolveOrderbookHeatmapOpacity,
-  resolveOrderbookHeatmapPalette,
-  shouldRecalculateRelativeBucketStep,
-  type OrderbookHeatmapPalette,
-  type OrderbookHeatmapSettings,
-  type OrderbookHeatmapUnit,
-} from "../../core/orderbookHeatmap/settings.js";
-import {
-  heatmapPaletteKey,
-  type HeatmapPaletteDefinition,
-  type HeatmapPaletteSpec,
-} from "../../core/orderbookHeatmap/heatmapPalette.js";
+import { activeOrderbookHeatmapThreshold, computeRelativeHeatmapBucketStep, isOrderbookHeatmapHistoryMarket, isOrderbookHeatmapMarket, normalizeOrderbookHeatmapSources, resolveOrderbookHeatmapOpacity, resolveOrderbookHeatmapPalette, shouldRecalculateRelativeBucketStep, type OrderbookHeatmapPalette, type OrderbookHeatmapSettings, type OrderbookHeatmapUnit } from "../../core/orderbookHeatmap/settings.js";
+import { heatmapPaletteKey, type HeatmapPaletteDefinition, type HeatmapPaletteSpec } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import {
   incrementPerformanceCounter,
@@ -34,19 +18,8 @@ import {
   recordPerformanceDuration,
 } from "../../core/performanceTelemetry.js";
 import { orderbookHeatmapSettingsSource } from "./heatmapSettingsSource.js";
-import type {
-  CanonicalHeatmapTailBar,
-  LiveHeatmapTailEvent,
-  LiveHeatmapTailRequest,
-  OrderbookHeatmapBar,
-  OrderbookHeatmapCell,
-  OrderbookHeatmapFetch,
-  OrderbookHeatmapRequest,
-  OrderbookHeatmapResponse,
-  OrderbookHeatmapRuntimeStatus,
-  OrderbookHeatmapStoredResolutionKind,
-  OrderbookHeatmapStoredResolutionProvenance,
-} from "./heatmapContracts.js";
+import type { CanonicalHeatmapTailBar, HeatmapEventMarker, LiveHeatmapTailEvent, LiveHeatmapTailRequest, OrderbookHeatmapBar, OrderbookHeatmapCell, OrderbookHeatmapFetch, OrderbookHeatmapRequest, OrderbookHeatmapResponse, OrderbookHeatmapRuntimeStatus, OrderbookHeatmapStoredResolutionKind, OrderbookHeatmapStoredResolutionProvenance } from "./heatmapContracts.js";
+import { drawHeatmapEventMarkers, normalizeHeatmapEventMarkers, sameHeatmapEventMarkers } from "./heatmapMarkers.js";
 import {
   getHeatmapThresholdSparseBar,
   heatmapCellUsd,
@@ -98,6 +71,7 @@ export {
 export { HEATMAP_CPU_RASTER_QUIET_MS } from "./heatmapFrame.js";
 export { HEATMAP_GPU_MOTION_SETTLE_MS } from "./heatmapGpuMotion.js";
 export type {
+  HeatmapEventMarker,
   LiveHeatmapTailEvent,
   LiveHeatmapTailRequest,
   OrderbookHeatmapFetch,
@@ -252,6 +226,7 @@ export class OrderbookHeatmapOverlay {
   private readonly invalidateHover: () => void;
   /** Validated custom palette (CE #540); null draws the settings palette. */
   private customPalette: HeatmapPaletteDefinition | null = null;
+  private eventMarkers: readonly HeatmapEventMarker[] = [];
   private readonly now: () => number;
   private readonly getMarket: () => string;
   private readonly getPanelId?: () => string | undefined;
@@ -1905,8 +1880,8 @@ export class OrderbookHeatmapOverlay {
     setGpuFeaturePath("heatmap", "cpu-raster");
     const startedAt = isPerformanceTelemetryEnabled() ? performance.now() : null;
     try {
-      if (this.tryCellRaster(ctx, view, series, frame)) return;
-      this.screenRaster.draw(ctx, view, series, frame);
+      if (!this.tryCellRaster(ctx, view, series, frame)) this.screenRaster.draw(ctx, view, series, frame);
+      if (this.eventMarkers.length > 0) this.drawMarkers(ctx, view, series, range);
     } finally {
       if (startedAt !== null) recordPerformanceDuration("chart.cpu.heatmap.draw.ms", performance.now() - startedAt);
     }
@@ -2781,6 +2756,25 @@ export class OrderbookHeatmapOverlay {
         this.inFlight.delete(controller);
       });
     }
+  }
+
+  /** Sets app-computed event markers drawn on top of the heatmap (`null` or `[]` clears). */
+  setEventMarkers(markers: readonly HeatmapEventMarker[] | null): void {
+    const next = normalizeHeatmapEventMarkers(markers);
+    if (sameHeatmapEventMarkers(this.eventMarkers, next)) return;
+    this.eventMarkers = next;
+    if (!this.disposed) this.invalidate();
+  }
+
+  /** Draws active event markers; skips all canvas work when empty or heatmap is inactive. */
+  drawMarkers(ctx: CanvasRenderingContext2D, view: View, series: FootprintSeries, range: [number, number]): void {
+    if (this.eventMarkers.length === 0 || !this.active() || series.length === 0) return;
+    const replayActive = this.isReplayActive();
+    drawHeatmapEventMarkers(ctx, view, series, range, this.eventMarkers, {
+      bucketStep: this.resolveBucketStep(this.settings, series),
+      replayActive,
+      replayTime: replayActive ? this.activeReplayTime() : null,
+    });
   }
 
   /** Draws the hover table: bid+ask per bucket around the cursor, colored or not. */

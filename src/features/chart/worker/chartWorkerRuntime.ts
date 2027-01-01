@@ -89,10 +89,7 @@ import type { HigherTimeframe, HigherTimeframeCandle } from "../../indicators/hi
 import { indicatorReadsFootprintCells } from "../../indicators/registry.js";
 import { chartLodForSpacing } from "../../../core/render/chartLod.js";
 import { footprintCellConsumers, type FootprintCellConsumer } from "../../../core/footprintCellDemand.js";
-import type {
-  OrderbookHeatmapRequest,
-  OrderbookHeatmapResponse,
-} from "../../orderbook/heatmapContracts.js";
+import type { HeatmapEventMarker, OrderbookHeatmapRequest, OrderbookHeatmapResponse } from "../../orderbook/heatmapContracts.js";
 import type { OrderbookHeatmapOverlay } from "../../orderbook/heatmapOverlay.js";
 import type { BookProfileController } from "../../orderbook/bookProfileController.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../../orderbook/bookProfileContracts.js";
@@ -1867,6 +1864,9 @@ export class ChartWorkerPanelRuntime {
   getBookProfileSettings(): Partial<BookProfileSettings> {
     return this.bookProfile?.getSettings() ?? { ...this.bookProfileSettings };
   }
+
+  /** No-op in worker runtime: heatmap event markers are drawn on the main-thread overlay only. */
+  setOrderbookHeatmapMarkers(_markers: readonly HeatmapEventMarker[] | null): void {}
 
   /** Resolves once an enabled book profile has its controller and renderer loaded (CE #574). */
   async whenBookProfileReady(): Promise<void> {

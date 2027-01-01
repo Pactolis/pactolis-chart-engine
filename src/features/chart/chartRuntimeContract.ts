@@ -17,7 +17,7 @@ import type { ChartRenderPriority } from "./globalRenderScheduler.js";
 import type { ChartHeatmapGpuCoordinator } from "./ChartHeatmapGpuCoordinator.js";
 import type { ChartHorizontalViews } from "../../core/engine/horizontalViewModes.js";
 import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook/heatmapOverlay.js";
-import type { OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
+import type { HeatmapEventMarker, OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../orderbook/bookProfileContracts.js";
 import type { HeatmapPaletteInput } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type { FootprintCellConsumer } from "../../core/footprintCellDemand.js";
@@ -41,6 +41,8 @@ export interface ChartRuntime {
   getOrderbookHeatmapStatus?(): OrderbookHeatmapRuntimeStatus;
   /** Subscribe to orderbook heatmap status transitions for this chart panel. */
   subscribeOrderbookHeatmapStatus?(listener: (status: OrderbookHeatmapRuntimeStatus) => void): () => void;
+  /** App-computed event markers drawn on top of the orderbook heatmap (`null` or `[]` clears). */
+  setOrderbookHeatmapMarkers?(markers: readonly HeatmapEventMarker[] | null): void;
   /** Order book profile snapshot drawn on the chart (`null` clears it). Off until enabled in settings. */
   setBookProfile?(snapshot: BookProfileSnapshot | null): void;
   /** Merge order book profile settings; `enabled: true` loads and shows the profile. */

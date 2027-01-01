@@ -134,3 +134,13 @@ export type OrderbookHeatmapFetch = (
   request: OrderbookHeatmapRequest,
   signal?: AbortSignal,
 ) => Promise<OrderbookHeatmapResponse>;
+
+/** App-computed event marker drawn on top of the orderbook heatmap overlay (draw-only). */
+export interface HeatmapEventMarker {
+  id: string;
+  kind: "ghost" | "refill";
+  side: "bid" | "ask";
+  price: number;
+  fromMs: number;
+  toMs: number;
+}
