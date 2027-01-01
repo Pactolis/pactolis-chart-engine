@@ -103,9 +103,11 @@ interface DeferredCellState {
 export const DEFERRED_CELL_TRADE_CAP = 10_000;
 
 /**
- * A footprint coverage watermark is only usable when the backend reported a non-gap status.
- * Matches `recentCoverageRepair.ts`: gap, degraded, error, or missing status means the
- * watermark cannot prove which trades the returned cells already hold.
+ * Watermark for evicted-cell restoration only: `gap`, `degraded`, `error`, or missing status
+ * means the returned cells cannot be trusted to hold trades up to `projectionThroughId`, so
+ * `runRestoreEvictedCells` falls back to volume matching. History reconcile and deferred-trade
+ * planning still read `projectionThroughId` directly so already-applied trades are not
+ * double-counted and newer trades are still queued.
  */
 function usableFootprintWatermark(coverage: EnvelopeMeta["footprintCoverage"] | undefined): bigint | null {
   if (!coverage) return null;
@@ -803,7 +805,7 @@ export class HistoryLoadCoordinator {
       if (meta?.cache?.hit) incrementPerformanceCounter("pipeline.history.cache.hit");
       const state = this.explicitHistoryReconcile;
       if (state && state.generation === generation) {
-        state.watermark = usableFootprintWatermark(meta?.footprintCoverage);
+        state.watermark = decimalTradeId(meta?.footprintCoverage?.projectionThroughId);
         state.candleCoverage = meta?.candleCoverage ?? null;
       }
       const hasError = (value: EnvelopeMeta | undefined): boolean => value?.provenance?.some((entry) => Boolean(entry.error)) ?? false;
@@ -1972,7 +1974,7 @@ export class HistoryLoadCoordinator {
     ontoKept: AggTrade[];
   } {
     const plan = { all: new Set<AggTrade>(), missing: [] as AggTrade[], ontoKept: [] as AggTrade[] };
-    const watermark = usableFootprintWatermark(meta?.footprintCoverage);
+    const watermark = decimalTradeId(meta?.footprintCoverage?.projectionThroughId);
     if (watermark === null) return plan;
     const seenIds = new Set<bigint>();
     for (const trade of [...state.trades, ...this.host.getPendingTrades()]) {

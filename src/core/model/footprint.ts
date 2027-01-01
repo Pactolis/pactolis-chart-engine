@@ -589,22 +589,50 @@ export class FootprintSeries {
       if (!bar) return incoming;
       const { cells, missing } = this.completedCells(bar, incoming, through);
       if (missing.length === 0) return incoming;
+      const pocPrice = computeBarPocPrice(cells);
+      let completedVol = 0;
+      for (const cell of cells.values()) completedVol += cell.buyVol + cell.sellVol;
+      const eps = Math.max(1e-9, Math.abs(completedVol) * 1e-9);
+      const deficit = completedVol - incoming.volume;
+      if (deficit <= eps) {
+        // Candle already holds the completed cell volume (only cells lagged behind).
+        return { ...incoming, cells, ...(pocPrice !== undefined ? { pocPrice } : {}) };
+      }
+      const nonLiq = missing.filter((trade) => !trade.liquidation);
+      let missingVol = 0;
+      for (const trade of nonLiq) missingVol += trade.qty;
+      let toAdd: readonly LateCellTrade[];
+      if (Math.abs(missingVol - deficit) <= eps) {
+        toAdd = nonLiq;
+      } else {
+        let from = nonLiq.length;
+        let gap = Math.abs(deficit);
+        let acc = 0;
+        for (let i = nonLiq.length - 1; i >= 0; i--) {
+          acc += nonLiq[i].qty;
+          const next = Math.abs(deficit - acc);
+          if (next < gap && next + eps < gap) {
+            from = i;
+            gap = next;
+          }
+        }
+        toAdd = nonLiq.slice(from);
+      }
       let { volume, delta, count } = incoming;
       let liquidationBuyVol = incoming.liquidationBuyVol ?? 0;
       let liquidationSellVol = incoming.liquidationSellVol ?? 0;
       let hasLiq = incoming.liquidationBuyVol !== undefined || incoming.liquidationSellVol !== undefined;
-      for (const trade of missing) {
-        if (trade.liquidation) {
-          hasLiq = true;
-          if (trade.isBuy) liquidationBuyVol += trade.qty;
-          else liquidationSellVol += trade.qty;
-        } else {
-          volume += trade.qty;
-          delta += trade.isBuy ? trade.qty : -trade.qty;
-          count += trade.tradeCount;
-        }
+      for (const trade of toAdd) {
+        volume += trade.qty;
+        delta += trade.isBuy ? trade.qty : -trade.qty;
+        count += trade.tradeCount;
       }
-      const pocPrice = computeBarPocPrice(cells);
+      for (const trade of missing) {
+        if (!trade.liquidation) continue;
+        hasLiq = true;
+        if (trade.isBuy) liquidationBuyVol += trade.qty;
+        else liquidationSellVol += trade.qty;
+      }
       return {
         ...incoming,
         cells,

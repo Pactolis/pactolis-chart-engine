@@ -90,7 +90,7 @@ test("CE #866 (1): gap/degraded/error footprintCoverage watermarks do not hide m
   }
 });
 
-test("CE #866 (1): gap footprintCoverage watermark is ignored in explicit history reconcile and deferred trade planning", async (t) => {
+test("CE #866 (1): gap footprintCoverage watermark still applies in explicit history reconcile and deferred trade planning", async (t) => {
   const gapMeta = {
     schemaVersion: 2,
     generatedAt: START + M15,
@@ -145,7 +145,8 @@ test("CE #866 (1): gap footprintCoverage watermark is ignored in explicit histor
   }, series);
   t.after(() => loader.dispose());
 
-  // Deferred trade planning must return an empty plan when status is "gap", and accept "complete".
+  // Deferred trade planning must still use watermark 500 on a "gap" answer so trade 501 is queued
+  // and trade 500 (already in the snapshot) is not double-counted.
   const state = {
     generation: 1,
     market: MARKET,
@@ -161,27 +162,42 @@ test("CE #866 (1): gap footprintCoverage watermark is ignored in explicit histor
     degraded: false,
     retryAfter: 0,
     incompleteChunkAttempts: new Map(),
-    trades: [trade({ id: "501" })],
+    trades: [trade({ id: "500" }), trade({ id: "501" })],
   };
   const gapPlan = loader.planDeferredTrades(state, gapMeta, new Map([[START, false]]));
-  assert.equal(gapPlan.all.size, 0);
-  assert.equal(gapPlan.missing.length, 0);
   const completePlan = loader.planDeferredTrades(state, completeMeta, new Map([[START, false]]));
-  assert.equal(completePlan.missing.length, 1);
+  assert.deepEqual(
+    gapPlan.missing.map((item) => item.id),
+    ["501"],
+    "gap watermark 500 must include trade 501 and skip trade 500",
+  );
+  assert.deepEqual(
+    gapPlan.missing.map((item) => item.id),
+    completePlan.missing.map((item) => item.id),
+    "gap and complete responses must plan the exact same trades",
+  );
 
-  // Explicit history reconcile must not advance watermark from a "gap" response.
-  loader.explicitHistoryReconcile = { generation: 1, requestedFrom: START, requestedTo: START + M15 - 1, bootstrapFrom: START + M15, trades: [], applied: new Set(), deferred: new Set(), liveAfterBarrier: new Set(), watermark: null, candleCoverage: null, retiredWatermarks: new Map() };
+  // Explicit history reconcile must preserve watermark 500n on both "gap" and "complete" responses
+  // so an already-included live trade (#500) is not double-counted or flagged as a regression.
+  const makeReconcileState = () => ({
+    generation: 1, requestedFrom: START, requestedTo: START + M15 - 1, bootstrapFrom: START + M15,
+    trades: [], applied: new Set(), deferred: new Set(), liveAfterBarrier: new Set(),
+    watermark: null, candleCoverage: null, retiredWatermarks: new Map(),
+  });
+  loader.explicitHistoryReconcile = makeReconcileState();
   await loader._loadHistory({ from: START, to: START + M15 - 1 });
   assert.ok(observedWatermarks.length > 0, "onHistoryMeta must have run");
-  assert.ok(observedWatermarks.every((watermark) => watermark === null), "gap status must keep watermark null");
+  assert.ok(observedWatermarks.includes(500n), "gap status must still record watermark 500n in history reconcile");
 
   observedWatermarks.length = 0;
   nextMeta = completeMeta;
+  loader.explicitHistoryReconcile = makeReconcileState();
   await loader._loadHistory({ from: START, to: START + M15 - 1 });
   assert.ok(observedWatermarks.includes(500n), "complete status must record watermark 500n");
 });
 
-test("CE #866 (2): withLateCellTrades and mergeReplayCells update bar totals and pocPrice to match restored cells", async (t) => {
+test("CE #866 (2): withLateCellTrades and mergeReplayCells update totals only for the candle deficit", async (t) => {
+  // (a) Both candle and cells lag behind -> candle volume/delta/count match completed cells.
   const { series, loader } = evictedChart(t, {
     answer: (real) => without(real, trade()),
     coverage: { status: "complete", projectionThroughId: "499" },
@@ -230,6 +246,23 @@ test("CE #866 (2): withLateCellTrades and mergeReplayCells update bar totals and
   near(upserted[0].delta, bars15m[0].d, "released bar delta");
   assert.equal(upserted[0].count, bars15m[0].n, "released bar count");
   assert.equal(series.isBarCellsEvicted(START), true);
+
+  // (b) Only cells lag behind (candle already complete) -> volume/delta/count must NOT double-add.
+  const completeCandleLaggingCells = evictedChart(t, {
+    answer: (real) => {
+      const lagging = without(real, trade());
+      return { ...lagging, volume: real.volume, delta: real.delta, count: real.count };
+    },
+    coverage: { status: "complete", projectionThroughId: "499" },
+  });
+  let givenLaggingCells = null;
+  assert.equal(await completeCandleLaggingCells.loader.restoreEvictedCellsInto((bars) => { givenLaggingCells = bars; }), true);
+  assert.ok(givenLaggingCells && givenLaggingCells.length === 1);
+  near(cellVolume(givenLaggingCells[0]), bars15m[0].v, "lagging cells completed volume");
+  near(givenLaggingCells[0].volume, bars15m[0].v, "complete candle volume must not be doubled");
+  near(givenLaggingCells[0].delta, bars15m[0].d, "complete candle delta must not be doubled");
+  assert.equal(givenLaggingCells[0].count, bars15m[0].n, "complete candle count must not be doubled");
+  assert.equal(givenLaggingCells[0].pocPrice, poc.priceBin, "lagging cells pocPrice updated");
 });
 
 test("CE #866 (3): evicted bar trade replayed during Phase-1 preserveCells reload is counted once", async (t) => {
