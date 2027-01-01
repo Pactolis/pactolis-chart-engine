@@ -3,6 +3,29 @@
 Changes an application can notice, newest first. Versions before 0.28.0 are described on the
 [Releases](https://github.com/Pactolis/pactolis-chart-engine/releases) page.
 
+## 0.29.0
+
+### Added
+
+- Draw-only orderbook heatmap event markers: `HeatmapEventMarker` is exported from
+  `features/orderbook/heatmapContracts`, and `ChartRuntime.setOrderbookHeatmapMarkers` renders host-supplied `ghost`
+  (dashed rectangle) and `refill` (diamond glyph) markers on top of the heatmap overlay with viewport culling, a
+  64-marker simultaneous render cap prioritizing the most recent visible markers, replay clipping (hiding future
+  markers and truncating ongoing ones at `replayTime`), contrast styling legible on dark and light themes down to 3 px
+  price rows, and zero per-frame work when the heatmap is off or the list is empty. The worker runtime exposes a safe
+  no-op `setOrderbookHeatmapMarkers`.
+- Optional `hasOrderbookHeatmapHistory?: (market: string) => boolean` predicate on `ChartDataSource`,
+  `ChartRuntimeServices`, `MountChartRuntimeOptions`, and `OrderbookHeatmapOverlayOptions`. When omitted, behavior
+  falls back identically to the built-in history market check. When provided and returning `true`, heatmap and hover
+  history fetching routes through `fetchOrderbookHeatmap`, preserves live-tail updates and missing-minute gaps (never
+  zero-filled), deduplicates same-minute entries instead of double-counting, and clips replay requests and responses at
+  `replayTime`.
+
+### Fixed
+
+- Wait for book profile readiness after exiting replay in the standalone replay isolation test before asserting
+  `bookProfile.isActive()`.
+
 ## 0.28.1
 
 ### Fixed
