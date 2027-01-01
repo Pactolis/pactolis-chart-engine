@@ -2268,7 +2268,10 @@ export class ChartWorkerPanelRuntime {
     if (envelope && envelope.generation < activeGeneration) return;
     const parsed = parseBarType(payload.barType);
     const current = this.series.tradeBarType;
-    if (current === null || !parsed.ok || !sameBarType(parsed.barType, current)) return;
+    if (current === null || !parsed.ok || !sameBarType(parsed.barType, current)) {
+      if (envelope) this.endpoint.sendHistoryAck(envelope.seq, envelope.generation);
+      return;
+    }
     const modules = this.tradeBarModules;
     if (modules === null || this.queuedTradeBarPages.length > 0) {
       // The trade-bar code is still loading: the page waits, unacknowledged, and applies in order.
@@ -2955,9 +2958,12 @@ export class ChartWorkerPanelRuntime {
    */
   private readonly onFrameError = (error: unknown): void => {
     this.endpoint.reportError("WORKER_FRAME_FAILED", "frame", error);
-    if (this.disposed || ++this.failedFrames > 1 || !this.frameUnderWay) return;
-    this.pendingChanges |= this.frameUnderWay.changes;
-    this.pendingSurfaces |= this.frameUnderWay.surfaces;
+    if (this.disposed) return;
+    if (this.frameUnderWay) {
+      this.pendingChanges |= this.frameUnderWay.changes;
+      this.pendingSurfaces |= this.frameUnderWay.surfaces;
+    }
+    if (++this.failedFrames > 1 || !this.frameUnderWay) return;
     if (!this.paused && !this.scheduledFrame) this.scheduleFrame();
   };
 

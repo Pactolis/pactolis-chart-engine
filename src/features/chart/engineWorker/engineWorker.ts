@@ -21,7 +21,7 @@ import {
   type EngineWorkerEvent,
   type Untagged,
 } from "./engineWorkerProtocol.js";
-import { WorkerPageRealm, WorkerPanelSurface } from "./workerPanelSurface.js";
+import { WorkerPageRealm, WorkerPanelSurface, isValidEnginePageState } from "./workerPanelSurface.js";
 
 /** The part of a dedicated worker's global scope the engine uses. */
 export interface EngineWorkerScope {
@@ -208,6 +208,7 @@ export function startChartEngineWorker(options: EngineWorkerOptions): void {
 
   const run = (command: EngineWorkerCommand): void => {
     if (command.type === "page") {
+      if (!isValidEnginePageState(command.page)) throw new TypeError("invalid page state");
       if (realm) realm.update(command.page);
       else installPageRealm(realm = new WorkerPageRealm(command.page, scope));
       return;

@@ -586,7 +586,34 @@ export class FootprintSeries {
     if (this.lateCellTrades.size === 0) return bars;
     return bars.map((incoming) => {
       const bar = this.lateCellTrades.has(incoming.startTime) ? this.bars.get(incoming.startTime) : undefined;
-      return bar ? { ...incoming, cells: this.completedCells(bar, incoming, through).cells } : incoming;
+      if (!bar) return incoming;
+      const { cells, missing } = this.completedCells(bar, incoming, through);
+      if (missing.length === 0) return incoming;
+      let { volume, delta, count } = incoming;
+      let liquidationBuyVol = incoming.liquidationBuyVol ?? 0;
+      let liquidationSellVol = incoming.liquidationSellVol ?? 0;
+      let hasLiq = incoming.liquidationBuyVol !== undefined || incoming.liquidationSellVol !== undefined;
+      for (const trade of missing) {
+        if (trade.liquidation) {
+          hasLiq = true;
+          if (trade.isBuy) liquidationBuyVol += trade.qty;
+          else liquidationSellVol += trade.qty;
+        } else {
+          volume += trade.qty;
+          delta += trade.isBuy ? trade.qty : -trade.qty;
+          count += trade.tradeCount;
+        }
+      }
+      const pocPrice = computeBarPocPrice(cells);
+      return {
+        ...incoming,
+        cells,
+        volume,
+        delta,
+        count,
+        ...(hasLiq ? { liquidationBuyVol, liquidationSellVol } : {}),
+        ...(pocPrice !== undefined ? { pocPrice } : {}),
+      };
     });
   }
 
@@ -608,8 +635,14 @@ export class FootprintSeries {
 
   private holdLateCellTrade(start: number, trade: LateCellTrade): void {
     const held = this.lateCellTrades.get(start);
-    if (held) held.push(trade);
-    else this.lateCellTrades.set(start, [trade]);
+    if (held) {
+      if (trade.id !== null && held.some((entry) => entry.id === trade.id && entry.foreign === trade.foreign && entry.liquidation === trade.liquidation)) {
+        return;
+      }
+      held.push(trade);
+    } else {
+      this.lateCellTrades.set(start, [trade]);
+    }
     if (++this.lateCellTradeCount <= LATE_CELL_TRADE_CAP) return;
     const [oldest, trades] = this.lateCellTrades.entries().next().value!;
     trades.shift();

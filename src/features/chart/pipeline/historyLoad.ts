@@ -102,6 +102,17 @@ interface DeferredCellState {
 /** Most trades kept for cells that are still to be read; past it the oldest, likeliest to be in the answer, go. */
 export const DEFERRED_CELL_TRADE_CAP = 10_000;
 
+/**
+ * A footprint coverage watermark is only usable when the backend reported a non-gap status.
+ * Matches `recentCoverageRepair.ts`: gap, degraded, error, or missing status means the
+ * watermark cannot prove which trades the returned cells already hold.
+ */
+function usableFootprintWatermark(coverage: EnvelopeMeta["footprintCoverage"] | undefined): bigint | null {
+  if (!coverage) return null;
+  if (coverage.status !== "complete" && coverage.status !== "verified" && coverage.status !== "pending") return null;
+  return decimalTradeId(coverage.projectionThroughId);
+}
+
 /** Pause after a failed deferred cell load before the next demand may ask again. */
 const DEFERRED_CELL_RETRY_MS = 5_000;
 /** Max consecutive incomplete/degraded attempts for one deferred chunk before abandoning it. */
@@ -792,7 +803,7 @@ export class HistoryLoadCoordinator {
       if (meta?.cache?.hit) incrementPerformanceCounter("pipeline.history.cache.hit");
       const state = this.explicitHistoryReconcile;
       if (state && state.generation === generation) {
-        state.watermark = decimalTradeId(meta?.footprintCoverage?.projectionThroughId);
+        state.watermark = usableFootprintWatermark(meta?.footprintCoverage);
         state.candleCoverage = meta?.candleCoverage ?? null;
       }
       const hasError = (value: EnvelopeMeta | undefined): boolean => value?.provenance?.some((entry) => Boolean(entry.error)) ?? false;
@@ -1691,7 +1702,7 @@ export class HistoryLoadCoordinator {
         }
         this.restoreCellsAttempts.delete(key);
         restoredBars.push(...matched);
-        const watermark = decimalTradeId(windowMeta?.footprintCoverage?.projectionThroughId);
+        const watermark = usableFootprintWatermark(windowMeta?.footprintCoverage);
         if (watermark !== null) for (const bar of matched) through.set(bar.startTime, watermark);
       }
 
@@ -1961,7 +1972,7 @@ export class HistoryLoadCoordinator {
     ontoKept: AggTrade[];
   } {
     const plan = { all: new Set<AggTrade>(), missing: [] as AggTrade[], ontoKept: [] as AggTrade[] };
-    const watermark = decimalTradeId(meta?.footprintCoverage?.projectionThroughId);
+    const watermark = usableFootprintWatermark(meta?.footprintCoverage);
     if (watermark === null) return plan;
     const seenIds = new Set<bigint>();
     for (const trade of [...state.trades, ...this.host.getPendingTrades()]) {
