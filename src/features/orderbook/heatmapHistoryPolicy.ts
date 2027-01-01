@@ -23,15 +23,17 @@ export function hasOrderbookHeatmapHistoryForMarket(
 
 /**
  * Trims a deferred-replay bar map to at most `maxEntries`, dropping the entries furthest
- * in the future so upcoming bars nearest `replayTime` are always retained.
+ * in the future so upcoming bars nearest `replayTime` are always retained. Returns evicted timestamps.
  */
-export function trimDeferredReplayBars<V>(map: Map<number, V>, maxEntries: number): void {
-  if (map.size <= maxEntries) return;
+export function trimDeferredReplayBars<V>(map: Map<number, V>, maxEntries: number): number[] {
+  if (map.size <= maxEntries) return [];
   const times = Array.from(map.keys()).sort((a, b) => b - a);
   const removeCount = map.size - maxEntries;
+  const evicted = times.slice(0, removeCount);
   for (let i = 0; i < removeCount; i++) {
-    map.delete(times[i]);
+    map.delete(evicted[i]);
   }
+  return evicted;
 }
 
 /** Removes and returns every entry in `map` with timestamp strictly less than `upperExclusive`. */

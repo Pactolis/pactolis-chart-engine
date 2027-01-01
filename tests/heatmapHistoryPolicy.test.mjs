@@ -20,7 +20,8 @@ import {
 import { lastHeatmapSubBar } from "../dist/features/orderbook/heatmapModel.js";
 
 const MINUTE = 60_000;
-const BASE_TIME = 1_700_000_000_000 - (1_700_000_000_000 % (1000 * MINUTE));
+// Aligned to 1m chunk (1000m), 5m, and 15m bar boundaries (lcm = 3000m).
+const BASE_TIME = 1_700_000_000_000 - (1_700_000_000_000 % (3000 * MINUTE));
 const BTC_MARKET = "BINANCE_FUTURES:btcusdt";
 const CUSTOM_MARKET = "BINANCE_FUTURES:ethusdt";
 const LOW_MARKET = "BINANCE_FUTURES:xrpusdt";
@@ -183,6 +184,82 @@ test("same-minute history and live tail replace rather than double-count", () =>
   trimDeferredReplayBars(deferred, 2);
   assert.deepEqual([...deferred.keys()], [BASE_TIME + 1 * MINUTE, BASE_TIME + 2 * MINUTE]);
   assert.deepEqual(takeDueDeferredBars(deferred, BASE_TIME + 2 * MINUTE), [1]);
+});
+
+test("deferred replay bars rebucket to the updated step during progressive reveal and on replay exit", async () => {
+  const price = 2;
+  const priceStep = 0.001;
+  let multiplier = 1;
+  let replayActive = false;
+  let replayTime = BASE_TIME + 10 * MINUTE;
+  const listeners = new Set();
+  const series = makeSeries(20, BASE_TIME, MINUTE, price, priceStep);
+  const view = makeView(1.9, 2.1);
+  const ctx = makeCtx();
+  let prev = null;
+  try { prev = orderbookHeatmapSettingsSource(); } catch {}
+  configureOrderbookHeatmapSettingsSource({
+    settingsFor: () => ({ ...SETTINGS, bucketStep: 0, bucketStepMultiplier: multiplier }),
+    onChange(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  const overlay = new OrderbookHeatmapOverlay({
+    isReplayActive: () => replayActive,
+    getReplayTime: () => (replayActive ? replayTime : null),
+    invalidate: () => {},
+    getMarket: () => LOW_MARKET,
+    getIntervalMs: () => MINUTE,
+    now: () => BASE_TIME + 25 * MINUTE,
+  });
+  overlay.setCellRasterDisabledForTest(true);
+  try {
+    // Seed 20 minutes of 40 levels each spaced by step1 (0.001).
+    const step1 = computeRelativeHeatmapBucketStep({ lastPrice: price, priceStep, multiplier: 1 });
+    const step4 = computeRelativeHeatmapBucketStep({ lastPrice: price, priceStep, multiplier: 4 });
+    assert.ok(step4 > step1);
+    const ratio = Math.round(step4 / step1);
+    const levelsPerBar = 40;
+    const rawCells = Array.from({ length: levelsPerBar }, (_, k) => [
+      Number((price + k * step1).toFixed(6)),
+      100,
+      0,
+    ]);
+    overlay.draw(ctx, view, series, [0, 19]);
+    overlay.applyLiveTailBars(
+      Array.from({ length: 20 }, (_, m) => ({ t: BASE_TIME + m * MINUTE, cells: rawCells })),
+      LOW_MARKET,
+    );
+    assert.equal(overlay.bars.get(BASE_TIME + 15 * MINUTE)?.cells.length, levelsPerBar);
+
+    // Enter replay at minute 10 so minutes 10..19 are deferred.
+    replayActive = true;
+    replayTime = BASE_TIME + 10 * MINUTE;
+    overlay.syncReplayState();
+    assert.equal(overlay.cachedBarsCount(), 10);
+
+    // Change multiplier 1 -> 4 while replay is active.
+    multiplier = 4;
+    for (const listener of listeners) listener();
+
+    // Progressive reveal to minute 14: minute 13 must already be rebucketed to step4.
+    replayTime = BASE_TIME + 14 * MINUTE;
+    overlay.syncReplayState();
+    const min13 = overlay.bars.get(BASE_TIME + 13 * MINUTE);
+    assert.ok(min13);
+    assert.equal(min13.cells.length, Math.ceil(levelsPerBar / ratio));
+
+    // Exit replay: minute 15 (still deferred until exit) must also be rebucketed to step4.
+    replayActive = false;
+    overlay.syncReplayState();
+    const min15 = overlay.bars.get(BASE_TIME + 15 * MINUTE);
+    assert.ok(min15);
+    assert.equal(min15.cells.length, Math.ceil(levelsPerBar / ratio));
+  } finally {
+    overlay.dispose();
+    if (prev) configureOrderbookHeatmapSettingsSource(prev);
+  }
 });
 
 test("review #1: advancing replay 100 steps on 1m BTC issues <= 2 requests, reveals progressively, and re-hides on rewind", async () => {

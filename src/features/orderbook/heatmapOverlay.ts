@@ -996,7 +996,8 @@ export class OrderbookHeatmapOverlay {
 
   private deferRestBarForReplay(bar: OrderbookHeatmapBar, provenance: HeatmapBarProvenanceEntry): void {
     this.replayDeferredRestBars.set(bar.t, { bar, provenance });
-    trimDeferredReplayBars(this.replayDeferredRestBars, this.hardMaxBars);
+    const evicted = trimDeferredReplayBars(this.replayDeferredRestBars, this.hardMaxBars);
+    if (evicted.length > 0) this.markChunksStaleForTimes(evicted, this.currentTier);
   }
 
   private trimBoundedMap<V>(map: Map<number, V>, maxEntries: number): void {
@@ -1072,14 +1073,18 @@ export class OrderbookHeatmapOverlay {
   private revealDeferredReplayBars(upperExclusive: number, tier: HeatmapTier | null): boolean {
     let changedCount = 0;
     const revealed: OrderbookHeatmapBar[] = [];
-    for (const entry of takeDueDeferredBars(this.replayDeferredRestBars, upperExclusive)) {
-      changedCount += this.mergeIntoBars([entry.bar], entry.provenance).length;
-      revealed.push(entry.bar);
-    }
     const settings = this.settings;
+    const isBuiltInHistory = isOrderbookHeatmapHistoryMarket(this.getMarket());
+    const currentStep = !isBuiltInHistory ? this.resolveBucketStep(settings) : 0;
+    for (const entry of takeDueDeferredBars(this.replayDeferredRestBars, upperExclusive)) {
+      const restBar = currentStep > 0 ? rebucketHeatmapBar(entry.bar, currentStep) : entry.bar;
+      changedCount += this.mergeIntoBars([restBar], entry.provenance).length;
+      revealed.push(restBar);
+    }
     const liveToMerge = takeDueDeferredBars(this.replayDeferredLiveBars, upperExclusive);
     for (const raw of takeDueDeferredBars(this.replayDeferredRawLiveBars, upperExclusive)) this.rawLiveBars.set(raw.t, raw);
     const dueCanonical = takeDueDeferredBars(this.replayDeferredCanonicalBars, upperExclusive);
+    const canonicalTimes = new Set(dueCanonical.map((cBar) => cBar.t));
     for (const cBar of dueCanonical) {
       this.canonicalTailBars.set(cBar.t, cBar);
       if (settings.mode === "custom") liveToMerge.push(this.projectCanonicalBar(cBar, settings));
@@ -1087,17 +1092,12 @@ export class OrderbookHeatmapOverlay {
     if (liveToMerge.length > 0) {
       const prov: HeatmapBarProvenanceEntry = dueCanonical.length > 0 && settings.mode === "custom"
         ? { source: "canonical-tail", bucketStep: 25 }
-        : isOrderbookHeatmapHistoryMarket(this.getMarket())
-          ? { source: "rest-chunk", bucketStep: this.resolveBucketStep(settings) }
-          : { source: "raw-live", bucketStep: 0 };
+        : isBuiltInHistory ? { source: "rest-chunk", bucketStep: this.resolveBucketStep(settings) } : { source: "raw-live", bucketStep: 0 };
       const byTime = new Map<number, OrderbookHeatmapBar>();
-      for (const b of liveToMerge) byTime.set(b.t, b);
+      for (const b of liveToMerge) byTime.set(b.t, currentStep > 0 && !canonicalTimes.has(b.t) ? rebucketHeatmapBar(this.rawLiveBars.get(b.t) ?? b, currentStep) : b);
       const unique = Array.from(byTime.values());
       changedCount += this.mergeIntoBars(unique, prov).length;
-      for (const b of unique) {
-        this.liveBarTimes.add(b.t);
-        revealed.push(b);
-      }
+      for (const b of unique) { this.liveBarTimes.add(b.t); revealed.push(b); }
       if (dueCanonical.length > 0 && settings.mode === "custom" && tier) {
         this.trimBoundedMap(this.canonicalTailBars, MAX_LIVE_TAIL_BARS);
         this.canonicalProjectionKey = this.canonicalProjectionKeyFor(settings, tier);
@@ -1491,7 +1491,7 @@ export class OrderbookHeatmapOverlay {
     if (
       !this.hasHistoryMarket(this.getMarket())
       && this.dataKey.startsWith(prefix)
-      && (this.bars.size > 0 || this.rawLiveBars.size > 0)
+      && (this.bars.size > 0 || this.rawLiveBars.size > 0 || this.replayDeferredLiveBars.size > 0 || this.replayDeferredRawLiveBars.size > 0)
       && nextStep > 0
     ) {
       // Time-based union over bars ∪ rawLiveBars: prefer rawLiveBars when present so live bars
