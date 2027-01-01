@@ -34,8 +34,8 @@ export interface HistoryQuery {
   /**
    * Optional callback receiving the response envelope's `meta` (e.g.
    * `meta.degraded`, `meta.provenance[].error`). Lets callers (ChartDataPipeline)
-   * surface degraded-data signals into connectionStore without aggr.ts itself
-   * depending on any Svelte store (this module is also imported from Node tests).
+   * surface degraded-data signals while the data source itself depends on no UI
+   * store (this module is also imported from Node tests).
    */
   onMeta?: (meta: EnvelopeMeta | undefined) => void;
 }

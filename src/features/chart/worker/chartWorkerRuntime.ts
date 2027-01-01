@@ -196,6 +196,7 @@ interface WorkerScheduledEntry {
   callback: () => void;
   priority: WorkerFramePriority;
   isPaused: () => boolean;
+  onError: (error: unknown) => void;
 }
 
 const WORKER_PRIORITY_ORDER: Record<WorkerFramePriority, number> = {
@@ -271,11 +272,12 @@ export class ChartWorkerFrameScheduler {
     callback: () => void,
     priority: WorkerFramePriority,
     isPaused: () => boolean,
+    onError: (error: unknown) => void = (error) => console.error("[chart worker] frame failed", error),
   ): { cancel: () => void } | null {
     if (this.disposed || isPaused()) {
       return null;
     }
-    this.pending.set(token, { token, callback, priority, isPaused });
+    this.pending.set(token, { token, callback, priority, isPaused, onError });
     this.ensureScheduled();
     return {
       cancel: () => {
@@ -349,34 +351,35 @@ export class ChartWorkerFrameScheduler {
     const snapshot = [...this.pending.values()];
     snapshot.sort((a, b) => WORKER_PRIORITY_ORDER[a.priority] - WORKER_PRIORITY_ORDER[b.priority]);
 
-    const deferredPassive: WorkerScheduledEntry[] = [];
     let executedCallbacks = 0;
-    for (let i = 0; i < snapshot.length; i++) {
-      const entry = snapshot[i]!;
-      if (!this.pending.has(entry.token)) continue;
-      if (entry.isPaused()) {
+    try {
+      for (let i = 0; i < snapshot.length; i++) {
+        const entry = snapshot[i]!;
+        if (!this.pending.has(entry.token)) continue;
+        if (entry.isPaused()) {
+          this.pending.delete(entry.token);
+          continue;
+        }
+        // Left pending: the next frame takes it.
+        if (throttlePassive && entry.priority === "passive") continue;
         this.pending.delete(entry.token);
-        continue;
+        executedCallbacks++;
+        try {
+          entry.callback();
+        } catch (error) {
+          // The panels share this loop; one that fails must not cost the others their frame (CE #859).
+          entry.onError(error);
+        }
       }
-      if (throttlePassive && entry.priority === "passive") {
-        deferredPassive.push(entry);
-        continue;
+    } finally {
+      if (executedCallbacks > 0) {
+        const endNow = this.clock ? this.clock.now() : (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
+        const frameMs = Math.max(0, endNow - now);
+        this.lastFrameMs = frameMs;
+        this.frameCostEmaMs = this.frameCostEmaMs === 0
+          ? frameMs
+          : this.frameCostEmaMs * (1 - WORKER_FRAME_COST_EMA_ALPHA) + frameMs * WORKER_FRAME_COST_EMA_ALPHA;
       }
-      this.pending.delete(entry.token);
-      executedCallbacks++;
-      entry.callback();
-    }
-
-    if (executedCallbacks > 0) {
-      const endNow = this.clock ? this.clock.now() : (typeof globalThis.performance?.now === "function" ? globalThis.performance.now() : Date.now());
-      const frameMs = Math.max(0, endNow - now);
-      this.lastFrameMs = frameMs;
-      this.frameCostEmaMs = this.frameCostEmaMs === 0
-        ? frameMs
-        : this.frameCostEmaMs * (1 - WORKER_FRAME_COST_EMA_ALPHA) + frameMs * WORKER_FRAME_COST_EMA_ALPHA;
-    }
-
-    if (deferredPassive.length > 0 || this.pending.size > 0) {
       this.ensureScheduled();
     }
   }
@@ -725,6 +728,10 @@ export class ChartWorkerPanelRuntime {
   private flushingInputs = false;
   /** The frame being drawn is read back by `handleCapture`. */
   private renderingCapture = false;
+  /** What the frame being drawn took from the pending changes, for one more try if it fails. */
+  private frameUnderWay: { changes: number; surfaces: number } | null = null;
+  /** Scheduled frames that failed since the last one that did not. */
+  private failedFrames = 0;
   private initPromise: Promise<void> = Promise.resolve();
   /** Async tails of state updates (overlay load, surface swap), run one at a time in arrival order. */
   private stateUpdateTail: Promise<void> = Promise.resolve();
@@ -868,6 +875,7 @@ export class ChartWorkerPanelRuntime {
       handlers: {
         onInit: (payload) => {
           this.initPromise = this.handleInit(payload);
+          this.reportRejection("main:init", this.initPromise);
         },
         onResize: (payload) => {
           this.handleResize(payload.width, payload.height, payload.dpr);
@@ -879,7 +887,7 @@ export class ChartWorkerPanelRuntime {
           this.scheduleInputFlushFrame();
         },
         onStateUpdate: (payload) => {
-          void this.handleStateUpdate(payload);
+          this.reportRejection("main:state-update", this.handleStateUpdate(payload));
         },
         onTick: (payload) => {
           this.handleTick(payload);
@@ -894,13 +902,13 @@ export class ChartWorkerPanelRuntime {
           this.handleHeatmapTail(payload);
         },
         onHistoryChunk: (payload, envelope) => {
-          this.handleHistoryChunk(payload, envelope);
+          this.answerHistory("history:chunk", envelope, () => this.handleHistoryChunk(payload, envelope));
         },
         onHeatmapChunk: (payload) => {
           this.handleHeatmapChunk(payload);
         },
         onTradeBarsHistory: (payload, envelope) => {
-          this.handleTradeBarsHistory(payload, envelope);
+          this.answerHistory("history:trade-bars", envelope, () => this.handleTradeBarsHistory(payload, envelope));
         },
         onHitTest: (payload) => this.handleHitTest(payload.x, payload.y),
         onTooltip: (payload) => this.handleTooltip(payload.x, payload.y),
@@ -919,6 +927,21 @@ export class ChartWorkerPanelRuntime {
     historyPort?: MessagePortLike;
   }): void {
     this.endpoint.attachPorts(ports);
+  }
+
+  /** A handler that finishes later fails later, past the endpoint's own guard (CE #854). */
+  private reportRejection(kind: string, work: Promise<void>): void {
+    work.catch((error: unknown) => this.endpoint.reportError("WORKER_HANDLER_FAILED", kind, error));
+  }
+
+  /** A history message that fails is answered all the same: the sender waits for it before it sends more. */
+  private answerHistory(kind: string, envelope: { generation: number; seq: number } | undefined, apply: () => void): void {
+    try {
+      apply();
+    } catch (error) {
+      this.endpoint.reportError("WORKER_HANDLER_FAILED", kind, error);
+      if (envelope) this.endpoint.sendHistoryAck(envelope.seq, envelope.generation);
+    }
   }
 
   async waitUntilReady(): Promise<void> {
@@ -956,6 +979,7 @@ export class ChartWorkerPanelRuntime {
       ? ChartChange.None
       : this.pendingChanges === ChartChange.None ? ChartChange.All : this.pendingChanges;
     const pendingSurfaces = this.pendingSurfaces;
+    this.frameUnderWay = { changes: this.pendingChanges, surfaces: pendingSurfaces };
     this.pendingChanges = ChartChange.None;
     this.pendingSurfaces = ChartSurfaceDirty.None;
 
@@ -2167,31 +2191,39 @@ export class ChartWorkerPanelRuntime {
           : Math.max(this.expectedNextTickSeq, batchEndSeq);
 
       const textIds = identified && payload.ids?.length ? new Map(payload.ids) : null;
+      let failure: { error: unknown } | null = null;
       for (let i = 0; i < appliedCount; i++) {
         const base = i * stride;
         const timestamp = view[base]!;
         const price = view[base + 1]!;
         const size = view[base + 2]!;
         const sideFlag = view[base + 3]!;
-        if (!identified) {
-          this.applyTickTrade(price, size, timestamp, sideFlag !== -1);
-          continue;
+        try {
+          if (!identified) {
+            this.applyTickTrade(price, size, timestamp, sideFlag !== -1);
+            continue;
+          }
+          const numericId = view[base + 4]!;
+          this.applyTickTrade(
+            price,
+            size,
+            timestamp,
+            sideFlag !== -1,
+            numericId >= 0 ? String(numericId) : textIds?.get(i),
+            view[base + 5]! || undefined,
+            (view[base + 6]! & INGRESS_TICK_LIQUIDATION) !== 0,
+          );
+        } catch (error) {
+          // The ticks after a bad one are good; the batch reports its first failure once.
+          failure ??= { error };
         }
-        const numericId = view[base + 4]!;
-        this.applyTickTrade(
-          price,
-          size,
-          timestamp,
-          sideFlag !== -1,
-          numericId >= 0 ? String(numericId) : textIds?.get(i),
-          view[base + 5]! || undefined,
-          (view[base + 6]! & INGRESS_TICK_LIQUIDATION) !== 0,
-        );
       }
+      if (failure) this.endpoint.reportError("WORKER_HANDLER_FAILED", "ingress:ticks", failure.error);
 
+      // The producer gets its budget back even if the update below fails.
+      this.endpoint.grantIngressCredits(appliedCount);
       this.syncTradeBarGap();
       this.finishTickUpdate();
-      this.endpoint.grantIngressCredits(appliedCount);
     } finally {
       this.endpoint.recycleBuffer(payload.buffer);
     }
@@ -2280,7 +2312,9 @@ export class ChartWorkerPanelRuntime {
         this.series.attachTradeBarBuilder(modules.builder.tradeBarBuilderKit);
         const queued = this.queuedTradeBarPages;
         this.queuedTradeBarPages = [];
-        for (const page of queued) this.handleTradeBarsHistory(page.payload, page.envelope);
+        for (const { payload, envelope } of queued) {
+          this.answerHistory("history:trade-bars", envelope, () => this.handleTradeBarsHistory(payload, envelope));
+        }
         this.indicatorManager?.invalidatePreparedData();
         this.invalidate(ChartChange.All);
       },
@@ -2864,6 +2898,7 @@ export class ChartWorkerPanelRuntime {
           this.initPromise = this.setupSurfaces(nextW, nextH, nextDpr, payload.offscreenCanvases).then(() => {
             this.invalidate(ChartChange.All);
           });
+          this.reportRejection("main:lifecycle", this.initPromise);
         }
         break;
       case "dispose":
@@ -2906,19 +2941,36 @@ export class ChartWorkerPanelRuntime {
 
   private scheduledPriority: WorkerFramePriority | null = null;
 
+  private drawScheduledFrame(): void {
+    this.scheduledFrame = null;
+    this.scheduledPriority = null;
+    this.frameUnderWay = null;
+    this.renderNow(true);
+    this.failedFrames = 0;
+  }
+
+  /**
+   * Reports a frame that failed and, as on the main thread, draws it once more: that covers a
+   * passing fault. A lasting one waits for the next change instead of failing on every frame.
+   */
+  private readonly onFrameError = (error: unknown): void => {
+    this.endpoint.reportError("WORKER_FRAME_FAILED", "frame", error);
+    if (this.disposed || ++this.failedFrames > 1 || !this.frameUnderWay) return;
+    this.pendingChanges |= this.frameUnderWay.changes;
+    this.pendingSurfaces |= this.frameUnderWay.surfaces;
+    if (!this.paused && !this.scheduledFrame) this.scheduleFrame();
+  };
+
   private scheduleFrame(): void {
     if (this.frameScheduler) {
       const priority = this.framePriority();
       this.scheduledPriority = priority;
       const handle = this.frameScheduler.schedule(
         this,
-        () => {
-          this.scheduledFrame = null;
-          this.scheduledPriority = null;
-          this.renderNow(true);
-        },
+        () => this.drawScheduledFrame(),
         priority,
         () => this.disposed || this.paused,
+        this.onFrameError,
       );
       this.scheduledFrame = handle;
       if (!handle) this.scheduledPriority = null;
@@ -2927,8 +2979,11 @@ export class ChartWorkerPanelRuntime {
     const remainingBudgetMs = Math.max(0, 16 - this.lastRenderDurationMs);
     this.scheduledPriority = null;
     this.scheduledFrame = scheduleWorkerFrame(() => {
-      this.scheduledFrame = null;
-      this.renderNow(true);
+      try {
+        this.drawScheduledFrame();
+      } catch (error) {
+        this.onFrameError(error);
+      }
     }, remainingBudgetMs);
   }
 

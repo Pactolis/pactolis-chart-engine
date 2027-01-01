@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { placeVerticalLabels } from "../dist/core/axisLabelUtils.js";
+import { configDecimals, placeVerticalLabels, priceDecimals } from "../dist/core/axisLabelUtils.js";
 
 test("placeVerticalLabels preserves source price order while resolving collisions", () => {
   const labels = placeVerticalLabels([
@@ -38,4 +38,22 @@ test("placeVerticalLabels keeps displayed labels non-overlapping", () => {
       `labels ${index - 1} and ${index} overlap`
     );
   }
+});
+
+test("CE #860: price labels get the fewest decimals that write the price step out in full", () => {
+  const steps = [
+    [0.25, 2], [0.125, 3], [0.0025, 4], [0.01, 2], [2.5e-5, 6], [4.9999999999999903e-6, 6],
+    [1, 0], [5, 0], [50, 0], [2.5, 1], [0.1 + 0.2, 1], [100_000.25 - 100_000, 2], [1e-8, 8],
+  ];
+  for (const [step, decimals] of steps) assert.equal(priceDecimals(step), decimals, `step ${step}`);
+  assert.equal((100.25).toFixed(priceDecimals(0.25)), "100.25");
+  assert.equal(configDecimals({ priceStep: 0.25 }), 2);
+  assert.equal(configDecimals({ priceStep: 0.25, pricePrecision: 1 }), 1, "a known precision still wins");
+});
+
+test("CE #860: a step no decimal count writes out keeps its magnitude, and an unusable one gets none", () => {
+  assert.equal(priceDecimals(1 / 3), 1);
+  assert.equal(priceDecimals(1 / 300), 3);
+  assert.equal(priceDecimals(1e-12), 10);
+  for (const step of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) assert.equal(priceDecimals(step), 0);
 });

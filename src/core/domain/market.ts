@@ -3,14 +3,14 @@
 // onu tipli bir görünüme (MarketIdentity) çevirir ve geri üretir. Dağınık
 // `market.split(":")` çağrılarının tek kaynağı olmayı hedefler.
 //
-// Bu modül `dist/domain/market.js` olarak derlenir ve bridge tarafından da yeniden
-// kullanılabilir (analysis/* deseni); bu yüzden DOM/Node/Svelte bağımlılığı YOKTUR.
+// Bu modül `dist/core/domain/market.js` olarak derlenir ve sunucu tarafında da
+// kullanılabilir; bu yüzden DOM, Node ve arayüz kütüphanesi bağımlılığı YOKTUR.
 
 export type Venue = "spot" | "perp" | "future" | "option";
 
 /** String id'den türetilen statik market kimliği. tick/precision gibi RUNTIME
- * metadata buraya konmaz — o, borsa exchangeInfo'sundan gelen ayrı bir katmandır
- * (bkz. `SymbolInfo` in src/data/aggr.ts). */
+ * metadata buraya konmaz — o, borsa exchangeInfo'sundan gelen ve host'un sağladığı
+ * ayrı bir katmandır. */
 export interface MarketIdentity {
   id: string;        // "BINANCE_FUTURES:btcusdt" — birincil anahtar, round-trip korunur
   exchange: string;  // "BINANCE_FUTURES"
@@ -45,8 +45,7 @@ export function parseMarket(id: string): MarketIdentity {
 
 /**
  * "EXCHANGE:symbol" market venue sınıflandırması.
- * `scripts/bridge/markets.mjs` `classifyMarket`'tan BİREBİR port — parite testiyle
- * korunur (tests/marketModel.test.mjs). Verilen symbol case'i AYNEN işlenir
+ * Verilen symbol case'i AYNEN işlenir
  * (regex'ler case-sensitive); çağıran casing'i kendi seçer.
  */
 export function classifyVenue(exchangeId: string, symbol: string): Venue {

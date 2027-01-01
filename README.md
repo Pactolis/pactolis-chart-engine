@@ -10,9 +10,16 @@ supplies data, settings, text and a few callbacks through small ports.
 
 ## Install
 
+The package is not on the npm registry. Every version is a tarball on the
+[Releases](https://github.com/Pactolis/pactolis-chart-engine/releases) page; install it by its URL:
+
 ```sh
-npm install @pactolis/chart-engine
+npm install https://github.com/Pactolis/pactolis-chart-engine/releases/download/v0.27.0/pactolis-chart-engine-0.27.0.tgz
 ```
+
+The version is in the URL twice; replace both with the release you want. The URL pins that version: `package.json`
+keeps it, the lock file adds the tarball's checksum, and an update is the same command with a newer URL. Imports use
+the package name, `@pactolis/chart-engine/...`.
 
 ## Wiring the engine
 

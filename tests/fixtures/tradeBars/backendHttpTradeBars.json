@@ -1,5 +1,5 @@
 {
-  "source": "Backend contract fixture contracts/fixtures/market-data/http.json, trade-bars cases (copied unchanged).",
+  "source": "Answers of the trade-bar history endpoint, kept unchanged.",
   "cases": [
     {
       "id": "history-trade-bars-success",

@@ -1617,6 +1617,8 @@ export class HistoryLoadCoordinator {
 
     const task = (async (): Promise<boolean> => {
       const restoredBars: FootprintBar[] = [];
+      /** The newest trade each bar's answer holds, where it says so (CE #857). */
+      const through = new Map<number, bigint>();
       for (const piece of pieces) {
         if (this.host.isDisposed() || signal.aborted || generation !== this.host.getGeneration()) {
           return false;
@@ -1689,19 +1691,21 @@ export class HistoryLoadCoordinator {
         }
         this.restoreCellsAttempts.delete(key);
         restoredBars.push(...matched);
+        const watermark = decimalTradeId(windowMeta?.footprintCoverage?.projectionThroughId);
+        if (watermark !== null) for (const bar of matched) through.set(bar.startTime, watermark);
       }
 
       if (restoredBars.length === 0 || this.host.isDisposed() || signal.aborted || generation !== this.host.getGeneration()) {
         return false;
       }
       if (sink) {
-        sink(restoredBars);
+        sink(this.series.withLateCellTrades(restoredBars, through));
         return true;
       }
       const previous = snapshotFromSeries(this.series);
       const count = this.series.restoreBarCells(
         restoredBars,
-        respectBudget ? { maxCells: this.series.maxFootprintCells } : undefined,
+        { through, ...(respectBudget ? { maxCells: this.series.maxFootprintCells } : {}) },
       );
       if (count === 0) return false;
       this.host.emitUpdate("history-patched", "history", previous, { priceChanged: false });

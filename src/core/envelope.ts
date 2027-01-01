@@ -1,6 +1,6 @@
-/** Bir veri parçasının kaynağı + kalitesi. `scripts/bridge/meta.mjs` üreticisinin tip karşılığı. */
+/** Bir veri parçasının kaynağı + kalitesi. Alanları geçmiş verisini sunan servis doldurur. */
 export interface DataProvenance {
-  source: string; // "binance-klines" | "footprint-cache" | "aggr" | "coinalyze" ...
+  source: string; // "binance-klines" | "footprint-cache" ...
   market?: string;
   completeness?: "complete" | "partial" | "provisional";
   from?: number;
@@ -11,8 +11,7 @@ export interface DataProvenance {
 
 /**
  * Tipli envelope meta. `meta.schemaVersion` wire shape değişince artar (drift sinyali).
- * Tüm alanlar opsiyonel/eklemelidir; bu modül bu sözleşmenin TEK kaynağıdır
- * (üretici: `scripts/bridge/meta.mjs`).
+ * Tüm alanlar opsiyonel/eklemelidir; motor tarafında bu sözleşmenin TEK kaynağı bu modüldür.
  */
 /** Bridge maintenance endpoint'lerinin durum sözleşmesi (panel kontratları da tüketir). */
 export interface MaintenanceStatus {

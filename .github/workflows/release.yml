@@ -2,7 +2,7 @@ name: Release
 
 # When main carries a package.json version that has no GitHub release yet, build the
 # package and attach the npm tarball to a new release tagged v<version>. Applications
-# can install it from the release URL until the package is published to npm.
+# install it from the release URL; the package is not published to npm.
 on:
   push:
     branches: [main]
@@ -24,7 +24,7 @@ jobs:
       # git prints its multi-line "Using 'master'" hint into the log (warnings block merging).
       - name: Set git's default branch name
         run: sudo git config --system init.defaultBranch main
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -41,7 +41,7 @@ jobs:
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.version.outputs.exists == 'false'
         with:
           node-version: 26

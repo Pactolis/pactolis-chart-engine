@@ -1,6 +1,6 @@
 /**
  * resolvePriceStepFallback — pure helper extracted from
- * ApplicationServices.fetchPriceStep's failure path (bulgu #5). Locks in that
+ * the host's failure path when no price step can be fetched. Locks in that
  * a hardcoded `10` fallback no longer leaks: the last known good step for the
  * market is preferred, and niceStepForPrice's own fallback is used only when
  * nothing is known yet.

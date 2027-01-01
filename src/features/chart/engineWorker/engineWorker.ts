@@ -68,7 +68,6 @@ class EnginePanel {
   ) {
     this.surface = new WorkerPanelSurface(realm, panelId, mount, send);
     this.model = this.createModel();
-    this.stopFrameWatch = realm.onFrameDone(() => this.publish());
     this.handle = mountChartRuntime(
       this.surface,
       mount.state,
@@ -77,6 +76,8 @@ class EnginePanel {
       this.model,
       (state) => this.send({ type: "state", panelId, state }),
     );
+    // Last, so that a mount that throws leaves nothing behind that still runs on every frame (CE #864).
+    this.stopFrameWatch = realm.onFrameDone(() => this.publish());
   }
 
   header(command: EngineHeaderCommand): void {
@@ -95,9 +96,20 @@ class EnginePanel {
     }
   }
 
-  /** Tells the page what changed outside the canvases; most frames change nothing. */
+  /**
+   * Tells the page what changed outside the canvases; most frames change nothing. Never throws: it
+   * runs after every chart's frame, and one chart's failure is not the others' (CE #864).
+   */
   publish(): void {
     if (this.disposed) return;
+    try {
+      this.publishChanges();
+    } catch (error) {
+      this.send({ type: "error", panelId: this.panelId, message: errorText(error) });
+    }
+  }
+
+  private publishChanges(): void {
     const { historyOverlay, historyBackground, indicatorHeaders } = this.model;
     const { layer, panes, resizable, lastRemovedTitle } = indicatorHeaders;
     const view: EngineSurfaceView = { historyOverlay, historyBackground, headers: { layer, panes, resizable, lastRemovedTitle } };
@@ -157,6 +169,11 @@ class EnginePanel {
       this.publish();
     });
   }
+}
+
+/** Whether an input command can be handled and answered: events, the last of them with its number. */
+function isInputBatch(events: unknown): boolean {
+  return Array.isArray(events) && typeof (events[events.length - 1] as { seq?: unknown } | undefined)?.seq === "number";
 }
 
 /** The page starts a header drag only for the primary button and follows the pointer itself. */
@@ -228,6 +245,8 @@ export function startChartEngineWorker(options: EngineWorkerOptions): void {
       case "header": panel.header(command.command); panel.publish(); return;
       case "settings": surface.answerSettings(command.token, command.answer); panel.publish(); return;
       case "input":
+        // Without an event there is no `seq` to answer with (CE #862).
+        if (!isInputBatch(command.events)) throw new Error("an input command needs at least one event");
         for (const event of command.events) {
           try {
             surface.inputSurface.handle(event);
@@ -242,7 +261,15 @@ export function startChartEngineWorker(options: EngineWorkerOptions): void {
   };
 
   scope.addEventListener("message", (event) => {
-    if (isEngineMessage(event.data)) run(event.data as EngineWorkerCommand);
+    const { data } = event;
+    if (!isEngineMessage(data)) return;
+    try {
+      run(data as EngineWorkerCommand);
+    } catch (error) {
+      // A command that is broken or fails concerns its own chart, not the worker's others (CE #862).
+      const { panelId } = data as { panelId?: unknown };
+      report(typeof panelId === "string" ? panelId : null, error);
+    }
   });
   // Uncaught errors reach the page as the worker's own error event; rejections do not.
   scope.addEventListener("unhandledrejection", (event) => report(null, event.reason));

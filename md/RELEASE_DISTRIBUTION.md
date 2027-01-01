@@ -9,8 +9,7 @@ Kaynaklar: [package.json](../package.json) (`version`, `exports`, `files`, `repo
   etiketi türetir ve GitHub release varlığını `gh release view "$tag"` ile kontrol eder (salt Git tag
   varlığı koşul değildir). Release **yoksa** `check` + `test` + `check:exports` + `npm pack`
   çalıştırılır ve tarball `--generate-notes` ile `v<version>` release'ine eklenir; release zaten
-  varsa adım atlanır. Bunun dışında npm publish davranışı workflow'da tanımlı değildir; paketin npm
-  registry'sine yayınlanıp yayınlanmadığı bu repodan çıkarılamaz.
+  varsa adım atlanır. Paket npm registry'sine yayınlanmaz; tek dağıtım yolu release tarball'ıdır (#855).
 - CI her PR/main push'ta `npm pack --dry-run` çalıştırır; bu, paketin paketlenebilirliğini ve
   `files` sözleşmesinden doğan içerik listesini gösterir, beklenen `files` sözleşmesine bağımsız
   bir assertion değildir.
@@ -32,6 +31,8 @@ local md dosyalarına link vermez (repo GitHub URL'si `repository` alanından do
   gerektirmez; tarball `dist/` + `src/` taşıdığı için standalone tüketim mümkündür.
 - Bu belge semver politikası veya yayın garantisi bildirmez; sürüm semantiği için source/manifest dışı
   karar gerekir.
+- Uygulamanın fark edeceği değişiklikler kökteki [CHANGELOG.md](../CHANGELOG.md) dosyasına, sürümü artıran PR'da
+  yazılır.
 
 ### 0.10.0 için gösterge geçiş notu
 
@@ -62,6 +63,11 @@ Eski davranış için: [INTEGRATION.md](INTEGRATION.md#çok-panelli-düzende-kar
 Worker host'ları için aynı sürümde (#731, #733): `ingress:ticks` şema 2 (`INGRESS_TICKS_STRIDE_V2`), `trade-bar-gap`
 tanısı, `history:trade-bars` için `repair` yerleşimi ve `core/tradeBars/tradeBarHistory` içinde `TradeBarGapRepair`.
 Ayrıntı: [INTEGRATION.md](INTEGRATION.md).
+
+### 0.28.0 için kapatılan giriş
+
+`core/model/cellArena` artık `exports` listesinde değildir (#863). Motorun kendisi de kullanmıyordu; kod #830 için
+pakette iç modül olarak duruyor.
 
 ### 0.17.0 için kaldırılan seçenek
 
