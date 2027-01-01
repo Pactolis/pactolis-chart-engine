@@ -1,5 +1,6 @@
 import type { NpocResponse } from "./historyContracts.js";
 import type { LiveHeatmapTailEvent, LiveHeatmapTailRequest, OrderbookHeatmapFetch } from "../orderbook/heatmapOverlay.js";
+import type { OrderbookHeatmapHistoryPredicate } from "../orderbook/heatmapContracts.js";
 import type { AnalysisRevisionSnapshot } from "../../core/analysisRevision.js";
 
 export type { LiveHeatmapTailEvent, LiveHeatmapTailRequest };
@@ -69,8 +70,10 @@ export interface ChartRuntimeServices
     intervalMs?: number,
     timeframe?: string,
   ): void;
-  /** Stored orderbook heatmap for the BTCUSDT perp chart overlay; absent in hosts without it. */
+  /** Stored orderbook heatmap for the chart overlay; absent in hosts without it. */
   fetchOrderbookHeatmap?: OrderbookHeatmapFetch;
+  /** Optional predicate declaring which markets have app-provided stored heatmap history. */
+  hasOrderbookHeatmapHistory?: OrderbookHeatmapHistoryPredicate;
   /** Optional live tail subscription for orderbook heatmap live-tail invalidation / push. */
   subscribeOrderbookHeatmapLiveTail?: (
     listener: (event?: LiveHeatmapTailEvent) => void,

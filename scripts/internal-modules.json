@@ -204,6 +204,7 @@
   "features/orderbook/heatmapFrame",
   "features/orderbook/heatmapGpuCells",
   "features/orderbook/heatmapGpuMotion",
+  "features/orderbook/heatmapHistoryPolicy",
   "features/orderbook/heatmapHover",
   "features/orderbook/heatmapMarkers",
   "features/orderbook/heatmapResidentScene",

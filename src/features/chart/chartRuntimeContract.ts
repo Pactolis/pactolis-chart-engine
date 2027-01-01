@@ -17,7 +17,7 @@ import type { ChartRenderPriority } from "./globalRenderScheduler.js";
 import type { ChartHeatmapGpuCoordinator } from "./ChartHeatmapGpuCoordinator.js";
 import type { ChartHorizontalViews } from "../../core/engine/horizontalViewModes.js";
 import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook/heatmapOverlay.js";
-import type { HeatmapEventMarker, OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
+import type { HeatmapEventMarker, OrderbookHeatmapHistoryPredicate, OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
 import type { BookProfileSettings, BookProfileSnapshot } from "../orderbook/bookProfileContracts.js";
 import type { HeatmapPaletteInput } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type { FootprintCellConsumer } from "../../core/footprintCellDemand.js";
@@ -249,6 +249,8 @@ export interface MountChartRuntimeOptions {
    * `false` keeps loading every cell with the candles. See `ChartRuntime.setDeferFootprintCells`.
    */
   readonly deferFootprintCells?: boolean;
+  /** Optional predicate declaring which markets have app-provided stored heatmap history. */
+  readonly hasOrderbookHeatmapHistory?: OrderbookHeatmapHistoryPredicate;
 }
 
 export interface ChartMountHandle {

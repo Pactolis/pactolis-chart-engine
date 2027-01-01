@@ -9,7 +9,8 @@ import {
 import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { Crosshair } from "../../core/render/overlay.js";
 import { parseMarket } from "../../core/domain/market.js";
-import { activeOrderbookHeatmapThreshold, computeRelativeHeatmapBucketStep, isOrderbookHeatmapHistoryMarket, isOrderbookHeatmapMarket, normalizeOrderbookHeatmapSources, resolveOrderbookHeatmapOpacity, resolveOrderbookHeatmapPalette, shouldRecalculateRelativeBucketStep, type OrderbookHeatmapPalette, type OrderbookHeatmapSettings, type OrderbookHeatmapUnit } from "../../core/orderbookHeatmap/settings.js";
+import { activeOrderbookHeatmapThreshold, computeRelativeHeatmapBucketStep, isOrderbookHeatmapMarket, normalizeOrderbookHeatmapSources, resolveOrderbookHeatmapOpacity, resolveOrderbookHeatmapPalette, shouldRecalculateRelativeBucketStep, type OrderbookHeatmapPalette, type OrderbookHeatmapSettings, type OrderbookHeatmapUnit } from "../../core/orderbookHeatmap/settings.js";
+import { clipHeatmapRequestToReplay, computeHeatmapResolutionProvenance, hasOrderbookHeatmapHistoryForMarket, sanitizeHeatmapHistoryBars } from "./heatmapHistoryPolicy.js";
 import { heatmapPaletteKey, type HeatmapPaletteDefinition, type HeatmapPaletteSpec } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import { tOr } from "../../core/chartLocaleFallbacks.js";
 import {
@@ -18,7 +19,7 @@ import {
   recordPerformanceDuration,
 } from "../../core/performanceTelemetry.js";
 import { orderbookHeatmapSettingsSource } from "./heatmapSettingsSource.js";
-import type { CanonicalHeatmapTailBar, HeatmapEventMarker, LiveHeatmapTailEvent, LiveHeatmapTailRequest, OrderbookHeatmapBar, OrderbookHeatmapCell, OrderbookHeatmapFetch, OrderbookHeatmapRequest, OrderbookHeatmapResponse, OrderbookHeatmapRuntimeStatus, OrderbookHeatmapStoredResolutionKind, OrderbookHeatmapStoredResolutionProvenance } from "./heatmapContracts.js";
+import type { CanonicalHeatmapTailBar, HeatmapEventMarker, LiveHeatmapTailEvent, LiveHeatmapTailRequest, OrderbookHeatmapBar, OrderbookHeatmapCell, OrderbookHeatmapFetch, OrderbookHeatmapHistoryPredicate, OrderbookHeatmapRequest, OrderbookHeatmapResponse, OrderbookHeatmapRuntimeStatus, OrderbookHeatmapStoredResolutionProvenance } from "./heatmapContracts.js";
 import { drawHeatmapEventMarkers, normalizeHeatmapEventMarkers, sameHeatmapEventMarkers } from "./heatmapMarkers.js";
 import {
   getHeatmapThresholdSparseBar,
@@ -157,6 +158,8 @@ interface ChunkState {
   fullUnit: OrderbookHeatmapUnit;
   /** True when bars in this chunk were compacted/trimmed/evicted under hard CPU limits and need full-resolution refetch on zoom-in. */
   stale?: boolean;
+  /** Upper request timestamp (ms) when a chunk fetch was clipped by replay mode. */
+  replayClippedTo?: number;
 }
 
 type HeatmapBarProvenanceSource = "raw-live" | "canonical-tail" | "worker-chunk" | "rest-chunk";
@@ -180,7 +183,9 @@ export interface OrderbookHeatmapOverlayOptions {
   invalidate: () => void;
   /** Invalidates only the surface that draws the hover table when GPU rendering is active. */
   invalidateHover?: () => void;
-  /** The chart's current market; the overlay only draws on the BTCUSDT perp chart. */
+  /** Optional predicate declaring which markets have app-provided stored heatmap history. */
+  hasOrderbookHeatmapHistory?: OrderbookHeatmapHistoryPredicate;
+  /** The chart's current market; falls back to BTCUSDT perp history when predicate is omitted. */
   getMarket: () => string;
   /** Optional stable panel identifier for panel-scoped heatmap settings and live-tail routing. */
   getPanelId?: () => string | undefined;
@@ -222,6 +227,7 @@ export class OrderbookHeatmapOverlay {
   private static readonly MAX_EMPTY_CHUNK_KEYS = 64;
   private static readonly MAX_HARD_EVICTED_CHUNKS = 256;
   private readonly fetchHeatmap?: OrderbookHeatmapFetch;
+  private readonly hasHistoryMarketFn?: OrderbookHeatmapHistoryPredicate;
   private readonly invalidate: () => void;
   private readonly invalidateHover: () => void;
   /** Validated custom palette (CE #540); null draws the settings palette. */
@@ -312,6 +318,7 @@ export class OrderbookHeatmapOverlay {
 
   constructor(options: OrderbookHeatmapOverlayOptions) {
     this.fetchHeatmap = options.fetch;
+    this.hasHistoryMarketFn = options.hasOrderbookHeatmapHistory;
     this.invalidate = options.invalidate;
     this.invalidateHover = options.invalidateHover ?? options.invalidate;
     this.getMarket = options.getMarket;
@@ -417,6 +424,7 @@ export class OrderbookHeatmapOverlay {
       now: () => overlay.now(),
       beginFrame: (series, range) => overlay.beginFrame(series, range),
       getMarket: () => overlay.getMarket(),
+      hasHistoryMarket: (market) => overlay.hasHistoryMarket(market),
       active: () => overlay.active(),
       isReplayActive: () => overlay.isReplayActive(),
       getReplayTime: () => overlay.activeReplayTime(),
@@ -463,8 +471,12 @@ export class OrderbookHeatmapOverlay {
     return settings !== null && this.activeFor(settings);
   }
 
+  private hasHistoryMarket(market: string): boolean {
+    return hasOrderbookHeatmapHistoryForMarket(market, this.hasHistoryMarketFn);
+  }
+
   private resolveBucketStep(settings: OrderbookHeatmapSettings, series?: FootprintSeries): number {
-    if (isOrderbookHeatmapHistoryMarket(this.getMarket())) {
+    if (this.hasHistoryMarket(this.getMarket())) {
       return settings.bucketStep;
     }
     if (Number.isFinite(settings.bucketStep) && settings.bucketStep > 0) {
@@ -943,7 +955,7 @@ export class OrderbookHeatmapOverlay {
   private syncCanonicalTailProjection(settings: OrderbookHeatmapSettings, tier: HeatmapTier): void {
     if (
       settings.mode !== "custom"
-      || (isOrderbookHeatmapHistoryMarket(this.getMarket()) && tier.name !== "1m")
+      || (this.hasHistoryMarket(this.getMarket()) && tier.name !== "1m")
       || this.canonicalTailBars.size === 0
     ) {
       return;
@@ -1023,7 +1035,7 @@ export class OrderbookHeatmapOverlay {
     if (!tier) return;
     this.currentTier = tier;
     const settings = this.settings;
-    const isHistoryMarket = isOrderbookHeatmapHistoryMarket(this.getMarket());
+    const isHistoryMarket = this.hasHistoryMarket(this.getMarket());
     const deferredCanonical = Array.from(this.replayDeferredCanonicalBars.values());
     const deferredRaw = Array.from(this.replayDeferredRawLiveBars.values());
     const deferredLive = Array.from(this.replayDeferredLiveBars.values());
@@ -1083,7 +1095,7 @@ export class OrderbookHeatmapOverlay {
         }
       }
       if (!this.currentTier) return;
-      const isHistoryMarket = isOrderbookHeatmapHistoryMarket(currentMarket);
+      const isHistoryMarket = this.hasHistoryMarket(currentMarket);
       if (isHistoryMarket && this.currentTier.name !== "1m") return;
       const settings = this.settings;
       const replayActive = this.isReplayActive();
@@ -1301,7 +1313,7 @@ export class OrderbookHeatmapOverlay {
   /** Re-fetches only the newest tail of the live chunk holding "now"; never drops or re-reads historical chunks. */
   private refreshLiveTailOnly(): void {
     if (!this.active() || this.isReplayActive() || !this.currentTier) return;
-    if (!isOrderbookHeatmapHistoryMarket(this.getMarket()) || !this.fetchHeatmap) return;
+    if (!this.hasHistoryMarket(this.getMarket()) || !this.fetchHeatmap) return;
     const tier = this.currentTier;
     const now = this.now();
     const chunkStart = heatmapChunkStart(now, tier);
@@ -1434,7 +1446,7 @@ export class OrderbookHeatmapOverlay {
   ): void {
     const prefix = `${this.dataKeyPrefixFor(settings, tier)}|`;
     if (
-      !isOrderbookHeatmapHistoryMarket(this.getMarket())
+      !this.hasHistoryMarket(this.getMarket())
       && this.dataKey.startsWith(prefix)
       && (this.bars.size > 0 || this.rawLiveBars.size > 0)
       && nextStep > 0
@@ -1590,82 +1602,19 @@ export class OrderbookHeatmapOverlay {
 
   /** Returns stored bar resolution provenance and live-tail raw-copy RAM budget accounting. */
   getResolutionProvenance(): OrderbookHeatmapStoredResolutionProvenance {
-    let rawLiveBars = 0;
-    let canonicalTailBars = 0;
-    let workerChunkBars = 0;
-    let restChunkBars = 0;
-    let nonRawBars = 0;
-    let coarsestNonRawStep: number | null = null;
-    let barsCells = 0;
-    let rawLiveCells = 0;
-
-    for (const [t, bar] of this.bars) {
-      barsCells += bar.cells.length;
-      if (this.rawLiveBars.has(t)) {
-        rawLiveBars++;
-        continue;
-      }
-      nonRawBars++;
-      const prov = this.barProvenance.get(t);
-      const source = prov?.source ?? (this.canonicalTailBars.has(t) ? "canonical-tail" : "worker-chunk");
-      const step = source === "canonical-tail" ? 25 : (prov && prov.bucketStep > 0 ? prov.bucketStep : null);
-      if (source === "canonical-tail") {
-        canonicalTailBars++;
-      } else if (source === "rest-chunk") {
-        restChunkBars++;
-      } else {
-        workerChunkBars++;
-      }
-      if (step !== null && (coarsestNonRawStep === null || step > coarsestNonRawStep)) {
-        coarsestNonRawStep = step;
-      }
-    }
-
-    for (const rawBar of this.rawLiveBars.values()) {
-      rawLiveCells += rawBar.cells.length;
-    }
-
-    let totalLiveBudgetCells = rawLiveCells;
-    for (const barTime of this.liveBarTimes) {
-      const bar = this.bars.get(barTime);
-      if (bar) totalLiveBudgetCells += bar.cells.length;
-    }
-
-    let kind: OrderbookHeatmapStoredResolutionKind;
-    if (this.bars.size === 0 && this.rawLiveBars.size === 0) {
-      kind = "empty";
-    } else if (nonRawBars === 0) {
-      kind = "raw-lossless";
-    } else if (rawLiveBars > 0 || (canonicalTailBars > 0 && (workerChunkBars > 0 || restChunkBars > 0))) {
-      kind = "mixed";
-    } else if (canonicalTailBars > 0) {
-      kind = "canonical-25";
-    } else {
-      kind = "stored-bucketed";
-    }
-
-    return {
-      kind,
-      losslessRebucket: nonRawBars === 0,
-      hasNonRawBars: nonRawBars > 0,
-      storedBucketStep: coarsestNonRawStep,
-      totalBars: this.bars.size,
-      rawLiveBars,
-      canonicalTailBars,
-      workerChunkBars,
-      restChunkBars,
-      nonRawBars,
-      rawLiveCells,
-      barsCells,
-      totalLiveBudgetCells,
-      maxLiveTailCells: MAX_LIVE_TAIL_CELLS,
-      rawEstimatedBytes: this.rawLiveBars.size * 64 + rawLiveCells * 48,
-    };
+    return computeHeatmapResolutionProvenance(
+      this.bars,
+      this.rawLiveBars,
+      this.barProvenance,
+      this.canonicalTailBars,
+      this.liveBarTimes,
+      MAX_LIVE_TAIL_CELLS,
+    );
   }
 
   /** Returns current loading, error, and source-coverage status for this overlay instance. */
   getStatus(): OrderbookHeatmapRuntimeStatus {
-    const isHistoryMarket = isOrderbookHeatmapHistoryMarket(this.getMarket());
+    const isHistoryMarket = this.hasHistoryMarket(this.getMarket());
     if (!this.isCurrentlyActive()) {
       return {
         state: "idle",
@@ -1973,7 +1922,7 @@ export class OrderbookHeatmapOverlay {
     const settings = this.settings;
     const prevRelativeStep = this.resolvedRelativeBucketStep;
     const bucketStep = this.resolveBucketStep(settings, series);
-    if (!isOrderbookHeatmapHistoryMarket(market) && bucketStep !== prevRelativeStep) {
+    if (!this.hasHistoryMarket(market) && bucketStep !== prevRelativeStep) {
       this.syncLiveTailSubscription();
     }
     const threshold = activeOrderbookHeatmapThreshold(settings);
@@ -2597,22 +2546,19 @@ export class OrderbookHeatmapOverlay {
   }
 
   private ensureChunks(from: number, to: number, tier: HeatmapTier): void {
-    if (!isOrderbookHeatmapHistoryMarket(this.getMarket()) || !this.fetchHeatmap) return;
+    if (!this.hasHistoryMarket(this.getMarket()) || !this.fetchHeatmap) return;
     const now = this.now();
     const key = this.dataKey;
     const threshold = activeOrderbookHeatmapThreshold(this.settings);
     const unit = this.settings.unit;
     const replayActive = this.isReplayActive();
     const replayTime = replayActive ? this.activeReplayTime() : null;
-    const replayUpperBound = replayActive
-      ? (replayTime !== null
-        ? Math.min(now, replayTime - 1)
-        : (Number.isFinite(this.lastSeriesLiveBarTime)
-          ? Math.min(now, this.lastSeriesLiveBarTime + tier.periodMs - 1)
-          : now))
-      : now;
-    const boundedTo = Math.min(to, replayUpperBound);
-    if (boundedTo < from) return;
+    const fallbackReplayUpper = Number.isFinite(this.lastSeriesLiveBarTime)
+      ? this.lastSeriesLiveBarTime + tier.periodMs - 1
+      : undefined;
+    const clippedRange = clipHeatmapRequestToReplay(from, to, replayActive, replayTime, now, fallbackReplayUpper);
+    if (!clippedRange) return;
+    const boundedTo = clippedRange.to;
     const chunkStarts = heatmapChunksFor(from, boundedTo, tier);
     const visibleSpanBars = Math.max(1, Math.floor((boundedTo - from) / tier.periodMs) + 1);
     const viewportFitsHardBudget =
@@ -2629,9 +2575,11 @@ export class OrderbookHeatmapOverlay {
 
       const isSameUnit = state?.unit === unit;
       const isStaleRefetch = state?.status === "ready" && state.stale === true && viewportFitsHardBudget;
+      const replayNeedsExtend = state?.status === "ready" && state.replayClippedTo !== undefined && (!replayActive || boundedTo > state.replayClippedTo);
       const needsFullRefetch =
         (state?.status === "ready" && (!isSameUnit || state.fullThreshold > threshold)) ||
-        isStaleRefetch;
+        isStaleRefetch ||
+        replayNeedsExtend;
       const needsLowerTailThreshold = state?.status === "ready" && isSameUnit && state.threshold > threshold;
       const needsLowerThresholdData = needsFullRefetch || needsLowerTailThreshold;
 
@@ -2650,6 +2598,10 @@ export class OrderbookHeatmapOverlay {
       const refreshFrom = state?.status === "ready" && !needsFullRefetch
         ? Math.max(chunkStart, Math.floor(now / tier.periodMs) * tier.periodMs - 2 * tier.periodMs)
         : chunkStart;
+      const requestWindow = replayActive
+        ? clipHeatmapRequestToReplay(refreshFrom, chunkEnd, true, replayTime, now, fallbackReplayUpper)
+        : { from: refreshFrom, to: chunkEnd };
+      if (!requestWindow) continue;
       const fullThreshold = refreshFrom === chunkStart ? threshold : (state?.fullThreshold ?? threshold);
       const fullUnit = refreshFrom === chunkStart ? unit : (state?.fullUnit ?? unit);
       this.chunks.set(chunkStart, {
@@ -2667,8 +2619,8 @@ export class OrderbookHeatmapOverlay {
       this.fetchHeatmap({
         ...this.baseRequest(tier),
         ...this.thresholdParams(),
-        from: refreshFrom,
-        to: chunkEnd,
+        from: requestWindow.from,
+        to: requestWindow.to,
       }, controller.signal).then((response) => {
         if (key !== this.dataKey || controller.signal.aborted) return;
         if (refreshFrom === chunkStart && state?.stale) {
@@ -2680,18 +2632,17 @@ export class OrderbookHeatmapOverlay {
           response.bucketStep !== undefined && Number.isFinite(response.bucketStep) && response.bucketStep > 0
             ? response.bucketStep
             : this.resolveBucketStep(this.settings);
-        let incomingBars = response.bars;
-        if (this.isReplayActive()) {
-          const allowedBars: OrderbookHeatmapBar[] = [];
-          for (const bar of response.bars) {
-            if (this.isFutureForReplay(bar.t, tier)) {
-              this.deferLiveBarForReplay(bar);
-              continue;
-            }
-            allowedBars.push(bar);
-          }
-          incomingBars = allowedBars;
+        const nowReplayActive = this.isReplayActive();
+        const sanitized = sanitizeHeatmapHistoryBars(
+          response.bars,
+          nowReplayActive,
+          nowReplayActive ? this.activeReplayTime() : null,
+          Number.isFinite(this.lastSeriesLiveBarTime) ? this.lastSeriesLiveBarTime + tier.periodMs : undefined,
+        );
+        if (nowReplayActive) {
+          for (const bar of sanitized.deferred) this.deferLiveBarForReplay(bar);
         }
+        const incomingBars = sanitized.allowed;
         const changed = this.mergeIntoBars(incomingBars, { source: "rest-chunk", bucketStep: chunkStep });
         this.hardEvictedChunks.delete(chunkStart);
         this.recordChunkCoverage(chunkStart, response);
@@ -2724,6 +2675,7 @@ export class OrderbookHeatmapOverlay {
             fullThreshold,
             fullUnit,
             stale: refreshFrom === chunkStart ? false : Boolean(state?.stale),
+            ...(replayActive && requestWindow.to < chunkEnd ? { replayClippedTo: requestWindow.to } : {}),
           });
           this.evictStaleChunks(tier);
           this.refreshDegradationFlags(false);

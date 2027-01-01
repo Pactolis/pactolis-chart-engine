@@ -110,18 +110,7 @@ import { ChartMagnetController, type MagnetSnapTarget } from "./ChartMagnetContr
 import { ChartHeatmapGpuCoordinator, type HeatmapGpuRenderFrame } from "./ChartHeatmapGpuCoordinator.js";
 import { ChartLevelContextController } from "./ChartLevelContextController.js";
 import { tpoRecentProfilesStartIndex } from "../../core/analysis/tpoProfile.js";
-import {
-  HorizontalViewMemory,
-  applyBarSpacingAt,
-  chooseHorizontalAnchor,
-  horizontalViewModeOf,
-  horizontalViewsKey,
-  latestRightOffsetBars,
-  recentRangeBarSpacing,
-  tpoFirstEntryProfileCount,
-  type ChartHorizontalViews,
-  type HorizontalViewMode,
-} from "../../core/engine/horizontalViewModes.js";
+import { HorizontalViewMemory, applyBarSpacingAt, chooseHorizontalAnchor, horizontalViewModeOf, horizontalViewsKey, latestRightOffsetBars, recentRangeBarSpacing, tpoFirstEntryProfileCount, type ChartHorizontalViews, type HorizontalViewMode } from "../../core/engine/horizontalViewModes.js";
 import type { HostFootprintPart, HostFootprintResult } from "./pipeline/hostFootprint.js";
 import type { OrderbookHeatmapOverlay, LiveHeatmapTailEvent } from "../orderbook/heatmapOverlay.js";
 import type { HeatmapEventMarker, OrderbookHeatmapRuntimeStatus } from "../orderbook/heatmapContracts.js";
@@ -467,12 +456,18 @@ class ChartRuntimeImpl implements ChartRuntime, ChartInputHost {
 
     const fetchOrderbookHeatmap = services.fetchOrderbookHeatmap?.bind(services);
     const subscribeHeatmapLiveTail = services.subscribeOrderbookHeatmapLiveTail?.bind(services);
+    const resolveHistoryPredicate = () => {
+      if (mountOptions?.hasOrderbookHeatmapHistory) return mountOptions.hasOrderbookHeatmapHistory;
+      if (services.hasOrderbookHeatmapHistory) return services.hasOrderbookHeatmapHistory;
+      try { return chartDataSource().hasOrderbookHeatmapHistory; } catch { return undefined; }
+    };
     this.orderbookHeatmapFactory = fetchOrderbookHeatmap || subscribeHeatmapLiveTail
       ? async () => {
         const mod = await import("../orderbook/heatmapOverlay.js");
         if (this.disposed) return null;
         return new mod.OrderbookHeatmapOverlay({
           fetch: fetchOrderbookHeatmap,
+          hasOrderbookHeatmapHistory: resolveHistoryPredicate(),
           invalidate: () => !this.disposed && this.session?.invalidate(this.heatmapGpuCoordinator.getFrame() ? ChartChange.GpuContext : ChartChange.Data),
           invalidateHover: () => this.session?.invalidate(this.heatmapGpuCoordinator.getFrame() ? ChartChange.Interaction : ChartChange.Data),
           getMarket: () => this.state.market,

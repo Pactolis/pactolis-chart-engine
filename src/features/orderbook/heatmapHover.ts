@@ -4,11 +4,11 @@ import type { FootprintSeries } from "../../core/model/footprint.js";
 import type { Crosshair } from "../../core/render/overlay.js";
 import {
   activeOrderbookHeatmapThreshold,
-  isOrderbookHeatmapHistoryMarket,
   normalizeOrderbookHeatmapSources,
   resolveOrderbookHeatmapOpacity,
   type OrderbookHeatmapSettings,
 } from "../../core/orderbookHeatmap/settings.js";
+import { clipHeatmapRequestToReplay, hasOrderbookHeatmapHistoryForMarket } from "./heatmapHistoryPolicy.js";
 import { type HeatmapPaletteSpec } from "../../core/orderbookHeatmap/heatmapPalette.js";
 import type {
   OrderbookHeatmapBar,
@@ -58,6 +58,7 @@ export interface HeatmapHoverHost {
   readonly fetchHeatmap: OrderbookHeatmapFetch | undefined;
   now(): number;
   getMarket(): string;
+  hasHistoryMarket?(market: string): boolean;
   active(): boolean;
   isReplayActive(): boolean;
   getReplayTime?(): number | null;
@@ -106,7 +107,7 @@ export class HeatmapHover {
       ? normalizeOrderbookHeatmapSources(settings.customSources ?? []).join(",")
       : "";
     const hoverKey = `${this.host.dataKey}|${sourcesKey}|${windowFrom}|${windowTo}|${bucket}|${replayActive}|${replayTime ?? ""}|${liveSlot}`;
-    const isHistoryMarket = isOrderbookHeatmapHistoryMarket(this.host.getMarket());
+    const isHistoryMarket = this.isHistoryMarket(this.host.getMarket());
     const hover = isHistoryMarket ? this.windows.get(hoverKey) : undefined;
     if (isHistoryMarket && this.host.fetchHeatmap) {
       if (this.pointerDragging || this.host.isViewportMoving()) {
@@ -218,11 +219,17 @@ export class HeatmapHover {
     tier: HeatmapTier,
   ): void {
     const fetchHeatmap = this.host.fetchHeatmap;
-    if (!fetchHeatmap || !isOrderbookHeatmapHistoryMarket(this.host.getMarket())) return;
+    if (!fetchHeatmap || !this.isHistoryMarket(this.host.getMarket())) return;
     if (this.pendingKey === hoverKey) return;
     this.pendingKey = hoverKey;
     if (this.timer) clearTimeout(this.timer);
-    const ranges = hoverRanges(series, columns, tier);
+    const replayActive = this.host.isReplayActive();
+    const replayTime = replayActive ? (this.host.getReplayTime?.() ?? null) : null;
+    const ranges = hoverRanges(series, columns, tier, replayActive, replayTime, this.host.now());
+    if (ranges.length === 0) {
+      this.pendingKey = "";
+      return;
+    }
     const step = this.host.settings.bucketStep;
     const priceFrom = rows[rows.length - 1];
     const priceTo = rows[0] + step - 1;
@@ -307,6 +314,10 @@ export class HeatmapHover {
     }, HOVER_DEBOUNCE_MS);
   }
 
+  private isHistoryMarket(market: string): boolean {
+    return hasOrderbookHeatmapHistoryForMarket(market, this.host.hasHistoryMarket);
+  }
+
   private remember(key: string, hover: HoverWindow): void {
     this.windows.set(key, hover);
     while (this.windows.size > HOVER_CACHE_LIMIT) {
@@ -321,11 +332,26 @@ export class HeatmapHover {
  * Tier-bar ranges for the hover columns: one request when they fit the
  * backend's unthresholded bar cap, else one per chart bar (e.g. monthly bars).
  */
-function hoverRanges(series: FootprintSeries, columns: number[], tier: HeatmapTier): Array<[number, number]> {
+function hoverRanges(
+  series: FootprintSeries,
+  columns: number[],
+  tier: HeatmapTier,
+  replayActive: boolean,
+  replayTime: number | null,
+  now: number,
+): Array<[number, number]> {
   const from = series.timeOfIndex(columns[0]);
   const to = series.timeOfIndex(columns[columns.length - 1] + 1) - 1;
-  if ((to - from) / tier.periodMs < HEATMAP_WINDOW_MAX_BARS) return [[from, to]];
-  return columns.map((index) => [series.timeOfIndex(index), series.timeOfIndex(index + 1) - 1]);
+  const raw: Array<[number, number]> = (to - from) / tier.periodMs < HEATMAP_WINDOW_MAX_BARS
+    ? [[from, to]]
+    : columns.map((index) => [series.timeOfIndex(index), series.timeOfIndex(index + 1) - 1]);
+  if (!replayActive) return raw;
+  const clipped: Array<[number, number]> = [];
+  for (const [rFrom, rTo] of raw) {
+    const window = clipHeatmapRequestToReplay(rFrom, rTo, true, replayTime, now);
+    if (window) clipped.push([window.from, window.to]);
+  }
+  return clipped;
 }
 
 interface HoverTable {
